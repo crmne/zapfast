@@ -569,6 +569,9 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
     fn czech_catalog_translates_common_interface_text_and_plural_forms() {
         assert_eq!(gettext(Locale::Czech, "Chats"), "Chaty");
         assert_eq!(gettext(Locale::Czech, "Search"), "Hledat");
