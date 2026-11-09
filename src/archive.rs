@@ -466,6 +466,7 @@ fn chat_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Chat> {
         labels: Vec::new(),
         ephemeral_expiration: row.get::<_, Option<u32>>(16)?,
         unread_mention: None,
+        unread_mentions: 0,
         notification_sound: row
             .get::<_, Option<String>>(19)?
             .and_then(|sound| serde_json::from_str(&sound).ok()),
@@ -2997,8 +2998,19 @@ impl Archive {
     /// the index alone, and only the messages that mention someone are read,
     /// through `messages_mentioning`.
     pub fn unread_mention(&self, chat: &str, unread: u32, ours: &[&str]) -> Result<Option<String>> {
+        Ok(self.unread_mentions(chat, unread, ours)?.0)
+    }
+
+    /// The oldest of a chat's `unread` newest incoming messages that mentions
+    /// us (under any id in `ours`) or everyone, and how many of them do.
+    pub fn unread_mentions(
+        &self,
+        chat: &str,
+        unread: u32,
+        ours: &[&str],
+    ) -> Result<(Option<String>, u32)> {
         if unread == 0 {
-            return Ok(None);
+            return Ok((None, 0));
         }
         let oldest_second: Option<i64> = self
             .connection
@@ -3037,6 +3049,8 @@ impl Archive {
                 (row.get::<_, i64>(3)?, row.get::<_, i64>(4)?),
             ))
         })?;
+        let mut oldest = None;
+        let mut count = 0u32;
         for row in rows {
             let (id, mentions, timestamp, position) = row?;
             if Some(timestamp) == oldest_second
@@ -3052,10 +3066,11 @@ impl Archive {
                 .iter()
                 .any(|mention| crate::mentions::names_us(mention, ours))
             {
-                return Ok(Some(id));
+                oldest.get_or_insert(id);
+                count = count.saturating_add(1);
             }
         }
-        Ok(None)
+        Ok((oldest, count))
     }
 
     pub fn message(&self, chat: &str, id: &str) -> Result<Option<Message>> {
