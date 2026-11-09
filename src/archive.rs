@@ -290,12 +290,12 @@ CREATE INDEX IF NOT EXISTS messages_mentioning ON messages (chat, timestamp)
 /// The second of a chat's `?2 + 1`th newest incoming message, from the index
 /// alone.
 const UNREAD_WINDOW_START: &str = "SELECT timestamp FROM messages INDEXED BY messages_incoming
-     WHERE chat = ?1 AND from_me = 0 AND id NOT LIKE 'zapfast-timer-%'
+     WHERE chat = ?1 AND from_me = 0 AND id NOT LIKE 'zapfast-call-%' AND id NOT LIKE 'zapfast-timer-%'
      ORDER BY timestamp DESC LIMIT 1 OFFSET ?2";
 
 /// How many of a chat's incoming messages are newer than second `?2`.
 const UNREAD_NEWER_THAN: &str = "SELECT COUNT(*) FROM messages INDEXED BY messages_incoming
-     WHERE chat = ?1 AND from_me = 0 AND id NOT LIKE 'zapfast-timer-%' AND timestamp > ?2";
+     WHERE chat = ?1 AND from_me = 0 AND id NOT LIKE 'zapfast-call-%' AND id NOT LIKE 'zapfast-timer-%' AND timestamp > ?2";
 
 /// A chat's incoming messages from second `?2` on that mention someone,
 /// oldest first.
@@ -303,7 +303,7 @@ const UNREAD_MENTIONING: &str = "SELECT id, mentions, timestamp,
             COALESCE(history_order, 9223372036854775807), rowid
      FROM messages INDEXED BY messages_mentioning
      WHERE chat = ?1 AND from_me = 0 AND mentions <> '[]'
-       AND id NOT LIKE 'zapfast-timer-%' AND timestamp >= ?2
+       AND id NOT LIKE 'zapfast-call-%' AND id NOT LIKE 'zapfast-timer-%' AND timestamp >= ?2
      ORDER BY timestamp, 4, rowid";
 
 /// Adds columns introduced after the initial schema when missing.
@@ -3029,8 +3029,8 @@ impl Archive {
                 .connection
                 .prepare_cached(
                     "SELECT COALESCE(history_order, 9223372036854775807), rowid FROM messages
-                     WHERE chat = ?1 AND from_me = 0 AND id NOT LIKE 'zapfast-timer-%'
-                       AND timestamp = ?2
+                     WHERE chat = ?1 AND from_me = 0 AND id NOT LIKE 'zapfast-call-%'
+                       AND id NOT LIKE 'zapfast-timer-%' AND timestamp = ?2
                      ORDER BY 1 DESC, 2 DESC LIMIT ?3",
                 )?
                 .query_map(params![chat, second, room], |row| {
@@ -7269,6 +7269,19 @@ pub(crate) mod tests {
             "the oldest unread one, not one already read"
         );
         assert_eq!(archive.unread_mention(chat, 4, &[]).unwrap(), None);
+        assert_eq!(
+            archive.unread_mentions(chat, 4, &ours).unwrap(),
+            (Some("first".to_owned()), 2),
+            "the badge counts each unread mention"
+        );
+        // A call entry is never unread, so it takes no place in the window.
+        archive
+            .insert_message(&message(chat, "zapfast-call-1", 700, false), None)
+            .expect("insert");
+        assert_eq!(
+            archive.unread_mentions(chat, 2, &ours).unwrap(),
+            (Some("lid".to_owned()), 1)
+        );
     }
 
     #[test]
