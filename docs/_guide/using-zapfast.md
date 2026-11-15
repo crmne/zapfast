@@ -24,8 +24,9 @@ The emoji picker stays open while you choose emoji and closes when you send
 the text. Its search field finds emoji by name, by shortcode, and by
 English keyword.
 `*bold*`, `_italic_`, `~strike~`, and ```` ```monospace ```` ```` format
-like WhatsApp, and a message of nothing but emoji shows large. Right-click in
-the composer (or press Shift+F10 while it is focused) for **Cut**, **Copy**,
+like WhatsApp, and a message of nothing but emoji shows large. The composer
+shows the formatting as you type, with the markers dimmed. Right-click in the
+composer (or press Shift+F10 while it is focused) for **Cut**, **Copy**,
 **Select all** and **Paste**. Cut and Copy need a selection; Select all and
 Paste are always available, and Paste here stages copied files and pictures the
 same way Ctrl+V (Command+V on macOS) does. Below them are the formatting items:
