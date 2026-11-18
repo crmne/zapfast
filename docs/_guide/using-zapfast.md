@@ -893,8 +893,11 @@ The chips under the search bar narrow the list to **Unread**, **Private**
 Followed channels have their own **Channels** chip. **Archived**, in the rail
 on the left above **Settings**, opens the archived chats in the list, and
 shows how many of them are unread; with no chat open, Escape goes back to
-the chats. A chip with unread chats shows how many it has. Click the active
-chip again, or **All**, to see every chat. The filter applies only to this list: search and the archive still show everything.
+the chats. **Chats**, at the top of the rail, carries the app icon's badge for
+the number on screen: its unread messages, or a dot when only muted or archived
+groups, or channels, are unread. A chip with unread chats shows how many it
+has. Click the active chip again, or **All**, to see every chat. The filter
+applies only to this list: search and the archive still show everything.
 ZapFast remembers the chip or label each account last showed and comes back
 to it at the next start.
 As on the phone, the list leaves out people you have never exchanged a
