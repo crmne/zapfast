@@ -388,17 +388,21 @@ fn destination_button(
     height: f32,
 ) {
     let lit = destination.lit(app);
-    let mut badge = 0;
+    let mut mark = crate::notify::BadgeMark::default();
     let (icon, stop, label) = match destination {
-        Destination::Chats => (
-            Icon::MessageCircle,
-            Stop::Chats,
-            format!(
-                "{} ({})",
-                gettext(app.locale, "Chats"),
-                super::keys::label("Ctrl+Shift+1")
-            ),
-        ),
+        Destination::Chats => {
+            // The app badge's count for the account on screen alone.
+            mark = app.badge_mark();
+            (
+                Icon::MessageCircle,
+                Stop::Chats,
+                format!(
+                    "{} ({})",
+                    gettext(app.locale, "Chats"),
+                    super::keys::label("Ctrl+Shift+1")
+                ),
+            )
+        }
         Destination::Calls => (
             Icon::Phone,
             Stop::Calls,
@@ -418,7 +422,7 @@ fn destination_button(
             ),
         ),
         Destination::Communities => {
-            badge = app
+            mark.count = app
                 .communities
                 .iter()
                 .map(|c| app.community_unread(c))
@@ -434,8 +438,8 @@ fn destination_button(
             )
         }
         Destination::AllUnread => {
-            // As the app icon counts them: a muted number's chats stay out.
-            badge = app.unread_chat_count_everywhere();
+            // Unread chats across linked numbers; a muted number's chats stay out.
+            mark.count = app.unread_chat_count_everywhere();
             (
                 Icon::Inbox,
                 Stop::AllUnread,
@@ -449,7 +453,7 @@ fn destination_button(
         ),
         Destination::Archived => {
             // The count the Archived chip carried: archived chats unread.
-            badge = app.archived_unread() as u32;
+            mark.count = u32::try_from(app.archived_unread()).unwrap_or(u32::MAX);
             (
                 Icon::Archive,
                 Stop::Archived,
@@ -477,8 +481,10 @@ fn destination_button(
         .interact(plate, destination_id(destination), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     theme::reveal_focus(&response);
-    let spoken = if badge > 0 {
-        format!("{label}, {badge}")
+    let spoken = if mark.count > 0 {
+        format!("{label}, {}", mark.count)
+    } else if mark.dot {
+        format!("{label}, {}", gettext(app.locale, "Unread"))
     } else {
         label.clone()
     };
@@ -503,7 +509,7 @@ fn destination_button(
             1.0
         };
         theme::paint_icon(ui, icon, plate, ICON * scale, tint);
-        if badge > 0 {
+        if mark.count > 0 || mark.dot {
             // Ringed in what lies behind it, mostly the plate when it is
             // lit. A vibrant window's tint, or a translucent rail, would
             // paint that colour a second time, so the badge has no ring there.
@@ -516,15 +522,28 @@ fn destination_button(
             };
             let ring =
                 (behind.is_opaque() && !(palette.vibrant() && (lit || hovered))).then_some(behind);
-            // Inside the rail however wide the count.
-            let drawn = widgets::icon_badge(
-                ui,
-                palette,
-                Rect::from_center_size(plate.center(), Vec2::splat(ICON)),
-                badge,
-                ring,
-                cell.right() - BADGE_MARGIN,
-            );
+            let icon_rect = Rect::from_center_size(plate.center(), Vec2::splat(ICON));
+            let drawn = if mark.count > 0 {
+                // Inside the rail however wide the count.
+                widgets::icon_badge(
+                    ui,
+                    palette,
+                    icon_rect,
+                    mark.count,
+                    ring,
+                    cell.right() - BADGE_MARGIN,
+                )
+            } else {
+                // A dot at the icon's top-right corner, ringed the same way.
+                let at = egui::pos2(icon_rect.right(), icon_rect.top() - 1.0);
+                let radius = 4.5;
+                let outer = radius + widgets::ICON_BADGE_RING;
+                if let Some(ring) = ring {
+                    ui.painter().circle_filled(at, outer, ring);
+                }
+                ui.painter().circle_filled(at, radius, palette.accent);
+                Rect::from_center_size(at, Vec2::splat(outer * 2.0))
+            };
             ui.ctx()
                 .data_mut(|data| data.insert_temp(badge_rect_id(destination), drawn));
         }
