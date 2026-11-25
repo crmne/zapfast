@@ -356,6 +356,10 @@ fn failure_text(locale: crate::i18n::Locale, failure: &str) -> String {
         "No longer available on WhatsApp's servers" => {
             crate::i18n::gettext(locale, "No longer available on WhatsApp's servers")
         }
+        "Still fetching from your phone. Try again in a moment" => crate::i18n::gettext(
+            locale,
+            "Still fetching from your phone. Try again in a moment",
+        ),
         "Upload cancelled" => crate::i18n::gettext(locale, "Upload cancelled"),
         "The application is shutting down" => {
             crate::i18n::gettext(locale, "The application is shutting down")
@@ -581,6 +585,11 @@ async fn request_reupload(
     match client.media_reupload().request(&request).await {
         Ok(MediaRetryResult::Success { direct_path, .. }) => Ok(direct_path),
         Ok(_) => Err("No longer available on WhatsApp's servers".to_owned()),
+        // The phone is already fetching another file of this message, such
+        // as a sticker's picture while its sound is asked for.
+        Err(whatsapp_rust::MediaReuploadError::Conflict(_)) => {
+            Err("Still fetching from your phone. Try again in a moment".to_owned())
+        }
         Err(_error) => {
             log::info!("media re-upload was not granted");
             Err("No longer available on WhatsApp's servers".to_owned())
