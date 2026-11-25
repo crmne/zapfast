@@ -164,6 +164,7 @@ fn member_picker(app: &mut App, ui: &mut egui::Ui, members: &[String], adding: b
     let hint = crate::i18n::gettext(app.locale, "Search contacts");
     let search = super::widgets::search_field(
         ui,
+        app.locale,
         &palette,
         egui::Id::unique("new-chat-search"),
         &mut app.new_chat_search,
