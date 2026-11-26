@@ -22351,7 +22351,7 @@ mod tests {
     }
 
     #[test]
-    fn composer_focus_uses_the_whole_field_and_tab_uses_a_circular_record_ring() {
+    fn composer_focus_uses_the_whole_field_and_tab_rings_the_record_button() {
         let mut app = app();
         app.settings.show_shortcut_hints = true;
         let ctx = egui::Context::default();
@@ -22381,10 +22381,17 @@ mod tests {
         frame_sized(&mut app, &ctx, 780.0, Vec::new());
         let focused = ctx.memory(|memory| memory.focused()).unwrap();
         let record = ctx
-            .data(|data| data.get_temp::<crate::theme::FocusOutline>(focused.with("focus-outline")))
-            .unwrap();
-        assert!((record.radius * 2.0 - record.rect.width()).abs() < 0.01);
+            .read_response(focused)
+            .expect("Tab reaches the record button");
         assert_eq!(record.rect.width(), record.rect.height());
+        // An icon button now, as the emoji button is, it has the ring every
+        // icon button has: there is no disc to go round in a circle.
+        assert!(
+            ctx.data(
+                |data| data.get_temp::<crate::theme::FocusOutline>(focused.with("focus-outline"))
+            )
+            .is_none()
+        );
         assert_eq!(ring(&ctx), Some(record.rect));
         // Continue through the primary controls, never the message contents.
         for _ in 0..30 {
@@ -23292,6 +23299,45 @@ mod tests {
         );
         let apart = emoji.center().x - plus.center().x;
         assert!(apart <= 32.0, "plus and emoji are {apart} apart");
+    }
+
+    /// An empty composer's record button is an icon, as the emoji button is,
+    /// and not a disc: nothing is painted behind it, under the pointer or
+    /// away from it. It takes the send button's room.
+    #[test]
+    fn the_record_button_is_an_icon_and_not_a_disc() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        let send = |ctx: &egui::Context| {
+            let id = crate::ui::focus::stops(ctx)
+                .into_iter()
+                .find(|(stop, _)| *stop == crate::ui::focus::Stop::Send)
+                .map(|(_, id)| id)
+                .expect("the empty composer offers recording");
+            ctx.read_response(id).unwrap().rect
+        };
+        let record = send(&ctx);
+        let disc = |shapes: &[egui::epaint::ClippedShape]| {
+            shapes.iter().any(|shape| match &shape.shape {
+                egui::Shape::Circle(circle) => record.contains(circle.center),
+                _ => false,
+            })
+        };
+        assert!(
+            !disc(&frame_sized(&mut app, &ctx, 780.0, Vec::new())),
+            "a disc is painted behind the icon"
+        );
+        let over = egui::Event::PointerMoved(record.center());
+        assert!(
+            !disc(&frame_sized(&mut app, &ctx, 780.0, vec![over])),
+            "a disc is painted behind the icon under the pointer"
+        );
+        // Once there is text to send, the send button takes the same room.
+        app.composer = "A synthetic draft".into();
+        render(&mut app, &ctx);
+        assert_eq!(send(&ctx), record);
     }
 
     /// The recorder runs discard, time, waveform and send from left to right,

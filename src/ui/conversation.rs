@@ -2113,14 +2113,16 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 };
                 if review_send.is_none() {
                 last_line(ui, line, |ui| if !ready && app.editing.is_none() {
-                    // An empty composer changes the send button to record.
-                    if theme::circle_button(
+                    // An empty composer changes the send button to record: an
+                    // icon like the emoji one, which only brightens under the
+                    // pointer, in the send button's room.
+                    if theme::icon_button_sized(
                         ui,
                         Icon::Mic,
+                        22.0,
                         button_width,
-                        fill,
-                        hover,
                         palette.secondary,
+                        palette.text,
                         "Record a voice message",
                     )
                     .tab_stop(Stop::Send)

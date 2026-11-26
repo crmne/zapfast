@@ -1018,7 +1018,29 @@ pub fn icon_button(
     hover: Color32,
     tooltip: &str,
 ) -> Response {
-    let edge = size + ICON_BUTTON_PAD;
+    icon_button_sized(
+        ui,
+        icon,
+        size,
+        size + ICON_BUTTON_PAD,
+        color,
+        hover,
+        tooltip,
+    )
+}
+
+/// [`icon_button`] in a square `edge` points wide: the room of a
+/// [`circle_button`] of that width, so either takes the same place.
+#[allow(clippy::too_many_arguments)]
+pub fn icon_button_sized(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    size: f32,
+    edge: f32,
+    color: Color32,
+    hover: Color32,
+    tooltip: &str,
+) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(edge), Sense::click());
     reveal_focus(&response);
     response
