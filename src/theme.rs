@@ -1018,33 +1018,32 @@ pub fn icon_button(
     hover: Color32,
     tooltip: &str,
 ) -> Response {
-    icon_button_sized(
-        ui,
-        icon,
-        size,
-        size + ICON_BUTTON_PAD,
-        color,
-        hover,
-        tooltip,
-    )
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::splat(size + ICON_BUTTON_PAD), Sense::click());
+    reveal_focus(&response);
+    paint_icon_button(ui, icon, size, rect, &response, color, hover);
+    named_button(ui, response, tooltip)
 }
 
-/// [`icon_button`] in a square `edge` points wide: the room of a
-/// [`circle_button`] of that width, so either takes the same place.
-#[allow(clippy::too_many_arguments)]
-pub fn icon_button_sized(
-    ui: &mut egui::Ui,
+/// A click target `rect` that is a button's, named and tipped like one. For
+/// a button that paints more than its icon.
+pub fn icon_target(ui: &mut egui::Ui, rect: egui::Rect, tooltip: &str) -> Response {
+    let response = ui.allocate_rect(rect, Sense::click());
+    reveal_focus(&response);
+    named_button(ui, response, tooltip)
+}
+
+/// An icon button's icon: in `rect`, `hover` under the pointer or on keyboard
+/// focus, and a little smaller while pressed.
+pub fn paint_icon_button(
+    ui: &egui::Ui,
     icon: Icon,
     size: f32,
-    edge: f32,
+    rect: egui::Rect,
+    response: &Response,
     color: Color32,
     hover: Color32,
-    tooltip: &str,
-) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(edge), Sense::click());
-    reveal_focus(&response);
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tooltip));
+) {
     if ui.is_rect_visible(rect) {
         let tint = if response.hovered() || response.has_focus() {
             hover
@@ -1058,6 +1057,12 @@ pub fn icon_button_sized(
         };
         paint_icon(ui, icon, rect, size * scale, tint);
     }
+}
+
+/// A button's name for the screen reader, its tooltip and its pointer.
+fn named_button(ui: &egui::Ui, response: Response, tooltip: &str) -> Response {
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tooltip));
     #[cfg(any(test, feature = "demo"))]
     crate::ui::focus::name_button(ui.ctx(), tooltip, response.id);
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1292,7 +1297,9 @@ pub fn focus_outline(ui: &egui::Ui, id: egui::Id, rect: egui::Rect, radius: f32)
     focus_outline_on_fill(ui, id, rect, radius, Color32::TRANSPARENT);
 }
 
-fn focus_outline_on_fill(
+/// [`focus_outline`] for a control filled with `fill`: on the accent,
+/// the ring takes the colour that reads on it.
+pub(crate) fn focus_outline_on_fill(
     ui: &egui::Ui,
     id: egui::Id,
     rect: egui::Rect,
@@ -1477,14 +1484,31 @@ pub fn subtle(ui: &mut egui::Ui, palette: &Palette, label: &str) -> Response {
     text(ui, label, regular(13.0), palette.secondary)
 }
 
-/// Mixes two colors; `t = 1` returns `b`.
+/// Mixes two colors; `t = 1` returns `b`. Both are kept premultiplied, as
+/// they are kept everywhere, and so is the mix: unmuliplied on the way out,
+/// a color with some transparency came back with its share of it applied
+/// twice, a half-transparent red as a quarter of one.
 pub fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
     let mix = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
-    Color32::from_rgba_unmultiplied(
+    Color32::from_rgba_premultiplied(
         mix(a.r(), b.r()),
         mix(a.g(), b.g()),
         mix(a.b(), b.b()),
         mix(a.a(), b.a()),
+    )
+}
+
+/// The colour `top` shows as, laid over the opaque `behind`. A colour with
+/// some transparency is kept premultiplied, as egui paints it, so over a
+/// background its own share of it shows and the rest is the background's.
+/// An opaque `top` is itself.
+pub fn laid_over(top: Color32, behind: Color32) -> Color32 {
+    let rest = 1.0 - f32::from(top.a()) / 255.0;
+    let shows = |top: u8, behind: u8| (f32::from(top) + f32::from(behind) * rest).round() as u8;
+    Color32::from_rgb(
+        shows(top.r(), behind.r()),
+        shows(top.g(), behind.g()),
+        shows(top.b(), behind.b()),
     )
 }
 
@@ -1508,14 +1532,50 @@ pub fn contrast(a: Color32, b: Color32) -> f32 {
 /// `color`, blended toward `toward` only as far as needed to reach `target`
 /// contrast on `background`.
 pub fn readable_on(background: Color32, color: Color32, toward: Color32, target: f32) -> Color32 {
-    let mut step = 0.0;
-    loop {
-        let candidate = blend(color, toward, step);
-        if step >= 1.0 || contrast(candidate, background) >= target {
-            return candidate;
+    readable_on_each(&[background], color, toward, target)
+}
+
+/// [`readable_on`] over each of `backgrounds` at once: the first blend that
+/// reaches `target` on all of them, or `toward` if none does.
+pub fn readable_on_each(
+    backgrounds: &[Color32],
+    color: Color32,
+    toward: Color32,
+    target: f32,
+) -> Color32 {
+    readable_toward_each(backgrounds, color, [toward], target)
+}
+
+/// [`readable_on_each`] with more than one colour to go toward, each in
+/// turn: the first blend, toward the first of `towards` and then the next,
+/// its own end included, that reaches `target` on all of `backgrounds`. The
+/// last colour walked to is returned if none does.
+pub fn readable_toward_each(
+    backgrounds: &[Color32],
+    color: Color32,
+    towards: impl IntoIterator<Item = Color32>,
+    target: f32,
+) -> Color32 {
+    let reads = |candidate: Color32| {
+        backgrounds
+            .iter()
+            .all(|background| contrast(candidate, *background) >= target)
+    };
+    let mut candidate = color;
+    for toward in towards {
+        let mut step = 0.0;
+        loop {
+            candidate = blend(color, toward, step);
+            if reads(candidate) {
+                return candidate;
+            }
+            if step >= 1.0 {
+                break;
+            }
+            step = (step + 0.05_f32).min(1.0);
         }
-        step = (step + 0.05_f32).min(1.0);
     }
+    candidate
 }
 
 /// Native macOS layout, also selectable in offline layout previews.
@@ -2056,6 +2116,97 @@ mod tests {
             readable_on(light.bubble_in, light.secondary, light.text, 4.5),
             light.secondary
         );
+    }
+
+    #[test]
+    fn readable_on_each_reaches_every_background_at_once() {
+        let light = Palette::light();
+        // One background is what readable_on gives.
+        let (background, color, toward) = (light.bubble_in, Color32::WHITE, light.text);
+        assert_eq!(
+            readable_on_each(&[background], color, toward, 3.0),
+            readable_on(background, color, toward, 3.0)
+        );
+        // White glass over black and over white: a colour is taken that
+        // reads on both, where each alone would have asked for another.
+        let dark = Color32::from_rgb(0x65, 0x82, 0x9b);
+        let pale = Color32::from_rgb(0xc9, 0xe6, 0xff);
+        let both = readable_on_each(&[dark, pale], color, toward, 3.0);
+        assert!(contrast(both, dark) >= 3.0, "{both:?} on {dark:?}");
+        assert!(contrast(both, pale) >= 3.0, "{both:?} on {pale:?}");
+        // Either alone would have asked for another colour.
+        let on_dark = readable_on(dark, color, toward, 3.0);
+        let on_pale = readable_on(pale, color, toward, 3.0);
+        assert!(contrast(on_dark, pale) < 3.0, "{on_dark:?} on {pale:?}");
+        assert!(contrast(on_pale, dark) < 3.0, "{on_pale:?} on {dark:?}");
+        // Where nothing reads, the colour it was going toward.
+        let grey = Color32::from_rgb(0x80, 0x80, 0x80);
+        assert_eq!(
+            readable_on_each(&[grey, grey], light.secondary, light.text, 4.5),
+            light.text
+        );
+    }
+
+    #[test]
+    fn readable_toward_each_goes_on_to_the_next_colour() {
+        // A light blue: neither white nor the light greys of a dark palette
+        // read on it, and a blend toward black is taken.
+        let blue = Color32::from_rgb(0x41, 0x9b, 0xfc);
+        let (white, grey, text) = (
+            Color32::WHITE,
+            Color32::from_rgb(0xae, 0xae, 0xb2),
+            Color32::from_rgb(0xf5, 0xf5, 0xf7),
+        );
+        assert!(contrast(white, blue) < 3.0 && contrast(text, blue) < 3.0);
+        let ink = readable_toward_each(&[blue], white, [grey, text, Color32::BLACK], 3.0);
+        assert!(contrast(ink, blue) >= 3.0, "{ink:?} on {blue:?}");
+        assert_eq!(ink, readable_on(blue, white, Color32::BLACK, 3.0));
+        // Where the colour itself reads, it is kept; where one colour to go
+        // toward is all there is, that is what readable_on_each gives.
+        let dark = Color32::from_rgb(0x65, 0x82, 0x9b);
+        assert_eq!(
+            readable_toward_each(&[dark], white, [grey, text, Color32::BLACK], 3.0),
+            white
+        );
+        assert_eq!(readable_toward_each(&[blue], grey, [text], 4.5), text);
+        // A colour gone toward that reads only once it is reached whole is
+        // taken, before the next is tried.
+        let grey = Color32::from_rgb(0x5a, 0x5a, 0x5a);
+        assert_eq!(
+            readable_toward_each(
+                &[Color32::BLACK],
+                Color32::BLACK,
+                [grey, Color32::WHITE],
+                3.0
+            ),
+            grey
+        );
+        // A destination with some transparency is reached whole as itself.
+        let red = Color32::from_rgba_premultiplied(128, 0, 0, 128);
+        assert_eq!(
+            blend(Color32::BLACK, red, 1.0),
+            red,
+            "the end of a blend is the color gone toward"
+        );
+        assert_eq!(
+            readable_toward_each(&[Color32::BLACK], Color32::BLACK, [red], 21.0),
+            red
+        );
+    }
+
+    #[test]
+    fn laid_over_shows_a_see_through_colour_as_the_background_shows_through_it() {
+        let glass = Palette::messages_light().glass();
+        assert!(glass.a() < 255, "glass is see-through: {glass:?}");
+        // White glass is white over white, and over black only its own share.
+        assert_eq!(laid_over(glass, Color32::WHITE), Color32::WHITE);
+        assert_eq!(
+            laid_over(glass, Color32::BLACK),
+            Color32::from_rgb(glass.r(), glass.g(), glass.b())
+        );
+        // An opaque colour is itself.
+        let light = Palette::light();
+        assert_eq!(laid_over(light.bubble_in, Color32::BLACK), light.bubble_in);
     }
 
     #[test]

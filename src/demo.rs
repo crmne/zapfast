@@ -22383,7 +22383,22 @@ mod tests {
         let record = ctx
             .read_response(focused)
             .expect("Tab reaches the record button");
-        assert_eq!(record.rect.width(), record.rect.height());
+        // The record button is an icon alone: its square is its target, kept
+        // in from the field's edges. The send badge's target is the field's
+        // whole end.
+        let field = ctx
+            .data(|data| data.get_temp::<egui::Rect>(crate::ui::conversation::composer_pill_id()))
+            .unwrap();
+        let square = ctx
+            .data(|data| {
+                data.get_temp::<egui::Rect>(crate::ui::conversation::composer_badge_icon_id())
+            })
+            .expect("the badge is drawn");
+        assert_eq!(
+            record.rect, square,
+            "the record button is its icon's square: {:?}, the square {:?}, in {field:?}, the text {:?}",
+            record.rect, square, text.rect
+        );
         // An icon button now, as the emoji button is, it has the ring every
         // icon button has: there is no disc to go round in a circle.
         assert!(
@@ -23106,12 +23121,26 @@ mod tests {
     }
 
     /// Plus, emoji, the first line of text and send or record share the
-    /// rounded field's vertical centre; a longer draft keeps them on its
-    /// last line.
+    /// rounded field's vertical centre; a longer draft keeps the plus on its
+    /// first line, and the emoji goes under it to join send on the last.
     #[test]
     fn composer_controls_share_the_fields_vertical_centre() {
         use crate::ui::focus::Stop;
         let centre = |ctx: &egui::Context, stop: Stop| {
+            if stop == Stop::Send {
+                // The badge's icon, not its target, which keeps clear of the
+                // field's bottom edge: centred on that, the icon sat a point
+                // above this middle.
+                return ctx
+                    .data(|data| {
+                        data.get_temp::<egui::Rect>(
+                            crate::ui::conversation::composer_badge_icon_id(),
+                        )
+                    })
+                    .expect("the badge is drawn")
+                    .center()
+                    .y;
+            }
             let id = crate::ui::focus::stops(ctx)
                 .into_iter()
                 .find(|(found, _)| *found == stop)
@@ -23138,7 +23167,12 @@ mod tests {
                 [Stop::Attach, Stop::Emoji, Stop::Send].map(|stop| centre(ctx, stop)),
             )
         };
-        for (draft, hints) in [("", false), ("A synthetic draft", false), ("", true)] {
+        for (draft, hints) in [
+            ("", false),
+            ("A synthetic draft", false),
+            ("", true),
+            ("A synthetic draft", true),
+        ] {
             let mut app = app();
             app.settings.show_shortcut_hints = hints;
             app.composer = draft.into();
@@ -23154,13 +23188,17 @@ mod tests {
                 "text {text:?} leaves the field {pill:?}"
             );
             for (stop, y) in [Stop::Attach, Stop::Emoji, Stop::Send].iter().zip(controls) {
+                // Half a point at most, from the padding's rounding: a point
+                // would show beside the other two.
                 assert!(
-                    (y - middle).abs() <= 1.0,
+                    (y - middle).abs() <= 0.5,
                     "{stop:?} {y} vs field {middle} ({draft:?})"
                 );
             }
         }
-        // Three lines: the controls stay centred on the last line.
+        // Three lines: the emoji joins send on the last, and the plus sits a
+        // line above them and a little higher, where it stays however many
+        // lines there are.
         let mut app = app();
         app.composer = "one\ntwo\nthree".into();
         let ctx = egui::Context::default();
@@ -23170,39 +23208,761 @@ mod tests {
         // One line is 40pt tall; three clearly outgrow it.
         assert!(pill.height() > 70.0, "the field grew: {pill:?}");
         let line = text.height() / 3.0;
+        let first = text.top() + line / 2.0;
         let last = text.bottom() - line / 2.0;
-        // The last line's ink centres on the controls, which puts its line box
-        // up to a couple of points higher (Inter's box is roomier above).
-        for (stop, y) in [Stop::Attach, Stop::Emoji, Stop::Send].iter().zip(controls) {
+        // A line's ink centres on its control, which puts its line box up to
+        // a couple of points higher (Inter's box is roomier above). The
+        // plus's target stops where the emoji's begins, so the centre of each
+        // target is a quarter of their overlap off its icon's.
+        let lift = crate::ui::conversation::COMPOSER_PLUS_LIFT;
+        let off = (crate::ui::conversation::PLUS_EDGE - (line + lift)) / 4.0;
+        for (stop, y, on) in [
+            (Stop::Attach, controls[0], first + line - lift - off),
+            (Stop::Emoji, controls[1], last + off),
+            (Stop::Send, controls[2], last),
+        ] {
             assert!(
-                (0.0..=2.5).contains(&(y - last)),
-                "{stop:?} {y} vs last line {last}"
+                (0.0..=2.5).contains(&(y - on)),
+                "{stop:?} {y} vs its line {on}"
             );
         }
     }
 
+    /// What one frame shows of the composer: its field, its text and its
+    /// controls, which a screen reader is told of in that frame's last pass.
+    #[derive(Clone, Copy, Debug)]
+    struct ComposerShown {
+        field: egui::Rect,
+        text: egui::Rect,
+        /// The draft's text edit, as wide as its column.
+        editor: egui::Rect,
+        plus: egui::Rect,
+        emoji: egui::Rect,
+        badge: egui::Rect,
+        /// Whether the badge is send's, as a screen reader is told of it, or
+        /// record's while there is nothing to send.
+        send: bool,
+        /// The square the badge's icon is painted in, send's or record's.
+        icon: egui::Rect,
+        /// How many times the frame was laid out: more than once when
+        /// something asked to have it laid out again.
+        passes: usize,
+    }
+
+    /// Draws one frame of the composer, in a window that is in front or
+    /// behind another, at `time`.
+    fn composer_frame(
+        app: &mut App,
+        ctx: &egui::Context,
+        time: f64,
+        focused: bool,
+    ) -> ComposerShown {
+        composer_frame_with(app, ctx, time, focused, Vec::new())
+    }
+
+    /// [`composer_frame`] with input events, as a keystroke.
+    fn composer_frame_with(
+        app: &mut App,
+        ctx: &egui::Context,
+        time: f64,
+        focused: bool,
+        events: Vec<egui::Event>,
+    ) -> ComposerShown {
+        composer_frame_in(app, ctx, 1180.0, time, focused, events)
+    }
+
+    /// [`composer_frame_with`] in a window `width` points wide.
+    fn composer_frame_in(
+        app: &mut App,
+        ctx: &egui::Context,
+        width: f32,
+        time: f64,
+        focused: bool,
+        events: Vec<egui::Event>,
+    ) -> ComposerShown {
+        let mut input = egui::RawInput {
+            events,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, 780.0),
+            )),
+            time: Some(time),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .focused = Some(focused);
+        let mut output = ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            app.background_frame(&ctx);
+            app.frame_ui(ui);
+        });
+        output.textures_delta.clear();
+        let passes = output.platform_output.num_completed_passes;
+        let controls: Vec<(String, egui::Rect, egui::Role)> = output
+            .platform_output
+            .accesskit_update
+            .map(|update| {
+                update
+                    .nodes
+                    .into_iter()
+                    .filter_map(|(_, node)| {
+                        let bounds = node.bounds()?;
+                        Some((
+                            node.label()?.to_owned(),
+                            egui::Rect::from_min_max(
+                                egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                                egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                            ),
+                            node.role(),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let control = |label: &str| {
+            controls
+                .iter()
+                .find(|(name, _, _)| name == label)
+                .map(|(_, rect, _)| *rect)
+                .unwrap_or_else(|| panic!("{label} is drawn"))
+        };
+        let painted = |id: egui::Id| {
+            ctx.data(|data| data.get_temp::<egui::Rect>(id))
+                .expect("the composer is drawn")
+        };
+        // The badge is send's or record's, and one of the two alone: a
+        // frame that tells of both has one of them stale. A button, as
+        // either is to a screen reader.
+        let badge = controls
+            .iter()
+            .find(|(name, _, _)| name == "Send" || name == "Record a voice message")
+            .unwrap_or_else(|| panic!("the badge is drawn"));
+        let (sends, records) = (
+            controls
+                .iter()
+                .filter(|(name, _, _)| name == "Send")
+                .count(),
+            controls
+                .iter()
+                .filter(|(name, _, _)| name == "Record a voice message")
+                .count(),
+        );
+        assert_eq!(
+            sends + records,
+            1,
+            "the badge is drawn {sends} times as send and {records} times as record"
+        );
+        assert_eq!(
+            badge.2,
+            egui::Role::Button,
+            "the badge is drawn as {:?}, not a button",
+            badge.2
+        );
+        ComposerShown {
+            field: painted(crate::ui::conversation::composer_pill_id()),
+            text: painted(crate::ui::conversation::composer_text_id()),
+            editor: control("Message"),
+            plus: control("Attach"),
+            emoji: control("Emoji, GIFs, and stickers"),
+            // On an empty draft the badge records.
+            send: badge.0 == "Send",
+            badge: badge.1,
+            icon: painted(crate::ui::conversation::composer_badge_icon_id()),
+            passes,
+        }
+    }
+
+    /// The messages the backend has been asked to send since it was last
+    /// asked, each with its chat: what a click on the badge is worth. The
+    /// draft is taken before the message is asked for, so an empty draft is
+    /// no sign that it went out.
+    fn sent_texts(app: &App) -> Vec<(crate::model::ChatId, String)> {
+        app.backend
+            .take_demo_commands()
+            .into_iter()
+            .filter_map(|command| match command {
+                crate::backend::Command::SendText { chat, text, .. } => Some((chat, text)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `draft` was asked for once, to the open chat, since the backend was
+    /// last asked; `what` names the click.
+    fn assert_sent(app: &App, draft: &str, what: &str) {
+        assert_eq!(
+            sent_texts(app),
+            vec![(
+                app.open_chat.clone().expect("a chat is open"),
+                draft.to_owned()
+            )],
+            "{what}: not one message of {draft:?} to the open chat was asked for; the draft is {:?}",
+            app.composer
+        );
+    }
+
+    /// Nothing was asked for since the backend was last asked.
+    fn assert_not_sent(app: &App, what: &str) {
+        let sent = sent_texts(app);
+        assert!(
+            sent.is_empty(),
+            "{what}: {sent:?} was asked for; the draft is {:?}",
+            app.composer
+        );
+    }
+
+    /// The composer with `draft` typed, settled in a window that is in front.
+    fn composer_shown(draft: &str) -> (App, egui::Context) {
+        let mut app = app();
+        app.composer = draft.into();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        for time in [10.0, 10.1, 10.2, 10.3] {
+            composer_frame(&mut app, &ctx, time, true);
+        }
+        (app, ctx)
+    }
+
+    /// Whether `point` is painted in `color`, by a triangle of that color
+    /// around it, where the screen shows it: a triangle the screen clips
+    /// away from the point paints nothing there.
+    fn painted_at(
+        shapes: &[egui::epaint::ClippedShape],
+        color: egui::Color32,
+        point: egui::Pos2,
+    ) -> bool {
+        painted_round(shapes, point).any(|shape| paints(shape, color, point))
+    }
+
+    /// With a draft, the send control is the field's own corner, filled with
+    /// the accent: no disc of its own. In a field one or two lines tall the
+    /// badge is the field's whole right end, its icon at the field's middle
+    /// once there are two lines; from three lines it is a corner at the
+    /// bottom, the icon back where one line has it, so from there on it never
+    /// moves as lines are typed.
+    #[test]
+    fn the_send_badge_is_the_fields_corner_however_tall_the_draft_grows() {
+        let mut place: Option<(egui::Rect, egui::Rect)> = None;
+        for (draft, lines) in [("one", 1), ("one\ntwo", 2), ("one\ntwo\nthree", 3)] {
+            let (mut app, ctx) = composer_shown(draft);
+            let accent = app.palette.accent;
+            frame_sized(&mut app, &ctx, 780.0, Vec::new());
+            let shapes = frame_sized(&mut app, &ctx, 780.0, Vec::new());
+            let shown = composer_frame(&mut app, &ctx, 10.4, true);
+            let ComposerShown {
+                field,
+                text,
+                editor,
+                badge,
+                icon,
+                ..
+            } = shown;
+            assert!(
+                field.contains_rect(text),
+                "{draft:?}: {text:?} leaves {field:?}"
+            );
+            assert!(
+                (badge.left() - editor.right()).abs() < 0.5 && text.right() <= badge.left(),
+                "{draft:?}: the badge's target does not begin at the draft's column {editor:?}: {badge:?}, the text {text:?}"
+            );
+            // Ten points in from the field's bottom-right corner, and ten in
+            // from its top-right one.
+            let corner = |top: bool| {
+                egui::pos2(
+                    field.right() - 10.0,
+                    if top {
+                        field.top() + 10.0
+                    } else {
+                        field.bottom() - 10.0
+                    },
+                )
+            };
+            assert!(
+                painted_at(&shapes, accent, corner(false)),
+                "{draft:?}: the badge fills the corner"
+            );
+            if lines < 3 {
+                assert!(
+                    painted_at(&shapes, accent, corner(true)),
+                    "{draft:?}: the badge is the field's right end"
+                );
+            } else {
+                assert!(
+                    !painted_at(&shapes, accent, corner(true)),
+                    "{draft:?}: the badge stays at the bottom"
+                );
+                // Nor is the accent anywhere else in the field.
+                assert!(
+                    !painted_at(&shapes, accent, field.center()),
+                    "{draft:?}: the accent reaches the field's middle"
+                );
+            }
+            assert!(
+                !shapes.iter().any(|shape| matches!(
+                    &shape.shape,
+                    egui::Shape::Circle(circle) if badge.contains(circle.center)
+                )),
+                "{draft:?}: a disc of the badge's own"
+            );
+            if let Some((was, was_icon)) = place {
+                if lines == 2 {
+                    // The badge is the field's whole end, and so is its
+                    // target: from the field's top to its bottom edge. The
+                    // icon is in the middle of the field: centred on the
+                    // target instead, it sat a point higher.
+                    assert_eq!(
+                        (
+                            badge.left(),
+                            badge.right(),
+                            badge.top() - field.top(),
+                            field.bottom() - badge.bottom()
+                        ),
+                        (was.left(), was.right(), 0.0, 0.0),
+                        "{draft:?}: the badge is the field's whole end: {badge:?} in {field:?}, from {was:?}"
+                    );
+                    assert!(
+                        (icon.center().y - field.center().y).abs() < 0.01,
+                        "{draft:?}: the badge's icon {icon:?} is not at the field's middle, {field:?}"
+                    );
+                    continue;
+                }
+                assert_eq!(badge, was, "{draft:?}: the badge moved");
+                assert_eq!(icon, was_icon, "{draft:?}: the badge's icon moved");
+            }
+            place = Some((badge, icon));
+        }
+    }
+
+    /// One line, the plus and the emoji button sit side by side and the text
+    /// follows them. Once the draft takes a second line, the emoji goes under
+    /// the last line and stays by it, the plus a line above it and a little
+    /// higher still, however many lines the draft takes, and the text,
+    /// starting after the plus alone, is as wide on every line as the room
+    /// before the badge.
+    #[test]
+    fn the_emoji_button_tucks_under_the_plus_once_the_draft_takes_a_second_line() {
+        for (draft, lines) in [
+            ("A synthetic draft", 1),
+            ("one\ntwo", 2),
+            ("first\nsecond\nthird\nfourth", 4),
+        ] {
+            let (mut app, ctx) = composer_shown(draft);
+            let ComposerShown {
+                field,
+                text,
+                editor,
+                plus,
+                emoji,
+                badge,
+                ..
+            } = composer_frame(&mut app, &ctx, 10.4, true);
+            assert!(
+                field.contains_rect(text),
+                "{draft:?}: {text:?} leaves {field:?}"
+            );
+            let gap = text.left() - emoji.right();
+            assert!(
+                (gap - crate::ui::conversation::COMPOSER_TEXT_GAP).abs() < 0.5,
+                "{draft:?}: the text starts {gap} after the emoji button"
+            );
+            assert!(
+                (badge.left() - editor.right()).abs() < 0.5 && text.right() <= badge.left(),
+                "{draft:?}: the badge's target does not begin at the draft's column {editor:?}: {badge:?}, the text {text:?}"
+            );
+            if lines == 1 {
+                assert!(emoji.center().x > plus.center().x, "side by side");
+                assert!((emoji.center().y - plus.center().y).abs() < 0.5);
+                continue;
+            }
+            assert!(
+                (emoji.center().x - plus.center().x).abs() < 0.5,
+                "{draft:?}: the emoji is under the plus: {plus:?} {emoji:?}"
+            );
+            // A line's ink centres two points below its line box in Inter.
+            let line = text.height() / lines as f32;
+            let first = text.top() + line / 2.0;
+            let last = text.bottom() - line / 2.0;
+            if lines == 2 {
+                // The badge is the field's whole end, and so is its target.
+                assert_eq!(
+                    (badge.top() - field.top(), field.bottom() - badge.bottom()),
+                    (0.0, 0.0),
+                    "{draft:?}: badge {badge:?} in {field:?}"
+                );
+            }
+            // Stacked, each target stops where the other begins, so the
+            // centre of each is a quarter of their overlap off its icon's.
+            let lift = crate::ui::conversation::COMPOSER_PLUS_LIFT;
+            let off = (crate::ui::conversation::PLUS_EDGE - (line + lift)) / 4.0;
+            let on = [
+                (
+                    "plus",
+                    plus.top() + crate::ui::conversation::PLUS_EDGE / 2.0,
+                    first.max(last - line) - lift,
+                ),
+                ("emoji", emoji.center().y, last + off),
+            ];
+            for (name, y, on) in on {
+                assert!(
+                    (0.0..=2.5).contains(&(y - on)),
+                    "{draft:?}: {name} at {y}, its line at {on}"
+                );
+            }
+            // From three lines the badge is a corner at the bottom, its icon
+            // where one line has it.
+            if lines > 2 {
+                assert!(
+                    (0.0..=2.5).contains(&(badge.center().y - last)),
+                    "{draft:?}: badge at {}, its line at {last}",
+                    badge.center().y
+                );
+            }
+        }
+    }
+
+    /// A draft that wraps only beside the pair keeps it, on its first line,
+    /// until it takes a second line at the width it has with the buttons
+    /// stacked. Judged by less, it would never settle.
+    #[test]
+    fn a_draft_that_wraps_only_beside_the_pair_keeps_it() {
+        let mut wrapped = None;
+        for length in 1..400 {
+            let (mut app, ctx) = composer_shown(&"x".repeat(length));
+            let shown = composer_frame(&mut app, &ctx, 10.4, true);
+            if shown.field.height() > 44.0 {
+                wrapped = Some((length, shown));
+                break;
+            }
+        }
+        let (length, shown) = wrapped.expect("a long enough draft wraps");
+        let ComposerShown {
+            field,
+            text,
+            plus,
+            emoji,
+            ..
+        } = shown;
+        assert!(text.height() > 30.0, "two lines: {text:?}");
+        assert!(
+            emoji.center().x > plus.center().x && (emoji.center().y - plus.center().y).abs() < 0.5,
+            "the pair stays side by side: {plus:?} {emoji:?}"
+        );
+        assert!(
+            plus.center().y < field.center().y,
+            "on the first line: {plus:?} in {field:?}"
+        );
+        // A word 30 characters longer cannot fit on the line the stacked
+        // buttons leave either: there the emoji tucks under the plus.
+        let (mut app, ctx) = composer_shown(&"x".repeat(length + 30));
+        let ComposerShown { plus, emoji, .. } = composer_frame(&mut app, &ctx, 10.4, true);
+        assert!(
+            (emoji.center().x - plus.center().x).abs() < 0.5,
+            "a longer draft stacks: {plus:?} {emoji:?}"
+        );
+    }
+
+    /// The text edit is never shorter than one unrounded font row, which with
+    /// some fonts is a fraction above the galley's rounded line. The box is
+    /// given that for a single line, and the draft outgrows it only once it
+    /// takes a seventh line, and so shows a scroll bar only then (#1194).
+    /// The bar is asked of the frame too, not of the flag alone: a field
+    /// hiding its bars would still outgrow its box. Asked of what shows:
+    /// egui's floating bar is transparent until the column is looked at,
+    /// so the pointer is held over the draft while it fades in, and a
+    /// bar's rectangle has to be painted with some opacity.
+    #[test]
+    fn the_field_scrolls_only_from_a_seventh_line() {
+        for lines in [0, 1, 6, 7] {
+            let draft = vec!["one"; lines].join("\n");
+            let (mut app, ctx) = composer_shown(&draft);
+            let shown = composer_frame(&mut app, &ctx, 10.4, true);
+            let scrolls = ctx
+                .data(|data| {
+                    data.get_temp::<bool>(
+                        crate::ui::conversation::composer_pill_id().with("scrolls"),
+                    )
+                })
+                .expect("the field is drawn");
+            assert_eq!(
+                scrolls,
+                lines >= 7,
+                "{lines} lines: the draft {} the field's box",
+                if scrolls { "outgrows" } else { "fits" }
+            );
+            // The pointer over the draft's column for frames enough for
+            // egui's bar to fade in, then the bar itself: egui paints it
+            // as rectangles a bar's width across, at the right edge of the
+            // draft's column, the editor's end, and at least a handle
+            // long; one of them with some opacity to its color.
+            for time in [10.45, 10.5, 10.55, 10.6] {
+                composer_painted(
+                    &mut app,
+                    &ctx,
+                    time,
+                    vec![egui::Event::PointerMoved(shown.editor.center())],
+                );
+            }
+            let shapes = composer_painted(&mut app, &ctx, 10.65, Vec::new());
+            let scroll = ctx.global_style().spacing.scroll;
+            let bars = shapes
+                .iter()
+                .filter(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(drawn) => {
+                        drawn.rect.width() >= scroll.floating_width - 0.6
+                            && drawn.rect.width() <= scroll.bar_width + 0.6
+                            && (drawn.rect.right()
+                                - (shown.editor.right() - scroll.bar_outer_margin))
+                                .abs()
+                                < 1.0
+                            && drawn.rect.height() >= scroll.handle_min_length - 1.0
+                            && drawn.fill.a() > 0
+                    }
+                    _ => false,
+                })
+                .count();
+            assert_eq!(
+                bars > 0,
+                lines >= 7,
+                "{lines} lines: the scroll bar is painted to be seen {bars} times, the draft's column {:?}, bars {:?}",
+                shown.editor,
+                shapes
+                    .iter()
+                    .filter_map(|clipped| match &clipped.shape {
+                        egui::Shape::Rect(drawn) => Some(drawn.rect),
+                        _ => None,
+                    })
+                    .filter(|rect| rect.right() > shown.editor.right() - scroll.bar_width - 1.0)
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    /// Tabbed to with a draft, the send badge is rung in the colour that
+    /// reads on the accent it is filled with, as the round button it replaces
+    /// was: registered with no fill, it was rung in the accent, which does not
+    /// show on the accent.
+    #[test]
+    fn the_send_badge_is_rung_in_the_colour_that_reads_on_it() {
+        use crate::ui::focus::Stop;
+        let (mut app, ctx) = composer_shown("one");
+        let send = crate::ui::focus::stops(&ctx)
+            .into_iter()
+            .find(|(stop, _)| *stop == Stop::Send)
+            .map(|(_, id)| id)
+            .expect("send is a tab stop");
+        let outline = ctx
+            .data(|data| data.get_temp::<crate::theme::FocusOutline>(send.with("focus-outline")))
+            .expect("the badge registers where its icon is");
+        assert_eq!(outline.fill, app.palette.accent);
+        let input = egui::Id::unique("composer-text");
+        ctx.memory_mut(|memory| memory.request_focus(input));
+        let mut reached = false;
+        for _ in 0..8 {
+            frame_sized(&mut app, &ctx, 780.0, tab());
+            if ctx.memory(|memory| memory.focused()) == Some(send) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab reaches send");
+        assert_eq!(ring(&ctx), Some(outline.rect));
+    }
+
+    /// Tabbed to with a draft and the pointer away, the send badge keeps the
+    /// fill its icon's colour was chosen for and is shown to be focused by
+    /// its ring alone, as the round button it replaces lightened under the
+    /// pointer only: in the dark Messages theme white reads on the accent,
+    /// and not on the colour it takes under the pointer.
+    #[test]
+    fn a_send_badge_with_keyboard_focus_keeps_its_fill() {
+        use crate::ui::focus::Stop;
+        let (mut app, ctx) = composer_shown("one");
+        app.settings.custom_theme = Some("Messages.json".into());
+        app.settings.custom_theme_cache = Some(crate::theme::CustomTheme {
+            filename: "Messages.json".into(),
+            palette: crate::theme::Palette::messages(),
+        });
+        let palette = crate::theme::Palette::messages();
+        let send = crate::ui::focus::stops(&ctx)
+            .into_iter()
+            .find(|(stop, _)| *stop == Stop::Send)
+            .map(|(_, id)| id)
+            .expect("send is a tab stop");
+        let input = egui::Id::unique("composer-text");
+        ctx.memory_mut(|memory| memory.request_focus(input));
+        let mut reached = false;
+        for _ in 0..8 {
+            frame_sized(&mut app, &ctx, 780.0, tab());
+            if ctx.memory(|memory| memory.focused()) == Some(send) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab reaches send");
+        assert_eq!(
+            app.palette.accent, palette.accent,
+            "the dark Messages theme"
+        );
+        let shapes = frame_sized(&mut app, &ctx, 780.0, Vec::new());
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(send));
+        assert!(ring(&ctx).is_some(), "the ring shows the focus");
+        let (field, square) = composer_rects(&ctx);
+        let corner = egui::pos2(field.right() - 10.0, field.bottom() - 10.0);
+        assert!(
+            painted_at(&shapes, palette.accent, corner),
+            "the badge keeps the accent, which its icon reads on: {}",
+            crate::theme::contrast(palette.on_accent, palette.accent)
+        );
+        assert!(
+            !painted_at(&shapes, palette.accent_hover, corner),
+            "not the colour it takes under the pointer, which it does not: {}",
+            crate::theme::contrast(palette.on_accent, palette.accent_hover)
+        );
+        // Under the pointer it lightens, as the round button did.
+        let shapes = frame_sized(
+            &mut app,
+            &ctx,
+            780.0,
+            vec![egui::Event::PointerMoved(square.center())],
+        );
+        assert!(
+            painted_at(&shapes, palette.accent_hover, corner),
+            "under the pointer it lightens"
+        );
+    }
+
+    /// Something below the field going away while the field glides, the panel
+    /// is told its height aright in that frame. Measured from its own rect,
+    /// which the panel stretches to the height it was told, it would have
+    /// kept the old height until the move ended. The field is still on its
+    /// way when they go, between its one-line and three-line heights.
+    #[test]
+    fn a_shorter_composer_is_laid_out_at_once_while_the_field_glides() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::motion::show_motion(&ctx);
+        app.attach(&ctx);
+        app.settings.show_shortcut_hints = true;
+        app.composer = "one".into();
+        // Settled: the first frames lay the new field out again.
+        for time in [10.0, 10.05] {
+            composer_frame(&mut app, &ctx, time, true);
+        }
+        let before = composer_frame(&mut app, &ctx, 10.1, true);
+        assert_eq!(before.passes, 1, "settled");
+        app.composer = "one\ntwo\nthree".into();
+        const GONE: usize = 3;
+        let (mut bottoms, mut heights) = (Vec::new(), Vec::new());
+        for frame in 0..=12 {
+            if frame == GONE {
+                app.settings.show_shortcut_hints = false;
+            }
+            let shown = composer_frame(&mut app, &ctx, 10.101 + frame as f64 / 60.0, true);
+            assert!(
+                shown.passes <= 2,
+                "frame {frame} was laid out {} times",
+                shown.passes
+            );
+            bottoms.push(shown.field.bottom());
+            heights.push(shown.field.height());
+        }
+        // Still on its way when the hints go: past its one-line height and
+        // short of its three-line one, which are the field's whatever sits
+        // under it.
+        assert!(
+            heights[GONE] > before.field.height() + 0.5 && heights[GONE] < heights[12] - 0.5,
+            "the field is not between one line ({}) and three ({}) when the hints go: {heights:?}",
+            before.field.height(),
+            heights[12]
+        );
+        assert!(
+            bottoms[GONE] > before.field.bottom() + 5.0,
+            "without the hints the field sits lower: before {:?}, then {bottoms:?}",
+            before.field.bottom()
+        );
+        assert!(
+            bottoms[GONE..]
+                .iter()
+                .all(|bottom| (*bottom - bottoms[12]).abs() < 0.01),
+            "from the frame the hints go, the field is where it ends up: {bottoms:?}"
+        );
+    }
+
+    /// The badge is record's while there is nothing to send and send's from
+    /// the first character on: it follows the first character typed, and the
+    /// last one deleted, in the frame of the keystroke, as a screen reader is
+    /// told of it in that frame, and not one frame later. Asked of the draft
+    /// before the text edit had the keystroke, it lagged a frame behind.
+    #[test]
+    fn the_badge_follows_the_first_character_typed_in_its_frame() {
+        let mut app = app();
+        app.focus_composer = true;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        for _ in 0..3 {
+            frame_with(&mut app, &ctx, Vec::new());
+        }
+        let typed = composer_frame_with(
+            &mut app,
+            &ctx,
+            10.0,
+            true,
+            vec![egui::Event::Text("a".into())],
+        );
+        assert!(
+            typed.send,
+            "the first character typed: the badge is still record's"
+        );
+        let deleted = composer_frame_with(
+            &mut app,
+            &ctx,
+            10.1,
+            true,
+            vec![egui::Event::Key {
+                key: egui::Key::Backspace,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(
+            !deleted.send,
+            "the last character deleted: the badge is still send's"
+        );
+    }
+
     /// A keystroke that wraps the draft onto another line, or joins it back,
     /// shows the grown field in that same frame: sizing it from the frame
-    /// before made the field and its text jump while typing.
+    /// before made the field and its text jump while typing. The field keeps
+    /// its bottom and grows upwards, with the panel's top edge following in
+    /// the same frame.
     #[test]
     fn typing_never_shows_the_composer_a_frame_late() {
         for scale in [1.0_f32, 1.25, 1.5] {
             let mut app = app();
             app.focus_composer = true;
             let ctx = egui::Context::default();
+            ctx.enable_accesskit();
             ctx.set_pixels_per_point(scale);
             app.attach(&ctx);
+            // The app lets a frame be laid out three times. Raised here, a
+            // fourth that was asked for and would have been refused is run
+            // and counted.
+            ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(8).unwrap());
             render(&mut app, &ctx);
             for _ in 0..3 {
                 frame_with(&mut app, &ctx, Vec::new());
             }
-            let snap = |ctx: &egui::Context| {
-                ctx.data(|data| {
-                    (
-                        data.get_temp::<egui::Rect>(crate::ui::conversation::composer_pill_id()),
-                        data.get_temp::<egui::Rect>(crate::ui::conversation::composer_text_id()),
-                    )
-                })
+            let shown = |app: &mut App, ctx: &egui::Context, events| {
+                composer_frame_with(app, ctx, 10.0, true, events)
             };
             let key = |key| egui::Event::Key {
                 key,
@@ -23211,7 +23971,8 @@ mod tests {
                 repeat: false,
                 modifiers: egui::Modifiers::NONE,
             };
-            let draft = "A synthetic line that keeps going until it wraps across the composer, with enough words after that to be sure it reaches a second row.";
+            // Long enough to wrap at every scale.
+            let draft = "A synthetic line that keeps going until it wraps across the composer, with enough words after that to be sure of it";
             let mut events: Vec<egui::Event> = draft
                 .chars()
                 .map(|ch| egui::Event::Text(ch.to_string()))
@@ -23219,42 +23980,2009 @@ mod tests {
             events.extend((0..draft.len()).map(|_| key(egui::Key::Backspace)));
             events.push(egui::Event::Text("one\ntwo\nthree".into()));
             let mut heights = std::collections::BTreeSet::new();
+            let mut expected = String::new();
             for (index, event) in events.into_iter().enumerate() {
-                frame_with(&mut app, &ctx, vec![event]);
-                let typed = snap(&ctx);
-                frame_with(&mut app, &ctx, Vec::new());
-                let settled = snap(&ctx);
-                let (Some(pill), Some(text)) = settled else {
-                    panic!("the composer is drawn")
-                };
-                // The field, and where its text starts, must not move once
-                // the keystroke has landed. (egui lays out the first
-                // character typed into an empty field a frame late, so the
-                // text's far corner is not compared.)
-                let (Some(typed_pill), Some(typed_text)) = typed else {
-                    panic!("the composer is drawn")
-                };
+                // Each keystroke does its work: a character goes in, or the
+                // last one comes out, and the draft is what it should be.
+                match &event {
+                    egui::Event::Text(text) => expected.push_str(text),
+                    egui::Event::Key {
+                        key: egui::Key::Backspace,
+                        pressed: true,
+                        ..
+                    } => assert!(expected.pop().is_some(), "event {index}: nothing to delete"),
+                    _ => panic!("event {index}: not a keystroke the test knows"),
+                }
+                let typed = shown(&mut app, &ctx, vec![event]);
+                let settled = shown(&mut app, &ctx, Vec::new());
+                assert_eq!(
+                    app.composer, expected,
+                    "event {index} at scale {scale}: the draft after the keystroke"
+                );
+                // The keystroke's frame is laid out again for the field, as
+                // it was on `main`, and then shows what the next one shows.
                 assert!(
-                    (typed_pill.min - pill.min).length() < 0.5
-                        && (typed_pill.max - pill.max).length() < 0.5
-                        && (typed_text.min - text.min).length() < 0.5,
-                    "event {index} at scale {scale}: {typed:?} then {settled:?}"
+                    typed.passes <= 3,
+                    "event {index} at scale {scale}: laid out {} times",
+                    typed.passes
                 );
                 assert!(
-                    pill.contains_rect(text),
-                    "text {text:?} leaves the field {pill:?}"
+                    typed.field.min.distance(settled.field.min) < 0.5
+                        && typed.field.max.distance(settled.field.max) < 0.5,
+                    "event {index} at scale {scale}: the field {:?} then {:?}",
+                    typed.field,
+                    settled.field
                 );
-                heights.insert(pill.height() as u32);
+                // egui lays out the first character typed into an empty
+                // field a frame late, so the text's far corner is not compared.
+                assert!(
+                    typed.text.min.distance(settled.text.min) < 0.5,
+                    "event {index} at scale {scale}: the text {:?} then {:?}",
+                    typed.text,
+                    settled.text
+                );
+                assert!(
+                    (typed.plus.top() - settled.plus.top()).abs() < 0.5
+                        && typed.emoji.center().distance(settled.emoji.center()) < 0.5,
+                    "event {index} at scale {scale}: the buttons moved: {:?} {:?}",
+                    typed.plus,
+                    typed.emoji
+                );
+                assert!(
+                    settled.field.contains_rect(settled.text),
+                    "text {:?} leaves the field {:?}",
+                    settled.text,
+                    settled.field
+                );
+                heights.insert(settled.field.height() as u32);
             }
+            // One line, the wrapped draft, and the three lines typed last.
             assert!(
                 heights.len() >= 3,
-                "the draft wrapped and grew: {heights:?}"
+                "the draft wrapped and grew at scale {scale}: {heights:?}"
             );
         }
     }
 
-    /// The send button sits evenly in the field's rounded end: as far from
-    /// its right edge as from its top and bottom.
+    /// The plus and the emoji button overlap, stacked and side by side, and
+    /// each target is cut where the two meet. A click on either icon is its
+    /// own, and so is one just inside the cut, where the square around the
+    /// other's icon reached before.
+    #[test]
+    fn the_plus_and_the_emoji_button_each_keep_their_own_clicks() {
+        use crate::ui::conversation::PLUS_EDGE;
+        let click = |app: &mut App, ctx: &egui::Context, pos: egui::Pos2| {
+            frame_with(
+                app,
+                ctx,
+                vec![egui::Event::PointerMoved(pos), primary(pos, true)],
+            );
+            frame_with(app, ctx, vec![primary(pos, false)]);
+            render(app, ctx);
+        };
+        for (draft, stacked) in [("one", false), ("one\ntwo", true)] {
+            let (mut app, ctx) = composer_shown(draft);
+            let shown = composer_frame(&mut app, &ctx, 10.4, true);
+            let (plus, emoji) = (shown.plus, shown.emoji);
+            // Stacked, the targets are cut across, side by side down. Each
+            // keeps a square a control wide and tall around its icon, less
+            // half the overlap of the two squares.
+            let (plus_icon, emoji_icon, meet, lost) = if stacked {
+                (
+                    egui::pos2(plus.center().x, plus.top() + PLUS_EDGE / 2.0),
+                    egui::pos2(emoji.center().x, emoji.bottom() - PLUS_EDGE / 2.0),
+                    (plus.bottom(), emoji.top()),
+                    PLUS_EDGE - plus.height(),
+                )
+            } else {
+                (
+                    plus.center(),
+                    emoji.center(),
+                    (plus.right(), emoji.left()),
+                    PLUS_EDGE - plus.width(),
+                )
+            };
+            assert_eq!(
+                meet.0, meet.1,
+                "{draft:?}: the targets meet: {plus:?} {emoji:?}"
+            );
+            assert!(
+                lost >= 1.0,
+                "{draft:?}: each target lost {lost} to the cut, too little for the click inside it"
+            );
+            let (plus_cut, emoji_cut) = if stacked {
+                (
+                    egui::pos2(plus.center().x, meet.0 - 1.0),
+                    egui::pos2(emoji.center().x, meet.1 + 1.0),
+                )
+            } else {
+                (
+                    egui::pos2(meet.0 - 1.0, plus.center().y),
+                    egui::pos2(meet.1 + 1.0, emoji.center().y),
+                )
+            };
+            for pos in [plus_icon, plus_cut] {
+                click(&mut app, &ctx, pos);
+                assert!(
+                    app.composer_tools_open,
+                    "{draft:?}: the plus at {pos:?} opens its menu"
+                );
+                assert!(
+                    app.picker.is_none(),
+                    "{draft:?}: the plus at {pos:?} opens the picker"
+                );
+                app.composer_tools_open = false;
+                render(&mut app, &ctx);
+            }
+            for pos in [emoji_icon, emoji_cut] {
+                click(&mut app, &ctx, pos);
+                assert!(
+                    app.picker.is_some(),
+                    "{draft:?}: the emoji at {pos:?} opens the picker"
+                );
+                assert!(
+                    !app.composer_tools_open,
+                    "{draft:?}: the emoji at {pos:?} opens the plus's menu"
+                );
+                app.picker = None;
+                render(&mut app, &ctx);
+            }
+        }
+    }
+
+    /// The badge's target is the badge with the room between it and the
+    /// draft's column, which its fill reaches into with the ear it starts in,
+    /// and down to the field's bottom edge. A click in either is a click on
+    /// the badge.
+    #[test]
+    fn a_click_in_the_badge_s_ear_and_along_its_bottom_is_its_own() {
+        let (mut app, ctx) = composer_shown("one");
+        let shown = composer_frame(&mut app, &ctx, 10.4, true);
+        let (badge, field) = (shown.badge, shown.field);
+        assert!(
+            (field.bottom() - badge.bottom()).abs() < 0.5,
+            "the target reaches the field's bottom edge: {badge:?} in {field:?}"
+        );
+        for (place, pos) in [
+            (
+                "in the ear",
+                egui::pos2(badge.left() + 1.0, badge.top() + 1.0),
+            ),
+            (
+                "along the bottom",
+                egui::pos2(badge.right() - 2.0, badge.bottom() - 1.0),
+            ),
+        ] {
+            app.composer = "one".into();
+            app.actions.clear();
+            let _ = sent_texts(&app);
+            frame_with(
+                &mut app,
+                &ctx,
+                vec![egui::Event::PointerMoved(pos), primary(pos, true)],
+            );
+            frame_with(&mut app, &ctx, vec![primary(pos, false)]);
+            // A click on the badge with a draft sends it: the draft goes
+            // out, once, to the open chat.
+            assert!(
+                app.composer.is_empty(),
+                "a click {place}, at {pos:?}, is not the badge's: the draft is still {:?}",
+                app.composer
+            );
+            assert_sent(&app, "one", &format!("a click {place}, at {pos:?}"));
+        }
+    }
+
+    /// The tab stop that is the Send badge's.
+    fn send_stop(ctx: &egui::Context) -> egui::Id {
+        use crate::ui::focus::Stop;
+        crate::ui::focus::stops(ctx)
+            .into_iter()
+            .find(|(stop, _)| *stop == Stop::Send)
+            .map(|(_, id)| id)
+            .expect("send is a tab stop")
+    }
+
+    /// The named Send button is the badge itself, and answers the keyboard
+    /// as a button does: Enter on it sends the draft once.
+    #[test]
+    fn the_send_badge_answers_the_keyboard() {
+        // Enter on the badge, Tabbed to.
+        let (mut app, ctx) = composer_shown("one");
+        let send = send_stop(&ctx);
+        ctx.memory_mut(|memory| memory.request_focus(send));
+        let shown = composer_frame(&mut app, &ctx, 10.4, true);
+        assert!(shown.send, "the badge is send's");
+        let _ = sent_texts(&app);
+        composer_frame_with(
+            &mut app,
+            &ctx,
+            10.5,
+            true,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_sent(&app, "one", "Enter on the send badge");
+    }
+
+    /// The named Send button answers a screen reader as a button does: the
+    /// tree's node is a button that offers Click, and a click asked of it
+    /// sends the draft once. Asked of the node a screen reader is given, and
+    /// not of the tab stop by its id, which would send a request a screen
+    /// reader could not find.
+    #[test]
+    fn a_screen_reader_s_click_on_its_send_node_sends_the_draft() {
+        let (mut app, ctx) = composer_shown("two");
+        let _ = composer_frame(&mut app, &ctx, 10.4, true);
+        let _ = sent_texts(&app);
+        let tree = composer_tree(&mut app, &ctx, 10.45, Vec::new());
+        let send_node = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Send"))
+            .map(|(id, _)| *id)
+            .expect("the tree names the Send button");
+        let send = &tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == send_node)
+            .expect("the Send node")
+            .1;
+        assert_eq!(send.role(), egui::Role::Button, "the Send node's role");
+        assert!(
+            send.supports_action(egui::accesskit::Action::Click),
+            "the Send node offers no Click action"
+        );
+        assert_eq!(
+            send_node,
+            send_stop(&ctx).accesskit_id(),
+            "the Send node is not the send target's"
+        );
+        composer_frame_with(
+            &mut app,
+            &ctx,
+            10.5,
+            true,
+            vec![egui::Event::AccessKitActionRequest(
+                egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::Click,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node: send_node,
+                    data: None,
+                },
+            )],
+        );
+        assert_sent(&app, "two", "a screen reader's click on the send badge");
+    }
+    /// In a field taller than the badge, the badge's fill rises round its
+    /// fillet above its flat top and reaches the field's right edge. Both are
+    /// its target, a click there is a click on the badge; the blank field
+    /// beside the fillet is not. A point below the fillet's top it is thinner
+    /// than a pixel, and nothing solid is painted half a point in from the
+    /// side there: the click there is the badge's all the same.
+    #[test]
+    fn the_badge_s_fillet_and_its_right_edge_are_its_own() {
+        let draft = "one\ntwo\nthree";
+        let (mut app, ctx) = composer_shown(draft);
+        let accent = app.palette.accent;
+        frame_sized(&mut app, &ctx, 780.0, Vec::new());
+        let shapes = frame_sized(&mut app, &ctx, 780.0, Vec::new());
+        let shown = composer_frame(&mut app, &ctx, 10.4, true);
+        let (badge, field, icon) = (shown.badge, shown.field, shown.icon);
+        // The badge's flat top: its icon is in the middle between that and the
+        // field's bottom edge. Past the field's corner, the badge is shorter
+        // than the field.
+        let flat_top = 2.0 * icon.center().y - field.bottom();
+        assert!(
+            flat_top > field.top() + 24.0,
+            "a badge shorter than the field, past its corner: {flat_top} in {field:?}"
+        );
+        assert!(
+            ((badge.right() - field.right()).abs() < 0.5)
+                && ((badge.bottom() - field.bottom()).abs() < 0.5),
+            "the target reaches the field's right and bottom edges: {badge:?} in {field:?}"
+        );
+        for (place, pos, painted) in [
+            (
+                "in the fillet",
+                egui::pos2(field.right() - 1.5, flat_top - 3.0),
+                true,
+            ),
+            (
+                "along the right edge",
+                egui::pos2(field.right() - 1.0, flat_top + 12.0),
+                true,
+            ),
+            (
+                "in the fillet, seven points and a half above the badge's top, past the main target's reach",
+                egui::pos2(field.right() - 0.2, flat_top - 7.5),
+                false,
+            ),
+        ] {
+            assert_eq!(
+                painted_at(&shapes, accent, pos),
+                painted,
+                "the badge's fill {place}: {pos:?} in {field:?}"
+            );
+            app.composer = draft.into();
+            app.actions.clear();
+            let _ = sent_texts(&app);
+            frame_with(
+                &mut app,
+                &ctx,
+                vec![egui::Event::PointerMoved(pos), primary(pos, true)],
+            );
+            frame_with(&mut app, &ctx, vec![primary(pos, false)]);
+            // A click on the badge with a draft sends it: the draft goes
+            // out, once, to the open chat.
+            assert!(
+                app.composer.is_empty(),
+                "a click {place}, at {pos:?}, is not the badge's: the draft is still {:?}",
+                app.composer
+            );
+            assert_sent(&app, draft, &format!("a click {place}, at {pos:?}"));
+        }
+        // The blank field beside the fillet, above the badge's top, and the
+        // corner of its room that the fill has not reached, nine in from the
+        // side a point below its top: painted with nothing of the badge's,
+        // and a click in either is not its own, nothing going out.
+        // So is a click within the interaction radius of the fillet but off
+        // it, two points and a half in from the side at the same height: egui
+        // gives it to the nearest strip, and the strip keeps it to itself.
+        for blank in [
+            egui::pos2(field.right() - 40.0, flat_top - 8.0),
+            egui::pos2(field.right() - 9.0, flat_top - 9.0),
+            egui::pos2(field.right() - 2.5, flat_top - 7.5),
+        ] {
+            assert!(
+                !painted_at(&shapes, accent, blank),
+                "the badge's fill is painted at {blank:?} in {field:?}"
+            );
+            app.composer = draft.into();
+            app.actions.clear();
+            let _ = sent_texts(&app);
+            frame_with(
+                &mut app,
+                &ctx,
+                vec![egui::Event::PointerMoved(blank), primary(blank, true)],
+            );
+            frame_with(&mut app, &ctx, vec![primary(blank, false)]);
+            assert_eq!(
+                app.composer, draft,
+                "a click in the blank field beside the fillet, at {blank:?}, is the badge's"
+            );
+            assert_not_sent(
+                &app,
+                &format!("a click in the blank field beside the fillet, at {blank:?}"),
+            );
+        }
+        // Pressed on the fillet and let go in the blank field beside it,
+        // three and a half points in, still within egui's patience with a
+        // click, which it answers to the widget the press began on, with the
+        // pointer back on the fillet before the frame is drawn: the click is
+        // the badge's where the button was let go, and there it was not.
+        let on = egui::pos2(field.right() - 0.2, flat_top - 7.5);
+        let off = egui::pos2(field.right() - 3.7, flat_top - 7.5);
+        app.composer = draft.into();
+        app.actions.clear();
+        let _ = sent_texts(&app);
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(on), primary(on, true)],
+        );
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![primary(off, false), egui::Event::PointerMoved(on)],
+        );
+        assert_eq!(
+            app.composer, draft,
+            "a press on the fillet, let go beside it and the pointer back on it in the same frame, sends"
+        );
+        assert_not_sent(&app, "a press on the fillet, let go beside it");
+        // Let go on the fillet, the pointer out in the blank field before the
+        // frame is drawn: the click is answered where the button was let go,
+        // and sends, once.
+        let blank = egui::pos2(field.right() - 9.0, flat_top - 9.0);
+        app.composer = draft.into();
+        app.actions.clear();
+        let _ = sent_texts(&app);
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(on), primary(on, true)],
+        );
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![primary(on, false), egui::Event::PointerMoved(blank)],
+        );
+        assert!(
+            app.composer.is_empty(),
+            "a press on the fillet, let go on it with the pointer off it in the same frame, does not send"
+        );
+        assert_sent(
+            &app,
+            draft,
+            "a press on the fillet, let go on it with the pointer off it in the same frame",
+        );
+        // Pressed on one strip of the fillet and let go on the next below
+        // it, both past the main target's reach: egui answers the click to
+        // the strip the press began on, and the fillet is one target, so it
+        // sends, once.
+        let upper = egui::pos2(field.right() - 0.2, flat_top - 6.5);
+        let lower = on;
+        app.composer = draft.into();
+        app.actions.clear();
+        let _ = sent_texts(&app);
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(upper), primary(upper, true)],
+        );
+        frame_with(&mut app, &ctx, vec![primary(lower, false)]);
+        assert!(
+            app.composer.is_empty(),
+            "a press on one strip of the fillet, let go on the next, does not send"
+        );
+        assert_sent(
+            &app,
+            draft,
+            "a press on one strip of the fillet, let go on the next",
+        );
+    }
+
+    /// The fillet is the badge's to a screen reader, not a button of its own:
+    /// no node lies above the badge's top in its column, where the strips of
+    /// its fill are targets to the pointer only. A strip that could take
+    /// focus would be a node of its own there, unnamed, with a Focus action.
+    #[test]
+    fn no_node_of_a_screen_reader_lies_above_the_badge_in_its_column() {
+        let (mut app, ctx) = composer_shown("one\ntwo\nthree");
+        frame_sized(&mut app, &ctx, 780.0, Vec::new());
+        let shown = composer_frame(&mut app, &ctx, 10.4, true);
+        assert!(shown.send, "the badge is send's");
+        let (field, badge, icon) = (shown.field, shown.badge, shown.icon);
+        let flat_top = 2.0 * icon.center().y - field.bottom();
+        assert!(
+            flat_top > field.top() + 24.0,
+            "a badge shorter than the field, past its corner: {flat_top} in {field:?}"
+        );
+        let tree = composer_tree(&mut app, &ctx, 10.5, Vec::new());
+        let above: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| {
+                let bounds = node.bounds()?;
+                let rect = egui::Rect::from_min_max(
+                    egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                    egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                );
+                (rect.left() >= badge.left() - 0.5
+                    && rect.bottom() <= flat_top + 0.5
+                    && rect.top() >= field.top() - 0.5)
+                    .then(|| (rect, node.role()))
+            })
+            .collect();
+        assert!(
+            above.is_empty(),
+            "nodes above the badge's top in its column, {badge:?} under a top at {flat_top}: {above:?}"
+        );
+    }
+
+    /// While nothing is painted of the badge, as with nothing to send, the
+    /// control is an icon alone: its square is its target, and the field
+    /// above it the draft's room, in a field two lines tall as in a taller
+    /// one, where the fillet is a target only while its fill is painted. The
+    /// icon itself records.
+    #[test]
+    fn the_record_button_is_its_icon_s_square_and_nothing_else() {
+        for (draft, lines) in [("\n", 2), ("\n\n\n", 4)] {
+            let (mut app, ctx) = composer_shown(draft);
+            let shown = composer_frame(&mut app, &ctx, 10.4, true);
+            let (field, icon) = (shown.field, shown.icon);
+            assert!(!shown.send, "{lines} lines: the badge is record's");
+            let flat_top = 2.0 * icon.center().y - field.bottom();
+            assert!(
+                flat_top > field.top() + 24.0 || lines == 2,
+                "{lines} lines: the badge's top {flat_top} in {field:?}"
+            );
+            let record = |app: &mut App, ctx: &egui::Context, pos: egui::Pos2| {
+                app.recording = None;
+                frame_with(
+                    app,
+                    ctx,
+                    vec![egui::Event::PointerMoved(pos), primary(pos, true)],
+                );
+                frame_with(app, ctx, vec![primary(pos, false)]);
+                app.recording.is_some()
+            };
+            // Above the icon's square, past the interaction radius, and
+            // inside the field: the draft's room.
+            let above = egui::pos2(icon.center().x, icon.top() - 8.0);
+            assert!(
+                field.contains(above) && !icon.expand(5.0).contains(above),
+                "{lines} lines: {above:?} is not the field's own room: {field:?}, {icon:?}"
+            );
+            assert!(
+                !record(&mut app, &ctx, above),
+                "{lines} lines: a click above the icon, at {above:?}, records"
+            );
+            // In the fillet's room, where nothing is painted either.
+            let fillet = egui::pos2(field.right() - 1.5, flat_top - 8.0);
+            if field.contains(fillet) {
+                assert!(
+                    !record(&mut app, &ctx, fillet),
+                    "{lines} lines: a click in the fillet's room, at {fillet:?}, records"
+                );
+            }
+            assert!(
+                record(&mut app, &ctx, icon.center()),
+                "{lines} lines: a click on the icon does not record"
+            );
+        }
+    }
+
+    /// The fillet's target follows its fill as the badge comes in. The fill
+    /// rises up the field's right edge from the flat top, and is not in its
+    /// first frames where it is once the badge is in, whatever its opacity: a
+    /// point of it three and a half above the top is asked of the fill's
+    /// probe, which sees the accent faint too. Up the edge, where the fill
+    /// is thinner than a pixel once it has reached, a click seven and a half
+    /// above the top is nobody's while the fill is on its way, and the
+    /// badge's once it is in.
+    #[test]
+    fn the_fillet_s_target_follows_its_fill_as_the_badge_comes_in() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::motion::show_motion(&ctx);
+        app.attach(&ctx);
+        // A tall draft with nothing to send.
+        app.composer = "\n\n\n".into();
+        app.focus_composer = true;
+        for time in [10.0, 10.1, 10.2, 10.3] {
+            let shown = composer_frame(&mut app, &ctx, time, true);
+            assert!(!shown.send, "the badge is record's");
+        }
+        let shown = composer_frame(&mut app, &ctx, 10.4, true);
+        let accent = app.palette.accent;
+        let (field, icon) = (shown.field, shown.icon);
+        let flat_top = 2.0 * icon.center().y - field.bottom();
+        assert!(
+            flat_top > field.top() + 24.0,
+            "a badge shorter than the field, past its corner: {flat_top} in {field:?}"
+        );
+        // Three and a half above the flat top and a point and a fifth in
+        // from the field's right edge: in the fill once the badge is in, and
+        // not in its first frames. Seven and a half above the top, a fifth of
+        // a point in from the edge: the fillet's own once it is in, where its
+        // fill is thinner than a pixel, and past the main target's reach. Two
+        // and a half in from the edge at that height: the blank field beside
+        // the fillet, never the badge's.
+        let reached = egui::pos2(field.right() - 1.2, flat_top - 3.5);
+        let up_edge = egui::pos2(field.right() - 0.2, flat_top - 7.5);
+        let beside = egui::pos2(field.right() - 2.5, flat_top - 8.0);
+        let typed = composer_frame_with(
+            &mut app,
+            &ctx,
+            10.5,
+            true,
+            vec![egui::Event::Text("a".into())],
+        );
+        assert!(typed.send, "the first character typed: the badge is send's");
+        // Read from a frame without a pointer: under one, the badge is
+        // painted in its hover colour. Judged at any opacity: the fill is
+        // faint as the badge sets out, and an outline painted whole from the
+        // first frame would be faint too, and pass a probe that asks for the
+        // accent whole.
+        let early = composer_painted(&mut app, &ctx, 10.5005, Vec::new());
+        for point in [reached, beside] {
+            let fill = badge_fill_round(&early, point, accent);
+            assert!(
+                fill.is_none(),
+                "the badge's fill is already painted at {point:?}, {fill:?}, as it sets out"
+            );
+        }
+        let mut time = 10.501;
+        let _ = sent_texts(&app);
+        for point in [up_edge, beside] {
+            composer_painted(
+                &mut app,
+                &ctx,
+                time,
+                vec![egui::Event::PointerMoved(point), primary(point, true)],
+            );
+            composer_painted(&mut app, &ctx, time + 0.001, vec![primary(point, false)]);
+            assert_eq!(
+                app.composer, "\n\n\na",
+                "a click at {point:?}, before the fill reaches it, sends"
+            );
+            assert_not_sent(
+                &app,
+                &format!("a click at {point:?}, before the fill reaches it"),
+            );
+            time += 0.002;
+        }
+        // Fifteen hundredths of a second in: the fill has risen to the first
+        // point, and up the edge is still nobody's.
+        let midway = composer_painted(&mut app, &ctx, 10.65, Vec::new());
+        assert!(
+            badge_fill_round(&midway, reached, accent).is_some(),
+            "fifteen hundredths in, the badge's fill is not yet painted at {reached:?}"
+        );
+        composer_painted(
+            &mut app,
+            &ctx,
+            10.66,
+            vec![egui::Event::PointerMoved(up_edge), primary(up_edge, true)],
+        );
+        composer_painted(&mut app, &ctx, 10.67, vec![primary(up_edge, false)]);
+        assert_eq!(
+            app.composer, "\n\n\na",
+            "a click up the edge, before the fill has reached it, sends"
+        );
+        assert_not_sent(&app, "a click up the edge, before the fill has reached it");
+        // Once the badge is in, the fill is whole at the first point, and up
+        // the edge is its own. The pointer leaves the badge first.
+        let away = egui::pos2(field.left() + 30.0, field.center().y);
+        composer_painted(&mut app, &ctx, 10.9, vec![egui::Event::PointerMoved(away)]);
+        let late = composer_painted(&mut app, &ctx, 11.005, Vec::new());
+        assert!(
+            painted_at(&late, accent, reached),
+            "the badge's fill is not painted at {reached:?}, once it is in"
+        );
+        composer_painted(
+            &mut app,
+            &ctx,
+            11.01,
+            vec![egui::Event::PointerMoved(up_edge), primary(up_edge, true)],
+        );
+        composer_painted(&mut app, &ctx, 11.02, vec![primary(up_edge, false)]);
+        assert!(
+            app.composer.is_empty(),
+            "a click up the edge, once the fill has reached it, does not send: {:?}",
+            app.composer
+        );
+        assert_sent(
+            &app,
+            "a",
+            "a click up the edge, once the fill has reached it",
+        );
+    }
+
+    /// A press that began on the send badge ends, after the draft was sent
+    /// from the keyboard, over the record button's room, outside its square:
+    /// it is not the record button's click, though egui answers a click to
+    /// the widget it began on. A click that begins and ends on the settled
+    /// record button records.
+    #[test]
+    fn a_click_that_began_on_send_does_not_reach_the_record_button() {
+        let (mut app, ctx) = composer_shown("one\ntwo");
+        app.focus_composer = true;
+        let shown = composer_frame(&mut app, &ctx, 10.4, true);
+        let (field, icon) = (shown.field, shown.icon);
+        assert!(shown.send, "the badge is send's");
+        // Above the icon's square, in the send badge's target: in a field two
+        // lines tall the badge is the field's whole right end.
+        let upper = egui::pos2(icon.center().x, (field.top() + icon.top()) / 2.0);
+        assert!(
+            field.contains(upper) && !icon.contains(upper) && !icon.expand(5.0).contains(upper),
+            "{upper:?} is not above the icon's square: {field:?}, {icon:?}"
+        );
+        let press = |pos| primary(pos, true);
+        composer_painted(
+            &mut app,
+            &ctx,
+            10.5,
+            vec![egui::Event::PointerMoved(upper), press(upper)],
+        );
+        let _ = sent_texts(&app);
+        // The keyboard sends while the pointer is down.
+        let sent = composer_frame_with(
+            &mut app,
+            &ctx,
+            10.6,
+            true,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        // Drawn before the send, the badge is still send's in that frame.
+        assert!(
+            sent.send && app.composer.is_empty(),
+            "the draft was not sent: {:?}",
+            app.composer
+        );
+        // And the draft went out: an empty field alone would let Enter take
+        // the draft and send nothing, the release then starting no recorder
+        // for that reason alone.
+        assert_sent(&app, "one\ntwo", "Enter while the pointer is held on send");
+        assert!(app.recording.is_none(), "the pointer's press alone records");
+        composer_painted(&mut app, &ctx, 10.65, vec![primary(upper, false)]);
+        assert!(
+            app.recording.is_none(),
+            "the click that began on send started the recorder"
+        );
+        // A click of its own on the record button records.
+        composer_frame_with(&mut app, &ctx, 11.0, true, Vec::new());
+        let mic = composer_rects(&ctx).1.center();
+        composer_painted(
+            &mut app,
+            &ctx,
+            11.01,
+            vec![egui::Event::PointerMoved(mic), press(mic)],
+        );
+        assert!(app.recording.is_none(), "a press alone records");
+        composer_painted(&mut app, &ctx, 11.02, vec![primary(mic, false)]);
+        assert!(
+            app.recording.is_some(),
+            "a click on the record button does not record"
+        );
+    }
+
+    /// The shapes of a frame, one after another as they were painted, each
+    /// with the rectangle the screen clips it to.
+    fn painted_in_order(shapes: &[egui::epaint::ClippedShape]) -> Vec<(egui::Rect, &egui::Shape)> {
+        fn walk<'a>(
+            shape: &'a egui::Shape,
+            clip: egui::Rect,
+            out: &mut Vec<(egui::Rect, &'a egui::Shape)>,
+        ) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, clip, out)),
+                _ => out.push((clip, shape)),
+            }
+        }
+        let mut flat = Vec::new();
+        shapes
+            .iter()
+            .for_each(|clipped| walk(&clipped.shape, clipped.clip_rect, &mut flat));
+        flat
+    }
+
+    /// The shapes of a frame that are painted round `point`, one after
+    /// another as they were painted: those whose rectangle holds it. The
+    /// screen shows a shape inside its rectangle only, so one clipped away
+    /// from the point paints nothing there, whatever its triangles cover.
+    fn painted_round(
+        shapes: &[egui::epaint::ClippedShape],
+        point: egui::Pos2,
+    ) -> impl Iterator<Item = &egui::Shape> {
+        painted_in_order(shapes)
+            .into_iter()
+            .filter(move |(clip, _)| clip.contains(point))
+            .map(|(_, shape)| shape)
+    }
+
+    /// The colors of a mesh's triangles round `point`, each as far as it is
+    /// of one color; nothing of any other shape.
+    fn painted_mesh_with(
+        shape: &egui::Shape,
+        point: egui::Pos2,
+    ) -> impl Iterator<Item = egui::Color32> {
+        let mesh = match shape {
+            egui::Shape::Mesh(mesh) => Some(mesh),
+            _ => None,
+        };
+        mesh.into_iter().flat_map(move |mesh| {
+            mesh.triangles()
+                .filter(move |&triangle| triangle_lies_round(mesh, &triangle, point))
+                .map(move |triangle| mesh.vertices[triangle[0] as usize].color)
+        })
+    }
+
+    /// What a filled rectangle or a circle paints at `point`, where it holds
+    /// it; nothing of any other shape.
+    fn painted_flat_with(shape: &egui::Shape, point: egui::Pos2) -> Option<egui::Color32> {
+        match shape {
+            egui::Shape::Rect(drawn) if drawn.fill.a() > 0 && drawn.rect.contains(point) => {
+                Some(drawn.fill)
+            }
+            egui::Shape::Circle(circle)
+                if circle.fill.a() > 0 && circle.center.distance(point) <= circle.radius =>
+            {
+                Some(circle.fill)
+            }
+            _ => None,
+        }
+    }
+
+    /// The colors `shape` paints at `point`, as far as each is of one color:
+    /// a mesh's triangles round it, and a filled rectangle's, a circle's. The
+    /// kinds a fill behind an icon comes in are these three.
+    fn painted_with(shape: &egui::Shape, point: egui::Pos2) -> impl Iterator<Item = egui::Color32> {
+        painted_mesh_with(shape, point).chain(painted_flat_with(shape, point))
+    }
+
+    /// Whether `shape` is painted in `color` at `point`.
+    fn paints(shape: &egui::Shape, color: egui::Color32, point: egui::Pos2) -> bool {
+        painted_with(shape, point).any(|painted| painted == color)
+    }
+
+    /// Whether a triangle of `mesh`, all of one color, lies round `point`.
+    fn triangle_lies_round(
+        mesh: &egui::epaint::Mesh,
+        triangle: &[u32; 3],
+        point: egui::Pos2,
+    ) -> bool {
+        let color = mesh.vertices[triangle[0] as usize].color;
+        if !triangle
+            .iter()
+            .all(|index| mesh.vertices[*index as usize].color == color)
+        {
+            return false;
+        }
+        let (a, b, c) = (
+            mesh.vertices[triangle[0] as usize].pos,
+            mesh.vertices[triangle[1] as usize].pos,
+            mesh.vertices[triangle[2] as usize].pos,
+        );
+        // A triangle without area lies on a line, and would take any
+        // point on it, past its ends too.
+        if ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() < 1e-6 {
+            return false;
+        }
+        // The point is on the same side of all three edges.
+        let side = |from: egui::Pos2, to: egui::Pos2| {
+            (to - from).x * (point - from).y - (to - from).y * (point - from).x
+        };
+        let sides = [side(a, b), side(b, c), side(c, a)];
+        sides.iter().all(|area| *area >= 0.0) || sides.iter().all(|area| *area <= 0.0)
+    }
+
+    /// The badge's fill as painted round `point`, `accent` at some opacity:
+    /// its color there, as far as it is the accent's. Both are kept
+    /// premultiplied, and the accent's share of its own opacity is what is
+    /// compared, a point either way: taken unmuliplied, a fill a fifth of
+    /// the way in rounds three away from the accent, and is not known. Asked
+    /// of the meshes, where the badge paints its fill: a faint color of any
+    /// other kind would pass for the accent's, that near transparent every
+    /// color being its.
+    fn badge_fill_round(
+        shapes: &[egui::epaint::ClippedShape],
+        point: egui::Pos2,
+        accent: egui::Color32,
+    ) -> Option<egui::Color32> {
+        let [ar, ag, ab, aa] = accent.to_array();
+        painted_round(shapes, point)
+            .flat_map(|shape| painted_mesh_with(shape, point))
+            .find(|painted| {
+                let [r, g, b, a] = painted.to_array();
+                let share = f32::from(a) / f32::from(aa);
+                a > 0
+                    && [(r, ar), (g, ag), (b, ab)]
+                        .into_iter()
+                        .all(|(painted, accent)| {
+                            (f32::from(painted) - f32::from(accent) * share).abs() <= 1.0
+                        })
+            })
+    }
+
+    /// One frame of the composer in a window that is in front, at `time`,
+    /// with `events`: all it put out, but for its textures.
+    fn composer_output(
+        app: &mut App,
+        ctx: &egui::Context,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let mut input = egui::RawInput {
+            events,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1180.0, 780.0),
+            )),
+            time: Some(time),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .focused = Some(true);
+        let mut output = ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            app.background_frame(&ctx);
+            app.frame_ui(ui);
+        });
+        output.textures_delta.clear();
+        output
+    }
+
+    /// One frame of the composer in a window that is in front, at `time`,
+    /// with `events`: what it painted.
+    fn composer_painted(
+        app: &mut App,
+        ctx: &egui::Context,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        composer_output(app, ctx, time, events).shapes
+    }
+
+    /// One frame as [`composer_painted`] runs it: what it told a screen
+    /// reader, every node of it.
+    fn composer_tree(
+        app: &mut App,
+        ctx: &egui::Context,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> egui::accesskit::TreeUpdate {
+        composer_output(app, ctx, time, events)
+            .platform_output
+            .accesskit_update
+            .expect("the accessibility tree")
+    }
+
+    /// The composer's field and the square its badge's icon is painted in.
+    fn composer_rects(ctx: &egui::Context) -> (egui::Rect, egui::Rect) {
+        ctx.data(|data| {
+            (
+                data.get_temp::<egui::Rect>(crate::ui::conversation::composer_pill_id())
+                    .expect("the field is drawn"),
+                data.get_temp::<egui::Rect>(crate::ui::conversation::composer_badge_icon_id())
+                    .expect("the badge is drawn"),
+            )
+        })
+    }
+
+    /// The color of the icon drawn in the badge's square at full opacity:
+    /// the one that is to be clicked. The one going out is faded.
+    fn badge_icon_ink(
+        shapes: &[egui::epaint::ClippedShape],
+        square: egui::Rect,
+    ) -> Option<egui::Color32> {
+        let icon = egui::Rect::from_center_size(square.center(), egui::vec2(22.0, 22.0));
+        // Asked of the icon's middle: a shape clipped away from there is not
+        // what shows in the square.
+        painted_round(shapes, icon.center()).find_map(|shape| {
+            match shape {
+                egui::Shape::Rect(drawn)
+                    if (drawn.rect.min.distance(icon.min)) < 0.5
+                        && (drawn.rect.max.distance(icon.max)) < 0.5 =>
+                {
+                    Some(drawn.fill)
+                }
+                _ => None,
+            }
+            .filter(|color| color.a() == 255)
+        })
+    }
+
+    /// Shows `palette` under `name`, as a custom theme: the Messages theme
+    /// follows the system, and a test is not to depend on that.
+    fn show_palette(app: &mut App, name: &str, palette: crate::theme::Palette) {
+        app.settings.custom_theme = Some(name.into());
+        app.settings.custom_theme_cache = Some(crate::theme::CustomTheme {
+            filename: name.into(),
+            palette,
+        });
+    }
+
+    /// In every theme, over the theme's own background and over a picture
+    /// behind the glass, with the pointer away and on the badge, the icon
+    /// that is to be clicked reads on what shows under it all the way in and
+    /// all the way out, a sample from every frame and none skipped. It is
+    /// asked for 3:1, and never for more than it has once the move is over:
+    /// under the pointer the fill is the palette's hover color, light in a
+    /// dark palette, which its own color reads on by less than 3:1, as on
+    /// the round button the badge replaces. A theme of the reader's own may
+    /// have a see-through accent: the fill it paints is composited as the
+    /// shapes are, not taken for the color it is kept as.
+    #[test]
+    fn the_badge_s_icon_reads_in_every_theme_over_anything() {
+        let backspace = || egui::Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // What the badge asks of its icon: three to one, or a hair under
+        // what the icon has at rest where that is less, two in a hundred
+        // or five hundredths, whichever is more.
+        fn asked(at_rest: f32) -> f32 {
+            3.0_f32.min((at_rest * 0.98).min(at_rest - 0.05))
+        }
+        // The icon reads on each of the colors that show under it, at
+        // least at the contrast asked for.
+        fn reads_on(
+            ink: egui::Color32,
+            under: &[egui::Color32],
+            target: f32,
+            case: &str,
+            moment: &str,
+        ) {
+            for under in under {
+                let reads = crate::theme::contrast(ink, *under);
+                assert!(
+                    reads + 0.02 >= target,
+                    "{case}, {moment}: the icon {ink:?} on {under:?} reads {reads}, where {target} is asked"
+                );
+            }
+        }
+        let see_through = {
+            let mut palette = crate::theme::Palette::light();
+            palette.accent = egui::Color32::from_rgba_premultiplied(0, 0, 0, 0x40);
+            palette
+        };
+        let themes: [(&str, crate::theme::Palette); 5] = [
+            ("Dark.json", crate::theme::Palette::dark()),
+            ("Light.json", crate::theme::Palette::light()),
+            ("Messages.json", crate::theme::Palette::messages()),
+            (
+                "Messages light.json",
+                crate::theme::Palette::messages_light(),
+            ),
+            ("See-through.json", see_through),
+        ];
+        for (name, palette) in themes {
+            for picture in [false, true] {
+                for on_pointer in [false, true] {
+                    let case = format!("{name}, a picture {picture}, the pointer on {on_pointer}");
+                    let mut app = app();
+                    app.focus_composer = true;
+                    show_palette(&mut app, name, palette);
+                    if picture {
+                        apply_flags(&mut app, Some("wallpaper-image"));
+                    }
+                    let ctx = egui::Context::default();
+                    ctx.enable_accesskit();
+                    crate::motion::show_motion(&ctx);
+                    app.attach(&ctx);
+                    composer_painted(&mut app, &ctx, 10.0, Vec::new());
+                    // What the field shows as behind the badge: itself, or,
+                    // where it is glass, the glass over the conversation's
+                    // background, and over a picture the glass over black and
+                    // over white.
+                    let glass = palette.vibrant().then(|| palette.glass());
+                    let backings: Vec<egui::Color32> = match (glass, picture) {
+                        (Some(glass), false) => vec![crate::theme::laid_over(
+                            glass,
+                            crate::theme::laid_over(app.wallpaper().color, palette.window),
+                        )],
+                        (Some(glass), true) => [egui::Color32::BLACK, egui::Color32::WHITE]
+                            .map(|backing| crate::theme::laid_over(glass, backing))
+                            .to_vec(),
+                        (None, _) => vec![palette.bubble_in],
+                    };
+                    let mut checked = 0;
+                    // The frames, each way, in which the fill is part-way:
+                    // neither absent nor whole. A fill that came or went at
+                    // once would pass every question asked of a settled one.
+                    let (mut part_way_in, mut part_way_out) = (0, 0);
+                    // A frame: the icon that is to be clicked, at full
+                    // opacity; the fill as painted over each of the backing,
+                    // and the backing alone once it has faded away; and the
+                    // fill's own color, to know what the icon comes to.
+                    let mut frame = |shapes: &[egui::epaint::ClippedShape], moment: &str| {
+                        let (_, square) = composer_rects(&ctx);
+                        let ink = badge_icon_ink(shapes, square).unwrap_or_else(|| {
+                            panic!(
+                                "{case}, {moment}: no icon at full opacity in the badge's square"
+                            )
+                        });
+                        // Under the icon, where it has to read: a fill the
+                        // screen clips away from there would read well of a
+                        // corner it still covers.
+                        let corner = square.center();
+                        // The fill is the accent or its hover color at some
+                        // opacity. For a frame after the badge has changed
+                        // hands under a still pointer it is the accent: the
+                        // pointer is not known to the new button until the
+                        // frame after it appears.
+                        let painted =
+                            [palette.accent_hover, palette.accent]
+                                .into_iter()
+                                .find_map(|fill| {
+                                    badge_fill_round(shapes, corner, fill)
+                                        .map(|painted| (painted, fill))
+                                });
+                        let (painted, fill) = painted
+                            .unwrap_or((egui::Color32::TRANSPARENT, egui::Color32::TRANSPARENT));
+                        let [r, g, b, a] = painted.to_array();
+                        let rest = 1.0 - f32::from(a) / 255.0;
+                        let shows = |top: u8, under: u8| {
+                            (f32::from(top) + f32::from(under) * rest).round() as u8
+                        };
+                        let under: Vec<egui::Color32> = backings
+                            .iter()
+                            .map(|backing| {
+                                egui::Color32::from_rgb(
+                                    shows(r, backing.r()),
+                                    shows(g, backing.g()),
+                                    shows(b, backing.b()),
+                                )
+                            })
+                            .collect();
+                        checked += 1;
+                        (ink, under, painted, fill)
+                    };
+                    let pointer = |square: egui::Rect| {
+                        on_pointer.then(|| egui::Event::PointerMoved(square.center()))
+                    };
+                    // The way in: the send icon reads at 3:1, or at what it
+                    // has on the fill it is painted over once the move is
+                    // over.
+                    for frame_number in 0..15 {
+                        let mut events = Vec::new();
+                        if frame_number == 0 {
+                            events.push(egui::Event::Text("a".into()));
+                        }
+                        events.extend(pointer(composer_rects(&ctx).1));
+                        let shapes = composer_painted(
+                            &mut app,
+                            &ctx,
+                            10.4 + f64::from(frame_number) / 60.0,
+                            events,
+                        );
+                        let moment = format!("{frame_number} frames into the way in");
+                        let (ink, under, painted, fill) = frame(&shapes, &moment);
+                        assert!(
+                            painted.a() > 0,
+                            "{case}, {moment}: the badge's fill is not painted"
+                        );
+                        // Whole is the fill's own opacity: an accent kept
+                        // see-through is whole at less than full.
+                        if painted.a() < fill.a() {
+                            part_way_in += 1;
+                        }
+                        // What the send icon has on the fill once the badge
+                        // is in, the fill as it shows over each backing.
+                        let at_rest = backings
+                            .iter()
+                            .map(|backing| {
+                                crate::theme::contrast(
+                                    palette.on_accent,
+                                    crate::theme::laid_over(fill, *backing),
+                                )
+                            })
+                            .fold(f32::INFINITY, f32::min);
+                        reads_on(ink, &under, asked(at_rest), &case, &moment);
+                        // With no more than a trace of the fill to come, the
+                        // icon is what it is at rest.
+                        if painted.a() >= fill.a() - 2 {
+                            assert_eq!(
+                                ink, palette.on_accent,
+                                "{case}, {moment}: the icon {ink:?} with the fill all but whole, not the send icon's own"
+                            );
+                        }
+                    }
+                    // The way out: the microphone reads at 3:1, or at what
+                    // it has on the field once the badge is gone: under
+                    // the pointer its hover colour, elsewhere its own. For
+                    // a frame after the badge has changed hands under a
+                    // still pointer the button is not known as hovered,
+                    // and it is its own, as the fill painted tells.
+                    for frame_number in 0..15 {
+                        let mut events = Vec::new();
+                        if frame_number == 0 {
+                            events.push(backspace());
+                        }
+                        events.extend(pointer(composer_rects(&ctx).1));
+                        let shapes = composer_painted(
+                            &mut app,
+                            &ctx,
+                            11.0 + f64::from(frame_number) / 60.0,
+                            events,
+                        );
+                        let moment = format!("{frame_number} frames into the way out");
+                        let (ink, under, painted, fill) = frame(&shapes, &moment);
+                        if 0 < painted.a() && painted.a() < fill.a() {
+                            part_way_out += 1;
+                        }
+                        // Told by the fill where it is more than a trace:
+                        // a trace of it does not tell the accent from its
+                        // hover colour.
+                        let hovered = if painted.a() >= 32 {
+                            fill == palette.accent_hover
+                        } else {
+                            on_pointer
+                        };
+                        let own = if hovered {
+                            palette.text
+                        } else {
+                            palette.secondary
+                        };
+                        // What it has at rest, a hair under, as the badge
+                        // asks.
+                        let target = asked(
+                            backings
+                                .iter()
+                                .map(|backing| crate::theme::contrast(own, *backing))
+                                .fold(f32::INFINITY, f32::min),
+                        );
+                        reads_on(ink, &under, target, &case, &moment);
+                        // With no more than a trace of the fill left, the
+                        // icon is what it is at rest: it does not turn
+                        // another color for the last frames of the move.
+                        if painted.a() < 16 {
+                            assert_eq!(
+                                ink, own,
+                                "{case}, {moment}: the icon {ink:?} over a trace of the fill, not {own:?}"
+                            );
+                        }
+                    }
+                    // The fill faded in and out: it was part-way in frames
+                    // of each move, and is gone once the badge is.
+                    assert!(
+                        part_way_in >= 4 && part_way_out >= 4,
+                        "{case}: the fill part-way in {part_way_in} frames of the way in and {part_way_out} of the way out"
+                    );
+                    let shapes = composer_painted(&mut app, &ctx, 11.5, Vec::new());
+                    let (_, _, painted, _) = frame(&shapes, "once the badge is gone");
+                    assert_eq!(
+                        painted.a(),
+                        0,
+                        "{case}, once the badge is gone: its fill {painted:?} is still painted"
+                    );
+                    // Fifteen frames each way, the settled one, and a sample
+                    // from every one.
+                    assert_eq!(checked, 31, "{case}: frames checked");
+                }
+            }
+        }
+    }
+
+    /// On a vibrant window the field has an edge, and the badge reaches the
+    /// field's sides: the edge goes over the badge's fill, and so round the
+    /// whole field. Painted before the fill, the fill covered it along the
+    /// badge.
+    #[test]
+    fn the_fields_edge_goes_over_the_badge() {
+        let mut app = app();
+        app.settings.theme = ThemeChoice::Messages;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        app.composer = "one".into();
+        let _first = composer_painted(&mut app, &ctx, 10.0, Vec::new());
+        let shapes = composer_painted(&mut app, &ctx, 10.5, Vec::new());
+        let palette = app.palette;
+        assert!(palette.vibrant(), "the Messages theme's glass");
+        let (field, _) = composer_rects(&ctx);
+        let painted = painted_in_order(&shapes);
+        // Inside the field's rounded corner: its radius is 24.
+        let in_badge = egui::pos2(field.right() - 10.0, field.bottom() - 10.0);
+        // On the field's edge beside the badge, past the corner's curve: the
+        // edge is asked of the screen there too, for one clipped away from
+        // the badge's side would go over none of the badge.
+        let on_edge = egui::pos2(
+            field.right() - palette.glass_edge().width / 2.0,
+            field.bottom() - 30.0,
+        );
+        let fill = painted
+            .iter()
+            .position(|(clip, shape)| {
+                clip.contains(in_badge) && paints(shape, palette.accent, in_badge)
+            })
+            .expect("the badge's fill");
+        let edge = painted
+            .iter()
+            .position(|(clip, shape)| {
+                clip.contains(on_edge)
+                    && matches!(shape, egui::Shape::Rect(drawn)
+                        if drawn.rect.min.distance(field.min) < 0.5
+                            && drawn.rect.max.distance(field.max) < 0.5
+                            && drawn.stroke == palette.glass_edge())
+            })
+            .expect("the field's edge, shown beside the badge");
+        assert!(
+            fill < edge,
+            "the badge's fill was painted at {fill} and the field's edge at {edge}"
+        );
+    }
+
+    /// The probes ask the screen, not the shapes. The screen shows a shape
+    /// inside the rectangle it is clipped to, and nothing of it outside: a
+    /// fill clipped away from a point is not painted there, to the probe of
+    /// a color and to that of the badge's fill alike, and one clipped round
+    /// the point, or not clipped at all, is. The fill's probe sees the
+    /// accent at any opacity, as the badge paints it on its way in.
+    #[test]
+    fn a_probe_sees_a_shape_only_where_the_screen_shows_it() {
+        let accent = egui::Color32::from_rgb(0x12, 0x34, 0x56);
+        // The accent at an eighth of its opacity, as egui keeps colors.
+        let faded = accent.gamma_multiply(0.125);
+        // A square of `color`, from the origin to (20, 20).
+        let round = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(20.0, 20.0));
+        let square = |color| {
+            let mut mesh = egui::epaint::Mesh::default();
+            mesh.add_colored_rect(round, color);
+            egui::Shape::Mesh(mesh.into())
+        };
+        let frame = |clip, color| vec![egui::epaint::ClippedShape::new(clip, square(color))];
+        let point = egui::pos2(5.0, 5.0);
+        let away = egui::Rect::from_min_size(egui::pos2(30.0, 30.0), egui::vec2(20.0, 20.0));
+        for clip in [round, egui::Rect::EVERYTHING] {
+            assert!(
+                painted_at(&frame(clip, accent), accent, point),
+                "{clip:?}: the square is not painted at {point:?}"
+            );
+            assert!(
+                badge_fill_round(&frame(clip, faded), point, accent).is_some(),
+                "{clip:?}: the faded fill is not painted at {point:?}"
+            );
+        }
+        assert!(
+            !painted_at(&frame(away, accent), accent, point),
+            "clipped away from {point:?}, the square is painted there"
+        );
+        assert!(
+            badge_fill_round(&frame(away, faded), point, accent).is_none(),
+            "clipped away from {point:?}, the faded fill is painted there"
+        );
+        // A rectangle and a circle are seen as a mesh is: a fill painted
+        // behind an icon would be one of the three.
+        let plate = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(10.0, 10.0));
+        let (in_plate, in_disc, in_neither) = (
+            egui::pos2(5.0, 5.0),
+            egui::pos2(15.0, 15.0),
+            egui::pos2(15.0, 9.0),
+        );
+        let shapes = vec![
+            egui::epaint::ClippedShape::new(
+                egui::Rect::EVERYTHING,
+                egui::Shape::rect_filled(plate, 0.0, accent),
+            ),
+            egui::epaint::ClippedShape::new(
+                egui::Rect::EVERYTHING,
+                egui::Shape::circle_filled(in_disc, 4.0, accent),
+            ),
+        ];
+        for probed in [in_plate, in_disc] {
+            assert!(
+                painted_at(&shapes, accent, probed),
+                "the plate and the disc are not painted at {probed:?}"
+            );
+        }
+        assert!(
+            !painted_at(&shapes, accent, in_neither),
+            "something is painted between the plate and the disc, at {in_neither:?}"
+        );
+    }
+
+    /// The fillet's strips are the badge's where its fill is, and take
+    /// nothing from it elsewhere. egui gives a click to the closest widget
+    /// within its interaction radius: a strip near the pointer took the place
+    /// of the target it belongs to and kept the click, so that the field
+    /// above the badge's top, from a point to five above it and as far left
+    /// as the strip's own reach, was dead to a click, where anywhere else
+    /// within the target's reach one sends. A click within that reach sends,
+    /// strips or no strips; beside the fillet, out of the reach, it is
+    /// nobody's.
+    #[test]
+    fn a_strip_takes_nothing_from_the_badge_s_own_reach() {
+        use crate::ui::focus::Stop;
+        let draft = "\n\n\na";
+        let (mut app, ctx) = composer_shown(draft);
+        let send = crate::ui::focus::stops(&ctx)
+            .into_iter()
+            .find(|(stop, _)| *stop == Stop::Send)
+            .map(|(_, id)| id)
+            .expect("send is a tab stop");
+        let (field, icon) = composer_rects(&ctx);
+        let flat_top = 2.0 * icon.center().y - field.bottom();
+        let target = ctx.read_response(send).expect("the send target").rect;
+        let reach = ctx.global_style().interaction.interact_radius;
+        let away = egui::pos2(field.left() + 30.0, field.center().y);
+        let (mut time, mut sent, mut outside) = (11.0, 0, 0);
+        // Half a point above the flat top to five and a half, and two and a
+        // half to ten and a half in from the field's right edge: the fillet,
+        // and the field above the badge in its reach and past it.
+        for row in 0..6 {
+            for col in 0..9 {
+                let point = egui::pos2(
+                    field.right() - 2.5 - col as f32,
+                    flat_top - 0.5 - row as f32,
+                );
+                let within = target.distance_to_pos(point) <= reach;
+                composer_painted(&mut app, &ctx, time, vec![egui::Event::PointerMoved(away)]);
+                let _ = sent_texts(&app);
+                composer_painted(
+                    &mut app,
+                    &ctx,
+                    time + 0.01,
+                    vec![egui::Event::PointerMoved(point), primary(point, true)],
+                );
+                composer_painted(&mut app, &ctx, time + 0.02, vec![primary(point, false)]);
+                // Judged by what the backend was asked for: the draft, to the
+                // open chat, from within the reach, and nothing from outside.
+                let asked = sent_texts(&app);
+                assert_eq!(
+                    asked,
+                    if within {
+                        vec![(
+                            app.open_chat.clone().expect("a chat is open"),
+                            // The draft as it is sent, without its empty lines.
+                            draft.trim().to_owned(),
+                        )]
+                    } else {
+                        Vec::new()
+                    },
+                    "a click at {point:?}, {} the target's reach, asked for this; the draft is {:?}",
+                    if within { "within" } else { "out of" },
+                    app.composer
+                );
+                if within {
+                    sent += 1;
+                } else {
+                    outside += 1;
+                }
+                app.actions.clear();
+                // The draft is put back, and the badge let come in again.
+                app.composer = draft.into();
+                for step in 1..=4 {
+                    composer_painted(
+                        &mut app,
+                        &ctx,
+                        time + 0.02 + f64::from(step) * 0.1,
+                        Vec::new(),
+                    );
+                }
+                time += 0.5;
+            }
+        }
+        assert!(
+            sent >= 30 && outside >= 3,
+            "the sweep asked {sent} points within the reach and {outside} outside it"
+        );
+    }
+
+    /// While the badge is part of the way in, its fill is only part of its
+    /// color over the field. In the light theme a white send icon on that
+    /// read as nothing, with the microphone it replaces still plain to see:
+    /// the icon that is to be clicked reads on what lies under it meanwhile,
+    /// and takes its own color once the badge is in. The light Messages
+    /// theme's field is glass, kept as a color half its own; what lies under
+    /// the badge is the glass as it shows over the conversation's
+    /// background, and judged by the color it is kept as, the white icon was
+    /// left on a pale blue where it read as nothing. With a wallpaper image
+    /// behind the glass anything can lie there, a black picture included: the
+    /// icon reads on the darkest and the lightest the glass can show.
+    #[test]
+    fn the_badge_s_icon_reads_while_the_badge_comes_in() {
+        for theme in ["light", "messages-light", "messages-light,wallpaper-image"] {
+            let mut app = app();
+            app.focus_composer = true;
+            apply_flags(&mut app, Some(theme));
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            crate::motion::show_motion(&ctx);
+            app.attach(&ctx);
+            for time in [10.0, 10.1, 10.2, 10.3] {
+                composer_painted(&mut app, &ctx, time, Vec::new());
+            }
+            let ink_in = badge_icon_ink;
+            let shapes =
+                composer_painted(&mut app, &ctx, 10.4, vec![egui::Event::Text("a".into())]);
+            let (_, square) = composer_rects(&ctx);
+            let palette = app.palette;
+            // What can lie under the badge, as it shows: the field's own
+            // fill, and where the field is glass, the glass over the
+            // conversation's background; with a wallpaper image, which covers
+            // that, the glass over black and over white.
+            let (picture, glass) = (app.wallpaper().image.is_some(), palette.vibrant());
+            let field_fills: Vec<egui::Color32> = match (glass, picture) {
+                (true, false) => vec![crate::theme::laid_over(
+                    palette.glass(),
+                    crate::theme::laid_over(app.wallpaper().color, palette.window),
+                )],
+                (true, true) => [egui::Color32::BLACK, egui::Color32::WHITE]
+                    .map(|backing| crate::theme::laid_over(palette.glass(), backing))
+                    .to_vec(),
+                (false, _) => vec![palette.bubble_in],
+            };
+            let grounds = |fill: egui::Color32| {
+                field_fills
+                    .iter()
+                    .map(|field_fill| {
+                        crate::theme::blend(
+                            *field_fill,
+                            palette.accent,
+                            f32::from(fill.a()) / 255.0,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let ink = ink_in(&shapes, square).expect("the send icon is painted");
+            // Under the icon, where it has to read.
+            let fill = badge_fill_round(&shapes, square.center(), palette.accent)
+                .expect("the badge's fill under the icon");
+            assert!(
+                fill.a() > 0 && fill.a() < 255,
+                "{theme}: the badge is part of the way in: {fill:?}"
+            );
+            let under = grounds(fill);
+            assert_ne!(
+                ink, palette.on_accent,
+                "{theme}: white on a fill barely there"
+            );
+            for under in &under {
+                assert!(
+                    crate::theme::contrast(ink, *under) >= 3.0,
+                    "{theme}: the icon {ink:?} on {under:?}: {}",
+                    crate::theme::contrast(ink, *under)
+                );
+            }
+            // All the way in, not only as it sets off: in between, the
+            // green suits neither white nor the secondary grey.
+            for frame in 1..=6 {
+                let shapes =
+                    composer_painted(&mut app, &ctx, 10.4 + f64::from(frame) / 60.0, Vec::new());
+                let (_, square) = composer_rects(&ctx);
+                let ink = ink_in(&shapes, square)
+                    .unwrap_or_else(|| panic!("{theme}, frame {frame}: the send icon is painted"));
+                let fill = badge_fill_round(&shapes, square.center(), palette.accent)
+                    .unwrap_or_else(|| {
+                        panic!("{theme}, frame {frame}: the badge's fill under the icon")
+                    });
+                assert!(
+                    fill.a() < 255,
+                    "{theme}, frame {frame}: the badge is still coming in: {fill:?}"
+                );
+                for under in grounds(fill) {
+                    assert!(
+                        crate::theme::contrast(ink, under) >= 3.0,
+                        "{theme}, frame {frame}: the icon {ink:?} on {under:?}: {}",
+                        crate::theme::contrast(ink, under)
+                    );
+                }
+            }
+            // In place, the icon takes its own color.
+            let shapes = composer_painted(&mut app, &ctx, 11.0, Vec::new());
+            assert_eq!(
+                ink_in(&shapes, composer_rects(&ctx).1),
+                Some(palette.on_accent),
+                "{theme}"
+            );
+        }
+    }
+
+    /// On an empty draft the record button is an icon alone, as the emoji
+    /// button is: nothing is painted behind it, under the pointer or away
+    /// from it, and send takes the same room once there is text.
+    #[test]
+    fn the_record_button_is_an_icon_and_not_a_disc() {
+        use crate::ui::focus::Stop;
+        let send_of = |ctx: &egui::Context| {
+            crate::ui::focus::stops(ctx)
+                .into_iter()
+                .find(|(stop, _)| *stop == Stop::Send)
+                .map(|(_, id)| ctx.read_response(id).unwrap().rect)
+                .expect("send is a tab stop")
+        };
+        let icon_of = |ctx: &egui::Context| {
+            ctx.data(|data| {
+                data.get_temp::<egui::Rect>(crate::ui::conversation::composer_badge_icon_id())
+            })
+            .expect("the badge is drawn")
+        };
+        let (mut app, ctx) = composer_shown("");
+        let (accent, accent_hover) = (app.palette.accent, app.palette.accent_hover);
+        let record = send_of(&ctx);
+        let record_icon = icon_of(&ctx);
+        for under_pointer in [false, true] {
+            let events = if under_pointer {
+                vec![egui::Event::PointerMoved(record.center())]
+            } else {
+                Vec::new()
+            };
+            let shapes = frame_sized(&mut app, &ctx, 780.0, events);
+            assert!(
+                !shapes.iter().any(|shape| matches!(
+                    &shape.shape,
+                    egui::Shape::Circle(circle) if record.contains(circle.center)
+                )),
+                "a disc in the record button's room, pointer {under_pointer}"
+            );
+            // Neither of the badge's two colours: under the pointer the
+            // badge lightens, and a hover that painted its colour behind the
+            // microphone would be a disc of it.
+            assert!(
+                [accent, accent_hover].into_iter().all(|color| {
+                    !painted_at(&shapes, color, record.center())
+                        && !painted_at(&shapes, color, record.left_top() + egui::vec2(6.0, 6.0))
+                }),
+                "the accent or its hover colour in the record button's room, pointer {under_pointer}"
+            );
+        }
+        assert_eq!(
+            record, record_icon,
+            "the record button is its icon's square"
+        );
+        let (_with_text, ctx) = composer_shown("one");
+        assert!(
+            send_of(&ctx).contains_rect(record),
+            "send takes in the record button's room: {:?} does not hold {:?}",
+            send_of(&ctx),
+            record
+        );
+        assert_eq!(
+            icon_of(&ctx),
+            record_icon,
+            "and its icon the record icon's square"
+        );
+    }
+
+    /// While the window is in front, the field glides into a longer draft and
+    /// the emoji button glides under the last line, keeping the field's
+    /// bottom and the draft's last line where they are. The badge rises from
+    /// the last line to the middle of two lines and settles back as a third
+    /// grows, keeping its column, and the plus comes to rest a line above the
+    /// emoji; it sets off in the frame the draft grows and arrives exactly
+    /// where a draft behind another window is laid out at once.
+    #[test]
+    fn the_field_grows_smoothly_while_the_window_is_in_front() {
+        let settled = |draft: &str| {
+            let (mut app, ctx) = composer_shown(draft);
+            composer_frame(&mut app, &ctx, 10.4, true)
+        };
+        let (short, two, tall) = (
+            settled("one"),
+            settled("one\ntwo"),
+            settled("one\ntwo\nthree"),
+        );
+        assert!(tall.field.height() > short.field.height() + 30.0);
+
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::motion::show_motion(&ctx);
+        app.attach(&ctx);
+        app.composer = "one".into();
+        let mut before: Option<ComposerShown> = None;
+        for time in [10.0, 10.1] {
+            before = Some(composer_frame(&mut app, &ctx, time, true));
+        }
+        let before = before.unwrap();
+        assert_eq!(before.field.height(), short.field.height());
+        app.composer = "one\ntwo\nthree".into();
+        let (mut heights, mut emoji_x, mut top, mut plus_y) =
+            (Vec::new(), Vec::new(), before.field.top(), Vec::new());
+        for frame in 0..=12 {
+            let shown = composer_frame(&mut app, &ctx, 10.101 + f64::from(frame) / 60.0, true);
+            let ComposerShown {
+                field,
+                text,
+                editor: _,
+                plus,
+                emoji,
+                badge,
+                send,
+                icon,
+                passes,
+            } = shown;
+            // The frame that changes the draft is laid out again, once, as
+            // ever; the move itself is told where it is going and is not.
+            assert!(
+                passes <= if frame == 0 { 2 } else { 1 },
+                "frame {frame} was laid out {passes} times"
+            );
+            assert!(send, "frame {frame}: the badge is send's all the way");
+            assert_eq!(
+                field.bottom(),
+                before.field.bottom(),
+                "the field keeps its bottom"
+            );
+            // No lower than on the last line, no higher than at the middle
+            // of two lines, and in its column all the way: its icon too.
+            assert!(
+                (badge.left() - before.badge.left()).abs() < 0.01
+                    && (badge.right() - before.badge.right()).abs() < 0.01,
+                "frame {frame}: the badge keeps its column: {badge:?}"
+            );
+            assert!(
+                badge.bottom() <= before.badge.bottom() + 0.01
+                    && badge.top() >= two.badge.top() - 0.01,
+                "frame {frame}: the badge is out of its way: {badge:?}, between {:?} and {:?}",
+                two.badge,
+                before.badge
+            );
+            assert!(
+                (icon.center().x - before.icon.center().x).abs() < 0.01
+                    && icon.bottom() <= before.icon.bottom() + 0.01
+                    && icon.top() >= two.icon.top() - 0.01,
+                "frame {frame}: the badge's icon is out of its way: {icon:?}, between {:?} and {:?}",
+                two.icon,
+                before.icon
+            );
+            assert!(
+                (text.bottom() - tall.text.bottom()).abs() < 0.5,
+                "the last line is where it ends up: {text:?}"
+            );
+            assert!(field.top() <= top + 0.01, "it only grows");
+            // The plus stays between its one-line place, on the last line,
+            // and a line above it, where it ends up.
+            assert!(
+                tall.plus.top() <= plus.top() + 0.01 && plus.top() <= before.plus.top() + 0.01,
+                "frame {frame}: the plus at {:?}, between {:?} and {:?}",
+                plus.top(),
+                tall.plus.top(),
+                before.plus.top()
+            );
+            top = field.top();
+            heights.push(field.height());
+            emoji_x.push(emoji.center().x);
+            plus_y.push(plus.top());
+        }
+        assert!(
+            heights[0] > short.field.height() && heights[0] < tall.field.height(),
+            "it has set off in the frame the draft grew: {} between {} and {}",
+            heights[0],
+            short.field.height(),
+            tall.field.height()
+        );
+        // Still on its way after the first sample: a field that arrived
+        // whole in the second one would pass every other question asked
+        // here.
+        assert!(
+            heights[1..]
+                .iter()
+                .any(|height| *height > short.field.height() && *height < tall.field.height()),
+            "no sample after the first lies between {} and {}: {heights:?}",
+            short.field.height(),
+            tall.field.height()
+        );
+        assert!(
+            (heights[12] - tall.field.height()).abs() < 0.01,
+            "it arrives: {heights:?}"
+        );
+        assert!(
+            emoji_x.iter().all(|x| *x >= tall.emoji.center().x - 0.01),
+            "the emoji only moves toward the plus: {emoji_x:?}"
+        );
+        assert!(
+            emoji_x[0] > tall.emoji.center().x + 10.0
+                && (emoji_x[12] - tall.emoji.center().x).abs() < 0.01,
+            "the emoji glides from {:?} under the plus to {:?}: {emoji_x:?}",
+            before.emoji,
+            tall.emoji
+        );
+        // It sets off in the frame the draft grows, so by then the plus has
+        // started up with the field's edge, and it only climbs.
+        assert!(
+            plus_y[0] <= before.plus.top() + 0.01
+                && plus_y[0] >= tall.plus.top() - 0.01
+                && (plus_y[12] - tall.plus.top()).abs() < 0.01
+                && plus_y.windows(2).all(|pair| pair[1] <= pair[0]),
+            "the plus climbs from {:?} to {:?}: {plus_y:?}",
+            before.plus.top(),
+            tall.plus.top()
+        );
+        let line = tall.text.height() / 3.0;
+        let lift = crate::ui::conversation::COMPOSER_PLUS_LIFT;
+        assert!(
+            ((before.plus.top() - tall.plus.top()) - line - lift).abs() < 2.5,
+            "the plus moves up by a line and {lift}: {:?} then {:?}",
+            before.plus.top(),
+            tall.plus.top()
+        );
+
+        // Behind another window the field is laid out at once.
+        app.composer = "one".into();
+        let behind = composer_frame(&mut app, &ctx, 11.0, false);
+        assert_eq!(behind.field.height(), short.field.height());
+    }
+
+    /// The window losing focus in the middle of a move ends the move at once:
+    /// that frame shows the whole field where it ends up, inside its panel,
+    /// and the one after is laid out once.
+    #[test]
+    fn losing_focus_in_the_middle_of_a_move_lands_the_field_at_once() {
+        let (mut tall_app, tall_ctx) = composer_shown("one\ntwo\nthree");
+        let tall = composer_frame(&mut tall_app, &tall_ctx, 10.4, true);
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::motion::show_motion(&ctx);
+        app.attach(&ctx);
+        app.composer = "one".into();
+        for time in [10.0, 10.1] {
+            composer_frame(&mut app, &ctx, time, true);
+        }
+        app.composer = "one\ntwo\nthree".into();
+        for frame in 0..2 {
+            let mid = composer_frame(&mut app, &ctx, 10.101 + f64::from(frame) / 60.0, true);
+            assert!(
+                mid.field.height() < tall.field.height(),
+                "frame {frame}: the move is over already"
+            );
+        }
+        let lost = composer_frame(&mut app, &ctx, 10.101 + 2.0 / 60.0, false);
+        let lost_field = lost.field;
+        assert!(lost.passes <= 2, "laid out {} times", lost.passes);
+        assert!(
+            lost_field.min.distance(tall.field.min) < 0.01
+                && lost_field.max.distance(tall.field.max) < 0.01,
+            "the field {lost_field:?} is not where it ends up, {:?}",
+            tall.field
+        );
+        let panel = ctx
+            .data(|data| data.get_temp::<egui::Rect>(crate::ui::composer_rect_id()))
+            .expect("the composer is drawn");
+        assert!(
+            panel.contains_rect(lost_field),
+            "the field {lost_field:?} hangs out of its panel {panel:?}"
+        );
+        let next = composer_frame(&mut app, &ctx, 10.2, false);
+        assert_eq!(next.passes, 1, "laid out {} times", next.passes);
+        assert!(
+            next.field.min.distance(lost_field.min) < 0.01
+                && next.field.max.distance(lost_field.max) < 0.01,
+            "then the field moved to {:?}",
+            next.field
+        );
+    }
+
+    /// Another line typed while the field is still moving into the one before
+    /// changes where the move ends in that frame. The field keeps its bottom
+    /// through it, the panel above it told aright.
+    #[test]
+    fn typing_again_while_the_field_moves_keeps_its_bottom() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::motion::show_motion(&ctx);
+        app.attach(&ctx);
+        app.settings.show_shortcut_hints = true;
+        app.composer = "one".into();
+        for time in [10.0, 10.1] {
+            composer_frame(&mut app, &ctx, time, true);
+        }
+        let before = composer_frame(&mut app, &ctx, 10.2, true);
+        app.composer = "one\ntwo".into();
+        for frame in 0..4 {
+            if frame == 2 {
+                // In the middle of the move, a third line.
+                app.composer = "one\ntwo\nthree".into();
+            }
+            let shown = composer_frame(&mut app, &ctx, 10.201 + f64::from(frame) / 60.0, true);
+            assert!(
+                shown.passes <= 2,
+                "frame {frame}: laid out {} times",
+                shown.passes
+            );
+            assert_eq!(
+                shown.field.bottom(),
+                before.field.bottom(),
+                "frame {frame}: the field slipped"
+            );
+        }
+    }
+
+    /// A chat reopened after its composer was off screen, in a window made
+    /// narrower meanwhile, shows its draft where it ends up at once: the
+    /// field does not move into place from the height it had when the chat
+    /// was left. The glide is for a draft that changes while its composer
+    /// stays on screen.
+    /// One frame of the whole interface, in a window `width` points wide
+    /// and in front, at `time`: for a frame that does not draw the composer.
+    fn frame_in(app: &mut App, ctx: &egui::Context, width: f32, time: f64) {
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, 780.0),
+            )),
+            time: Some(time),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .focused = Some(true);
+        let mut output = ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            app.background_frame(&ctx);
+            app.frame_ui(ui);
+        });
+        output.textures_delta.clear();
+    }
+
+    /// A draft that takes another line at 640 points wide than at 1180. The
+    /// composer is `away` while the window is made narrower, `away` drawing
+    /// the frames of it in which the field is not drawn: once it is back, the
+    /// field is where it ends up in every frame, and does not glide in from
+    /// the height it had.
+    fn field_settled_when_back(away: impl FnOnce(&mut App, &egui::Context)) {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::motion::show_motion(&ctx);
+        app.attach(&ctx);
+        app.composer = "x".repeat(100);
+        for time in [10.0, 10.1, 10.2, 10.3] {
+            composer_frame(&mut app, &ctx, time, true);
+        }
+        let wide = composer_frame(&mut app, &ctx, 10.4, true).field;
+        away(&mut app, &ctx);
+        let mut fields = Vec::new();
+        for frame in 0..14 {
+            fields.push(
+                composer_frame_in(
+                    &mut app,
+                    &ctx,
+                    640.0,
+                    11.0 + f64::from(frame) / 60.0,
+                    true,
+                    Vec::new(),
+                )
+                .field,
+            );
+        }
+        let settled = fields[13];
+        assert!(
+            settled.height() > wide.height() + 15.0,
+            "the draft takes another line in the narrower window: {settled:?} after {wide:?}"
+        );
+        for (frame, field) in fields.iter().enumerate() {
+            assert!(
+                field.min.distance(settled.min) < 0.01 && field.max.distance(settled.max) < 0.01,
+                "frame {frame}: the field {field:?}, not where it ends up, {settled:?}"
+            );
+        }
+    }
+
+    /// A chat reopened after its composer was off screen, in a window made
+    /// narrower meanwhile, shows its draft where it ends up at once: the
+    /// field does not move into place from the height it had when the chat
+    /// was left. The glide is for a draft that changes while its composer
+    /// stays on screen.
+    #[test]
+    fn a_reopened_chat_shows_its_draft_settled() {
+        field_settled_when_back(|app, ctx| {
+            let chat = app.open_chat.clone().expect("a chat is open");
+            // Another chat is open while the window is made narrower.
+            let other = sample_ids()
+                .into_iter()
+                .find(|id| *id != chat)
+                .expect("another chat")
+                .to_owned();
+            app.actions.push(crate::model::Action::OpenChat(other));
+            composer_frame(app, ctx, 10.5, true);
+            composer_frame_in(app, ctx, 640.0, 10.6, true, Vec::new());
+            // Back in the first, where its draft takes another line.
+            app.actions.push(crate::model::Action::OpenChat(chat));
+            composer_frame_in(app, ctx, 640.0, 10.7, true, Vec::new());
+        });
+    }
+
+    /// The same once messages are no longer selected: the frames that drew
+    /// the selection bar in the field's place are not frames the field was
+    /// drawn in.
+    #[test]
+    fn a_field_back_from_a_selection_shows_its_draft_settled() {
+        field_settled_when_back(|app, ctx| {
+            let chat = app.open_chat.clone().expect("a chat is open");
+            let newest = app.conversations[&chat]
+                .messages
+                .last()
+                .expect("a message")
+                .id
+                .clone();
+            app.selection = Some((chat, vec![newest]));
+            for time in [10.5, 10.6] {
+                frame_in(app, ctx, 640.0, time);
+            }
+            app.selection = None;
+        });
+    }
+
+    /// The send icon sits evenly in the field's rounded end: as far from the
+    /// field's right edge as from its top and bottom. The plus mirrors it in
+    /// the left end, and emoji stays close by.
     #[test]
     fn the_send_button_is_inset_evenly_in_the_field() {
         let mut app = app();
@@ -23268,19 +25996,6 @@ mod tests {
         let pill = ctx
             .data(|data| data.get_temp::<egui::Rect>(crate::ui::conversation::composer_pill_id()))
             .expect("the composer is drawn");
-        let id = crate::ui::focus::stops(&ctx)
-            .into_iter()
-            .find(|(stop, _)| *stop == crate::ui::focus::Stop::Send)
-            .map(|(_, id)| id)
-            .expect("send is drawn");
-        let send = ctx.read_response(id).unwrap().rect;
-        let right = pill.right() - send.right();
-        let bottom = pill.bottom() - send.bottom();
-        assert!(
-            (right - bottom).abs() <= 1.0,
-            "send is {right} from the right and {bottom} from the bottom"
-        );
-        // The plus mirrors it in the left end, and emoji stays close by.
         let rect = |stop| {
             let id = crate::ui::focus::stops(&ctx)
                 .into_iter()
@@ -23289,55 +26004,37 @@ mod tests {
                 .unwrap_or_else(|| panic!("{stop:?} is drawn"));
             ctx.read_response(id).unwrap().rect
         };
+        // Send's icon, in the badge that is the field's corner: its target
+        // is the whole badge.
+        let centre = ctx
+            .data(|data| {
+                data.get_temp::<egui::Rect>(crate::ui::conversation::composer_badge_icon_id())
+            })
+            .expect("the badge is drawn")
+            .center();
+        let (right, top, bottom) = (
+            pill.right() - centre.x,
+            centre.y - pill.top(),
+            pill.bottom() - centre.y,
+        );
+        assert!(
+            (right - top).abs() <= 0.5 && (right - bottom).abs() <= 0.5,
+            "send's icon is {right} from the right, {top} from the top and {bottom} from the bottom"
+        );
         let plus = rect(crate::ui::focus::Stop::Attach);
         let emoji = rect(crate::ui::focus::Stop::Emoji);
-        let left = plus.center().x - pill.left();
-        let right = pill.right() - send.center().x;
+        // Side by side, each target is cut where it meets the other's, the
+        // plus's on its right and the emoji's on its left: each icon is in
+        // the middle of the edge it kept, half a control in.
+        let half = crate::ui::conversation::PLUS_EDGE / 2.0;
+        let (plus_x, emoji_x) = (plus.left() + half, emoji.right() - half);
+        let left = plus_x - pill.left();
         assert!(
-            (left - right).abs() <= 1.0,
+            (left - right).abs() <= 0.5,
             "plus centre is {left} from the left, send's {right} from the right"
         );
-        let apart = emoji.center().x - plus.center().x;
+        let apart = emoji_x - plus_x;
         assert!(apart <= 32.0, "plus and emoji are {apart} apart");
-    }
-
-    /// An empty composer's record button is an icon, as the emoji button is,
-    /// and not a disc: nothing is painted behind it, under the pointer or
-    /// away from it. It takes the send button's room.
-    #[test]
-    fn the_record_button_is_an_icon_and_not_a_disc() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
-        render(&mut app, &ctx);
-        let send = |ctx: &egui::Context| {
-            let id = crate::ui::focus::stops(ctx)
-                .into_iter()
-                .find(|(stop, _)| *stop == crate::ui::focus::Stop::Send)
-                .map(|(_, id)| id)
-                .expect("the empty composer offers recording");
-            ctx.read_response(id).unwrap().rect
-        };
-        let record = send(&ctx);
-        let disc = |shapes: &[egui::epaint::ClippedShape]| {
-            shapes.iter().any(|shape| match &shape.shape {
-                egui::Shape::Circle(circle) => record.contains(circle.center),
-                _ => false,
-            })
-        };
-        assert!(
-            !disc(&frame_sized(&mut app, &ctx, 780.0, Vec::new())),
-            "a disc is painted behind the icon"
-        );
-        let over = egui::Event::PointerMoved(record.center());
-        assert!(
-            !disc(&frame_sized(&mut app, &ctx, 780.0, vec![over])),
-            "a disc is painted behind the icon under the pointer"
-        );
-        // Once there is text to send, the send button takes the same room.
-        app.composer = "A synthetic draft".into();
-        render(&mut app, &ctx);
-        assert_eq!(send(&ctx), record);
     }
 
     /// The recorder runs discard, time, waveform and send from left to right,
