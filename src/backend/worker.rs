@@ -1148,6 +1148,10 @@ pub async fn run(
     // The interface's language, from before there is a worker to keep it: an
     // archive that will not open is reported in it too.
     let mut locale = locale;
+    // The devices picked in Settings can arrive while the archive is still locked; the newest is
+    // kept for the worker built once it opens, since the window sends it only at start and on a
+    // change.
+    let mut preferred_devices = crate::settings::DevicePreferences::default();
     let archive = loop {
         let path = dirs.archive_db();
         let opened = tokio::task::spawn_blocking(move || Archive::open(&path)).await;
@@ -1192,6 +1196,7 @@ pub async fn run(
                         Some(Command::Shutdown) | None => return,
                         // No worker exists yet to keep it.
                         Some(Command::SetLocale(told)) => locale = told,
+                        Some(Command::SetPreferredDevices(devices)) => preferred_devices = devices,
                         _ => {}
                     }
                 }
@@ -1296,7 +1301,7 @@ pub async fn run(
         call: None,
         phone_only_calls: Vec::new(),
         call_devices: crate::calls::DeviceList::default(),
-        preferred_devices: crate::settings::DevicePreferences::default(),
+        preferred_devices,
         wa_sender,
         me_pn: None,
         me_lid: None,
