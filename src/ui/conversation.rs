@@ -3761,11 +3761,14 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                     .expand2(vec2(0.0, ui.spacing().item_spacing.y / 2.0));
                                     // A voice message's player keeps working, so
                                     // one can be heard without losing the
-                                    // selection (#1054): over its controls the
-                                    // row only hovers. egui hit-tests against
-                                    // last frame's senses, and the pointer is
-                                    // there before it presses.
-                                    let over_player = ui
+                                    // selection (#1054): the row picks around its
+                                    // controls, never over them. The player drew
+                                    // them earlier this frame and left their rect,
+                                    // so where the pick reaches never depends on
+                                    // where the pointer was a frame ago, and a
+                                    // press arriving with the move onto the
+                                    // controls still reaches them.
+                                    let controls = ui
                                         .ctx()
                                         .data(|data| {
                                             data.get_temp::<Rect>(player_controls_id(
@@ -3773,24 +3776,46 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                                 &message.id,
                                             ))
                                         })
-                                        .zip(ui.input(|input| input.pointer.hover_pos()))
-                                        .is_some_and(|(controls, pointer)| {
-                                            controls.contains(pointer)
-                                        });
-                                    let pick = ui.interact(
-                                        row,
-                                        bubble_id(&chat.id, &message.id).with("pick"),
-                                        match (selectable, over_player) {
-                                            (true, false) => Sense::click_and_drag(),
-                                            // Still focusable, so the keyboard
-                                            // keeps its place on the row.
-                                            (true, true) => Sense::focusable_noninteractive(),
-                                            (false, _) => Sense::hover(),
-                                        },
-                                    );
+                                        .map(|controls| controls.intersect(row))
+                                        .filter(|controls| selectable && controls.is_positive());
+                                    let pick_id = bubble_id(&chat.id, &message.id).with("pick");
+                                    let sense = if selectable {
+                                        Sense::click_and_drag()
+                                    } else {
+                                        Sense::hover()
+                                    };
+                                    let pick = match controls {
+                                        None => ui.interact(row, pick_id, sense),
+                                        Some(controls) => {
+                                            let (left, rest) =
+                                                row.split_left_right_at_x(controls.left());
+                                            let (middle, right) =
+                                                rest.split_left_right_at_x(controls.right());
+                                            let (above, rest) =
+                                                middle.split_top_bottom_at_y(controls.top());
+                                            let (_, below) =
+                                                rest.split_top_bottom_at_y(controls.bottom());
+                                            // The left piece keeps the row's id, so focus,
+                                            // the keyboard and the menu stay on it.
+                                            [right, above, below]
+                                                .into_iter()
+                                                .enumerate()
+                                                .filter(|(_, piece)| piece.is_positive())
+                                                .fold(
+                                                    ui.interact(left, pick_id, sense),
+                                                    |pick, (i, piece)| {
+                                                        pick | ui.interact(
+                                                            piece,
+                                                            pick_id.with(i),
+                                                            sense,
+                                                        )
+                                                    },
+                                                )
+                                        }
+                                    };
                                     let fill = if checked {
                                         palette.accent.gamma_multiply(0.16)
-                                    } else if pick.hovered() && !over_player {
+                                    } else if pick.hovered() {
                                         palette.text.gamma_multiply(0.05)
                                     } else {
                                         Color32::TRANSPARENT

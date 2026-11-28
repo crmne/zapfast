@@ -16061,6 +16061,32 @@ mod tests {
         let voice = rect("ada-voice", "rect");
         click(&mut app, egui::pos2(voice.right() + 60.0, voice.center().y));
         assert_eq!(selected(&app), ["ada-doc", "ada-voice"]);
+
+        // A quick click: the move onto the play button and the press come in
+        // one frame, from a pointer that was last beside the bubble.
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(play), button(play, true)],
+        );
+        frame_with(&mut app, &ctx, vec![button(play, false)]);
+        render(&mut app, &ctx);
+        assert_ne!(
+            app.player.status("ada-voice").state,
+            crate::audio::State::Idle,
+            "a press that arrives with the move still plays"
+        );
+        assert_eq!(
+            selected(&app),
+            ["ada-doc", "ada-voice"],
+            "a quick click on the player leaves the selection alone"
+        );
     }
 
     /// While selecting, as in WhatsApp Web, every row has a check box in a
