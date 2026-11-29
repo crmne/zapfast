@@ -152,6 +152,12 @@
             );
             ZAPFAST_TEST_RTL_FONT = "${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSans.ttf";
 
+            # Newer nixpkgs' cargoSetupHook (NixOS/nixpkgs#537108) sets
+            # OPENSSL_NO_VENDOR and LIBSQLITE3_SYS_USE_PKG_CONFIG, which would
+            # make rusqlite look for a system SQLCipher and OpenSSL instead of
+            # building its bundled SQLCipher with vendored OpenSSL.
+            dontCargoUseSystemLibs = true;
+
             # The vendored OpenSSL (through rusqlite's bundled SQLCipher) embeds
             # its build line, compiler path included, in the binary. The app
             # never runs it, but the text alone would keep the whole compiler
