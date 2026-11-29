@@ -1242,9 +1242,7 @@ impl App {
         }
 
         fn restore(staged: &mut Staged) -> Option<bool> {
-            if staged.zip_original.is_none() {
-                return None;
-            }
+            staged.zip_original.as_ref()?;
             // A failed clear can leave the ZIP copy in place. Keep that staged
             // attachment as it is, even when its original is gone.
             let copy = match &staged.item {
@@ -18864,7 +18862,7 @@ mod tests {
         // document, still knowing which original the ZIP replaced.
         let (paths, zip_originals) = command;
         app.send_refused(
-            chat.into(),
+            chat,
             None,
             Unsent::Files {
                 paths,

@@ -1521,10 +1521,13 @@ struct EditGenerations {
     applied: u64,
 }
 
-#[derive(Clone, Copy)]
 struct FileSendOptions {
+    zip_originals: Vec<Option<crate::app::ZipOriginal>>,
     documents: bool,
     view_once: bool,
+    caption: Option<String>,
+    mentions: Vec<String>,
+    quoting: Option<crate::model::ReplyTarget>,
 }
 
 /// What a server ack settles.
@@ -7894,14 +7897,14 @@ impl Worker {
                 self.send_files(
                     chat,
                     paths,
-                    zip_originals,
                     FileSendOptions {
+                        zip_originals,
                         documents,
                         view_once,
+                        caption,
+                        mentions,
+                        quoting,
                     },
-                    caption,
-                    mentions,
-                    quoting,
                 );
             }
             Command::SendImage {
@@ -11795,19 +11798,14 @@ impl Worker {
     }
 
     /// Dispatches selected files with the first attachment carrying the caption and quote.
-    fn send_files(
-        &mut self,
-        chat: ChatId,
-        paths: Vec<PathBuf>,
-        zip_originals: Vec<Option<crate::app::ZipOriginal>>,
-        options: FileSendOptions,
-        caption: Option<String>,
-        mentions: Vec<String>,
-        quoting: Option<crate::model::ReplyTarget>,
-    ) {
+    fn send_files(&mut self, chat: ChatId, paths: Vec<PathBuf>, options: FileSendOptions) {
         let FileSendOptions {
+            zip_originals,
             documents,
             view_once,
+            caption,
+            mentions,
+            quoting,
         } = options;
         let unsent = |paths, caption| Unsent::Files {
             paths,
