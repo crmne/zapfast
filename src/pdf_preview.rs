@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use egui::{Key, Modifiers, TextureHandle};
 use icu_casemap::CaseMapper;
+use icu_normalizer::DecomposingNormalizerBorrowed;
 
 use crate::model::ChatId;
 use crate::pdf::{self, Event, Request, TextGlyph, Worker};
@@ -398,12 +399,17 @@ impl PreviewState {
             .collect()
     }
 
-    /// Returns the page and whether the jump came from a search result. Page
-    /// buttons must land at the top even when a match is active on that page.
-    pub fn take_jump(&mut self) -> Option<(usize, bool)> {
-        let from_search = self.jump_from_search;
+    /// Returns the page and whether the jump came from a search result. The
+    /// view reads this without consuming it; `App` acknowledges it after the
+    /// frame, once the view has used it for the scroll offset. Page buttons
+    /// must land at the top even when a match is active on that page.
+    pub fn pending_jump(&self) -> Option<(usize, bool)> {
+        self.jump.map(|page| (page, self.jump_from_search))
+    }
+
+    pub fn acknowledge_jump(&mut self) {
+        self.jump = None;
         self.jump_from_search = false;
-        self.jump.take().map(|page| (page, from_search))
     }
 
     /// Records the position observed after drawing. Returns whether the page
@@ -414,6 +420,11 @@ impl PreviewState {
             page,
             fraction: fraction.clamp(0.0, 1.0),
         });
+        // An older observation from this same frame must not undo a page the
+        // reader just asked for. Keep the reading position for reflow.
+        if self.jump.is_some() {
+            return false;
+        }
         let changed = self.page != page;
         self.page = page;
         changed
@@ -571,6 +582,7 @@ impl PreviewState {
             if !had_matches
                 && !self.query.is_empty()
                 && let Some(first) = self.matches.first()
+                && (self.jump.is_none() || self.jump_from_search)
             {
                 self.jump = Some(first.page);
                 self.jump_from_search = true;
@@ -817,6 +829,7 @@ impl PreviewState {
         }
         glyphs[first..=last]
             .iter()
+            .filter(|glyph| !glyph.inferred_space)
             .map(|glyph| glyph.rect)
             .collect()
     }
@@ -835,7 +848,9 @@ impl PreviewState {
         self.matches.clear();
         self.active_match = 0;
         let mapper = CaseMapper::new();
-        let needle = mapper.fold_string(&self.query).into_owned();
+        let normalizer = DecomposingNormalizerBorrowed::new_nfd();
+        let folded_query = mapper.fold_string(&self.query);
+        let needle = normalizer.normalize(&folded_query).into_owned();
         if needle.is_empty() {
             return;
         }
@@ -854,11 +869,13 @@ impl PreviewState {
                     folded.push(' ');
                     owners.push(index);
                 }
-                for c in mapper.fold_string(&glyph.text).chars() {
-                    // Full folding can expand one glyph into several chars.
-                    // Each emitted char still belongs to the glyph that made
-                    // it, and `String::find` returns a byte offset, so every
-                    // UTF-8 byte needs an owner, not every char.
+                let folded_glyph = mapper.fold_string(&glyph.text);
+                let normalized = normalizer.normalize(&folded_glyph);
+                for c in normalized.chars() {
+                    // Full folding and canonical decomposition can expand one
+                    // glyph into several chars. Each emitted char still belongs
+                    // to the glyph that made it, and `String::find` returns a
+                    // byte offset, so every UTF-8 byte needs an owner.
                     let mut encoded = [0; 4];
                     for _ in c.encode_utf8(&mut encoded).as_bytes() {
                         owners.push(index);
@@ -887,14 +904,25 @@ impl PreviewState {
 }
 
 /// Whether two adjacent glyphs sit on different text baselines. Measure
-/// perpendicular to the baseline so a rotated run still advances along it.
+/// perpendicular to the baseline so a rotated run still advances along it,
+/// but compare both directions first: a horizontal run and a vertical run can
+/// begin at the same device point with zero perpendicular displacement.
 fn line_changed(previous: &TextGlyph, glyph: &TextGlyph) -> bool {
-    let (bx, by) = previous.baseline;
-    let (bx, by) = if bx == 0.0 && by == 0.0 {
-        (1.0, 0.0)
-    } else {
-        (bx, by)
+    let direction = |text: &TextGlyph| {
+        let (x, y) = text.baseline;
+        let length = x.hypot(y);
+        if length > 0.0 {
+            (x / length, y / length)
+        } else {
+            (1.0, 0.0)
+        }
     };
+    let (px, py) = direction(previous);
+    let (gx, gy) = direction(glyph);
+    if px * gx + py * gy < 0.98 {
+        return true;
+    }
+    let (bx, by) = (px, py);
     let line_height = if bx.abs() >= by.abs() {
         previous.rect.height().max(glyph.rect.height())
     } else {
@@ -950,13 +978,23 @@ fn match_line_rects(glyphs: &[TextGlyph], first: usize, last: usize) -> Vec<egui
     let last = last.min(glyphs.len() - 1);
     let mut rects = Vec::new();
     let mut start = first;
-    for index in first + 1..=last {
-        if line_changed(&glyphs[index - 1], &glyphs[index]) {
+    for index in first..=last {
+        // An inferred word boundary is searchable text but not painted text.
+        // Split on it so a match across a wide gutter gets one highlight per
+        // word instead of a rectangle covering the empty space.
+        if glyphs[index].inferred_space {
+            if start < index {
+                rects.push(union_rects(glyphs, start, index - 1));
+            }
+            start = index + 1;
+        } else if index > start && line_changed(&glyphs[index - 1], &glyphs[index]) {
             rects.push(union_rects(glyphs, start, index - 1));
             start = index;
         }
     }
-    rects.push(union_rects(glyphs, start, last));
+    if start <= last {
+        rects.push(union_rects(glyphs, start, last));
+    }
     rects
 }
 
@@ -1050,7 +1088,7 @@ mod tests {
         assert_eq!(state.page(), 0);
         state.move_page(1);
         assert_eq!(state.page(), 1);
-        assert_eq!(state.take_jump(), Some((1, false)));
+        assert_eq!(take_jump(&mut state), Some((1, false)));
         state.move_page(1);
         assert_eq!(state.page(), 1);
         state.zoom_by(2.0);
@@ -1130,6 +1168,12 @@ mod tests {
         state
     }
 
+    fn take_jump(state: &mut PreviewState) -> Option<(usize, bool)> {
+        let jump = state.pending_jump();
+        state.acknowledge_jump();
+        jump
+    }
+
     fn glyph(page: usize, order: usize, text: &str, x: f32) -> TextGlyph {
         TextGlyph {
             page,
@@ -1138,6 +1182,7 @@ mod tests {
             origin: (x, 16.0),
             baseline: (1.0, 0.0),
             rect: egui::Rect::from_min_max(egui::pos2(x, 0.0), egui::pos2(x + 10.0, 20.0)),
+            inferred_space: false,
         }
     }
 
@@ -1152,7 +1197,7 @@ mod tests {
         state.add_text(1, vec![vec![glyph(1, 0, "later", 0.0)]], false, false);
         assert_eq!(state.match_count(), 1);
         assert_eq!(
-            state.take_jump(),
+            take_jump(&mut state),
             Some((1, true)),
             "a late match gets the first jump"
         );
@@ -1197,7 +1242,7 @@ mod tests {
         state.set_query("needle".into());
         state.set_query(String::new());
         assert_eq!(
-            state.take_jump(),
+            take_jump(&mut state),
             None,
             "a cleared query drops its pending search jump"
         );
@@ -1206,7 +1251,7 @@ mod tests {
         state.move_page(1);
         state.set_query("missing".into());
         assert_eq!(
-            state.take_jump(),
+            take_jump(&mut state),
             Some((1, false)),
             "navigation jumps survive query changes"
         );
@@ -1215,7 +1260,7 @@ mod tests {
         state.step_match(1);
         state.set_query("missing".into());
         assert_eq!(
-            state.take_jump(),
+            take_jump(&mut state),
             None,
             "step-match jumps are search jumps too"
         );
@@ -1224,7 +1269,7 @@ mod tests {
         state.add_text(2, vec![vec![glyph(2, 0, "later", 0.0)]], false, false);
         state.set_query(String::new());
         assert_eq!(
-            state.take_jump(),
+            take_jump(&mut state),
             None,
             "late-match jumps are search jumps too"
         );
@@ -1239,12 +1284,39 @@ mod tests {
             vec![glyph(1, 0, "other", 0.0)],
         ]);
         state.set_query("needle".into());
-        assert_eq!(state.take_jump(), Some((0, true)));
+        assert_eq!(take_jump(&mut state), Some((0, true)));
         state.step_match(0);
         state.move_page(1);
-        assert_eq!(state.take_jump(), Some((1, false)));
+        assert_eq!(take_jump(&mut state), Some((1, false)));
         state.move_page(-1);
-        assert_eq!(state.take_jump(), Some((0, false)));
+        assert_eq!(take_jump(&mut state), Some((0, false)));
+    }
+
+    #[test]
+    fn a_page_jump_survives_a_match_found_in_the_same_frame() {
+        let mut state = test_state();
+        state.pages = vec![(200.0, 300.0); 3];
+        state.set_query("needle".into());
+        state.move_page(2);
+        state.add_text(0, vec![vec![glyph(0, 0, "needle", 0.0)]], false, false);
+        assert_eq!(
+            state.pending_jump(),
+            Some((2, false)),
+            "an explicit page click must not become the first search result"
+        );
+        assert!(state.active_match_rect(0).is_some());
+    }
+
+    #[test]
+    fn a_scroll_observation_keeps_a_pending_jump() {
+        let mut state = test_state();
+        state.pages = vec![(200.0, 300.0); 2];
+        state.move_page(1);
+        assert!(!state.observe_scroll(vec2(200.0, 300.0), 0, 0.5));
+        assert_eq!(state.pending_jump(), Some((1, false)));
+        assert_eq!(state.page(), 1);
+        state.acknowledge_jump();
+        assert_eq!(state.pending_jump(), None);
     }
 
     #[test]
@@ -1258,6 +1330,7 @@ mod tests {
             origin: (0.0, 60.0),
             baseline: (1.0, 0.0),
             rect: egui::Rect::from_min_max(egui::pos2(0.0, 44.0), egui::pos2(30.0, 64.0)),
+            inferred_space: false,
         };
         state.set_text(vec![vec![first, second]]);
         state.set_query("catdog".into());
@@ -1276,6 +1349,7 @@ mod tests {
             origin: (100.0, 0.0),
             baseline: (0.0, 1.0),
             rect: egui::Rect::from_min_max(egui::pos2(80.0, 0.0), egui::pos2(100.0, 10.0)),
+            inferred_space: false,
         };
         let second = TextGlyph {
             page: 0,
@@ -1284,6 +1358,7 @@ mod tests {
             origin: (100.0, 10.0),
             baseline: (0.0, 1.0),
             rect: egui::Rect::from_min_max(egui::pos2(80.0, 10.0), egui::pos2(100.0, 20.0)),
+            inferred_space: false,
         };
         state.set_text(vec![vec![first, second]]);
         state.set_query("aa".into());
@@ -1294,6 +1369,57 @@ mod tests {
         );
         state.set_query("a a".into());
         assert_eq!(state.match_count(), 0);
+    }
+
+    #[test]
+    fn perpendicular_writing_directions_break_a_word() {
+        let mut state = test_state();
+        let horizontal = TextGlyph {
+            page: 0,
+            order: 0,
+            text: "cat".into(),
+            origin: (0.0, 0.0),
+            baseline: (1.0, 0.0),
+            rect: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(30.0, 12.0)),
+            inferred_space: false,
+        };
+        let vertical = TextGlyph {
+            page: 0,
+            order: 1,
+            text: "dog".into(),
+            origin: (30.0, 0.0),
+            baseline: (0.0, 1.0),
+            rect: egui::Rect::from_min_max(egui::pos2(20.0, 0.0), egui::pos2(30.0, 30.0)),
+            inferred_space: false,
+        };
+        state.set_text(vec![vec![horizontal, vertical]]);
+        state.set_query("catdog".into());
+        assert_eq!(state.match_count(), 0);
+        state.set_query("dog".into());
+        assert_eq!(state.match_count(), 1);
+    }
+
+    #[test]
+    fn a_wide_gutter_is_not_painted_as_matched_text() {
+        let mut state = test_state();
+        let cat = glyph(0, 0, "cat", 0.0);
+        let separator = TextGlyph {
+            page: 0,
+            order: 1,
+            text: " ".into(),
+            origin: (60.0, 16.0),
+            baseline: (1.0, 0.0),
+            rect: egui::Rect::from_min_max(egui::pos2(60.0, 16.0), egui::pos2(60.0, 16.0)),
+            inferred_space: true,
+        };
+        let dog = glyph(0, 2, "dog", 120.0);
+        state.set_text(vec![vec![cat, separator, dog]]);
+        state.set_query("cat dog".into());
+        assert_eq!(state.match_count(), 1);
+        let rects = state.match_rects(0);
+        assert_eq!(rects.len(), 2, "one highlight for each word: {rects:?}");
+        assert!(rects[0].0.max.x <= 30.0, "the gutter must stay unpainted");
+        assert!(rects[1].0.min.x >= 120.0);
     }
 
     #[test]
@@ -1519,16 +1645,39 @@ mod tests {
         assert_eq!(state.match_rects(1).len(), 1);
         state.step_match(1);
         assert_eq!(state.active_match(), 2);
-        assert_eq!(state.take_jump(), Some((1, true)));
+        assert_eq!(take_jump(&mut state), Some((1, true)));
         state.step_match(1);
         assert_eq!(state.active_match(), 1);
-        assert_eq!(state.take_jump(), Some((0, true)));
+        assert_eq!(take_jump(&mut state), Some((0, true)));
         state.step_match(-1);
         assert_eq!(state.active_match(), 2);
-        assert_eq!(state.take_jump(), Some((1, true)));
+        assert_eq!(take_jump(&mut state), Some((1, true)));
         state.set_query(String::new());
         assert_eq!(state.match_count(), 0);
         assert!(state.match_rects(0).is_empty());
+    }
+
+    #[test]
+    fn canonical_equivalence_matches_glyphs_that_split_an_accent() {
+        let mut state = test_state();
+        let accent = TextGlyph {
+            page: 0,
+            order: 1,
+            text: "\u{301}".into(),
+            origin: (3.0, 16.0),
+            baseline: (1.0, 0.0),
+            rect: egui::Rect::from_min_max(egui::pos2(3.0, 0.0), egui::pos2(12.0, 20.0)),
+            inferred_space: false,
+        };
+        state.set_text(vec![vec![glyph(0, 0, "Cafe", 0.0), accent]]);
+        state.set_query("Caf\u{e9}".into());
+        assert_eq!(state.match_count(), 1);
+        let rects = state.match_rects(0);
+        assert_eq!(rects.len(), 1);
+        assert!(
+            rects[0].0.max.x >= 12.0,
+            "the accent's own glyph must stay in the highlight"
+        );
     }
 
     #[test]
@@ -1541,6 +1690,7 @@ mod tests {
             origin: (0.0, 10.0),
             baseline: (1.0, 0.0),
             rect: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(40.0, 12.0)),
+            inferred_space: false,
         };
         let second = TextGlyph {
             page: 0,
@@ -1549,6 +1699,7 @@ mod tests {
             origin: (0.0, 40.0),
             baseline: (1.0, 0.0),
             rect: egui::Rect::from_min_max(egui::pos2(0.0, 30.0), egui::pos2(40.0, 42.0)),
+            inferred_space: false,
         };
         state.set_text(vec![vec![first, second]]);
         state.set_query("line one line two".into());
@@ -1708,6 +1859,7 @@ mod tests {
             origin: (10.0, 46.0),
             baseline: (1.0, 0.0),
             rect: egui::Rect::from_min_max(egui::pos2(10.0, 30.0), egui::pos2(50.0, 50.0)),
+            inferred_space: false,
         };
         state.set_text(vec![vec![glyph(0, 0, "First", 10.0), line_two]]);
         let pages = [PageGeometry {
@@ -1733,6 +1885,7 @@ mod tests {
             origin: (10.0, 10.0),
             baseline: (0.0, 1.0),
             rect: egui::Rect::from_min_max(egui::pos2(10.0, 10.0), egui::pos2(30.0, 50.0)),
+            inferred_space: false,
         };
         let same_line = TextGlyph {
             page: 0,
@@ -1741,6 +1894,7 @@ mod tests {
             origin: (10.0, 65.0),
             baseline: (0.0, 1.0),
             rect: egui::Rect::from_min_max(egui::pos2(10.0, 65.0), egui::pos2(30.0, 105.0)),
+            inferred_space: false,
         };
         let next_line = TextGlyph {
             page: 0,
@@ -1749,6 +1903,7 @@ mod tests {
             origin: (31.0, 55.0),
             baseline: (0.0, 1.0),
             rect: egui::Rect::from_min_max(egui::pos2(31.0, 55.0), egui::pos2(51.0, 95.0)),
+            inferred_space: false,
         };
         state.set_text(vec![vec![first, same_line, next_line]]);
         let pages = [PageGeometry {
@@ -1776,6 +1931,7 @@ mod tests {
             origin: (10.0, 10.0),
             baseline: (diagonal, diagonal),
             rect: egui::Rect::from_min_max(egui::pos2(10.0, 10.0), egui::pos2(30.0, 30.0)),
+            inferred_space: false,
         };
         let same_line = TextGlyph {
             page: 0,
@@ -1784,6 +1940,7 @@ mod tests {
             origin: (43.0, 13.0),
             baseline: (diagonal, diagonal),
             rect: egui::Rect::from_min_max(egui::pos2(43.0, 13.0), egui::pos2(63.0, 33.0)),
+            inferred_space: false,
         };
         assert!(
             glyph_distance(&same_line, pointer) < glyph_distance(&other_line, pointer),

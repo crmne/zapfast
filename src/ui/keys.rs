@@ -32,12 +32,23 @@ pub(super) fn take_quit(input: &mut egui::InputState) -> bool {
     quit
 }
 
+/// The app lock is a process-wide shortcut, so it stays available above the
+/// modal dispatch. Ctrl+L alone remains a normal shortcut for chat links.
+fn take_lock_app(app: &App, ctx: &egui::Context) -> bool {
+    app.settings.app_lock_hash.is_some()
+        && ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::L))
+}
+
 /// Routes keyboard commands to actions, respecting overlays and text focus.
 pub fn handle(app: &mut App, ctx: &egui::Context) {
     // A focused menu takes what is typed before any shortcut sees it.
     super::widgets::menu_letters(ctx);
     if app.picture_edit.is_some() {
         editor_keys(app, ctx);
+        return;
+    }
+    if take_lock_app(app, ctx) {
+        app.actions.push(Action::LockApp);
         return;
     }
     if app.pdf_preview.is_some() {
@@ -94,14 +105,6 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             Action::FocusSearch,
         );
         key(Modifiers::COMMAND, Key::F, find);
-        // Before Ctrl+L, which would also match it with Shift held.
-        if app.settings.app_lock_hash.is_some() {
-            key(
-                Modifiers::COMMAND | Modifiers::SHIFT,
-                Key::L,
-                Action::LockApp,
-            );
-        }
         key(Modifiers::COMMAND, Key::K, Action::FocusSearch);
         if let Some(next_account) = next_account {
             key(Modifiers::COMMAND | Modifiers::SHIFT, Key::A, next_account);

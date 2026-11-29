@@ -7367,7 +7367,15 @@ impl App {
         }
         let mut actions = std::mem::take(&mut self.actions);
         while !actions.is_empty() {
+            // Escape and a text edit can arrive in one input batch. The search
+            // field queues its query after the key handler queues the close,
+            // so applying both would reopen the search the reader just left.
+            let mut closed_pdf_search = false;
             for action in actions.drain(..) {
+                if closed_pdf_search && matches!(action, Action::SetPdfQuery(_)) {
+                    continue;
+                }
+                closed_pdf_search |= matches!(action, Action::ClosePdfSearch);
                 self.apply(action, ctx);
                 self.record_location();
             }
@@ -7996,6 +8004,26 @@ impl App {
                     if changed {
                         ctx.request_repaint();
                     }
+                }
+            }
+            Action::PdfJumpApplied => {
+                if let Some(preview) = &mut self.pdf_preview {
+                    preview.acknowledge_jump();
+                }
+            }
+            Action::PdfRequestVisible {
+                viewport,
+                pixels_per_point,
+                max_texture_side,
+                visible,
+            } => {
+                if let Some(preview) = &mut self.pdf_preview {
+                    preview.request_visible(
+                        egui::vec2(viewport.0, viewport.1),
+                        pixels_per_point,
+                        max_texture_side,
+                        visible.0..visible.1,
+                    );
                 }
             }
             Action::PdfSelectText {
@@ -11678,6 +11706,11 @@ impl App {
             self.route_scroll(ctx);
             Self::paste_shift_insert(ctx);
             self.take_drops_and_pastes(ctx);
+            // Worker events are application state, so apply them here, before
+            // the view draws, rather than from inside the PDF modal.
+            if let Some(preview) = &mut self.pdf_preview {
+                preview.poll(ctx);
+            }
         }
         crate::ui::show(self, ui);
         self.apply_actions(ctx);
@@ -11902,7 +11935,7 @@ impl App {
             let hovering = !input.raw.hovered_files.is_empty();
             (dropped, hovering)
         });
-        self.dropping = hovering && self.open_chat.is_some();
+        self.dropping = hovering && self.open_chat.is_some() && self.pdf_preview.is_none();
         let frame = ctx.cumulative_frame_nr();
         let drop_id = egui::Id::unique("dropped-files-input-frame");
         let already_staged = ctx.data(|data| data.get_temp::<u64>(drop_id) == Some(frame));
@@ -16680,6 +16713,39 @@ mod tests {
         output.textures_delta.clear();
         assert_eq!(passes, 2);
         assert_eq!(app.pending.len(), 1);
+    }
+
+    #[test]
+    fn escape_suppresses_a_query_edit_from_the_same_input_batch() {
+        let (mut app, ctx) = clipboard_app();
+        let mut preview =
+            crate::pdf_preview::PreviewState::new(PathBuf::from("fixture.pdf"), "fixture".into());
+        preview.open_search();
+        app.pdf_preview = Some(preview);
+        app.actions = vec![Action::ClosePdfSearch, Action::SetPdfQuery("x".into())];
+        app.apply_actions(&ctx);
+        let preview = app.pdf_preview.as_ref().expect("the preview stays open");
+        assert!(!preview.search_open());
+        assert_eq!(preview.query(), "");
+    }
+
+    #[test]
+    fn a_pdf_preview_hides_the_drop_prompt_it_rejects() {
+        let (mut app, ctx) = clipboard_app();
+        app.pdf_preview = Some(crate::pdf_preview::PreviewState::new(
+            PathBuf::from("fixture.pdf"),
+            "fixture".into(),
+        ));
+        let output = ctx.run_ui(
+            egui::RawInput {
+                hovered_files: vec![egui::HoveredFile::default()],
+                ..Default::default()
+            },
+            |ui| app.take_drops_and_pastes(ui.ctx()),
+        );
+        output.textures_delta.clear();
+        assert!(app.open_chat.is_some());
+        assert!(!app.dropping);
     }
 
     #[test]
@@ -27799,5 +27865,31 @@ mod app_lock_tests {
         assert!(!actions.contains(&Action::FocusComposer));
         let mut app = app_with(settings(None));
         assert!(!press(&mut app).contains(&Action::LockApp));
+    }
+
+    #[test]
+    fn the_lock_shortcut_works_while_a_pdf_is_open() {
+        let ctx = egui::Context::default();
+        let mut app = unlocked_app();
+        app.pdf_preview = Some(crate::pdf_preview::PreviewState::new(
+            PathBuf::from("fixture.pdf"),
+            "chat".into(),
+        ));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::L,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                }],
+                ..Default::default()
+            },
+            |ui| crate::ui::keys::handle(&mut app, ui.ctx()),
+        );
+        output.textures_delta.clear();
+        let actions = std::mem::take(&mut app.actions);
+        assert!(actions.contains(&Action::LockApp), "{actions:?}");
     }
 }
