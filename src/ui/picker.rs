@@ -278,19 +278,19 @@ fn rows_for(
 pub(crate) fn editor_emoji_grid(
     ui: &mut egui::Ui,
     palette: &Palette,
-    _locale: crate::i18n::Locale,
+    locale: crate::i18n::Locale,
     query: &mut String,
     recent: &[String],
     category: &mut Option<emojis::Group>,
 ) -> Option<String> {
-    let search = search_box(
+    let search_hint = gettext(locale, "Search emoji");
+    search_box(
         ui,
         palette,
         "picture-editor-emoji-search",
         query,
-        "Search emoji",
+        &search_hint,
     );
-    let _ = search;
     let width = ui.available_width().max(CELL);
     let columns = (width / CELL).floor().max(1.0) as usize;
     let cell = width / columns as f32;
@@ -342,10 +342,14 @@ pub(crate) fn editor_emoji_grid(
 pub(crate) fn editor_emoji_categories(
     ui: &mut egui::Ui,
     palette: &Palette,
+    locale: crate::i18n::Locale,
     category: &mut Option<emojis::Group>,
 ) {
     ui.horizontal_wrapped(|ui| {
-        if ui.selectable_label(category.is_none(), "Recent").clicked() {
+        if ui
+            .selectable_label(category.is_none(), gettext(locale, "Recent"))
+            .clicked()
+        {
             *category = None;
         }
         for (group, glyph, label) in CATEGORIES

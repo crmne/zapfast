@@ -1076,7 +1076,7 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
                                 );
                             },
                         );
-                        super::picker::editor_emoji_categories(ui, &palette, &mut category);
+                        super::picker::editor_emoji_categories(ui, &palette, locale, &mut category);
                         ui.ctx().data_mut(|data| {
                             data.insert_temp(key, query);
                             data.insert_temp(category_key, category);
