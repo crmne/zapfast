@@ -555,7 +555,7 @@ struct RunMarker {
     hash: u64,
 }
 
-fn run_marker(glyph_run: &GlyphRun<'_, '_>) -> RunMarker {
+fn run_marker(glyph_run: &GlyphRun<'_, '_>, props: &DrawProps<'_>) -> RunMarker {
     const OFFSET: u64 = 0xcbf29ce484222325;
     const PRIME: u64 = 0x100000001b3;
     const SAMPLE: usize = 8;
@@ -578,11 +578,19 @@ fn run_marker(glyph_run: &GlyphRun<'_, '_>) -> RunMarker {
     let mut hash = OFFSET;
     mix(&mut hash, glyphs.len() as u64);
     for glyph in glyphs.iter().take(SAMPLE) {
+        let [a, b, c, d, e, f] = (props.transform * glyph.transform()).as_coeffs();
+        for value in [a, b, c, d, e, f] {
+            mix(&mut hash, value.to_bits());
+        }
         if let Some(unicode) = glyph.as_unicode() {
             mix_unicode(&mut hash, unicode);
         }
     }
     for glyph in glyphs.iter().rev().take(SAMPLE) {
+        let [a, b, c, d, e, f] = (props.transform * glyph.transform()).as_coeffs();
+        for value in [a, b, c, d, e, f] {
+            mix(&mut hash, value.to_bits());
+        }
         if let Some(unicode) = glyph.as_unicode() {
             mix_unicode(&mut hash, unicode);
         }
@@ -648,7 +656,7 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
         props: DrawProps<'_>,
         draw_mode: &DrawMode,
     ) {
-        let marker = run_marker(glyph_run);
+        let marker = run_marker(glyph_run, &props);
         if self.glyphs.len() >= self.limit {
             // A compact marker still consumes the stroke paired with a fill
             // that ended at the cap, so the next unrelated run cannot inherit
@@ -814,7 +822,7 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
                     let needs_space = gap > height * 0.22
                         && !prev.text.chars().last().is_some_and(char::is_whitespace)
                         && !text.chars().next().is_some_and(char::is_whitespace);
-                    if needs_space && self.glyphs.len() < self.limit {
+                    if needs_space && self.glyphs.len() + 1 < self.limit {
                         // Walk back along the previous baseline from this
                         // glyph. An axis-aligned rect corner overreaches for
                         // oblique text and can consume the whole word gap.
@@ -1283,8 +1291,7 @@ mod tests {
         assert!(!truncated, "a page under the cap is complete");
     }
 
-    fn one_run_pdf_with_mode(text: &str, mode: u8) -> Pdf {
-        let content = format!("BT /F1 12 Tf {mode} Tr 20 260 Td ({text}) Tj ET\n");
+    fn text_runs_pdf(content: &str) -> Pdf {
         let bodies = [
             b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
@@ -1292,7 +1299,13 @@ mod tests {
             stream(content.as_bytes()),
             b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
         ];
-        Pdf::new(serialize_pdf(&bodies)).expect("the one-run PDF parses")
+        Pdf::new(serialize_pdf(&bodies)).expect("the text-run PDF parses")
+    }
+
+    fn one_run_pdf_with_mode(text: &str, mode: u8) -> Pdf {
+        text_runs_pdf(&format!(
+            "BT /F1 12 Tf {mode} Tr 20 260 Td ({text}) Tj ET\n"
+        ))
     }
 
     fn one_run_pdf(text: &str) -> Pdf {
@@ -1320,6 +1333,33 @@ mod tests {
         assert!(
             !truncated,
             "the paired stroke of an exact fill did not lose a glyph"
+        );
+    }
+
+    #[test]
+    fn a_stroke_only_run_at_the_cap_marks_partial() {
+        let pdf = text_runs_pdf(
+            "BT /F1 12 Tf 0 Tr 20 260 Td (AB) Tj ET\nBT /F1 12 Tf 1 Tr 100 100 Td (AB) Tj ET\n",
+        );
+        let (glyphs, truncated) = extract_page(&pdf.pages()[0], 0, 2);
+        assert_eq!(glyphs.len(), 2);
+        assert!(
+            truncated,
+            "a stroke at another position was silently dropped"
+        );
+    }
+
+    #[test]
+    fn an_inferred_space_does_not_push_past_the_cap() {
+        let pdf = text_runs_pdf(
+            "BT /F1 12 Tf 0 Tr 20 260 Td (A) Tj ET\nBT /F1 12 Tf 0 Tr 100 260 Td (B) Tj ET\n",
+        );
+        let (glyphs, truncated) = extract_page(&pdf.pages()[0], 0, 2);
+        assert_eq!(glyphs.len(), 2);
+        assert!(!truncated, "the last slot held the actual glyph");
+        assert!(
+            glyphs.iter().all(|glyph| !glyph.inferred_space),
+            "no synthetic space was added without a slot for its glyph"
         );
     }
 
