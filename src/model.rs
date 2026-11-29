@@ -2779,6 +2779,12 @@ pub enum Dialog {
         chat: ChatId,
         member: ChatId,
     },
+    /// Asks before placing a call while a proxy is set: call audio and
+    /// video travel over UDP straight to WhatsApp's relays, around it.
+    ConfirmCallWithoutProxy {
+        chat: ChatId,
+        video: bool,
+    },
     /// Asks before joining a call link, whose text or button may say
     /// something else, since joining turns on the microphone (and the
     /// camera for a video link).
@@ -2986,6 +2992,11 @@ pub enum Action {
     /// Downloads a status picture again from the post's stored protobuf.
     RetryStatusImage {
         id: String,
+    },
+    /// Places a call the reader agreed may skip the proxy.
+    CallWithoutProxy {
+        chat: ChatId,
+        video: bool,
     },
     /// Answers the ringing incoming call.
     AnswerCall,
