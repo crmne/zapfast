@@ -100,8 +100,21 @@ impl Archive {
             "DELETE FROM status_updates WHERE sender=?1 AND id=?2",
             params![sender, id],
         )?;
-        transaction.execute("DELETE FROM status_revocations WHERE rowid NOT IN (SELECT rowid FROM status_revocations ORDER BY expires DESC LIMIT ?1)",params![crate::status::REVOKE_LIMIT as i64])?;
+        // The same bounds as the worker's memory (`Posts::revoke`): the
+        // author's own oldest go first, so one contact's flood of deletions
+        // never pushes out anyone else's, and never the one just added.
+        transaction.execute("DELETE FROM status_revocations WHERE sender=?1 AND rowid NOT IN (SELECT rowid FROM status_revocations WHERE sender=?1 ORDER BY id=?2 DESC, expires DESC LIMIT ?3)",params![sender,id,crate::status::REVOKE_PER_SENDER as i64])?;
+        transaction.execute("DELETE FROM status_revocations WHERE rowid NOT IN (SELECT rowid FROM status_revocations ORDER BY (sender=?1 AND id=?2) DESC, expires DESC LIMIT ?3)",params![sender,id,crate::status::REVOKE_LIMIT as i64])?;
         transaction.commit()
+    }
+
+    /// Whether a deletion of this update is still in force.
+    pub fn status_revoked(&self, sender: &str, id: &str, now: i64) -> Result<bool> {
+        self.connection
+            .prepare_cached(
+                "SELECT 1 FROM status_revocations WHERE sender=?1 AND id=?2 AND expires>?3",
+            )?
+            .exists(params![sender, id, now])
     }
 
     pub fn status_revocations(&self, now: i64) -> Result<Vec<(String, String, i64)>> {
@@ -173,6 +186,48 @@ mod tests {
                 .is_empty()
         );
     }
+    #[test]
+    fn one_authors_flood_of_deletions_keeps_anothers() {
+        let archive = Archive::in_memory().unwrap();
+        let until = 1000 + crate::status::LIFETIME;
+        archive
+            .revoke_status("other@s.whatsapp.net", "kept", until)
+            .unwrap();
+        for index in 0..=crate::status::REVOKE_PER_SENDER {
+            // Each later than the last, so only the flood's own oldest can go.
+            archive
+                .revoke_status(
+                    "flood@s.whatsapp.net",
+                    &format!("{index}"),
+                    until + 1 + index as i64,
+                )
+                .unwrap();
+        }
+        assert!(
+            archive
+                .status_revoked("other@s.whatsapp.net", "kept", 1000)
+                .unwrap()
+        );
+        let flood = archive
+            .status_revocations(1000)
+            .unwrap()
+            .into_iter()
+            .filter(|(sender, _, _)| sender == "flood@s.whatsapp.net")
+            .count();
+        assert_eq!(flood, crate::status::REVOKE_PER_SENDER);
+        assert!(
+            !archive
+                .status_revoked("flood@s.whatsapp.net", "0", 1000)
+                .unwrap()
+        );
+        assert!(
+            !archive
+                .status_revoked("other@s.whatsapp.net", "kept", until)
+                .unwrap(),
+            "a lapsed deletion no longer counts"
+        );
+    }
+
     #[test]
     fn revocations_survive_identity_mapping_and_replay_and_unlink_clears_them() {
         let archive = Archive::in_memory().unwrap();

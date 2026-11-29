@@ -1131,6 +1131,9 @@ pub enum Command {
     /// `LoadStorageStats`, with `cleared` set.
     ClearMediaCache {
         token: u64,
+        /// Files an unsent draft still shows or can undo to (an edited
+        /// photo and its earlier versions), which stay.
+        keep: Vec<PathBuf>,
     },
     /// Internal: a measurement made off the runtime, after a clear when
     /// `cleared`.

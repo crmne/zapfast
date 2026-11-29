@@ -2944,6 +2944,47 @@ impl App {
             && !self.chat(&viewer.contact).is_some_and(|chat| chat.locked)
     }
 
+    /// Files unsent drafts still show or can return to: the composer's staged
+    /// attachments and the picture being cropped, and the account's Status
+    /// draft with its earlier versions. Clearing the media cache keeps them,
+    /// since an edited photo lives there until it is sent.
+    fn draft_files(&self, account: &AccountId) -> Vec<PathBuf> {
+        let source = |source: &crate::model::PictureSource| match source {
+            crate::model::PictureSource::File(path) => Some(path.clone()),
+            crate::model::PictureSource::Pasted(_) => None,
+        };
+        let mut files: Vec<PathBuf> = self
+            .pending
+            .iter()
+            .filter_map(|staged| match &staged.item {
+                Pending::File(path) | Pending::Document(path) => Some(path.clone()),
+                Pending::Picture { .. } => None,
+            })
+            .chain(
+                self.picture_edit
+                    .as_ref()
+                    .and_then(|edit| source(&edit.source)),
+            )
+            .collect();
+        if let Some(draft) = self
+            .accounts
+            .iter()
+            .find(|known| &known.id == account)
+            .and_then(|known| known.status_draft.as_ref())
+        {
+            files.extend(draft.media.iter().cloned());
+            files.extend(draft.undo.iter().cloned());
+            files.extend(draft.redo.iter().cloned());
+            files.extend(
+                draft
+                    .picture_origin
+                    .as_ref()
+                    .and_then(|origin| source(&origin.source)),
+            );
+        }
+        files
+    }
+
     /// The locked chats, while the audience picker holds a contact snapshot.
     fn status_contact_locks(&self) -> Option<HashSet<String>> {
         self.status_privacy_contacts.as_ref().map(|_| {
@@ -10657,11 +10698,14 @@ impl App {
             }
             Action::RemoveAccount(id) => self.remove_account(id),
             Action::ClearMediaCache(id) => {
+                let keep = self.draft_files(&id);
                 if let Some(account) = self.accounts.iter_mut().find(|known| known.id == id) {
                     account.storage_token += 1;
                     account.storage_clearing = true;
                     let token = account.storage_token;
-                    account.backend.send(Command::ClearMediaCache { token });
+                    account
+                        .backend
+                        .send(Command::ClearMediaCache { token, keep });
                 }
             }
             Action::SetAccountNotifications(id, on) => {
@@ -21495,7 +21539,7 @@ mod tests {
         app.apply(Action::ClearMediaCache(id), &ctx);
         assert!(app.storage_clearing);
         let token = match commands.try_recv() {
-            Ok(Command::ClearMediaCache { token }) => token,
+            Ok(Command::ClearMediaCache { token, .. }) => token,
             other => panic!("the account's backend empties its cache: {other:?}"),
         };
         assert!(token > asked);
@@ -28911,6 +28955,37 @@ mod status_tests {
                 .is_some_and(|clock| !clock.started),
             "the story plays again instead of being skipped"
         );
+    }
+
+    #[test]
+    fn clearing_the_media_cache_spares_the_status_drafts_photos() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let edited = root.path().join("edited.jpg");
+        let undo = root.path().join("before.jpg");
+        let original = root.path().join("picked.jpg");
+        app.status_draft = Some(crate::status::Draft {
+            media: Some(edited.clone()),
+            undo: vec![undo.clone()],
+            picture_origin: Some(crate::model::PictureOrigin {
+                source: crate::model::PictureSource::File(original.clone()),
+                width: 10,
+                height: 10,
+                crop: crate::model::PictureCrop::full(10, 10),
+                turns: 0,
+            }),
+            ..Default::default()
+        });
+        app.backend.record_demo_commands();
+        let id = app.account().id.clone();
+        app.apply(Action::ClearMediaCache(id), &egui::Context::default());
+        let commands = app.backend.take_demo_commands();
+        let [Command::ClearMediaCache { keep, .. }] = commands.as_slice() else {
+            panic!("one clear: {commands:?}");
+        };
+        for file in [&edited, &undo, &original] {
+            assert!(keep.contains(file), "{file:?} is kept");
+        }
     }
 
     #[test]

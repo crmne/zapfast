@@ -535,10 +535,13 @@ pub(crate) fn measure_media(dir: &Path) -> io::Result<crate::model::StorageStats
 }
 
 /// Deletes the files under `dir`, the account's media cache, leaving the
-/// folders and any download still being written.
-pub(crate) fn clear_media(dir: &Path) -> io::Result<()> {
+/// folders, any download still being written, and the files in `keep`.
+pub(crate) fn clear_media(dir: &Path, keep: &[PathBuf]) -> io::Result<()> {
     let mut failed = None;
     walk_media(dir, &mut |path, _| {
+        if keep.iter().any(|kept| kept == path) {
+            return Ok(());
+        }
         if let Err(error) = std::fs::remove_file(path) {
             failed = Some(error);
         }
@@ -2775,11 +2778,14 @@ impl Worker {
 
     /// Measures the media cache off the runtime, emptying it first when
     /// `clear`, and hands the result back as `Command::StorageMeasured`.
-    fn measure_storage(&mut self, token: u64, clear: bool) {
+    fn measure_storage(&mut self, token: u64, clear: Option<Vec<PathBuf>>) {
         let dir = self.dirs.media_cache_dir();
         let commands = self.commands.clone();
         tokio::task::spawn_blocking(move || {
-            if clear && clear_media(&dir).is_err() {
+            let cleared = clear.is_some();
+            if let Some(keep) = clear
+                && clear_media(&dir, &keep).is_err()
+            {
                 log::warn!("could not delete every cached attachment");
             }
             let stats = match measure_media(&dir) {
@@ -2792,7 +2798,7 @@ impl Worker {
             let _ = commands.send(Command::StorageMeasured {
                 stats,
                 token,
-                cleared: clear,
+                cleared,
             });
         });
     }
@@ -7920,8 +7926,8 @@ impl Worker {
                     });
                 });
             }
-            Command::LoadStorageStats { token } => self.measure_storage(token, false),
-            Command::ClearMediaCache { token } => self.measure_storage(token, true),
+            Command::LoadStorageStats { token } => self.measure_storage(token, None),
+            Command::ClearMediaCache { token, keep } => self.measure_storage(token, Some(keep)),
             Command::StorageMeasured {
                 stats,
                 token,
@@ -23391,6 +23397,25 @@ mod receipt_tests {
         );
     }
 
+    #[test]
+    fn clearing_the_media_cache_keeps_a_drafts_edited_photo() {
+        let root = tempfile::tempdir().expect("temp");
+        let dir = root.path().join("media");
+        std::fs::create_dir_all(dir.join("edited")).unwrap();
+        let draft = dir.join("edited").join("draft.jpg");
+        let earlier = dir.join("edited").join("earlier.jpg");
+        let other = dir.join("photo.jpg");
+        for file in [&draft, &earlier, &other] {
+            std::fs::write(file, b"x").unwrap();
+        }
+        clear_media(&dir, &[draft.clone(), earlier.clone()]).expect("cleared");
+        assert!(
+            draft.exists() && earlier.exists(),
+            "an unsent edit survives"
+        );
+        assert!(!other.exists());
+    }
+
     /// The cache is measured by kind and emptied without touching a download
     /// still being written.
     #[test]
@@ -23419,7 +23444,7 @@ mod receipt_tests {
         );
         assert_eq!(stats.bytes_total(), 37);
         assert_eq!((stats.other, stats.other_bytes), (1, 4));
-        clear_media(&dir).expect("cleared");
+        clear_media(&dir, &[]).expect("cleared");
         assert_eq!(measure_media(&dir).expect("measured").files_total(), 0);
         assert!(
             dir.join(".e.part").exists(),
@@ -23462,7 +23487,7 @@ mod receipt_tests {
                 .expect("path")
                 .expect("row");
         }
-        clear_media(&cache).expect("cleared");
+        clear_media(&cache, &[]).expect("cleared");
         worker
             .handle_command(Command::StorageMeasured {
                 stats: Some(measure_media(&cache).expect("measured")),

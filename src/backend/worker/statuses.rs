@@ -31,6 +31,9 @@ pub(super) struct Posts {
     viewers: HashMap<String, Vec<crate::status::Viewer>>,
     sequence: u64,
     publication: Option<(u64, tokio::task::AbortHandle)>,
+    /// Deletions the archive failed to take, written again until it does
+    /// or they lapse, so a restart cannot bring the update back.
+    unsaved: Vec<(String, String, i64)>,
 }
 
 impl Drop for Posts {
@@ -50,6 +53,11 @@ impl Drop for Posts {
 
 impl Posts {
     pub(super) fn remap(&mut self, from: &str, to: &str) -> bool {
+        for (sender, _, _) in &mut self.unsaved {
+            if sender == from {
+                *sender = to.to_owned();
+            }
+        }
         if !self.entries.iter().any(|entry| entry.item.sender == from)
             && !self.revoked.keys().any(|(sender, _)| sender == from)
             && !self
@@ -152,6 +160,7 @@ impl Posts {
         self.viewers.clear();
         self.entries.clear();
         self.revoked.clear();
+        self.unsaved.clear();
         // Keep the sequence: a download from the unlinked account may finish later.
     }
 }
@@ -930,7 +939,7 @@ impl Worker {
             self.status_posts.audiences.remove(&id);
             self.status_posts.viewers.remove(&id);
             let expires = crate::util::now() + LIFETIME;
-            if self.archive.revoke_status(&me, &id, expires).is_err() {
+            if !self.save_revocation(&me, &id, expires) {
                 self.emit(Event::Info(
                     "Could not save the status removal locally".into(),
                 ));
@@ -1357,8 +1366,26 @@ impl Worker {
         ));
     }
 
+    /// Writes a deletion to the archive, or keeps it to write again from
+    /// `expire_statuses` when the archive refuses it.
+    fn save_revocation(&mut self, sender: &str, id: &str, expires: i64) -> bool {
+        if self.archive.revoke_status(sender, id, expires).is_ok() {
+            return true;
+        }
+        self.status_posts
+            .unsaved
+            .push((sender.to_owned(), id.to_owned(), expires));
+        false
+    }
+
     pub(super) fn expire_statuses(&mut self) {
         let now = crate::util::now();
+        let unsaved = std::mem::take(&mut self.status_posts.unsaved);
+        for (sender, id, expires) in unsaved {
+            if expires > now && self.archive.revoke_status(&sender, &id, expires).is_err() {
+                self.status_posts.unsaved.push((sender, id, expires));
+            }
+        }
         let before = self.status_posts.entries.len();
         self.status_posts
             .entries
@@ -1417,11 +1444,7 @@ impl Worker {
                 self.status_posts
                     .entries
                     .retain(|entry| entry.item.sender != sender || entry.item.id != id);
-                if self
-                    .archive
-                    .revoke_status(&sender, id, crate::util::now() + LIFETIME)
-                    .is_err()
-                {
+                if !self.save_revocation(&sender, id, crate::util::now() + LIFETIME) {
                     self.emit(Event::Info(
                         "Could not retain a status deletion locally".into(),
                     ));
@@ -1433,6 +1456,12 @@ impl Worker {
         }
         let key = (sender.clone(), info.id.to_string());
         if self.status_posts.revoked.contains_key(&key)
+            // Memory keeps the newest deletions only; the archive may still
+            // hold one it let go.
+            || self
+                .archive
+                .status_revoked(&sender, &info.id, crate::util::now())
+                .unwrap_or(false)
             || self
                 .status_posts
                 .entries
@@ -2363,6 +2392,42 @@ mod tests {
         );
         worker.learn_lid("9001", "15550002222");
         assert!(worker.status_posts.entries.is_empty());
+    }
+
+    #[test]
+    fn a_deletion_only_the_archive_still_holds_keeps_a_late_copy_out() {
+        let (mut worker, _events, _commands, _runtime) = super::super::receipt_tests::worker();
+        let now = crate::util::now();
+        // Memory forgot it (its bound, or a restore that kept the newest).
+        worker
+            .archive
+            .revoke_status(AUTHOR, "one", now + LIFETIME)
+            .unwrap();
+        worker.ingest(&text(), &info(AUTHOR, "one", now));
+        assert!(worker.status_posts.entries.is_empty());
+    }
+
+    #[test]
+    fn a_deletion_the_archive_refused_is_written_again() {
+        let (mut worker, _events, _commands, _runtime) = super::super::receipt_tests::worker();
+        let now = crate::util::now();
+        worker.ingest(&text(), &info(AUTHOR, "one", now));
+        worker.archive.execute_for_tests(
+            "CREATE TRIGGER refuse BEFORE INSERT ON status_revocations BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        );
+        worker.ingest(&revoke("one"), &info(AUTHOR, "delete-one", now));
+        assert!(worker.status_posts.entries.is_empty());
+        assert!(!worker.archive.status_revoked(AUTHOR, "one", now).unwrap());
+        worker.expire_statuses();
+        assert_eq!(
+            worker.status_posts.unsaved.len(),
+            1,
+            "kept while the archive refuses"
+        );
+        worker.archive.execute_for_tests("DROP TRIGGER refuse");
+        worker.expire_statuses();
+        assert!(worker.archive.status_revoked(AUTHOR, "one", now).unwrap());
+        assert!(worker.status_posts.unsaved.is_empty());
     }
 
     #[test]
