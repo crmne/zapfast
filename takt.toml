@@ -1,0 +1,9 @@
+# Lets Takt (takt.now) run ZapFast's builds and tests on any machine that has
+# the build tools: cmake builds libopus, and clang runs bindgen for ALSA and
+# PipeWire on Linux. The Nix flake is packaging only, so Nix is not required.
+# Takt's snapshot is a fresh checkout, which mise refuses until trusted.
+requires = ["cargo", "cmake", "clang"]
+
+[prepare]
+command = "mise trust -q . && cargo fetch --locked"
+inputs = ["Cargo.lock", "rust-toolchain.toml"]
