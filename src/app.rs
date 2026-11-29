@@ -15245,7 +15245,7 @@ mod tests {
     }
 
     /// Two accounts, the second with a recording backend; the first on screen.
-    fn two_accounts(
+    pub(super) fn two_accounts(
         directory: &std::path::Path,
     ) -> (App, tokio::sync::mpsc::UnboundedReceiver<Command>) {
         let dirs = AppDirs::under(directory);
@@ -28749,20 +28749,84 @@ mod status_tests {
     #[test]
     fn another_accounts_mapping_leaves_the_window_playing() {
         let root = tempfile::tempdir().unwrap();
-        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
-        app.status_selected = Some(("9001@lid".into(), "post".into()));
-        app.player.hold_paused("status:9001@lid:post");
+        let (mut app, _) = super::tests::two_accounts(root.path());
+        let key = "status:9001@lid:post";
+        let path = root.path().join("clip.mp4");
+        // Both accounts follow the same author, still known by privacy id.
+        for account in &mut app.accounts {
+            account.status_selected = Some(("9001@lid".into(), "post".into()));
+            let mut clock = crate::status::Playback::default();
+            clock.started = true;
+            account.status_playback = Some(clock);
+        }
+        app.page = Page::Status;
+        app.video.toggle(key, &path);
+        app.player.hold_paused(key);
+        // The second account, not on screen, learns the number.
+        app.active = 1;
         app.events_hidden = true;
         app.apply_backend_event(
             Event::BlocklistMapped {
                 from: "9001@lid".into(),
                 to: "15550002222@s.whatsapp.net".into(),
                 chats: Vec::new(),
-                state: app.blocklist.clone(),
+                state: Default::default(),
             },
-            true,
+            false,
         );
-        assert_eq!(app.player.current(), Some("status:9001@lid:post"));
+        app.events_hidden = false;
+        app.active = 0;
+        assert_eq!(app.video.message(), Some(key), "the visible video plays on");
+        assert_eq!(app.player.current(), Some(key));
+        assert!(
+            app.status_playback
+                .as_ref()
+                .is_some_and(|clock| clock.started),
+            "the visible story's clock is left alone"
+        );
+        assert_eq!(
+            app.accounts[1].status_selected,
+            Some(("15550002222@s.whatsapp.net".into(), "post".into())),
+            "the hidden account follows the number"
+        );
+    }
+
+    #[test]
+    fn a_status_clip_takes_the_sound_from_a_chat_voice_message() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        app.blocklist.ids = Some(Default::default());
+        app.page = Page::Status;
+        app.window_focused = true;
+        let path = root.path().join("clip.mp4");
+        let mut story = item();
+        story.content = Content::Video {
+            caption: None,
+            media: crate::model::Media {
+                mime: "video/mp4".into(),
+                size: 100,
+                width: None,
+                height: None,
+                album: None,
+                path: Some(path),
+                state: crate::model::MediaState::Idle,
+            },
+            seconds: Some(3),
+            gif: false,
+            note: false,
+        };
+        app.statuses.push(story.clone());
+        app.player.hold_paused("chat-voice");
+        app.voice_chat = Some("15550001111@s.whatsapp.net".into());
+        app.select_status(story.sender.clone(), story.id.clone());
+        assert_eq!(app.player.current(), Some("chat-voice"));
+        app.tick_status(&egui::Context::default());
+        assert_eq!(app.video.message(), Some(story.playback_id().as_str()));
+        assert!(
+            app.player.current().is_none(),
+            "the two never play together"
+        );
+        assert!(app.voice_chat.is_none());
     }
 
     #[test]

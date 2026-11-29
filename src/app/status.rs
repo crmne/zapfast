@@ -382,6 +382,13 @@ impl App {
                     || wants_play && !at_end && state == Some(crate::video::State::Paused)
                     || !wants_play && state == Some(crate::video::State::Playing);
                 if toggle {
+                    // A starting clip takes the sound from a chat's voice
+                    // message, as a chat's own video does.
+                    if self.video.message() != Some(key.as_str()) {
+                        self.player.stop();
+                        self.voice_chat = None;
+                        self.voice_wanted = None;
+                    }
                     self.video.set_expanded(true);
                     self.video.toggle(&key, path);
                     self.video_chat = None;
@@ -394,6 +401,12 @@ impl App {
                 if toggle && self.player.current() != Some(key.as_str()) {
                     self.voice_chat = None;
                     self.voice_wanted = None;
+                    // ...and from a chat's video.
+                    if self.video.message().is_some() {
+                        self.video.stop();
+                        self.video_chat = None;
+                        self.video_wanted = None;
+                    }
                 }
                 if toggle && let Err(error) = self.player.toggle(&key, path) {
                     self.close_status();
