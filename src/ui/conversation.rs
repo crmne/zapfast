@@ -11321,7 +11321,8 @@ pub(crate) fn sound_in_step(
 
 /// Plays or stops an audio sticker's sound, fetching it first. A playing
 /// sound stops rather than pauses, so the next click starts it, and the
-/// picture, from the beginning together.
+/// picture, from the beginning together. A sound paused in the voice bar
+/// starts over too, since its picture does.
 pub(crate) fn sound_action(
     chat: &str,
     message: &str,
@@ -11330,9 +11331,10 @@ pub(crate) fn sound_action(
 ) -> Action {
     match &audio.path {
         Some(_) if matches!(state, crate::audio::State::Playing) => Action::StopVoice,
-        Some(path) => Action::PlayVoice {
+        Some(path) => Action::SeekVoice {
             message: message.to_owned(),
             path: path.clone(),
+            fraction: 0.0,
         },
         None => Action::ToggleMotion {
             chat: chat.to_owned(),
