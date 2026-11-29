@@ -180,7 +180,7 @@ const SEARCH_DELAY: Duration = Duration::from_millis(250);
 const VOICE_FETCH_HOLD: Duration = Duration::from_secs(10);
 /// How often remembered profile pictures are checked against the disk. The
 /// check runs here, not in the per-frame lookups, so repaints never wait on it.
-const PICTURE_CHECK: Duration = Duration::from_secs(5);
+pub(crate) const PICTURE_CHECK: Duration = Duration::from_secs(5);
 
 /// Loaded chat history and paging state.
 #[derive(Default)]
