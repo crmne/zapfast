@@ -471,6 +471,12 @@ fn link_and_mention(span: Span, mentions: &[Mention]) -> Vec<Span> {
     let mut i = 0;
     let bytes = text.as_bytes();
     let mut scan = LinkScan::default();
+    // A number's run is probed once. A probe that finds no number in it has
+    // said so for each of its later digits too: they end where it ended, with
+    // fewer digits, or with the same character after them that made it no
+    // number. An oversized number that ends in `@` is not stepped over, since
+    // the mail address in it is looked for from each of its digits.
+    let mut number_read_until = 0;
     while i < text.len() {
         if !text.is_char_boundary(i) {
             i += 1;
@@ -483,45 +489,54 @@ fn link_and_mention(span: Span, mentions: &[Mention]) -> Vec<Span> {
                 .is_some_and(|c| c.is_alphanumeric());
         if at_boundary {
             if bytes[i].is_ascii_digit() || matches!(bytes[i], b'+' | b'(') {
-                let (end, digits, valid) = phone_at(text, i);
-                if valid {
-                    push_plain(&mut out, &span, &text[plain_start..i]);
-                    out.push(Span {
-                        text: text[i..end].to_owned(),
-                        link: Some(format!("tel:{digits}")),
-                        bold: span.bold,
-                        italic: span.italic,
-                        strike: span.strike,
-                        quote: span.quote,
-                        ..Default::default()
-                    });
-                    plain_start = end;
+                // A date is stepped over, wherever in a number's run it starts.
+                if let Some(end) = date_end(text, i) {
                     i = end;
                     continue;
                 }
-                // A date is stepped over, as before, and so is a run of
-                // brackets and dashes with no number in it: reading it again
-                // from each bracket would cost the rest of the line.
-                if digits.is_empty() {
-                    i = end.max(i + 1);
-                    continue;
-                }
-                // Don't retry a suffix of an oversized number as a new link.
-                // Let the email parser inspect the whole token when it ends in @.
-                if digits.len() > 15 && !text[end..].starts_with('@') {
-                    i = end;
-                    continue;
-                }
-                // The brackets and spaces before its digits would each read
-                // the same number again, and none of them starts a link.
-                if bytes[i] == b'('
-                    && end > i
-                    && let Some(digits_at) = text[i + 1..end]
-                        .bytes()
-                        .position(|byte| byte.is_ascii_digit())
-                {
-                    i += 1 + digits_at;
-                    continue;
+                if i >= number_read_until {
+                    let (end, digits, valid) = phone_at(text, i);
+                    if valid {
+                        push_plain(&mut out, &span, &text[plain_start..i]);
+                        out.push(Span {
+                            text: text[i..end].to_owned(),
+                            link: Some(format!("tel:{digits}")),
+                            bold: span.bold,
+                            italic: span.italic,
+                            strike: span.strike,
+                            quote: span.quote,
+                            ..Default::default()
+                        });
+                        plain_start = end;
+                        i = end;
+                        continue;
+                    }
+                    // A run of brackets and dashes with no number in it is
+                    // stepped over: reading it again from each bracket would cost
+                    // the rest of the line.
+                    if digits.is_empty() {
+                        i = end.max(i + 1);
+                        continue;
+                    }
+                    // Don't retry a suffix of an oversized number as a new link.
+                    // Let the email parser inspect the whole token when it ends in @.
+                    if digits.len() > 15 && !text[end..].starts_with('@') {
+                        i = end;
+                        continue;
+                    }
+                    // Not a number: its run is not probed again.
+                    number_read_until = end;
+                    // The brackets and spaces before its digits would each read
+                    // the same number again, and none of them starts a link.
+                    if bytes[i] == b'('
+                        && end > i
+                        && let Some(digits_at) = text[i + 1..end]
+                            .bytes()
+                            .position(|byte| byte.is_ascii_digit())
+                    {
+                        i += 1 + digits_at;
+                        continue;
+                    }
                 }
             }
             if bytes[i] == b'@'
@@ -642,6 +657,7 @@ fn mention_at<'m>(text: &str, at: usize, mentions: &'m [Mention]) -> Option<(usi
     }
     let rest = &text[at + 1..];
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    tally(digits.len());
     if digits.len() < 5 {
         return None;
     }
@@ -662,6 +678,12 @@ struct LinkScan {
     /// Whether the address after a `@` is a host, asked once for the `@`,
     /// the token's end and the answer.
     host: Option<(usize, usize, bool)>,
+    /// Where the address after a `@` ceases to be a host's characters,
+    /// asked once for the `@`.
+    host_stop: Option<(usize, usize)>,
+    /// Whether the name before a port is a host, asked once for the `@`:
+    /// every candidate that runs past the port has the same name.
+    host_name: Option<(usize, usize, bool)>,
     /// Nothing that starts before this position is a host.
     not_a_host_before: usize,
 }
@@ -711,18 +733,52 @@ impl LinkScan {
     }
 
     /// Whether `text[from..end]` is a host, asked once for each `@`: every
-    /// candidate before the same `@` has the same address after it.
+    /// candidate before the same `@` has the same address after it. Where
+    /// that address ceases to be a host's characters is asked once for the
+    /// `@` too, whatever end each candidate's token has: candidates inside
+    /// one another's brackets end at different places, and one with such a
+    /// character in it is answered without being read. Where that character
+    /// is the colon of a port, the name before it is judged once for the `@`.
     fn host_is(&mut self, text: &str, from: usize, end: usize) -> bool {
-        match self.host {
-            Some((asked_from, asked_end, is_host)) if asked_from == from && asked_end == end => {
-                is_host
-            }
-            _ => {
-                let is_host = host_from(text, from, end).is_ok();
-                self.host = Some((from, end, is_host));
-                is_host
-            }
+        if let Some((asked_from, asked_end, is_host)) = self.host
+            && asked_from == from
+            && asked_end == end
+        {
+            return is_host;
         }
+        let stop = match self.host_stop {
+            Some((asked_from, stop)) if asked_from == from => stop,
+            _ => {
+                let stop = host_stops_at(text, from);
+                self.host_stop = Some((from, stop));
+                stop
+            }
+        };
+        let is_host = if stop < end {
+            // A character that is not a host's ends the address there. The
+            // colon of a port ends only the name, which may still be a host.
+            text.as_bytes()[stop] == b':' && self.host_name_is(text, from, stop)
+        } else {
+            host_from(text, from, end).is_ok()
+        };
+        self.host = Some((from, end, is_host));
+        is_host
+    }
+
+    /// Whether `text[from..colon]`, a name that ends at its port, is a host,
+    /// asked once for the `@` it follows: every candidate that runs past the
+    /// port has the same name, and reading it again for each of them is what
+    /// the candidates inside one another's brackets used to do.
+    fn host_name_is(&mut self, text: &str, from: usize, colon: usize) -> bool {
+        if let Some((asked_from, asked_colon, is_host)) = self.host_name
+            && asked_from == from
+            && asked_colon == colon
+        {
+            return is_host;
+        }
+        let is_host = host_from(text, from, colon).is_ok();
+        self.host_name = Some((from, colon, is_host));
+        is_host
     }
 }
 
@@ -756,28 +812,41 @@ fn host_from(text: &str, start: usize, end: usize) -> Result<(), usize> {
     if start == end {
         return Err(start + 1);
     }
-    // The name ends at a port, where `is_domain` cuts the host.
-    let name = start + text[start..end].find(':').unwrap_or(end - start);
+    // The name ends at a port, where `is_domain` cuts the host. The colon is
+    // looked for among the name's own characters, not ahead of them: looked
+    // for first, every candidate read to the end of its token before the
+    // first character that is not a host's turned it away (#1177).
     let mut at = start;
-    while at < name {
+    while at < end {
         match bytes[at] {
+            b':' => break,
             // The label that ends here may not end with `-`, and the next
             // one may not be empty or start with one.
             b'.' => {
-                if at + 1 < name && matches!(bytes[at + 1], b'.' | b'-') {
+                if at + 1 < end && matches!(bytes[at + 1], b'.' | b'-') {
+                    tally(at + 2 - start);
                     return Err(at + 2);
                 }
                 if at > start && bytes[at - 1] == b'-' {
+                    tally(at + 1 - start);
                     return Err(at + 1);
                 }
             }
-            b'-' if at == start => return Err(start + 1),
+            b'-' if at == start => {
+                tally(1);
+                return Err(start + 1);
+            }
             byte if byte.is_ascii_alphanumeric() || byte == b'-' => {}
-            _ => return Err(at + 1),
+            _ => {
+                tally(at + 1 - start);
+                return Err(at + 1);
+            }
         }
         at += 1;
     }
-    tally(name - start);
+    let name = at;
+    // Read once here and again by `is_domain`.
+    tally(2 * (name - start));
     // `is_domain` cuts a host at its port: the name alone is the same
     // question, without reading what follows the port.
     if is_domain(&text[start..name]) {
@@ -787,6 +856,18 @@ fn host_from(text: &str, start: usize, end: usize) -> Result<(), usize> {
     } else {
         Err(start + 1)
     }
+}
+
+/// The first character at or after `from` that is not a host's, where an
+/// address that starts there ceases to be a host's characters, or the end
+/// of the text.
+fn host_stops_at(text: &str, from: usize) -> usize {
+    let stop = text.as_bytes()[from..]
+        .iter()
+        .position(|byte| !(byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.')))
+        .map_or(text.len(), |stop| from + stop);
+    tally(stop - from);
+    stop
 }
 
 /// The token of the last candidate: from where to where it was read, and
@@ -1593,6 +1674,30 @@ mod tests {
         ] {
             texts.push(unit.repeat(40));
         }
+        // Read again from every candidate before, each of these.
+        for text in [
+            format!("{}b.com", "a_".repeat(40)),
+            format!(
+                "{}a@{}b.com{}",
+                "a(".repeat(30),
+                "b".repeat(30),
+                ")".repeat(30)
+            ),
+            format!("{}1234567890123456@example.com", "1 ".repeat(30)),
+            format!("{}1234567890123456@example.com", "( ".repeat(30)),
+            // A date inside an oversized number's run, a port that every
+            // candidate shares, and a short number's run before a `@`.
+            "1234567890123456 2026-10-01@example.com".to_owned(),
+            format!(
+                "{}a@{}b.invalid:80{}",
+                "a(".repeat(30),
+                "b".repeat(30),
+                ")".repeat(30)
+            ),
+            format!("{}{}@example.com", "1-".repeat(8), " ".repeat(40)),
+        ] {
+            texts.push(text);
+        }
         for seed in 1..=20_000 {
             let text = decided_text(seed, seed as usize * 7 % 61);
             // A line that starts with `- ` is a list item and one that
@@ -1606,6 +1711,24 @@ mod tests {
             assert_eq!(
                 links_in(text),
                 links_read_from_every_candidate(text),
+                "{text:?}"
+            );
+        }
+        // A date inside an oversized number's run is stepped over, as before:
+        // the date is no address, and the address after it is found.
+        assert_eq!(
+            links_in("1234567890123456 2026-10-01@example.com")
+                .iter()
+                .map(|(.., target)| target.as_str())
+                .collect::<Vec<_>>(),
+            vec!["https://example.com"]
+        );
+        // The mail address an oversized number runs into is still found.
+        for before in ["1 ".repeat(30), "( ".repeat(30), String::new()] {
+            let text = format!("{before}1234567890123456@example.com");
+            assert_eq!(
+                links_in(&text).last().map(|(.., target)| target),
+                Some(&"mailto:1234567890123456@example.com".to_owned()),
                 "{text:?}"
             );
         }
@@ -1660,6 +1783,40 @@ mod tests {
         lines.push(format!("{}zz.com", "@b.".repeat(6_000)));
         lines.push(format!("({}.com)", "@b.".repeat(6_000)));
         lines.push(format!("{}a-.com", "a.a".repeat(6_000)));
+        // Each of these had something read again from every candidate in
+        // it: the rest of the token, for its colon; the address after one
+        // `@`, for each candidate inside another's brackets; an oversized
+        // number before a `@`.
+        lines.push("a@b.".repeat(6_000));
+        lines.push(format!("{}b.com", "a_".repeat(24_000)));
+        lines.push(format!(
+            "{}a@{}b.com{}",
+            "a(".repeat(2_000),
+            "b".repeat(6_000),
+            ")".repeat(2_000)
+        ));
+        lines.push(format!(
+            "{}1234567890123456@example.com",
+            "1 ".repeat(12_000)
+        ));
+        // A short number's run before a `@`, probed again from each of its
+        // digits; a port that every candidate inside another's brackets
+        // shares; a date inside an oversized number's run.
+        lines.push(format!(
+            "{}{}@example.com",
+            "1-".repeat(15),
+            " ".repeat(10_000)
+        ));
+        lines.push(format!(
+            "{}a@{}b.invalid:80{}",
+            "a(".repeat(2_000),
+            "b".repeat(6_000),
+            ")".repeat(2_000)
+        ));
+        lines.push(format!(
+            "{}2026-10-01@example.com",
+            "1234567890123456 ".repeat(2_000)
+        ));
         for seed in 1..=12 {
             lines.push(decided_text(seed, 3_000));
         }
@@ -1675,6 +1832,33 @@ mod tests {
             assert!(
                 reads <= 16 * characters,
                 "{reads} characters read in a line of {characters}: {head:?}"
+            );
+        }
+    }
+
+    /// #1177: a long line full of candidates parses quickly, whatever work
+    /// the scans leave uncounted. Each of these had something read again from
+    /// every candidate in it, which took a long time where the read counter
+    /// saw none of it: the rest of the token, for its colon; the address
+    /// after one `@`, for each candidate inside another's brackets, and the
+    /// name before its port for each of them again.
+    #[test]
+    fn a_long_line_of_candidates_parses_quickly() {
+        let brackets =
+            |host: &str| format!("{}a@{}{}", "a(".repeat(20_000), host, ")".repeat(20_000));
+        for line in [
+            "a@b.".repeat(200_000),
+            format!("{}b.com", "a_".repeat(400_000)),
+            brackets("b".repeat(40_000).as_str()),
+            brackets(&format!("{}b.invalid:80", "b".repeat(40_000))),
+        ] {
+            let started = std::time::Instant::now();
+            parse(&line, &[]);
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(5),
+                "{:?} in a line of {} characters",
+                started.elapsed(),
+                line.len()
             );
         }
     }
