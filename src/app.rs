@@ -7977,6 +7977,19 @@ impl App {
                     preview.move_page(step);
                 }
             }
+            Action::PdfScrolled {
+                page,
+                offset,
+                viewport,
+            } => {
+                if let Some(preview) = &mut self.pdf_preview {
+                    let changed =
+                        preview.observe_scroll(egui::vec2(viewport.0, viewport.1), page, offset);
+                    if changed {
+                        ctx.request_repaint();
+                    }
+                }
+            }
             Action::ZoomPdfBy(factor) => {
                 if let Some(preview) = &mut self.pdf_preview {
                     preview.zoom_by(factor);
@@ -18623,6 +18636,34 @@ mod tests {
                 .as_ref()
                 .map(crate::pdf_preview::PreviewState::query),
             Some("needle")
+        );
+    }
+
+    #[test]
+    fn pdf_scroll_position_is_applied_after_the_frame() {
+        let ctx = egui::Context::default();
+        let file = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
+        std::fs::write(file.path(), crate::pdf::demo_pdf()).unwrap();
+        let mut app = app();
+        app.open_chat = Some("test-chat".into());
+        app.apply(Action::PreviewPdf(file.path().to_owned()), &ctx);
+        app.apply(
+            Action::PdfScrolled {
+                page: 0,
+                offset: 25.0,
+                viewport: (600.0, 712.0),
+            },
+            &ctx,
+        );
+        let preview = app.pdf_preview.as_ref().expect("PDF preview opens");
+        assert_eq!(preview.page(), 0);
+        let pages = [egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(600.0, 800.0),
+        )];
+        assert_eq!(
+            preview.restored_offset(&pages, egui::vec2(600.0, 672.0), 600.0),
+            Some(egui::vec2(0.0, 25.0))
         );
     }
 

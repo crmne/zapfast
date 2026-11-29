@@ -459,13 +459,17 @@ fn page(
     let mut scroll = egui::ScrollArea::both()
         .id_salt(("pdf-document", preview.path()))
         .auto_shrink(false);
-    if let Some(page) = preview.take_jump() {
+    if let Some((page, from_search)) = preview.take_jump() {
         let doc_size = preview.page_dimensions(page);
-        let matched = (doc_size.x > 0.0 && doc_size.y > 0.0)
+        let matched = from_search
             .then(|| preview.active_match_rect(page))
             .flatten()
             .map(|found| document_rect(found, pages[page], doc_size));
         scroll = scroll.scroll_offset(jump_scroll_offset(pages[page], matched, view.size(), width));
+    } else if let Some(offset) = preview.restored_offset(&pages, view.size(), width) {
+        // The header reflow changed the viewport. Keep the reader on the same
+        // sheet instead of letting the old absolute offset show the next one.
+        scroll = scroll.scroll_offset(offset);
     }
     ui.scope_builder(UiBuilder::new().max_rect(view), |ui| {
         let output = scroll.show_viewport(ui, |ui, viewport| {
@@ -575,9 +579,12 @@ fn page(
         // Use the page at the reading edge, so a jump to a short sheet
         // doesn't immediately skip it in favor of a taller sheet below it.
         let current = visible.start.min(pages.len() - 1);
-        if preview.scrolled_to(current) {
-            ui.ctx().request_repaint();
-        }
+        let offset = (top - pages[current].top()).clamp(0.0, pages[current].height());
+        actions.push(Action::PdfScrolled {
+            page: current,
+            offset,
+            viewport: (view.x, view.y),
+        });
         preview.request_visible(
             view.size(),
             ui.ctx().pixels_per_point(),

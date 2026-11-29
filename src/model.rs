@@ -2978,6 +2978,14 @@ pub enum Action {
     PreviewPdf(PathBuf),
     /// Moves the PDF viewer one page backward or forward.
     PdfPage(i8),
+    /// Records the PDF page and position reached by scrolling after drawing.
+    /// The viewport lets a later frame restore the position after reflow.
+    PdfScrolled {
+        page: usize,
+        /// Document points below the top edge of `page`.
+        offset: f32,
+        viewport: (f32, f32),
+    },
     /// Multiplies the PDF viewer's zoom by this factor.
     ZoomPdfBy(f32),
     /// Fits the current PDF page to the viewer.

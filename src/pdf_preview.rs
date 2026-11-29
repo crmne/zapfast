@@ -4,7 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use egui::{Key, Modifiers, TextureHandle};
-use unicode_casefold::UnicodeCaseFold;
+use icu_casemap::CaseMapper;
 
 use crate::model::ChatId;
 use crate::pdf::{self, Event, Request, TextGlyph, Worker};
@@ -29,6 +29,16 @@ struct SearchMatch {
     start: usize,
     first: usize,
     last: usize,
+}
+
+/// The reading position observed after a frame, used when a later layout has
+/// a different viewport and egui would otherwise keep an absolute offset.
+#[derive(Clone, Copy, Debug)]
+struct ReadingPosition {
+    viewport: egui::Vec2,
+    page: usize,
+    /// Document points below the top edge of `page`.
+    offset: f32,
 }
 
 /// Where a page was painted, so a pointer can be mapped back to its document.
@@ -73,6 +83,7 @@ pub struct PreviewState {
     zoom: f32,
     jump: Option<usize>,
     jump_from_search: bool,
+    reading: Option<ReadingPosition>,
     requested: Option<(u64, usize, f32)>,
     /// Pages the current viewport may cache. A completion outside this set is
     /// stale and must not evict a page still on screen.
@@ -107,6 +118,7 @@ impl PreviewState {
             zoom: 1.0,
             jump: Some(0),
             jump_from_search: false,
+            reading: None,
             requested: None,
             candidates: Vec::new(),
             rendered: VecDeque::new(),
@@ -262,10 +274,14 @@ impl PreviewState {
         // already has a texture, so a shorter viewport frees its old sheets.
         self.cache_limit = cache_limit(&visible);
         let nearby = [visible.end, visible.start.saturating_sub(1)];
-        let mut candidates: Vec<_> = visible
+        // Keep the visible pages first in request order. Only one raster can
+        // be pending, so an offscreen neighbor must not delay what is on screen.
+        let request_order: Vec<_> = visible
+            .clone()
             .chain(nearby)
             .filter(|&page| page < self.pages.len())
             .collect();
+        let mut candidates = request_order.clone();
         candidates.sort_unstable();
         candidates.dedup();
         self.candidates = candidates.clone();
@@ -274,7 +290,7 @@ impl PreviewState {
         if self.requested.is_some() {
             return;
         }
-        let Some((page, scale)) = candidates.iter().find_map(|&page| {
+        let Some((page, scale)) = request_order.iter().find_map(|&page| {
             let (width, height) = self.pages[page];
             let scale = pdf::render_scale_with_side(
                 width,
@@ -382,15 +398,45 @@ impl PreviewState {
             .collect()
     }
 
-    pub fn take_jump(&mut self) -> Option<usize> {
+    /// Returns the page and whether the jump came from a search result. Page
+    /// buttons must land at the top even when a match is active on that page.
+    pub fn take_jump(&mut self) -> Option<(usize, bool)> {
+        let from_search = self.jump_from_search;
         self.jump_from_search = false;
-        self.jump.take()
+        self.jump.take().map(|page| (page, from_search))
     }
 
-    pub fn scrolled_to(&mut self, page: usize) -> bool {
+    /// Records the position observed after drawing. Returns whether the page
+    /// changed, so the window can wake for the next frame.
+    pub fn observe_scroll(&mut self, viewport: egui::Vec2, page: usize, offset: f32) -> bool {
+        self.reading = Some(ReadingPosition {
+            viewport,
+            page,
+            offset,
+        });
         let changed = self.page != page;
         self.page = page;
         changed
+    }
+
+    /// Where to put the scroll offset when the viewport changed and there was
+    /// no explicit jump. The position is kept on the same page at the same
+    /// distance from its top, rather than at the same absolute document point.
+    pub fn restored_offset(
+        &self,
+        pages: &[egui::Rect],
+        viewport: egui::Vec2,
+        width: f32,
+    ) -> Option<egui::Vec2> {
+        let reading = self.reading?;
+        if reading.viewport == viewport {
+            return None;
+        }
+        let page = pages.get(reading.page)?;
+        Some(egui::vec2(
+            (width - viewport.x) / 2.0,
+            page.top() + reading.offset.min(page.height()),
+        ))
     }
 
     pub fn zoom(&self) -> f32 {
@@ -675,7 +721,7 @@ impl PreviewState {
                 .iter()
                 .enumerate()
                 .min_by(|(_, a), (_, b)| {
-                    glyph_distance(a.rect, document).total_cmp(&glyph_distance(b.rect, document))
+                    glyph_distance(a, document).total_cmp(&glyph_distance(b, document))
                 })
                 .map(|(glyph, _)| TextCursor {
                     page: geometry.page,
@@ -788,7 +834,8 @@ impl PreviewState {
     fn recompute_matches(&mut self) {
         self.matches.clear();
         self.active_match = 0;
-        let needle: String = self.query.chars().case_fold().collect();
+        let mapper = CaseMapper::new();
+        let needle = mapper.fold_string(&self.query).into_owned();
         if needle.is_empty() {
             return;
         }
@@ -807,7 +854,7 @@ impl PreviewState {
                     folded.push(' ');
                     owners.push(index);
                 }
-                for c in glyph.text.chars().case_fold() {
+                for c in mapper.fold_string(&glyph.text).chars() {
                     // Full folding can expand one glyph into several chars.
                     // Each emitted char still belongs to the glyph that made
                     // it, and `String::find` returns a byte offset, so every
@@ -861,7 +908,8 @@ fn line_changed(previous: &TextGlyph, glyph: &TextGlyph) -> bool {
     (dx * by - dy * bx).abs() > line_height * 0.55
 }
 
-fn glyph_distance(rect: egui::Rect, point: egui::Pos2) -> f32 {
+fn glyph_distance(glyph: &TextGlyph, point: egui::Pos2) -> f32 {
+    let rect = glyph.rect;
     let dx = if point.x < rect.min.x {
         rect.min.x - point.x
     } else if point.x > rect.max.x {
@@ -876,8 +924,18 @@ fn glyph_distance(rect: egui::Rect, point: egui::Pos2) -> f32 {
     } else {
         0.0
     };
-    // Prefer glyphs on the same line before jumping lines.
-    dy * 4.0 + dx
+    let (bx, by) = glyph.baseline;
+    let length = bx.hypot(by);
+    let (bx, by) = if length > 0.0 {
+        (bx / length, by / length)
+    } else {
+        (1.0, 0.0)
+    };
+    // Weight the distance across the text line more than the distance along
+    // it, so a rotated run keeps a drag on its own line.
+    let along = (dx * bx + dy * by).abs();
+    let across = (dy * bx - dx * by).abs();
+    across * 4.0 + along
 }
 
 fn union_rects(glyphs: &[TextGlyph], first: usize, last: usize) -> egui::Rect {
@@ -981,6 +1039,7 @@ mod tests {
             zoom: 1.0,
             jump: None,
             jump_from_search: false,
+            reading: None,
             requested: None,
             candidates: Vec::new(),
             rendered: VecDeque::new(),
@@ -1000,7 +1059,7 @@ mod tests {
         assert_eq!(state.page(), 0);
         state.move_page(1);
         assert_eq!(state.page(), 1);
-        assert_eq!(state.take_jump(), Some(1));
+        assert_eq!(state.take_jump(), Some((1, false)));
         state.move_page(1);
         assert_eq!(state.page(), 1);
         state.zoom_by(2.0);
@@ -1009,6 +1068,26 @@ mod tests {
         assert_eq!(state.zoom(), 2.0);
         state.fit();
         assert_eq!(state.zoom(), 1.0);
+    }
+
+    #[test]
+    fn reflow_restores_the_top_page_and_its_offset() {
+        let mut state = test_state();
+        state.pages = vec![(600.0, 800.0); 30];
+        let before = vec2(600.0, 712.0);
+        let after = vec2(600.0, 672.0);
+        assert!(state.observe_scroll(before, 19, 200.0));
+        assert_eq!(state.page(), 19);
+        let pages = state.layout(after);
+        let width = pages
+            .iter()
+            .map(|page| page.width())
+            .fold(after.x, f32::max);
+        assert_eq!(
+            state.restored_offset(&pages, after, width),
+            Some(vec2((width - after.x) / 2.0, pages[19].top() + 200.0))
+        );
+        assert_eq!(state.restored_offset(&pages, before, width), None);
     }
 
     #[test]
@@ -1080,7 +1159,7 @@ mod tests {
         assert_eq!(state.match_count(), 1);
         assert_eq!(
             state.take_jump(),
-            Some(1),
+            Some((1, true)),
             "a late match gets the first jump"
         );
         state.add_text(2, vec![Vec::new()], true, true);
@@ -1134,7 +1213,7 @@ mod tests {
         state.set_query("missing".into());
         assert_eq!(
             state.take_jump(),
-            Some(1),
+            Some((1, false)),
             "navigation jumps survive query changes"
         );
 
@@ -1155,6 +1234,23 @@ mod tests {
             None,
             "late-match jumps are search jumps too"
         );
+    }
+
+    #[test]
+    fn page_buttons_keep_navigation_jumps_out_of_search_mode() {
+        let mut state = test_state();
+        state.pages = vec![(200.0, 300.0); 2];
+        state.set_text(vec![
+            vec![glyph(0, 0, "needle", 0.0)],
+            vec![glyph(1, 0, "other", 0.0)],
+        ]);
+        state.set_query("needle".into());
+        assert_eq!(state.take_jump(), Some((0, true)));
+        state.step_match(0);
+        state.move_page(1);
+        assert_eq!(state.take_jump(), Some((1, false)));
+        state.move_page(-1);
+        assert_eq!(state.take_jump(), Some((0, false)));
     }
 
     #[test]
@@ -1318,6 +1414,18 @@ mod tests {
     }
 
     #[test]
+    fn a_visible_page_is_requested_before_its_offscreen_neighbor() {
+        let file = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
+        std::fs::write(file.path(), crate::pdf::demo_pdf()).unwrap();
+        let mut state = test_state();
+        state.pages = vec![(200.0, 300.0); 4];
+        state.worker = Some(Worker::spawn(file.path(), egui::Context::default()).unwrap());
+        state.request_visible(vec2(200.0, 300.0), 1.0, 4_096, 2..3);
+        let (_, page, _) = state.requested.expect("a page is requested");
+        assert_eq!(page, 2, "the sheet on screen comes before page 1");
+    }
+
+    #[test]
     fn a_render_error_does_not_block_another_scale() {
         let file = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
         std::fs::write(file.path(), crate::pdf::demo_pdf()).unwrap();
@@ -1417,13 +1525,13 @@ mod tests {
         assert_eq!(state.match_rects(1).len(), 1);
         state.step_match(1);
         assert_eq!(state.active_match(), 2);
-        assert_eq!(state.take_jump(), Some(1));
+        assert_eq!(state.take_jump(), Some((1, true)));
         state.step_match(1);
         assert_eq!(state.active_match(), 1);
-        assert_eq!(state.take_jump(), Some(0));
+        assert_eq!(state.take_jump(), Some((0, true)));
         state.step_match(-1);
         assert_eq!(state.active_match(), 2);
-        assert_eq!(state.take_jump(), Some(1));
+        assert_eq!(state.take_jump(), Some((1, true)));
         state.set_query(String::new());
         assert_eq!(state.match_count(), 0);
         assert!(state.match_rects(0).is_empty());
@@ -1500,6 +1608,18 @@ mod tests {
             "the folded `ss` bytes stay owned by the ß glyph"
         );
         assert_eq!(state.match_rects(0).len(), 1);
+    }
+
+    #[test]
+    fn full_case_folding_matches_the_georgian_asomtavruli_letter_an() {
+        let mut state = test_state();
+        state.set_text(vec![vec![glyph(0, 0, "\u{10D0}\u{10D1}", 0.0)]]);
+        state.set_query("\u{1C90}\u{1C91}".into());
+        assert_eq!(
+            state.match_count(),
+            1,
+            "current Unicode data folds U+1C90 to U+10D0"
+        );
     }
 
     #[test]
@@ -1607,5 +1727,47 @@ mod tests {
         // Extending into whitespace past the end of line 2 picks "Second".
         assert!(state.select(egui::pos2(300.0, 100.0), &pages, true));
         assert_eq!(state.selection_text().as_deref(), Some("First\nSecond"));
+    }
+
+    #[test]
+    fn a_drag_on_rotated_text_stays_on_the_same_line() {
+        let mut state = test_state();
+        let first = TextGlyph {
+            page: 0,
+            order: 0,
+            text: "First".into(),
+            origin: (10.0, 10.0),
+            baseline: (0.0, 1.0),
+            rect: egui::Rect::from_min_max(egui::pos2(10.0, 10.0), egui::pos2(30.0, 50.0)),
+        };
+        let same_line = TextGlyph {
+            page: 0,
+            order: 1,
+            text: "down".into(),
+            origin: (10.0, 65.0),
+            baseline: (0.0, 1.0),
+            rect: egui::Rect::from_min_max(egui::pos2(10.0, 65.0), egui::pos2(30.0, 105.0)),
+        };
+        let next_line = TextGlyph {
+            page: 0,
+            order: 2,
+            text: "aside".into(),
+            origin: (31.0, 55.0),
+            baseline: (0.0, 1.0),
+            rect: egui::Rect::from_min_max(egui::pos2(31.0, 55.0), egui::pos2(51.0, 95.0)),
+        };
+        state.set_text(vec![vec![first, same_line, next_line]]);
+        let pages = [PageGeometry {
+            page: 0,
+            rect: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(200.0, 300.0)),
+            size: vec2(200.0, 300.0),
+        }];
+        assert!(state.select(egui::pos2(20.0, 20.0), &pages, false));
+        assert!(state.select(egui::pos2(20.0, 60.0), &pages, true));
+        assert_eq!(
+            state.selection_text().as_deref(),
+            Some("Firstdown"),
+            "the nearer glyph along the vertical baseline wins"
+        );
     }
 }
