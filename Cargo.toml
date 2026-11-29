@@ -370,7 +370,8 @@ demo = []
 lto = "thin"
 codegen-units = 1
 strip = true
-panic = "abort"
+# Malformed PDFs are handled on a worker whose panic guards need unwinding.
+panic = "unwind"
 
 # Full debuginfo tripled link time and test-build time; CARGO_PROFILE_DEV_DEBUG=true restores it.
 [profile.dev]
