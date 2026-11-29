@@ -2989,6 +2989,15 @@ pub enum Action {
         fraction: f32,
         viewport: (f32, f32),
     },
+    /// Acknowledges the page or match jump the PDF view used in this frame.
+    PdfJumpApplied,
+    /// Requests rasters for the PDF pages the view drew in this frame.
+    PdfRequestVisible {
+        viewport: (f32, f32),
+        pixels_per_point: f32,
+        max_texture_side: usize,
+        visible: (usize, usize),
+    },
     /// Selects PDF text from a pointer position after drawing.
     PdfSelectText {
         pointer: (f32, f32),

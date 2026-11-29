@@ -49,7 +49,6 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let height = header_height(screen.width(), preview.search_open());
     let header_rect = Rect::from_min_size(screen.min, vec2(screen.width(), height));
     let stage = Rect::from_min_max(egui::pos2(screen.left(), header_rect.bottom()), screen.max);
-    preview.poll(ctx);
 
     let mut actions = Vec::new();
     let id = modal_id();
@@ -459,7 +458,8 @@ fn page(
     let mut scroll = egui::ScrollArea::both()
         .id_salt(("pdf-document", preview.path()))
         .auto_shrink(false);
-    if let Some((page, from_search)) = preview.take_jump() {
+    let jumping = preview.pending_jump().is_some();
+    if let Some((page, from_search)) = preview.pending_jump() {
         let doc_size = preview.page_dimensions(page);
         let matched = from_search
             .then(|| preview.active_match_rect(page))
@@ -606,13 +606,20 @@ fn page(
             fraction,
             viewport: (view.width(), view.height()),
         });
-        preview.request_visible(
-            view.size(),
-            ui.ctx().pixels_per_point(),
-            ui.ctx().input(|input| input.max_texture_side),
-            visible,
-        );
+        let pixels_per_point = ui.ctx().pixels_per_point();
+        let max_texture_side = ui.ctx().input(|input| input.max_texture_side);
+        actions.push(Action::PdfRequestVisible {
+            viewport: (view.width(), view.height()),
+            pixels_per_point,
+            max_texture_side,
+            visible: (visible.start, visible.end),
+        });
     });
+    // Acknowledge last: the scroll observation queued inside the viewport
+    // must still see the pending jump and leave the page it chose alone.
+    if jumping {
+        actions.push(Action::PdfJumpApplied);
+    }
 }
 
 fn visible_pages(pages: &[Rect], top: f32, height: f32) -> std::ops::Range<usize> {

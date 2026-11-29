@@ -42,9 +42,13 @@ pub struct TextGlyph {
     pub order: usize,
     pub text: String,
     pub origin: (f32, f32),
-    /// Unit vector along the text baseline in render-space document points.
+    /// Unit vector along the text's forward advance in render-space document
+    /// points, not merely the glyph transform's horizontal axis.
     pub baseline: (f32, f32),
     pub rect: egui::Rect,
+    /// A space inferred from a gap rather than encoded in the PDF. It keeps
+    /// Find and Copy readable without painting a highlight across the gap.
+    pub inferred_space: bool,
 }
 
 #[derive(Debug)]
@@ -259,6 +263,22 @@ fn run(
         for page in first..end {
             if stopped(&cancelled) {
                 return;
+            }
+            // A visible page can be requested while a slow page is being
+            // indexed. Serve it before starting the next one, without sending
+            // a separate text event for every page in the batch.
+            while let Ok(request) = requests.try_recv() {
+                if !serve_request(
+                    request,
+                    pages,
+                    &interpreter,
+                    &settings,
+                    &events,
+                    &context,
+                    &cancelled,
+                ) {
+                    return;
+                }
             }
             if remaining == 0 {
                 partial = true;
@@ -493,6 +513,7 @@ fn extract_page(
         limit: limit.min(MAX_GLYPHS_PER_PAGE),
         truncated: false,
         last_fill: None,
+        dropped_fill: None,
         last_extent: None,
     };
     interpret_page(page_ref, &mut context, &mut extractor);
@@ -512,6 +533,53 @@ fn extraction_outcome<E>(result: Result<(Vec<TextGlyph>, bool), E>) -> (Vec<Text
 /// recognize Hayro's fill and stroke callbacks for the same text without
 /// merging independent runs that share only an origin.
 type RunSignature = Vec<(String, [u64; 6])>;
+
+/// A bounded identity used once a page has no index capacity left. It lets a
+/// paired stroke be recognized without walking or allocating the full visible
+/// content signature for a run that cannot be stored.
+#[derive(Clone, Copy, PartialEq)]
+struct RunMarker {
+    glyphs: usize,
+    hash: u64,
+}
+
+fn run_marker(glyph_run: &GlyphRun<'_, '_>) -> RunMarker {
+    const OFFSET: u64 = 0xcbf29ce484222325;
+    const PRIME: u64 = 0x100000001b3;
+    const SAMPLE: usize = 8;
+    fn mix(hash: &mut u64, value: u64) {
+        *hash ^= value;
+        *hash = hash.wrapping_mul(PRIME);
+    }
+    fn mix_unicode(hash: &mut u64, unicode: BfString) {
+        match unicode {
+            BfString::Char(ch) => mix(hash, u64::from(ch)),
+            BfString::String(text) => {
+                mix(hash, text.len() as u64);
+                for byte in text.as_bytes() {
+                    mix(hash, u64::from(*byte));
+                }
+            }
+        }
+    }
+    let glyphs = glyph_run.glyphs();
+    let mut hash = OFFSET;
+    mix(&mut hash, glyphs.len() as u64);
+    for glyph in glyphs.iter().take(SAMPLE) {
+        if let Some(unicode) = glyph.as_unicode() {
+            mix_unicode(&mut hash, unicode);
+        }
+    }
+    for glyph in glyphs.iter().rev().take(SAMPLE) {
+        if let Some(unicode) = glyph.as_unicode() {
+            mix_unicode(&mut hash, unicode);
+        }
+    }
+    RunMarker {
+        glyphs: glyphs.len(),
+        hash,
+    }
+}
 
 fn run_signature(glyph_run: &GlyphRun<'_, '_>, props: &DrawProps<'_>) -> RunSignature {
     glyph_run
@@ -546,6 +614,9 @@ struct TextExtractor {
     limit: usize,
     truncated: bool,
     last_fill: Option<RunSignature>,
+    /// Identity of a fill that had no room left to index its text. Its paired
+    /// stroke still arrives, but needs no full signature to be recognized.
+    dropped_fill: Option<RunMarker>,
     /// Furthest point of the last emitted glyph along its own baseline,
     /// measured from that glyph's origin. Kept out of `TextGlyph` because only
     /// extraction needs it.
@@ -565,6 +636,22 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
         props: DrawProps<'_>,
         draw_mode: &DrawMode,
     ) {
+        let marker = run_marker(glyph_run);
+        if self.glyphs.len() >= self.limit {
+            // No run can be stored now. A compact marker still consumes the
+            // stroke paired with a fill that ran out of room, so the next
+            // unrelated run cannot inherit its identity.
+            self.truncated = true;
+            if matches!(draw_mode, DrawMode::Stroke(_)) && self.dropped_fill == Some(marker) {
+                self.dropped_fill = None;
+            } else if matches!(draw_mode, DrawMode::Fill(_)) {
+                self.dropped_fill = Some(marker);
+            } else {
+                self.dropped_fill = None;
+            }
+            self.last_fill = None;
+            return;
+        }
         let signature = run_signature(glyph_run, &props);
         // Fill-and-stroke text arrives as a fill callback followed by a
         // stroke callback for the same run. Index that pair once, while a
@@ -578,10 +665,7 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
         } else {
             None
         };
-        if self.glyphs.len() >= self.limit {
-            self.truncated = true;
-            return;
-        }
+        self.dropped_fill = None;
         let glyphs = glyph_run.glyphs();
         for (index, glyph) in glyphs.iter().enumerate() {
             let text = match glyph.as_unicode() {
@@ -599,11 +683,15 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
             let x_scale = a.hypot(b);
             let y_scale = c.hypot(d);
             let vertical = matches!(glyph_run.writing_mode(), WritingMode::Vertical);
-            let advance_axis = if vertical { (c, d) } else { (a, b) };
-            let advance_scale = advance_axis.0.hypot(advance_axis.1);
+            let transform_axis = if vertical { (c, d) } else { (a, b) };
+            let advance_scale = transform_axis.0.hypot(transform_axis.1);
+            // An upright vertical font advances against the outline transform's
+            // Y axis. The baseline used for gaps must point where the next
+            // glyph actually goes, not along the transform axis.
+            let forward_sign = if vertical { -1.0 } else { 1.0 };
             let baseline_units = (
-                advance_axis.0 / advance_scale,
-                advance_axis.1 / advance_scale,
+                forward_sign * transform_axis.0 / advance_scale,
+                forward_sign * transform_axis.1 / advance_scale,
             );
             let baseline = (baseline_units.0 as f32, baseline_units.1 as f32);
             let em_x = (x_scale * UNITS_PER_EM) as f32;
@@ -628,12 +716,13 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
             let advance_units = font_advance
                 .or(next_advance)
                 .unwrap_or(UNITS_PER_EM * 0.55 * text.chars().count().max(1) as f64);
+            let forward_units = forward_sign * advance_units;
             let corners = if vertical {
                 [
                     Point::new(GLYPH_BOTTOM_UNITS, 0.0),
                     Point::new(GLYPH_TOP_UNITS, 0.0),
-                    Point::new(GLYPH_TOP_UNITS, advance_units),
-                    Point::new(GLYPH_BOTTOM_UNITS, advance_units),
+                    Point::new(GLYPH_TOP_UNITS, forward_units),
+                    Point::new(GLYPH_BOTTOM_UNITS, forward_units),
                 ]
             } else {
                 [
@@ -685,8 +774,10 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
                 let aligned = (dx * by - dy * bx).abs() < height * 0.4;
                 if same_baseline(prev.baseline, baseline_units) && aligned {
                     let gap = word_gap(prev, prev_extent, (origin.x, origin.y));
+                    // A wide gutter is still one word boundary, but an entire
+                    // page's width is not a single space.
                     let needs_space = gap > height * 0.22
-                        && gap < height * 4.0
+                        && gap < height * 12.0
                         && !prev.text.chars().last().is_some_and(char::is_whitespace)
                         && !text.chars().next().is_some_and(char::is_whitespace);
                     if needs_space && self.glyphs.len() < self.limit {
@@ -696,17 +787,20 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
                         let (pbx, pby) = prev.baseline;
                         let start =
                             egui::pos2(origin.x as f32 - pbx * gap, origin.y as f32 - pby * gap);
-                        let end = egui::pos2(origin.x as f32, origin.y as f32);
                         self.glyphs.push(TextGlyph {
                             page: self.page,
                             order: self.order,
                             text: " ".into(),
                             origin: (start.x, start.y),
                             baseline: prev.baseline,
+                            // The separator is searchable text, not painted
+                            // text. A zero-size rect keeps it out of hit
+                            // testing and selection overlays.
                             rect: egui::Rect::from_min_max(
-                                egui::pos2(start.x.min(end.x), start.y.min(end.y)),
-                                egui::pos2(start.x.max(end.x), start.y.max(end.y)),
+                                egui::pos2(start.x, start.y),
+                                egui::pos2(start.x, start.y),
                             ),
+                            inferred_space: true,
                         });
                         self.last_extent = Some(gap);
                         self.order += 1;
@@ -715,6 +809,10 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
             }
             if self.glyphs.len() >= self.limit {
                 self.truncated = true;
+                if matches!(draw_mode, DrawMode::Fill(_)) {
+                    self.dropped_fill = Some(marker);
+                    self.last_fill = None;
+                }
                 return;
             }
             self.glyphs.push(TextGlyph {
@@ -724,6 +822,7 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
                 origin: (origin.x as f32, origin.y as f32),
                 baseline,
                 rect,
+                inferred_space: false,
             });
             self.last_extent = Some(extent);
             self.order += 1;
@@ -880,8 +979,22 @@ mod tests {
         Pdf::new(serialize_pdf(&bodies)).unwrap()
     }
 
+    fn wide_gap_pdf() -> Pdf {
+        let content = b"BT /F1 12 Tf 20 260 Td (cat) Tj ET\nBT /F1 12 Tf 140 260 Td (dog) Tj ET\n";
+        let bodies = [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+            stream(content),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+        ];
+        Pdf::new(serialize_pdf(&bodies)).unwrap()
+    }
+
     fn vertical_gap_pdf() -> Pdf {
-        let codes: [u16; 11] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+        // No space is encoded. The word boundary must come from the gap
+        // adjustment between the two runs of letters.
+        let codes: [u16; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
         let hex = |slice: &[u16]| {
             format!(
                 "<{}>",
@@ -892,11 +1005,11 @@ mod tests {
             )
         };
         let content = format!(
-            "BT /F1 12 Tf 1 0 0 1 100 270 Tm [{} -400 {}] TJ ET\n",
+            "BT /F1 12 Tf 1 0 0 1 100 270 Tm [{} 400 {}] TJ ET\n",
             hex(&codes[..5]),
             hex(&codes[5..])
         );
-        let bfchar = b"Hello world"
+        let bfchar = b"Helloworld"
             .iter()
             .zip(codes.iter())
             .map(|(byte, code)| format!("<{:04X}> <{:04X}>", code, u16::from(*byte)))
@@ -936,22 +1049,40 @@ mod tests {
     }
 
     #[test]
+    fn separate_runs_with_a_wide_gap_infer_a_word_boundary() {
+        let pdf = wide_gap_pdf();
+        let text = extract_text(pdf.pages());
+        let joined: String = text[0].iter().map(|g| g.text.as_str()).collect();
+        assert_eq!(joined, "cat dog", "{joined}");
+        assert!(
+            text[0].iter().any(|glyph| glyph.inferred_space),
+            "the wide same-baseline gap must still separate the words"
+        );
+    }
+
+    #[test]
     fn vertical_tj_word_gaps_follow_the_advance_direction() {
         let pdf = vertical_gap_pdf();
         let text = extract_text(pdf.pages());
         let joined: String = text[0].iter().map(|g| g.text.as_str()).collect();
         assert_eq!(joined, "Hello world", "{joined}");
-        assert_eq!(text[0][0].baseline, (0.0, -1.0));
-        // Vertical PDF metrics advance against the glyph transform's Y axis.
-        // With the page flipped into render space, that is down the page.
-        let (bx, by) = text[0][0].baseline;
-        let dx = text[0][1].origin.0 - text[0][0].origin.0;
-        let dy = text[0][1].origin.1 - text[0][0].origin.1;
+        assert_eq!(text[0][0].baseline, (0.0, 1.0));
+        // The fixture's negative vertical metric moves the next origin down
+        // the page in device coordinates, whatever sign the outline uses.
+        let first = &text[0][0];
+        let later = text[0]
+            .iter()
+            .find(|glyph| glyph.text == "w")
+            .expect("the second word is indexed");
         assert!(
-            -(dx * bx + dy * by) > 0.0,
+            later.origin.1 > first.origin.1,
             "an upright vertical run advances down the page: {:?} -> {:?}",
-            text[0][0].origin,
-            text[0][1].origin
+            first.origin,
+            later.origin
+        );
+        assert!(
+            text[0].iter().any(|glyph| glyph.inferred_space),
+            "the gap must supply the word boundary"
         );
     }
 
@@ -980,6 +1111,7 @@ mod tests {
             origin: (0.0, 1_000.0),
             baseline: (1.0, 0.0),
             rect: egui::Rect::from_min_max(egui::pos2(0.0, 990.0), egui::pos2(8.0, 1_010.0)),
+            inferred_space: false,
         };
         assert!((word_gap(&previous, 8.0, (8.0, 1_000.0))).abs() < 0.001);
         assert!((word_gap(&previous, 8.0, (8.0, 100.0))).abs() < 0.001);
