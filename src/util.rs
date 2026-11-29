@@ -1,7 +1,7 @@
 //! Small formatting helpers shared by the views.
 
 use jiff::civil::Date;
-use jiff::{Timestamp, Zoned};
+use jiff::{Timestamp, ZonedDateTime};
 
 use crate::i18n::Locale;
 
@@ -45,9 +45,9 @@ fn zone() -> jiff::tz::TimeZone {
 }
 
 /// Converts a Unix timestamp to local time.
-fn zoned(unix_seconds: i64) -> Option<Zoned> {
+fn zoned(unix_seconds: i64) -> Option<ZonedDateTime> {
     let timestamp = Timestamp::from_second(unix_seconds).ok()?;
-    Some(timestamp.to_zoned(zone()))
+    Some(timestamp.to_zoned_datetime(zone()))
 }
 
 /// Today's local date.
@@ -56,7 +56,7 @@ pub fn today() -> Date {
     if let Some(when) = fixed_clock::get().and_then(|clock| zoned(clock.now)) {
         return when.date();
     }
-    Zoned::now().date()
+    ZonedDateTime::now().date()
 }
 
 /// Whether the system shows times on a 12-hour clock. Read once per run.
@@ -185,7 +185,7 @@ mod clock_preference {
 }
 
 /// Time of day on the system's clock, such as "14:05" or "2:05 PM".
-fn hour_minute(when: &Zoned) -> String {
+fn hour_minute(when: &ZonedDateTime) -> String {
     time_of_day(when.hour(), when.minute(), twelve_hour_clock())
 }
 
@@ -235,7 +235,7 @@ pub fn chat_stamp(locale: Locale, unix_seconds: i64) -> String {
     stamp_relative_to(locale, when.date(), today(), &when)
 }
 
-fn stamp_relative_to(locale: Locale, date: Date, today: Date, when: &Zoned) -> String {
+fn stamp_relative_to(locale: Locale, date: Date, today: Date, when: &ZonedDateTime) -> String {
     let days = today
         .since(date)
         .map(|span| span.get_days())
@@ -343,7 +343,7 @@ pub fn last_seen(locale: Locale, unix_seconds: i64) -> String {
     last_seen_relative_to(locale, today(), &when)
 }
 
-fn last_seen_relative_to(locale: Locale, today: Date, when: &Zoned) -> String {
+fn last_seen_relative_to(locale: Locale, today: Date, when: &ZonedDateTime) -> String {
     use crate::i18n::gettext;
     let date = when.date();
     let time = hour_minute(when);
@@ -403,11 +403,15 @@ pub fn day_bounds(date: Date) -> Option<(i64, i64)> {
 /// midnight a clock change skips starts when the clock resumes, and the
 /// range is 23 or 25 hours long around a change.
 fn day_bounds_in(date: Date, zone: &jiff::tz::TimeZone) -> Option<(i64, i64)> {
-    let start = date.to_zoned(zone.clone()).ok()?.start_of_day().ok()?;
+    let start = date
+        .to_zoned_datetime(zone.clone())
+        .ok()?
+        .start_of_day()
+        .ok()?;
     let end = date
         .tomorrow()
         .ok()?
-        .to_zoned(zone.clone())
+        .to_zoned_datetime(zone.clone())
         .ok()?
         .start_of_day()
         .ok()?;
@@ -1291,7 +1295,7 @@ mod tests {
     fn stamps_fall_back_to_dates() {
         let when = Timestamp::from_second(1_700_000_000)
             .expect("valid")
-            .to_zoned(jiff::tz::TimeZone::UTC);
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC);
         let date = when.date();
         assert_eq!(
             stamp_relative_to(Locale::English, date, date, &when),
@@ -1328,7 +1332,7 @@ mod tests {
         // Tuesday 14 November 2023, 22:13 UTC.
         let when = Timestamp::from_second(1_700_000_000)
             .expect("valid")
-            .to_zoned(jiff::tz::TimeZone::UTC);
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC);
         let date = when.date();
         let time = time_of_day(22, 13, twelve_hour_clock());
         let later = |days: i64| {
@@ -1413,7 +1417,7 @@ mod tests {
     fn portuguese_stamps_are_translated() {
         let when = Timestamp::from_second(1_700_000_000)
             .expect("valid")
-            .to_zoned(jiff::tz::TimeZone::UTC);
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC);
         let date = when.date();
         for locale in [Locale::PortugueseBrazil, Locale::PortuguesePortugal] {
             assert_eq!(
@@ -1438,7 +1442,7 @@ mod tests {
     fn turkish_stamps_are_translated() {
         let when = Timestamp::from_second(1_700_000_000)
             .expect("valid")
-            .to_zoned(jiff::tz::TimeZone::UTC);
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC);
         let date = when.date();
         assert_eq!(
             stamp_relative_to(Locale::Turkish, date, date.tomorrow().expect("date"), &when),
