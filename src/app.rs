@@ -6068,7 +6068,8 @@ impl App {
         if !self.events_hidden && self.open_chat.as_deref() == Some(chat) {
             let preserve_view_once = self.pending_view_once || view_once;
             for (item, original) in pending {
-                self.pending.push(self.prepare_staged(item, original));
+                let staged = self.prepare_staged(item, original);
+                self.pending.push(staged);
             }
             // Recovery can merge with a newer draft. Keep the privacy choice;
             // send_pending refuses an unsupported combination until the user
