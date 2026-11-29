@@ -11916,6 +11916,79 @@ mod tests {
         ));
     }
 
+    /// A web address in a group's description opens when clicked (#1105).
+    #[test]
+    fn links_in_a_group_description_open() {
+        let mut app = app();
+        apply_flags(&mut app, Some("group-info"));
+        app.chats
+            .iter_mut()
+            .find(|chat| chat.id == SAMPLES[1].id)
+            .unwrap()
+            .group_description = Some("Description fixture https://example.com/sheet".into());
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let draw = |app: &mut App, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    app.background_frame(ui.ctx());
+                    app.frame_ui(ui);
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let mut output = draw(&mut app, Vec::new());
+        for _ in 0..2 {
+            output = draw(&mut app, Vec::new());
+        }
+        fn find(shape: &egui::Shape) -> Option<&egui::epaint::TextShape> {
+            match shape {
+                egui::Shape::Text(text)
+                    if text.galley.text().starts_with("Description fixture") =>
+                {
+                    Some(text)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(find),
+                _ => None,
+            }
+        }
+        let text = output
+            .shapes
+            .iter()
+            .find_map(|shape| find(&shape.shape))
+            .expect("description label");
+        let row = text.galley.rows.first().unwrap().rect();
+        // The address ends the line: its last characters are the link.
+        let on_link = text.pos + row.right_center().to_vec2() - egui::vec2(6.0, 0.0);
+        let opened = |output: &egui::FullOutput| {
+            output.platform_output.commands.iter().any(|command| {
+                matches!(command, egui::OutputCommand::OpenUrl(open) if open.url == "https://example.com/sheet")
+            })
+        };
+        let button = |pressed| egui::Event::PointerButton {
+            pos: on_link,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(
+            &mut app,
+            vec![egui::Event::PointerMoved(on_link), button(true)],
+        );
+        let released = draw(&mut app, vec![button(false)]);
+        let after = draw(&mut app, Vec::new());
+        assert!(opened(&released) || opened(&after));
+    }
+
     /// The pencil opens the name editor; Enter renames the group on WhatsApp,
     /// an unchanged name sends nothing, and Escape cancels without closing the
     /// dialog. The photo opens its menu.

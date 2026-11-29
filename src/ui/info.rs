@@ -748,7 +748,9 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
             .max_height(120.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                theme::selectable_text(ui, description, theme::regular(13.5), palette.text);
+                if let Some(url) = linked_text(ui, &palette, description, 13.5) {
+                    app.actions.push(Action::OpenUrl(url));
+                }
             });
     }
     // A locked chat's media stays in the locked folder: the section is not
@@ -2222,6 +2224,55 @@ fn group_photo(
 
 /// The group name being typed. Returns `Some(true)` when Enter or the check
 /// submits it, `Some(false)` when the cross cancels it.
+/// Selectable text with WhatsApp's markup whose web addresses open when
+/// clicked, as they do in a message: the clicked address, if any.
+fn linked_text(
+    ui: &mut egui::Ui,
+    palette: &theme::Palette,
+    text: &str,
+    size: f32,
+) -> Option<String> {
+    let style = crate::markup::Style {
+        size,
+        color: palette.text,
+        secondary: palette.secondary,
+        link: palette.link,
+        mention: palette.accent,
+    };
+    let laid = crate::markup::layout(ui, text, &[], &style, ui.available_width());
+    let (rect, response) = ui.allocate_exact_size(laid.galley.size(), Sense::click_and_drag());
+    // Register the emoji placements so a copy restores the original sequences.
+    if let Some(rows) = ui.ctx().data(|data| {
+        data.get_temp::<std::sync::Arc<std::sync::Mutex<Vec<crate::transcript::Row>>>>(
+            egui::Id::new("copy-rows"),
+        )
+    }) {
+        rows.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(crate::transcript::Row {
+                body: laid.galley.text().to_owned(),
+                placements: laid.placements().to_vec(),
+                ..Default::default()
+            });
+    }
+    let visible = ui.is_rect_visible(rect);
+    crate::markup::paint_selectable(ui, &laid, &response, rect.min, palette.text, visible);
+    let pos = response.hover_pos()?;
+    // Past a line's end the nearest character would be its last one.
+    laid.galley
+        .rows
+        .iter()
+        .any(|row| Rect::from_min_size(rect.min + row.pos.to_vec2(), row.row.size).contains(pos))
+        .then_some(())?;
+    let cursor = laid.galley.cursor_from_pos(pos - rect.min);
+    let url = laid.link_at(cursor.index.0)?;
+    if url.starts_with("tel:") {
+        return None;
+    }
+    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    response.clicked().then(|| url.to_owned())
+}
+
 /// The description's editor: `Some(true)` to save and `Some(false)` to cancel.
 /// Enter starts a new line, as a description may have several.
 fn group_description_field(app: &App, ui: &mut egui::Ui, draft: &mut String) -> Option<bool> {
