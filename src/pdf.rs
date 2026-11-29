@@ -221,12 +221,12 @@ fn run(
                 batch.push(Vec::new());
                 continue;
             }
-            let (extracted, truncated) =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    extract_page(&pages[page], page, remaining)
-                }))
-                .unwrap_or_default();
-            partial |= truncated;
+            let (extracted, incomplete) = extraction_outcome(std::panic::catch_unwind(
+                std::panic::AssertUnwindSafe(|| extract_page(&pages[page], page, remaining)),
+            ));
+            // A panic is not an empty page. Keep indexing the rest, but do
+            // not present the result as complete.
+            partial |= incomplete;
             remaining = remaining.saturating_sub(extracted.len());
             batch.push(extracted);
         }
@@ -448,9 +448,38 @@ fn extract_page(
         glyphs: Vec::new(),
         limit: limit.min(MAX_GLYPHS_PER_PAGE),
         truncated: false,
+        last_fill: None,
     };
     interpret_page(page_ref, &mut context, &mut extractor);
     (extractor.glyphs, extractor.truncated)
+}
+
+/// Turns one page extraction into glyphs and whether the index is incomplete.
+/// A panic must not look like a successfully empty page.
+fn extraction_outcome(result: Result<(Vec<TextGlyph>, bool), ()>) -> (Vec<TextGlyph>, bool) {
+    match result {
+        Ok((glyphs, truncated)) => (glyphs, truncated),
+        Err(_) => (Vec::new(), true),
+    }
+}
+
+/// The visible contents of one run, enough to recognize Hayro's fill and
+/// stroke callbacks for the same positioned text.
+type RunSignature = Vec<(String, [u64; 2])>;
+
+fn run_signature(glyph_run: &GlyphRun<'_, '_>, props: &DrawProps<'_>) -> RunSignature {
+    glyph_run
+        .glyphs()
+        .iter()
+        .filter_map(|glyph| {
+            let text = match glyph.as_unicode()? {
+                BfString::Char(c) => c.to_string(),
+                BfString::String(text) => text,
+            };
+            let origin = props.transform * glyph.transform() * Point::ZERO;
+            Some((text, [origin.x.to_bits(), origin.y.to_bits()]))
+        })
+        .collect()
 }
 
 struct TextExtractor {
@@ -459,6 +488,7 @@ struct TextExtractor {
     glyphs: Vec<TextGlyph>,
     limit: usize,
     truncated: bool,
+    last_fill: Option<RunSignature>,
 }
 
 impl hayro::hayro_interpret::Device<'_> for TextExtractor {
@@ -468,7 +498,25 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
 
     fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
 
-    fn draw_glyph_run(&mut self, glyph_run: &GlyphRun<'_, '_>, props: DrawProps<'_>, _: &DrawMode) {
+    fn draw_glyph_run(
+        &mut self,
+        glyph_run: &GlyphRun<'_, '_>,
+        props: DrawProps<'_>,
+        draw_mode: &DrawMode,
+    ) {
+        let signature = run_signature(glyph_run, &props);
+        // Fill-and-stroke text arrives as a fill callback followed by a
+        // stroke callback for the same run. Index that pair once, while a
+        // stroke-only run remains searchable.
+        if matches!(draw_mode, DrawMode::Stroke(_)) && self.last_fill.as_ref() == Some(&signature) {
+            self.last_fill = None;
+            return;
+        }
+        self.last_fill = if matches!(draw_mode, DrawMode::Fill(_)) {
+            Some(signature)
+        } else {
+            None
+        };
         if self.glyphs.len() >= self.limit {
             self.truncated = true;
             return;
@@ -539,26 +587,57 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
             );
             if let Some(prev) = self.glyphs.last()
                 && prev.page == self.page
-                && (origin.y as f32 - prev.origin.1).abs() < height * 0.4
             {
-                let gap = origin.x as f32 - prev.rect.max.x;
-                let needs_space = gap > height * 0.22
-                    && gap < height * 4.0
-                    && !prev.text.chars().last().is_some_and(char::is_whitespace)
-                    && !text.chars().next().is_some_and(char::is_whitespace);
-                if needs_space && self.glyphs.len() < self.limit {
-                    self.glyphs.push(TextGlyph {
-                        page: self.page,
-                        order: self.order,
-                        text: " ".into(),
-                        origin: (prev.rect.max.x, prev.origin.1),
-                        baseline,
-                        rect: egui::Rect::from_min_max(
-                            egui::pos2(prev.rect.max.x.min(origin.x as f32), rect.min.y),
-                            egui::pos2(prev.rect.max.x.max(origin.x as f32), rect.max.y),
-                        ),
-                    });
-                    self.order += 1;
+                let (bx, by) = baseline;
+                let dx = origin.x as f32 - prev.origin.0;
+                let dy = origin.y as f32 - prev.origin.1;
+                // Text advances along its baseline; a new line moves across
+                // it. Device X and Y only coincide with those for upright text.
+                let aligned = (dx * by - dy * bx).abs() < height * 0.4;
+                if aligned {
+                    let far_x = if bx >= 0.0 {
+                        prev.rect.max.x
+                    } else {
+                        prev.rect.min.x
+                    };
+                    let far_y = if by >= 0.0 {
+                        prev.rect.max.y
+                    } else {
+                        prev.rect.min.y
+                    };
+                    let gap =
+                        (origin.x as f32 * bx + origin.y as f32 * by) - (far_x * bx + far_y * by);
+                    let needs_space = gap > height * 0.22
+                        && gap < height * 4.0
+                        && !prev.text.chars().last().is_some_and(char::is_whitespace)
+                        && !text.chars().next().is_some_and(char::is_whitespace);
+                    if needs_space && self.glyphs.len() < self.limit {
+                        let start = egui::pos2(
+                            if bx.abs() >= by.abs() {
+                                far_x
+                            } else {
+                                prev.origin.0
+                            },
+                            if by.abs() >= bx.abs() {
+                                far_y
+                            } else {
+                                prev.origin.1
+                            },
+                        );
+                        let end = egui::pos2(origin.x as f32, origin.y as f32);
+                        self.glyphs.push(TextGlyph {
+                            page: self.page,
+                            order: self.order,
+                            text: " ".into(),
+                            origin: start,
+                            baseline,
+                            rect: egui::Rect::from_min_max(
+                                egui::pos2(start.x.min(end.x), start.y.min(end.y)),
+                                egui::pos2(start.x.max(end.x), start.y.max(end.y)),
+                            ),
+                        });
+                        self.order += 1;
+                    }
                 }
             }
             if self.glyphs.len() >= self.limit {
@@ -713,20 +792,56 @@ mod tests {
         );
     }
 
-    #[test]
-    fn tj_word_gaps_emit_space_glyphs() {
-        let content = b"BT /F1 12 Tf 20 260 Td [(Hello) -400 (world)] TJ ET\n";
+    fn tj_gap_pdf(matrix: &[u8]) -> Pdf {
+        let mut content = b"BT /F1 12 Tf ".to_vec();
+        content.extend_from_slice(matrix);
+        content.extend_from_slice(b" [(Hello) -400 (world)] TJ ET\n");
         let bodies = [
             b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
-            stream(content),
+            stream(&content),
             b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
         ];
-        let pdf = Pdf::new(serialize_pdf(&bodies)).unwrap();
+        Pdf::new(serialize_pdf(&bodies)).unwrap()
+    }
+
+    #[test]
+    fn tj_word_gaps_emit_space_glyphs() {
+        let pdf = tj_gap_pdf(b"1 0 0 1 20 260 Tm");
         let text = extract_text(pdf.pages());
         let joined: String = text[0].iter().map(|g| g.text.as_str()).collect();
         assert_eq!(joined, "Hello world");
+    }
+
+    #[test]
+    fn rotated_tj_word_gaps_follow_the_baseline() {
+        let pdf = tj_gap_pdf(b"0 1 -1 0 100 100 Tm");
+        let text = extract_text(pdf.pages());
+        let joined: String = text[0].iter().map(|g| g.text.as_str()).collect();
+        assert_eq!(joined, "Hello world");
+    }
+
+    fn text_mode_pdf(mode: u8) -> Pdf {
+        let content = format!("BT /F1 12 Tf {mode} Tr 20 260 Td (TOKEN) Tj ET\n");
+        let bodies = [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+            stream(content.as_bytes()),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+        ];
+        Pdf::new(serialize_pdf(&bodies)).unwrap()
+    }
+
+    #[test]
+    fn fill_and_stroke_text_is_indexed_once_but_stroke_only_is_indexed() {
+        for (mode, expected) in [(2, "TOKEN"), (1, "TOKEN")] {
+            let pdf = text_mode_pdf(mode);
+            let (glyphs, _) = extract_page(&pdf.pages()[0], 0, MAX_GLYPHS_PER_PAGE);
+            let joined: String = glyphs.iter().map(|glyph| glyph.text.as_str()).collect();
+            assert_eq!(joined, expected, "text rendering mode {mode}");
+        }
     }
 
     #[test]
@@ -764,6 +879,16 @@ mod tests {
             "rotated box should turn with the glyph: {rotated:?}"
         );
         assert_eq!(rotated.baseline, (0.0, -1.0));
+    }
+
+    #[test]
+    fn a_panicking_page_marks_the_index_partial() {
+        let (glyphs, incomplete) = extraction_outcome(Err(()));
+        assert!(glyphs.is_empty());
+        assert!(incomplete, "a panic is not an empty page");
+        let (glyphs, incomplete) = extraction_outcome(Ok((Vec::new(), false)));
+        assert!(glyphs.is_empty());
+        assert!(!incomplete, "an empty page can be complete");
     }
 
     #[test]
