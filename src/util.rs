@@ -1419,6 +1419,23 @@ mod tests {
         }
     }
 
+    /// Polish writes a month after a day's number in its genitive form,
+    /// "26 listopada 2026", and a calendar heading in the plain one (#1162).
+    #[test]
+    fn polish_dates_take_the_month_in_a_date() {
+        let date = jiff::civil::date(2026, 11, 26);
+        assert_eq!(
+            long_date(Locale::Polish, date),
+            format!(
+                "{}, 26 listopada 2026",
+                weekday_name(Locale::Polish, date.weekday())
+            )
+        );
+        assert_eq!(short_date(Locale::Polish, date), "26 lis 2026");
+        assert_eq!(month_heading(Locale::Polish, date), "listopad 2026");
+        assert_eq!(month_in_date(Locale::Polish, 9), "września");
+    }
+
     #[test]
     fn portuguese_stamps_are_translated() {
         let when = Timestamp::from_second(1_700_000_000)

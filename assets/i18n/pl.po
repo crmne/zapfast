@@ -469,7 +469,7 @@ msgstr "Oznacz jako przeczytane"
 
 #: src/ui/chats.rs:2103
 msgid "Mark as unread"
-msgstr "Nieprzeczytane"
+msgstr "Oznacz jako nieprzeczytane"
 
 #: src/ui/chats.rs:2109 src/ui/conversation.rs:673
 msgid "Unpin"
@@ -4190,3 +4190,75 @@ msgstr "Zatrzymaj"
 #, rust-format
 msgid "Voice message playing in {chat}"
 msgstr "Odtwarzanie wiadomości głosowej w czacie {chat}"
+
+# Translated ahead of the template
+#: src/util.rs:483
+msgctxt "month in a date"
+msgid "January"
+msgstr "stycznia"
+
+# Translated ahead of the template
+#: src/util.rs:484
+msgctxt "month in a date"
+msgid "February"
+msgstr "lutego"
+
+# Translated ahead of the template
+#: src/util.rs:485
+msgctxt "month in a date"
+msgid "March"
+msgstr "marca"
+
+# Translated ahead of the template
+#: src/util.rs:486
+msgctxt "month in a date"
+msgid "April"
+msgstr "kwietnia"
+
+# Translated ahead of the template
+#: src/util.rs:487
+msgctxt "month in a date"
+msgid "May"
+msgstr "maja"
+
+# Translated ahead of the template
+#: src/util.rs:488
+msgctxt "month in a date"
+msgid "June"
+msgstr "czerwca"
+
+# Translated ahead of the template
+#: src/util.rs:489
+msgctxt "month in a date"
+msgid "July"
+msgstr "lipca"
+
+# Translated ahead of the template
+#: src/util.rs:490
+msgctxt "month in a date"
+msgid "August"
+msgstr "sierpnia"
+
+# Translated ahead of the template
+#: src/util.rs:491
+msgctxt "month in a date"
+msgid "September"
+msgstr "września"
+
+# Translated ahead of the template
+#: src/util.rs:492
+msgctxt "month in a date"
+msgid "October"
+msgstr "października"
+
+# Translated ahead of the template
+#: src/util.rs:493
+msgctxt "month in a date"
+msgid "November"
+msgstr "listopada"
+
+# Translated ahead of the template
+#: src/util.rs:494
+msgctxt "month in a date"
+msgid "December"
+msgstr "grudnia"
