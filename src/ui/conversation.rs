@@ -5188,16 +5188,39 @@ fn bubble(
                     actions,
                 ));
             }
-            // An album row carries every member's reactions, each set
-            // reacting to its own item.
+            // In an album each member's reactions sit on its own tile, as on
+            // the phone, so a reader can tell which photo they belong to
+            // (#1067); any without a tile drawn keep the row under the
+            // bubble.
             let members = album.unwrap_or(std::slice::from_ref(message));
-            if members.iter().any(|member| !member.reactions.is_empty()) {
+            let tiles: Vec<(Rect, String)> = if album.is_some() {
+                ui.ctx()
+                    .data(|data| data.get_temp(album_tiles_id(id)))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let mut below = Vec::new();
+            for member in members.iter().filter(|member| !member.reactions.is_empty()) {
+                match tiles.iter().find(|(_, tile)| *tile == member.id) {
+                    Some((tile, _)) => {
+                        let mut on_tile = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(tile.shrink(TILE_REACTION_INSET))
+                                .layout(Layout::left_to_right(Align::Max)),
+                        );
+                        reactions(&mut on_tile, view, member, actions);
+                    }
+                    None => below.push(member),
+                }
+            }
+            if !below.is_empty() {
                 ui.add_space(-7.0);
                 ui.horizontal(|ui| {
                     if with_avatar {
                         ui.add_space(SENDER_AVATAR + 8.0);
                     }
-                    for member in members.iter().filter(|member| !member.reactions.is_empty()) {
+                    for member in below {
                         reactions(ui, view, member, actions);
                     }
                 });
@@ -5894,6 +5917,9 @@ fn bubble_frame(
                     quote_block(ui, view, member, quoted, settled.unwrap_or(cap), actions);
                 }
                 tiles = album_content(ui, view, messages, settled.unwrap_or(cap), actions);
+                // The row puts each member's reactions on its tile.
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(album_tiles_id(bubble_id), tiles.clone()));
                 None
             } else {
                 match settled {
@@ -7070,6 +7096,11 @@ fn reaction_groups(message: &Message) -> Vec<(&str, Vec<&crate::model::Reaction>
     groups
 }
 
+/// Where a message's reactions were drawn, for layout tests.
+pub fn reactions_rect_id(chat: &str, message: &str) -> egui::Id {
+    bubble_id(chat, message).with("reactions-rect")
+}
+
 fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mut Vec<Action>) {
     let palette = view.palette;
     let groups = reaction_groups(message);
@@ -7086,6 +7117,8 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
     );
     let line = widgets::line(ui, &label, theme::regular(13.0), palette.text, 200.0, 1);
     let (_, rect) = ui.allocate_space(line.size() + vec2(12.0, 6.0));
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(reactions_rect_id(&message.chat, &message.id), rect));
     let response = ui.interact(
         rect,
         bubble_id(&message.chat, &message.id).with("reactions"),
@@ -9409,6 +9442,15 @@ fn album_tile(
 pub fn album_tile_id(chat: &str, message: &str) -> egui::Id {
     bubble_id(chat, message).with("album-tile")
 }
+
+/// This frame's tiles of the album drawn in the bubble `bubble`, each with
+/// its member's id.
+fn album_tiles_id(bubble: egui::Id) -> egui::Id {
+    bubble.with("album-tiles")
+}
+
+/// How far a member's reactions sit inside its album tile's corner.
+const TILE_REACTION_INSET: f32 = 6.0;
 
 /// A carousel uses a short image preview; opening it shows the full picture.
 fn carousel_picture(
