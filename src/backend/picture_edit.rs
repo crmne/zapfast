@@ -308,14 +308,24 @@ fn turned_cropped_marked_quality(
 
 fn emoji_mark(picture: &mut image::RgbaImage, emoji: &str, at: (f32, f32), size: f32) {
     crate::emoji::available();
-    let Some(glyph) = fastframe_emoji::get().render(emoji, size.round().clamp(1.0, 512.0) as u32)
-    else {
+    let rendered_size = size.round().clamp(1.0, 512.0) as u32;
+    let Some(glyph) = fastframe_emoji::get().render(emoji, rendered_size) else {
         return;
     };
-    for y in 0..glyph.size[1] {
-        for x in 0..glyph.size[0] {
-            let left = at.0.round() as i64 + x as i64;
-            let top = at.1.round() as i64 + y as i64;
+    let factor = size.max(1.0) / rendered_size as f32;
+    let width = (glyph.size[0] as f32 * factor).round().max(1.0) as usize;
+    let height = (glyph.size[1] as f32 * factor).round().max(1.0) as usize;
+    let origin = (at.0.round() as i64, at.1.round() as i64);
+    let first_x = (-origin.0).max(0) as usize;
+    let first_y = (-origin.1).max(0) as usize;
+    let last_x = (picture.width() as i64 - origin.0).max(0).min(width as i64) as usize;
+    let last_y = (picture.height() as i64 - origin.1)
+        .max(0)
+        .min(height as i64) as usize;
+    for y in first_y..last_y {
+        for x in first_x..last_x {
+            let left = origin.0 + x as i64;
+            let top = origin.1 + y as i64;
             if left < 0
                 || top < 0
                 || left >= picture.width() as i64
@@ -323,7 +333,9 @@ fn emoji_mark(picture: &mut image::RgbaImage, emoji: &str, at: (f32, f32), size:
             {
                 continue;
             }
-            let offset = (y * glyph.size[0] + x) * 4;
+            let source_x = x * glyph.size[0] / width;
+            let source_y = y * glyph.size[1] / height;
+            let offset = (source_y * glyph.size[0] + source_x) * 4;
             let alpha = glyph.rgba[offset + 3] as u32;
             if alpha == 0 {
                 continue;
@@ -726,6 +738,17 @@ mod tests {
         .expect("emoji export");
         let output = image::load_from_memory(&edited.bytes).unwrap().to_rgb8();
         assert!(output.pixels().any(|pixel| pixel[0] > 100 && pixel[1] > 60));
+    }
+
+    #[test]
+    fn large_emoji_keeps_its_requested_size_after_rasterization() {
+        let background = image::Rgba([12, 20, 28, 255]);
+        let mut pixels = image::RgbaImage::from_pixel(900, 900, background);
+        emoji_mark(&mut pixels, "😀", (50.0, 50.0), 720.0);
+        assert!(
+            (620..770).any(|x| (100..770).any(|y| pixels.get_pixel(x, y) != &background)),
+            "emoji still occupies the area beyond the 512-pixel render cap"
+        );
     }
 
     #[test]
