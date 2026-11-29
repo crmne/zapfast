@@ -309,7 +309,8 @@ fn inline(line: &str) -> Vec<Span> {
             });
         }
     };
-    let last_closer = last_closers(&chars);
+    let literal = in_links(line);
+    let last_closer = last_closers(&chars, &literal);
     let mut i = 0;
     let triple = |at: usize| {
         at + 2 < chars.len() && chars[at] == '`' && chars[at + 1] == '`' && chars[at + 2] == '`'
@@ -345,7 +346,7 @@ fn inline(line: &str) -> Vec<Span> {
                 continue;
             }
         }
-        if matches!(c, '*' | '_' | '~') {
+        if matches!(c, '*' | '_' | '~') && !literal[i] {
             let index = match c {
                 '*' => 0,
                 '_' => 1,
@@ -375,10 +376,60 @@ fn inline(line: &str) -> Vec<Span> {
 /// Where `*`, `_` and `~` last close in the line, in that order. An opener
 /// has a closer after it exactly when that one lies past it; searching ahead
 /// from every opener took quadratic time on a long line of openers that never
-/// close (#1177).
-fn last_closers(chars: &[char]) -> [Option<usize>; 3] {
-    ['*', '_', '~']
-        .map(|marker| (0..chars.len()).rfind(|&j| chars[j] == marker && is_closer(chars, j)))
+/// close (#1177). Markers inside a web address (`literal`) close nothing.
+fn last_closers(chars: &[char], literal: &[bool]) -> [Option<usize>; 3] {
+    ['*', '_', '~'].map(|marker| {
+        (0..chars.len()).rfind(|&j| chars[j] == marker && !literal[j] && is_closer(chars, j))
+    })
+}
+
+/// Which characters of `line` belong to a web address, so the markers in
+/// `https://example.com/test~~/token~/` stay part of it (#810). Only words
+/// holding a marker are looked at, each from its first letter or digit and
+/// from its `http`, so a long line stays linear.
+fn in_links(line: &str) -> Vec<bool> {
+    let mut literal = Vec::with_capacity(line.len());
+    let mut word_start = None;
+    let mark = |literal: &mut Vec<bool>, start: usize, end: usize| {
+        let word = &line[start..end];
+        literal.extend(std::iter::repeat_n(false, word.chars().count()));
+        if !word.contains(['*', '_', '~']) {
+            return;
+        }
+        let first = word.find(|c: char| c.is_ascii_alphanumeric());
+        let http = word.to_ascii_lowercase().find("http");
+        let base = literal.len() - word.chars().count();
+        let mut covered = 0;
+        for offset in [first, http].into_iter().flatten() {
+            if offset < covered {
+                continue;
+            }
+            let before = word[..offset].chars().next_back();
+            if before.is_some_and(char::is_alphanumeric) {
+                continue;
+            }
+            if let Some((end, _)) = link_at(word, offset) {
+                let from = base + word[..offset].chars().count();
+                let to = base + word[..end].chars().count();
+                literal[from..to].fill(true);
+                covered = end;
+            }
+        }
+    };
+    for (at, c) in line.char_indices() {
+        if c.is_whitespace() {
+            if let Some(start) = word_start.take() {
+                mark(&mut literal, start, at);
+            }
+            literal.push(false);
+        } else if word_start.is_none() {
+            word_start = Some(at);
+        }
+    }
+    if let Some(start) = word_start {
+        mark(&mut literal, start, line.len());
+    }
+    literal
 }
 
 fn is_opener(chars: &[char], i: usize) -> bool {
@@ -825,7 +876,7 @@ mod tests {
             let line: Vec<char> = (0..len)
                 .map(|_| alphabet[next() % alphabet.len()])
                 .collect();
-            let last = last_closers(&line);
+            let last = last_closers(&line, &vec![false; line.len()]);
             for (index, marker) in ['*', '_', '~'].into_iter().enumerate() {
                 for i in 0..line.len() {
                     assert_eq!(
@@ -858,6 +909,32 @@ mod tests {
         assert_eq!(plain("snake_case_name", &[]), "snake_case_name");
         assert_eq!(plain("*unclosed", &[]), "*unclosed");
         assert_eq!(plain("* Guestlist", &[]), "•  Guestlist");
+    }
+
+    #[test]
+    fn markers_inside_addresses_stay_in_them() {
+        let url = "https://example.com/test~~/token~/example";
+        assert_eq!(links(&format!("see {url} now")), vec![url]);
+        assert_eq!(plain(url, &[]), url);
+        assert_eq!(
+            links("example.com/_a/b_ and www.x.org/*c*/d"),
+            vec!["https://example.com/_a/b", "https://www.x.org/*c*/d"]
+        );
+        // Markup around an address still applies, and one inside it closes nothing.
+        assert_eq!(
+            kinds("~https://a.com/x~y~ gone~"),
+            vec![
+                ("https://a.com/x~y".into(), false, false, true, false),
+                (" gone~".into(), false, false, false, false),
+            ]
+        );
+        assert_eq!(
+            kinds("~x https://a.com/a~/b"),
+            vec![
+                ("~x ".into(), false, false, false, false),
+                ("https://a.com/a~/b".into(), false, false, false, false),
+            ]
+        );
     }
 
     #[test]
