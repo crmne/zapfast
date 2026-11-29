@@ -942,9 +942,16 @@ mod tests {
         let joined: String = text[0].iter().map(|g| g.text.as_str()).collect();
         assert_eq!(joined, "Hello world", "{joined}");
         assert_eq!(text[0][0].baseline, (0.0, -1.0));
+        // Vertical PDF metrics advance against the glyph transform's Y axis.
+        // With the page flipped into render space, that is down the page.
+        let (bx, by) = text[0][0].baseline;
+        let dx = text[0][1].origin.0 - text[0][0].origin.0;
+        let dy = text[0][1].origin.1 - text[0][0].origin.1;
         assert!(
-            text[0][1].origin.1 < text[0][0].origin.1,
-            "an upright vertical run advances down the page"
+            -(dx * bx + dy * by) > 0.0,
+            "an upright vertical run advances down the page: {:?} -> {:?}",
+            text[0][0].origin,
+            text[0][1].origin
         );
     }
 
