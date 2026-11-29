@@ -1037,6 +1037,12 @@ impl Worker {
         if entry.chat.is_empty() || entry.call_id.is_empty() || entry.timestamp <= 0 {
             return;
         }
+        // Nobody calls themselves: a person's call under our own chat
+        // named us for the other side.
+        if !entry.group && self.is_me(&entry.chat) {
+            log::debug!("[CALL] not filing a call under our own chat");
+            return;
+        }
         let id = format!("{}{}", crate::model::CALL_ENTRY_PREFIX, entry.call_id);
         match self
             .archive
@@ -1230,15 +1236,18 @@ impl Worker {
                 Some(creator) => self.canonical(&creator.to_non_ad()),
                 None => return,
             },
-            // Our own call: the other side is its participant.
+            // Our own call: the other side is its participant. The record
+            // can list us too, and a call filed under us lands in "Message
+            // yourself" (#919).
             (None, true) => match record
                 .participants
                 .iter()
                 .filter_map(|participant| participant.user_jid.as_deref())
                 .filter_map(|jid| jid.parse::<Jid>().ok())
-                .next()
+                .map(|peer| self.canonical(&peer.to_non_ad()))
+                .find(|peer| !self.is_me(peer))
             {
-                Some(peer) => self.canonical(&peer.to_non_ad()),
+                Some(peer) => peer,
                 None => return,
             },
         };
@@ -1962,6 +1971,49 @@ mod tests {
             !stored.contains("4917000000001") && !stored.contains("4917000000002"),
             "only the number is kept: {stored}"
         );
+    }
+
+    /// The phone's record of our own call can list this account beside the person called: the
+    /// call is filed under that person, never under "Message yourself", and a record naming
+    /// nobody else is not filed at all (#919).
+    #[tokio::test]
+    async fn our_own_call_is_filed_under_the_person_called_not_ourselves() {
+        use wa::call_log_record::{CallResult, ParticipantInfo};
+        let me = "4917000000001@s.whatsapp.net";
+        let peer = "4917000000002@s.whatsapp.net";
+        let person = |jid: &str| {
+            let mut info = ParticipantInfo::default();
+            info.user_jid = Some(jid.to_owned());
+            info.call_result = Some(CallResult::CONNECTED);
+            info
+        };
+        let record = |people: &[&str]| {
+            let mut record = wa::CallLogRecord::default();
+            record.call_result = Some(CallResult::CONNECTED);
+            record.duration = Some(7);
+            record.start_time = Some(1_700_000_000);
+            record.participants = people.iter().map(|jid| person(jid)).collect();
+            record
+        };
+        let (mut worker, _events, _inbox, _wa) = super::super::receipt_tests::worker();
+        worker.me_pn = Some(me.to_owned());
+        worker.me_lid = Some("200000000000009@lid".to_owned());
+        worker.call_log_entry(
+            "CALLOWN1",
+            None,
+            Some(true),
+            &record(&["4917000000001:9@s.whatsapp.net", peer]),
+        );
+        worker.call_log_entry(
+            "CALLOWN2",
+            None,
+            Some(true),
+            &record(&["200000000000009@lid", me]),
+        );
+        let filed = worker.archive.call_log(10).unwrap();
+        assert_eq!(filed.len(), 1, "{filed:?}");
+        assert_eq!(filed[0].chat, peer);
+        assert!(filed[0].from_me);
     }
 
     /// A group call this device handled is filed with how many people were on it. One answered
