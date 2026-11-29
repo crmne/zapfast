@@ -1294,12 +1294,9 @@ fn pasted_texture(
     let image = if let Some(preview) = staged_preview {
         preview
     } else {
-        match app.picture_preview_ready.take() {
-            Some((target, image)) if target == edit.target => image,
-            other => {
-                app.picture_preview_ready = other;
-                return None;
-            }
+        match app.picture_preview_ready.as_ref() {
+            Some((target, image)) if *target == edit.target => image.clone(),
+            _ => return None,
         }
     };
     let handle = ctx.load_texture(
