@@ -631,7 +631,8 @@ impl PreviewState {
     }
 
     /// Inactive first, active last, so the UI paints the current result over
-    /// the others.
+    /// the others. A result spanning lines is one highlight per line, so the
+    /// gap between baselines is not painted as if it were matched text.
     pub fn match_rects(&self, page: usize) -> Vec<(egui::Rect, bool)> {
         let Some(glyphs) = self.text.get(page) else {
             return Vec::new();
@@ -642,15 +643,15 @@ impl PreviewState {
             if found.page != page {
                 continue;
             }
-            let rect = union_rects(glyphs, found.first, found.last);
+            let rects = match_line_rects(glyphs, found.first, found.last);
             if index == self.active_match {
-                active = Some(rect);
+                active = Some(rects);
             } else {
-                inactive.push((rect, false));
+                inactive.extend(rects.into_iter().map(|rect| (rect, false)));
             }
         }
-        if let Some(rect) = active {
-            inactive.push((rect, true));
+        if let Some(rects) = active {
+            inactive.extend(rects.into_iter().map(|rect| (rect, true)));
         }
         inactive
     }
@@ -807,6 +808,26 @@ fn union_rects(glyphs: &[TextGlyph], first: usize, last: usize) -> egui::Rect {
         rect.max.y = rect.max.y.max(glyph.rect.max.y);
     }
     rect
+}
+
+/// One rectangle per baseline in a match. The synthetic space inserted at a
+/// line change owns the first glyph of the next line, so grouping by a change
+/// of baseline keeps whole lines together.
+fn match_line_rects(glyphs: &[TextGlyph], first: usize, last: usize) -> Vec<egui::Rect> {
+    if first >= glyphs.len() || first > last {
+        return Vec::new();
+    }
+    let last = last.min(glyphs.len() - 1);
+    let mut rects = Vec::new();
+    let mut start = first;
+    for index in first + 1..=last {
+        if line_changed(&glyphs[index - 1], &glyphs[index]) {
+            rects.push(union_rects(glyphs, start, index - 1));
+            start = index;
+        }
+    }
+    rects.push(union_rects(glyphs, start, last));
+    rects
 }
 
 fn cache_limit(visible: &std::ops::Range<usize>) -> usize {
@@ -1192,6 +1213,52 @@ mod tests {
         state.set_query(String::new());
         assert_eq!(state.match_count(), 0);
         assert!(state.match_rects(0).is_empty());
+    }
+
+    #[test]
+    fn a_match_across_two_lines_paints_two_highlights_but_jumps_to_both() {
+        let mut state = test_state();
+        let first = TextGlyph {
+            page: 0,
+            order: 0,
+            text: "line one".into(),
+            origin: (0.0, 10.0),
+            baseline: (1.0, 0.0),
+            rect: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(40.0, 12.0)),
+        };
+        let second = TextGlyph {
+            page: 0,
+            order: 1,
+            text: "line two".into(),
+            origin: (0.0, 40.0),
+            baseline: (1.0, 0.0),
+            rect: egui::Rect::from_min_max(egui::pos2(0.0, 30.0), egui::pos2(40.0, 42.0)),
+        };
+        state.set_text(vec![vec![first, second]]);
+        state.set_query("line one line two".into());
+        assert_eq!(state.match_count(), 1);
+
+        let highlights = state.match_rects(0);
+        assert_eq!(
+            highlights.len(),
+            2,
+            "each baseline is highlighted on its own"
+        );
+        assert!(highlights.iter().all(|(_, active)| *active));
+        assert!(
+            highlights
+                .iter()
+                .all(|(rect, _)| rect.height() <= 12.0 + 0.01),
+            "the gap between lines is not painted"
+        );
+        assert_eq!(
+            state.active_match_rect(0),
+            Some(egui::Rect::from_min_max(
+                egui::pos2(0.0, 0.0),
+                egui::pos2(40.0, 42.0)
+            )),
+            "jumping still uses the enclosing rectangle"
+        );
     }
 
     #[test]

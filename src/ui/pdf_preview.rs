@@ -453,17 +453,12 @@ fn page(
         .id_salt(("pdf-document", preview.path()))
         .auto_shrink(false);
     if let Some(page) = preview.take_jump() {
-        let mut y = pages[page].top();
         let doc_size = preview.page_dimensions(page);
-        if doc_size.x > 0.0
-            && doc_size.y > 0.0
-            && let Some(found) = preview.active_match_rect(page)
-        {
-            let matched = document_rect(found, pages[page], doc_size);
-            let max_y = (pages[page].bottom() - view.height()).max(pages[page].top());
-            y = (matched.center().y - view.height() * 0.35).clamp(pages[page].top(), max_y);
-        }
-        scroll = scroll.scroll_offset(vec2((width - view.width()) / 2.0, y));
+        let matched = (doc_size.x > 0.0 && doc_size.y > 0.0)
+            .then(|| preview.active_match_rect(page))
+            .flatten()
+            .map(|found| document_rect(found, pages[page], doc_size));
+        scroll = scroll.scroll_offset(jump_scroll_offset(pages[page], matched, view.size(), width));
     }
     ui.scope_builder(UiBuilder::new().max_rect(view), |ui| {
         let output = scroll.show_viewport(ui, |ui, viewport| {
@@ -595,6 +590,27 @@ fn document_rect(document: Rect, image: Rect, size: egui::Vec2) -> Rect {
     )
 }
 
+/// Where a page jump lands. Without a match the page stays centred; with one
+/// the match is brought into view, accounting for the page's own centring in
+/// the document's content rectangle.
+fn jump_scroll_offset(
+    page: Rect,
+    matched: Option<Rect>,
+    view: egui::Vec2,
+    width: f32,
+) -> egui::Vec2 {
+    let mut offset = vec2((width - view.x) / 2.0, page.top());
+    let Some(matched) = matched else {
+        return offset;
+    };
+    let max_y = (page.bottom() - view.y).max(page.top());
+    offset.y = (matched.center().y - view.y * 0.35).clamp(page.top(), max_y);
+    let centring = (width - page.width()) / 2.0;
+    let max_x = (width - view.x).max(0.0);
+    offset.x = (matched.center().x + centring - view.x * 0.35).clamp(0.0, max_x);
+    offset
+}
+
 fn alpha(color: egui::Color32, opacity: u8) -> egui::Color32 {
     let [red, green, blue, _] = color.to_array();
     egui::Color32::from_rgba_unmultiplied(red, green, blue, opacity)
@@ -633,6 +649,32 @@ mod tests {
         assert_eq!(
             document_rect(document, image, vec2(200.0, 300.0)),
             Rect::from_min_size(egui::pos2(60.0, 90.0), vec2(4.0, 6.0))
+        );
+    }
+
+    #[test]
+    fn a_page_jump_without_a_match_keeps_the_page_centred() {
+        let page = Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(400.0, 600.0));
+        assert_eq!(
+            jump_scroll_offset(page, None, vec2(800.0, 500.0), 1_000.0),
+            vec2(100.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn a_match_reveal_uses_the_page_centring_and_stays_in_the_document() {
+        let page = Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(1_000.0, 800.0));
+        let near_left = Rect::from_min_size(egui::pos2(150.0, 300.0), vec2(20.0, 20.0));
+        assert_eq!(
+            jump_scroll_offset(page, Some(near_left), vec2(600.0, 500.0), 1_200.0),
+            // (160 centre + 100 page centring - 35% of 600) by (310 - 35% of 500)
+            vec2(50.0, 135.0)
+        );
+        let near_right = Rect::from_min_size(egui::pos2(950.0, 0.0), vec2(20.0, 20.0));
+        assert_eq!(
+            jump_scroll_offset(page, Some(near_right), vec2(600.0, 500.0), 1_200.0).x,
+            600.0,
+            "the scroll stops at the document's right edge"
         );
     }
 }
