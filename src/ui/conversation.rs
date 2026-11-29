@@ -11950,7 +11950,11 @@ fn voice_player(
                 let response = ui
                     .scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
                         let bubble = if message.from_me {
-                            palette.bubble_out
+                            widgets::bubble_surface(
+                                &palette,
+                                at.center().y,
+                                ui.clip_rect().y_range(),
+                            )
                         } else {
                             palette.bubble_in
                         };
@@ -13879,6 +13883,7 @@ END:VCARD"
             for (name, palette, speed, active) in [
                 ("aurora light, resting", Palette::aurora(false), 1.0, false),
                 ("aurora light, active", Palette::aurora(false), 1.5, true),
+                ("aurora dark, active", Palette::aurora(true), 1.5, true),
                 (
                     "aurora green light, resting",
                     Palette::aurora_green(false),
@@ -13897,6 +13902,9 @@ END:VCARD"
                     palette: bubble,
                     ..*view
                 };
+                // Put the chip at the bottom of the shaded view, where the
+                // bubble is darkest.
+                let surface = widgets::bubble_surface(&bubble, 12.0, egui::Rangef::new(0.0, 12.0));
                 let label = crate::audio::speed_label(speed);
                 let mut output = ctx.run_ui(
                     egui::RawInput {
@@ -13907,15 +13915,7 @@ END:VCARD"
                         ..Default::default()
                     },
                     |ui| {
-                        speed_pill(
-                            ui,
-                            &view,
-                            bubble.bubble_out,
-                            vec2(44.0, 24.0),
-                            speed,
-                            active,
-                            false,
-                        );
+                        speed_pill(ui, &view, surface, vec2(44.0, 24.0), speed, active, false);
                     },
                 );
                 output.textures_delta.clear();
@@ -13940,7 +13940,7 @@ END:VCARD"
                 } else {
                     bubble.surface_hover
                 };
-                let shown = bubble.bubble_out.blend(fill);
+                let shown = surface.blend(fill);
                 let ratio = theme::contrast(ink, shown);
                 assert!(ratio >= 4.5, "{name}: {ratio:.2}:1");
             }

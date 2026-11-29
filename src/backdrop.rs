@@ -12,9 +12,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// Whether the platform gave the window its glass material this frame: a
-/// glass theme is on and the platform accepted it. A non-glass theme with a
-/// translucent window colour can also show the desktop; this stays false.
+/// Whether the window gets its glass material this frame: a glass theme is
+/// on and the platform reports support. On Linux, support means a Hyprland
+/// session with a Wayland window; it does not check whether Hyprland blur is
+/// enabled. A non-glass theme with a translucent window colour can also show
+/// the desktop; this stays false.
 pub fn active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
 }
