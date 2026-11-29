@@ -296,8 +296,8 @@ fn turned_cropped_marked_quality(
         let scale = 1600.0 / kept.width().max(kept.height()) as f32;
         image::imageops::resize(
             &kept,
-            (kept.width() as f32 * scale).round() as u32,
-            (kept.height() as f32 * scale).round() as u32,
+            ((kept.width() as f32 * scale).round() as u32).max(1),
+            ((kept.height() as f32 * scale).round() as u32).max(1),
             image::imageops::FilterType::Lanczos3,
         )
     } else {
@@ -826,6 +826,10 @@ mod tests {
         let hd = turned_cropped_marked_quality(pixels, crop, 0, &[], true).unwrap();
         assert_eq!(decoded(&standard).width(), 1600);
         assert_eq!(decoded(&hd).width(), 1800);
+        let thin = image::RgbaImage::from_pixel(4000, 1, image::Rgba([80, 120, 160, 255]));
+        let standard =
+            turned_cropped_marked_quality(thin, PictureCrop::full(4000, 1), 0, &[], false).unwrap();
+        assert_eq!(decoded(&standard).dimensions(), (1600, 1));
     }
 
     #[test]

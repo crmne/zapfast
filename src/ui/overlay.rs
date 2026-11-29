@@ -163,10 +163,15 @@ pub fn settle(app: &mut App, ctx: &egui::Context) {
         && before.chat == app.open_chat
         && before.page == app.page
         && let Some(opener) = before.opener
-        && ctx.viewport(|viewport| viewport.this_pass.widgets.contains(opener))
     {
         app.focus_composer = false;
-        ctx.memory_mut(|memory| memory.request_focus(opener));
+        if ctx.viewport(|viewport| viewport.this_pass.widgets.contains(opener)) {
+            ctx.memory_mut(|memory| memory.request_focus(opener));
+        } else {
+            // An embedded editor replaces the attachment review in this
+            // pass. Draw the review again before returning focus to its button.
+            ctx.request_discard("return focus after the attachment review is drawn");
+        }
         ctx.data_mut(|data| data.insert_temp(returned_id(), opener));
     }
     // The cropper follows focus as it was asked for: a file opens it frames
@@ -190,7 +195,17 @@ pub fn settle(app: &mut App, ctx: &egui::Context) {
             ..before.clone()
         },
         None => {
-            let opener = ctx.memory(|memory| memory.focused());
+            let opener = if overlay == Overlay::Editor {
+                ctx.data_mut(|data| {
+                    let id = super::image_editor::opener_note_id();
+                    let opener = data.get_temp::<Id>(id);
+                    data.remove::<Id>(id);
+                    opener
+                })
+                .or_else(|| ctx.memory(|memory| memory.focused()))
+            } else {
+                ctx.memory(|memory| memory.focused())
+            };
             // Opened by a menu's item: focus stays on the item, drawn in this
             // pass, and the menu's list is what focus comes back to.
             if let Some((list, Some(item))) = handed_back
@@ -227,11 +242,14 @@ pub fn settle(app: &mut App, ctx: &egui::Context) {
 /// same frame, and focus stays where it was until then.
 pub fn finish(ctx: &egui::Context) {
     if let Some(opener) = ctx.data(|data| data.get_temp::<Id>(returned_id())) {
-        ctx.data_mut(|data| data.remove::<Id>(returned_id()));
-        if ctx.memory(|memory| memory.focused()).is_none()
-            && ctx.viewport(|viewport| viewport.this_pass.widgets.contains(opener))
-        {
-            ctx.memory_mut(|memory| memory.request_focus(opener));
+        if ctx.viewport(|viewport| viewport.this_pass.widgets.contains(opener)) {
+            ctx.data_mut(|data| data.remove::<Id>(returned_id()));
+            let focused = ctx.memory(|memory| memory.focused());
+            if focused.is_none_or(|focused| {
+                !ctx.viewport(|viewport| viewport.this_pass.widgets.contains(focused))
+            }) {
+                ctx.memory_mut(|memory| memory.request_focus(opener));
+            }
         }
         return;
     }

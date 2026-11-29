@@ -6821,23 +6821,6 @@ impl App {
         caption: String,
         selected: Vec<ComposerMention>,
     ) {
-        let pending_edit = self
-            .picture_edit
-            .as_ref()
-            .is_some_and(|edit| self.pending.iter().any(|staged| staged.id == edit.target))
-            || self
-                .picture_applying
-                .keys()
-                .any(|id| self.pending.iter().any(|staged| staged.id == *id));
-        if pending_edit {
-            let restore_mentions = self.composer.trim().is_empty() && self.editing.is_none();
-            self.restore_text(&chat, caption);
-            if restore_mentions {
-                self.composer_mentions = selected;
-            }
-            self.toast_error("Finish editing the picture before sending");
-            return;
-        }
         // A queued action cannot consume another chat's or account's draft.
         let active = self.account().id.clone();
         let Some(target) = self.accounts.iter_mut().find(|known| known.id == account) else {
@@ -6861,6 +6844,26 @@ impl App {
                 target.drafts.insert(chat.clone(), caption);
                 target.draft_mentions.insert(chat, selected);
             }
+            return;
+        }
+        let pending_edit = self
+            .picture_edit
+            .as_ref()
+            .is_some_and(|edit| self.pending.iter().any(|staged| staged.id == edit.target))
+            || self
+                .picture_applying
+                .keys()
+                .any(|id| self.pending.iter().any(|staged| staged.id == *id));
+        if pending_edit {
+            let restore_mentions = self.composer.trim().is_empty() && self.editing.is_none();
+            self.restore_text(&chat, caption);
+            if restore_mentions {
+                self.composer_mentions = selected;
+            }
+            self.toast_error(crate::i18n::gettext(
+                self.locale,
+                "Finish editing the picture before sending",
+            ));
             return;
         }
         if self.pending.is_empty() {
@@ -8520,6 +8523,13 @@ impl App {
                 self.set_pending_view_once(view_once);
             }
             Action::EditPicture(target) => {
+                if self.picture_applying.contains_key(&target) {
+                    self.toast_error(crate::i18n::gettext(
+                        self.locale,
+                        "Wait for the picture edit to finish",
+                    ));
+                    return;
+                }
                 // Whatever was being waited for is not what is wanted now.
                 self.picture_inspecting = None;
                 self.picture_edit_followed = Some(crate::ui::overlay::followed(ctx));
@@ -8576,6 +8586,7 @@ impl App {
             }
             Action::ApplyPictureEdit => {
                 if let Some(edit) = self.picture_edit.take() {
+                    crate::ui::image_editor::clear_session(ctx);
                     // Held against the attachment until the file lands, so a
                     // second edit started meanwhile cannot take its origin.
                     self.picture_applying.insert(
@@ -8605,6 +8616,7 @@ impl App {
             Action::CancelPictureEdit => {
                 self.picture_edit = None;
                 self.picture_inspecting = None;
+                crate::ui::image_editor::clear_session(ctx);
             }
             Action::ClearPending => {
                 self.composer.clear();
@@ -22573,6 +22585,30 @@ mod tests {
             ),
             "and the first picture was still replaced by its own crop"
         );
+    }
+
+    #[test]
+    fn an_exporting_picture_cannot_be_reopened_until_its_result_arrives() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let source = std::path::PathBuf::from("/fixture/photo.png");
+        let target = app.stage(Pending::File(source.clone()));
+        app.picture_applying.insert(
+            target,
+            crate::model::PictureOrigin {
+                source: crate::model::PictureSource::File(source),
+                width: 4,
+                height: 4,
+                crop: crate::model::PictureCrop::full(4, 4),
+                turns: 0,
+                marks: Vec::new(),
+                hd: true,
+            },
+        );
+        app.apply(Action::EditPicture(target), &egui::Context::default());
+        assert!(app.picture_edit.is_none());
+        assert!(app.picture_inspecting.is_none());
+        assert!(app.picture_applying.contains_key(&target));
     }
 
     #[test]

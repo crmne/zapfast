@@ -3881,6 +3881,26 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     height,
                 ));
             }
+            "marked-photo" => {
+                let (photo, _) = sample_files(app);
+                let (width, height) = image::image_dimensions(&photo).unwrap_or((4, 3));
+                let target = app.stage(crate::app::Pending::File(photo.clone()));
+                let mut edit = crate::model::PictureEdit::new(
+                    target,
+                    crate::model::PictureSource::File(photo),
+                    width,
+                    height,
+                );
+                edit.marks.push(crate::model::PictureMark::Stroke {
+                    points: vec![
+                        (width as f32 * 0.2, height as f32 * 0.2),
+                        (width as f32 * 0.8, height as f32 * 0.7),
+                    ],
+                    color: [246, 70, 80],
+                    radius: width as f32 * 0.01,
+                });
+                app.picture_edit = Some(edit);
+            }
             "archived" => app.show_archived = true,
             "labels" | "label-chips" => labels_sample(app),
             "label-filter" => {
@@ -12827,7 +12847,7 @@ mod tests {
         else {
             panic!("uploaded bounded preview")
         };
-        assert_eq!(texture.size(), [1024, 512]);
+        assert_eq!(texture.size(), [2048, 1024]);
         let new_ctx = egui::Context::default();
         app.attach(&new_ctx);
         render(&mut app, &new_ctx);
@@ -12838,7 +12858,7 @@ mod tests {
         else {
             panic!("preview reuploaded to the new window")
         };
-        assert_eq!(texture.size(), [1024, 512]);
+        assert_eq!(texture.size(), [2048, 1024]);
         assert!(new_ctx.tex_manager().read().meta(texture.id()).is_some());
     }
 

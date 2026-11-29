@@ -93,6 +93,11 @@ pub fn bar(app: &mut App, ui: &mut egui::Ui) -> bool {
     let selection_key = selection_key(app);
     let selected = selected(app, ui.ctx());
     let locale = app.locale;
+    let send_ready = app.picture_edit.is_none()
+        && !app
+            .pending
+            .iter()
+            .any(|item| app.picture_applying.contains_key(&item.id));
     let mut send = false;
     let mut remove = None;
     let mut add = false;
@@ -162,17 +167,21 @@ pub fn bar(app: &mut App, ui: &mut egui::Ui) -> bool {
                             });
                     },
                 );
-                send = theme::circle_button(
-                    ui,
-                    Icon::Send,
-                    44.0,
-                    palette.accent,
-                    palette.accent_hover,
-                    palette.on_accent,
-                    "Send",
-                )
-                .tab_stop(Stop::Send)
-                .clicked();
+                send = ui
+                    .add_enabled_ui(send_ready, |ui| {
+                        theme::circle_button(
+                            ui,
+                            Icon::Send,
+                            44.0,
+                            palette.accent,
+                            palette.accent_hover,
+                            palette.on_accent,
+                            "Send",
+                        )
+                        .tab_stop(Stop::Send)
+                        .clicked()
+                    })
+                    .inner;
             });
         });
     if let Some(index) = remove {

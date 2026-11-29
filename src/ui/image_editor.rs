@@ -117,6 +117,14 @@ pub(crate) fn keep_note_id() -> egui::Id {
     egui::Id::new("picture-editor-keep")
 }
 
+pub(crate) fn opener_note_id() -> egui::Id {
+    area_id().with("opener")
+}
+
+pub(crate) fn clear_session(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove::<EditorHistory>(area_id().with("history")));
+}
+
 /// Draws the cropper over the whole window and records whatever its controls
 /// asked for. The staged picture is left alone until the crop is kept.
 pub fn show(app: &mut App, ctx: &egui::Context) {
@@ -135,17 +143,30 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 /// Draw the editor in the attachment review's own layout.
 pub fn show_in_ui(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
+    let screen = ui.available_rect_before_wrap();
+    ui.allocate_rect(screen, Sense::hover());
+    let layer = egui::LayerId::new(egui::Order::Foreground, area_id());
+    ctx.memory_mut(|memory| memory.set_modal_layer(layer));
     ctx.data_mut(|data| {
         data.insert_temp(area_id().with("embedded-this-frame"), true);
-        data.insert_temp(area_id().with("embedded-layer"), ui.layer_id());
+        data.insert_temp(area_id().with("embedded-layer"), layer);
     });
-    show_impl(app, &ctx, Some(ui));
+    let mut editor_ui = ui.new_child(egui::UiBuilder::new().max_rect(screen).layer_id(layer));
+    show_impl(app, &ctx, Some(&mut editor_ui));
 }
 
 fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) {
     let Some(mut edit) = app.picture_edit.clone() else {
         return;
     };
+    let take_initial_focus = app.picture_edit_followed.unwrap_or(false);
+    if take_initial_focus && let Some(opener) = ctx.memory(|memory| memory.focused()) {
+        ctx.data_mut(|data| {
+            if data.get_temp::<egui::Id>(opener_note_id()).is_none() {
+                data.insert_temp(opener_note_id(), opener);
+            }
+        });
+    }
     let palette = app.palette;
     let locale = app.locale;
     let recent_emoji = app.settings.recent_emoji.clone();
@@ -194,7 +215,11 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
         // read in a light theme as in a dark one.
         ui.painter().rect_filled(rect, 0.0, palette.window);
         let room = rect.shrink(MARGIN);
-        let top = Rect::from_min_size(room.min, vec2(room.width(), BAR));
+        let narrow = room.width() < 540.0;
+        let top = Rect::from_min_size(
+            room.min,
+            vec2(room.width(), if narrow { BAR * 2.0 } else { BAR }),
+        );
         let bottom =
             Rect::from_min_size(pos2(room.min.x, room.max.y - BAR), vec2(room.width(), BAR));
         ui.painter().rect_filled(
@@ -488,6 +513,14 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
             {
                 let p = point(pos);
                 match tool.kind {
+                    Tool::Pen => {
+                        remember(&mut history, &edit);
+                        edit.marks.push(PictureMark::Stroke {
+                            points: vec![p],
+                            color: COLORS[tool.color],
+                            radius: stroke_radius(tool.width, scale),
+                        });
+                    }
                     Tool::Text => {
                         let hit = edit
                             .marks
@@ -779,7 +812,13 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
         );
         ui.scope_builder(
             egui::UiBuilder::new()
-                .max_rect(Rect::from_center_size(top.center(), vec2(346.0, BAR)))
+                .max_rect(Rect::from_center_size(
+                    pos2(
+                        top.center().x,
+                        top.top() + if narrow { BAR * 1.5 } else { BAR * 0.5 },
+                    ),
+                    vec2(346.0, BAR),
+                ))
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -861,6 +900,9 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
                 );
                 ui.ctx()
                     .data_mut(|data| data.insert_temp(keep_note_id(), done.id));
+                if take_initial_focus {
+                    done.request_focus();
+                }
                 if done.clicked() {
                     actions.push(Action::ApplyPictureEdit);
                 }

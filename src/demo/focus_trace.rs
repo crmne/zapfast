@@ -1006,8 +1006,14 @@ fn a_dialog_open_at_the_lock_takes_focus_again_after_the_unlock() {
 
 /// The cropper over a staged photo, as the keys or a screen reader open it:
 /// the demo's "crop" page, set up after the message list has focus.
-fn open_cropper(trace: &mut Trace, target: crate::app::AttachmentId, photo: &std::path::Path) {
+fn open_cropper(
+    trace: &mut Trace,
+    target: crate::app::AttachmentId,
+    photo: &std::path::Path,
+    followed: bool,
+) {
     let (width, height) = image::image_dimensions(photo).unwrap_or((4, 3));
+    trace.app.picture_edit_followed = Some(followed);
     trace.app.picture_edit = Some(crate::model::PictureEdit::new(
         target,
         crate::model::PictureSource::File(photo.to_owned()),
@@ -1018,10 +1024,10 @@ fn open_cropper(trace: &mut Trace, target: crate::app::AttachmentId, photo: &std
     trace.settle("open the cropper", 4);
 }
 
-/// The cropper, opened from the keys, takes focus on "Keep this crop" and
+/// The picture editor, opened from the keys, takes focus on "Done" and
 /// keeps Tab among its own controls, never the chat under it. Enter presses
 /// the focused button: Cancel leaves the picture as it was and gives focus
-/// back to the attachment review, Turn left turns it, and Keep keeps the crop.
+/// back to the attachment review, Turn left turns it, and Done keeps the edit.
 /// Before, the cropper took no focus and Enter kept the crop whatever was
 /// focused.
 #[test]
@@ -1032,21 +1038,16 @@ fn the_cropper_takes_focus_and_enter_presses_the_focused_button() {
     let mut trace = Trace::new(app);
     focus_stop(&mut trace, Stop::ReviewEdit);
     let row = trace.last().clone();
-    let editor = crate::ui::image_editor::area_id();
     let from = trace.mark();
-    open_cropper(&mut trace, target, &photo);
+    open_cropper(&mut trace, target, &photo, true);
     trace.assert_clean(from, "the cropper opened");
-    assert_eq!(
-        trace.last().name,
-        "Button \"Keep this crop\"",
-        "{}",
-        trace.dump(from)
-    );
+    let editor_layer = trace.last().layer;
+    assert_eq!(trace.last().name, "Button \"Done\"", "{}", trace.dump(from));
     for _ in 0..7 {
         trace.press("Tab", egui::Key::Tab, egui::Modifiers::NONE);
         assert_eq!(
             trace.last().layer,
-            Some(editor),
+            editor_layer,
             "Tab stays in the cropper\n{}",
             trace.dump(from)
         );
@@ -1059,12 +1060,13 @@ fn the_cropper_takes_focus_and_enter_presses_the_focused_button() {
     }
     // Enter on Cancel cancels: nothing is kept, and the reader is back on
     // the attachment review.
-    for _ in 0..8 {
+    for _ in 0..32 {
         if trace.last().name.contains("Cancel") {
             break;
         }
         trace.press("Tab", egui::Key::Tab, egui::Modifiers::NONE);
     }
+    assert!(trace.last().name.contains("Cancel"), "{}", trace.dump(from));
     let from = tap(&mut trace, "Enter", egui::Key::Enter, egui::Modifiers::NONE);
     assert!(
         trace.app.picture_edit.is_none(),
@@ -1081,7 +1083,7 @@ fn the_cropper_takes_focus_and_enter_presses_the_focused_button() {
         "back on the attachment review"
     );
     // Enter on Turn left turns the picture and stays.
-    open_cropper(&mut trace, target, &photo);
+    open_cropper(&mut trace, target, &photo, true);
     for _ in 0..8 {
         if trace.last().name.contains("Turn left") {
             break;
@@ -1094,22 +1096,22 @@ fn the_cropper_takes_focus_and_enter_presses_the_focused_button() {
         Some(3),
         "turned a quarter to the left, still open"
     );
-    // Enter on Keep, where focus enters, keeps the crop.
+    // Enter on Done, where focus enters, keeps the edit.
     trace.app.picture_edit = None;
     trace.settle("closed", 2);
-    open_cropper(&mut trace, target, &photo);
+    open_cropper(&mut trace, target, &photo, true);
     tap(&mut trace, "Enter", egui::Key::Enter, egui::Modifiers::NONE);
     assert!(trace.app.picture_edit.is_none());
     assert!(
         trace.app.picture_applying.contains_key(&target),
-        "Enter on Keep keeps the crop"
+        "Enter on Done keeps the edit"
     );
 }
 
 /// A file's cropper opens frames after it was asked for, once the
 /// picture's size is read. Asked for with the pointer, it leaves focus
 /// where it was even with a screen reader attached; asked for from the
-/// keys, it takes it on "Keep this crop".
+/// keys, it takes it on "Done".
 #[test]
 fn the_cropper_follows_focus_as_it_was_asked_for() {
     for pointer in [true, false] {
@@ -1145,16 +1147,11 @@ fn the_cropper_follows_focus_as_it_was_asked_for() {
         let before = trace.last().egui;
         // The size arrives: the cropper opens, as `Event::PictureInspected`
         // opens it.
-        open_cropper(&mut trace, target, &photo);
+        open_cropper(&mut trace, target, &photo, !pointer);
         if pointer {
             assert_eq!(trace.last().egui, before, "focus left alone");
         } else {
-            assert_eq!(
-                trace.last().name,
-                "Button \"Keep this crop\"",
-                "{}",
-                trace.dump(1)
-            );
+            assert_eq!(trace.last().name, "Button \"Done\"", "{}", trace.dump(1));
         }
     }
 }

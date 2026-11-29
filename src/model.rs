@@ -2366,17 +2366,38 @@ impl PictureMark {
                     };
                 }
             }
-            Self::Text { at: (x, y), .. }
-            | Self::Stamp { at: (x, y), .. }
-            | Self::Emoji { at: (x, y), .. } => {
-                (*x, *y) = if clockwise {
-                    (height as f32 - *y, *x)
-                } else {
-                    (*y, width as f32 - *x)
-                };
+            Self::Text { at, text, size, .. } => {
+                let bounds = (
+                    text.chars().count().max(1) as f32 * *size * 0.6,
+                    *size * 1.3,
+                );
+                *at = turned_mark_anchor(*at, bounds, clockwise, width, height);
+            }
+            Self::Stamp { at, size, .. } | Self::Emoji { at, size, .. } => {
+                *at = turned_mark_anchor(*at, (*size, *size), clockwise, width, height);
             }
         }
     }
+}
+
+fn turned_mark_anchor(
+    at: (f32, f32),
+    bounds: (f32, f32),
+    clockwise: bool,
+    width: u32,
+    height: u32,
+) -> (f32, f32) {
+    let center = (at.0 + bounds.0 / 2.0, at.1 + bounds.1 / 2.0);
+    let (x, y) = if clockwise {
+        (height as f32 - center.1, center.0)
+    } else {
+        (center.1, width as f32 - center.0)
+    };
+    let new_size = (height as f32, width as f32);
+    (
+        (x - bounds.0 / 2.0).clamp(0.0, (new_size.0 - bounds.0).max(0.0)),
+        (y - bounds.1 / 2.0).clamp(0.0, (new_size.1 - bounds.1).max(0.0)),
+    )
 }
 
 /// A staged picture on its way to being cropped and sent.
@@ -2507,6 +2528,43 @@ mod picture_mark_tests {
         assert_eq!(reset.turns, 0);
         assert!(reset.marks.is_empty());
         assert_eq!(reset.crop, PictureCrop::full(8, 6));
+    }
+
+    #[test]
+    fn turning_keeps_square_and_text_marks_inside_the_picture() {
+        let mut edit = PictureEdit::new(
+            1,
+            PictureSource::Pasted(Arc::new(vec![255; 100 * 100 * 4])),
+            100,
+            100,
+        );
+        edit.marks.push(PictureMark::Emoji {
+            at: (10.0, 0.0),
+            emoji: "🙂".into(),
+            size: 20.0,
+        });
+        edit.marks.push(PictureMark::Text {
+            at: (10.0, 0.0),
+            text: "Hi".into(),
+            color: [255, 255, 255],
+            background: false,
+            size: 20.0,
+        });
+        let turned = edit.turned(true);
+        assert!(matches!(
+            turned.marks[0],
+            PictureMark::Emoji {
+                at: (80.0, 10.0),
+                ..
+            }
+        ));
+        assert!(matches!(
+            turned.marks[1],
+            PictureMark::Text {
+                at: (75.0, 9.0),
+                ..
+            }
+        ));
     }
 }
 
