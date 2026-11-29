@@ -644,60 +644,99 @@ fn annotation_text(
     size: f32,
     background: bool,
 ) {
-    use ab_glyph::{Font, FontArc, PxScale, ScaleFont, point};
-    static FONT: std::sync::OnceLock<FontArc> = std::sync::OnceLock::new();
-    let font = FONT.get_or_init(|| {
-        let fonts = egui::FontDefinitions::default();
-        let data = fonts
-            .font_data
-            .get("Ubuntu-Light")
-            .expect("egui default font");
-        FontArc::try_from_vec(data.font.to_vec()).expect("egui font bytes")
+    // Use egui's own shaper, font choice and fallback order. Laying out
+    // characters separately loses RTL order, ligatures and fallback glyphs.
+    let ctx = egui::Context::default();
+    ctx.set_fonts(crate::theme::font_definitions());
+    let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+    output.textures_delta.clear();
+    let (galley, atlas) = ctx.fonts_mut(|fonts| {
+        let galley = fonts.layout_no_wrap(
+            text.to_owned(),
+            egui::FontId::proportional(size.max(1.0)),
+            egui::Color32::WHITE,
+        );
+        (galley, fonts.image())
     });
-    let scale = PxScale::from(size.max(1.0));
-    let scaled = font.as_scaled(scale);
-    let advance: f32 = text
-        .chars()
-        .map(|ch| scaled.h_advance(font.glyph_id(ch)))
-        .sum();
     if background {
         let pad = size * 0.22;
         let x0 = (at.0 - pad).max(0.0) as u32;
         let y0 = (at.1 - pad).max(0.0) as u32;
-        for y in y0..((at.1 + size + pad) as u32).min(picture.height()) {
-            for x in x0..((at.0 + advance + pad) as u32).min(picture.width()) {
+        for y in y0..((at.1 + galley.rect.height() + pad) as u32).min(picture.height()) {
+            for x in x0..((at.0 + galley.rect.width() + pad) as u32).min(picture.width()) {
                 picture.put_pixel(x, y, image::Rgba([22, 28, 32, 255]));
             }
         }
     }
-    let mut x = at.0;
-    for ch in text.chars() {
-        let id = font.glyph_id(ch);
-        let glyph = id.with_scale_and_position(scale, point(x, at.1 + scaled.ascent()));
-        if let Some(outline) = font.outline_glyph(glyph) {
-            let bounds = outline.px_bounds();
-            outline.draw(|gx, gy, coverage| {
-                let (px, py) = (
-                    bounds.min.x as i32 + gx as i32,
-                    bounds.min.y as i32 + gy as i32,
-                );
-                if px >= 0
-                    && py >= 0
-                    && (px as u32) < picture.width()
-                    && (py as u32) < picture.height()
-                {
-                    let pixel = picture.get_pixel_mut(px as u32, py as u32);
-                    let alpha = coverage.clamp(0.0, 1.0);
+    for row in &galley.rows {
+        let mesh = &row.row.visuals.mesh;
+        let glyphs = &row.row.visuals.glyph_vertex_range;
+        for triangle in mesh.indices[row.row.visuals.glyph_index_start..]
+            .as_chunks::<3>()
+            .0
+        {
+            if triangle
+                .iter()
+                .any(|&index| !glyphs.contains(&(index as usize)))
+            {
+                continue;
+            }
+            let vertices = [
+                mesh.vertices[triangle[0] as usize],
+                mesh.vertices[triangle[1] as usize],
+                mesh.vertices[triangle[2] as usize],
+            ];
+            let positions = vertices.map(|vertex| {
+                (
+                    vertex.pos.x + row.pos.x + at.0,
+                    vertex.pos.y + row.pos.y + at.1,
+                )
+            });
+            let [(ax, ay), (bx, by), (cx, cy)] = positions;
+            let determinant = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+            if determinant.abs() < f32::EPSILON {
+                continue;
+            }
+            let left = ax.min(bx).min(cx).floor().max(0.0) as u32;
+            let top = ay.min(by).min(cy).floor().max(0.0) as u32;
+            let right = (ax.max(bx).max(cx).ceil() as u32).min(picture.width());
+            let bottom = (ay.max(by).max(cy).ceil() as u32).min(picture.height());
+            for y in top..bottom {
+                for x in left..right {
+                    let px = x as f32 + 0.5;
+                    let py = y as f32 + 0.5;
+                    let a = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / determinant;
+                    let b = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / determinant;
+                    let c = 1.0 - a - b;
+                    if a < 0.0 || b < 0.0 || c < 0.0 {
+                        continue;
+                    }
+                    let u = a * vertices[0].uv.x + b * vertices[1].uv.x + c * vertices[2].uv.x;
+                    let v = a * vertices[0].uv.y + b * vertices[1].uv.y + c * vertices[2].uv.y;
+                    let ux = (u as usize).min(atlas.size[0] - 1);
+                    let vy = (v as usize).min(atlas.size[1] - 1);
+                    let coverage = atlas.pixels[vy * atlas.size[0] + ux].a() as f32 / 255.0;
+                    let alpha = coverage
+                        * (a * vertices[0].color.a() as f32
+                            + b * vertices[1].color.a() as f32
+                            + c * vertices[2].color.a() as f32)
+                        / 255.0;
+                    if alpha == 0.0 {
+                        continue;
+                    }
+                    let pixel = picture.get_pixel_mut(x, y);
+                    let old_alpha = pixel[3] as f32 / 255.0;
+                    let out_alpha = alpha + old_alpha * (1.0 - alpha);
                     for channel in 0..3 {
-                        pixel[channel] = (pixel[channel] as f32 * (1.0 - alpha)
-                            + color[channel] as f32 * alpha)
+                        pixel[channel] = ((color[channel] as f32 * alpha
+                            + pixel[channel] as f32 * old_alpha * (1.0 - alpha))
+                            / out_alpha)
                             .round() as u8;
                     }
-                    pixel[3] = 255;
+                    pixel[3] = (out_alpha * 255.0).round() as u8;
                 }
-            });
+            }
         }
-        x += scaled.h_advance(id);
     }
 }
 
@@ -929,7 +968,7 @@ mod tests {
             }),
             PictureMark::Text {
                 at: (56.0, 20.0),
-                text: "Hi".into(),
+                text: "שלום".into(),
                 color: [255, 255, 255],
                 background: true,
                 size: 14.0,
@@ -940,6 +979,15 @@ mod tests {
             turned_cropped_marked(picture, edit.crop, 0, &edit.marks).expect("saved picture");
         let saved = decoded(&saved);
         assert_eq!(preview.size, [96, 64]);
+        assert!(
+            (20..42).any(|y| {
+                (56..96).any(|x| {
+                    let pixel = saved.get_pixel(x, y);
+                    pixel[0] > 230 && pixel[1] > 230 && pixel[2] > 230
+                })
+            }),
+            "right-to-left text has visible shaped glyphs"
+        );
         for y in 0..64 {
             for x in 0..96 {
                 let expected = saved.get_pixel(x, y);
