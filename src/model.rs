@@ -9,6 +9,8 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
+use crate::pdf_preview::PageGeometry;
+
 /// Chat JID string: `<phone>@s.whatsapp.net`, `<id>@g.us`, or `<id>@lid`.
 pub type ChatId = String;
 
@@ -2979,13 +2981,22 @@ pub enum Action {
     /// Moves the PDF viewer one page backward or forward.
     PdfPage(i8),
     /// Records the PDF page and position reached by scrolling after drawing.
-    /// The viewport lets a later frame restore the position after reflow.
+    /// The viewport and page-relative fraction let a later frame restore the
+    /// reading edge after reflow.
     PdfScrolled {
         page: usize,
-        /// Document points below the top edge of `page`.
-        offset: f32,
+        /// Fraction of the drawn page height below its top edge.
+        fraction: f32,
         viewport: (f32, f32),
     },
+    /// Selects PDF text from a pointer position after drawing.
+    PdfSelectText {
+        pointer: (f32, f32),
+        geometry: Vec<PageGeometry>,
+        extend: bool,
+    },
+    /// Clears the PDF text selection after drawing.
+    PdfClearSelection,
     /// Multiplies the PDF viewer's zoom by this factor.
     ZoomPdfBy(f32),
     /// Fits the current PDF page to the viewer.

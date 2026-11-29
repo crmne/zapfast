@@ -37,12 +37,12 @@ struct SearchMatch {
 struct ReadingPosition {
     viewport: egui::Vec2,
     page: usize,
-    /// Document points below the top edge of `page`.
-    offset: f32,
+    /// Fraction of the drawn page height below its top edge.
+    fraction: f32,
 }
 
 /// Where a page was painted, so a pointer can be mapped back to its document.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PageGeometry {
     pub page: usize,
     pub rect: egui::Rect,
@@ -408,11 +408,11 @@ impl PreviewState {
 
     /// Records the position observed after drawing. Returns whether the page
     /// changed, so the window can wake for the next frame.
-    pub fn observe_scroll(&mut self, viewport: egui::Vec2, page: usize, offset: f32) -> bool {
+    pub fn observe_scroll(&mut self, viewport: egui::Vec2, page: usize, fraction: f32) -> bool {
         self.reading = Some(ReadingPosition {
             viewport,
             page,
-            offset,
+            fraction: fraction.clamp(0.0, 1.0),
         });
         let changed = self.page != page;
         self.page = page;
@@ -421,7 +421,7 @@ impl PreviewState {
 
     /// Where to put the scroll offset when the viewport changed and there was
     /// no explicit jump. The position is kept on the same page at the same
-    /// distance from its top, rather than at the same absolute document point.
+    /// fraction of its drawn height, rather than at the same absolute offset.
     pub fn restored_offset(
         &self,
         pages: &[egui::Rect],
@@ -435,7 +435,7 @@ impl PreviewState {
         let page = pages.get(reading.page)?;
         Some(egui::vec2(
             (width - viewport.x) / 2.0,
-            page.top() + reading.offset.min(page.height()),
+            page.top() + page.height() * reading.fraction,
         ))
     }
 
@@ -910,20 +910,11 @@ fn line_changed(previous: &TextGlyph, glyph: &TextGlyph) -> bool {
 
 fn glyph_distance(glyph: &TextGlyph, point: egui::Pos2) -> f32 {
     let rect = glyph.rect;
-    let dx = if point.x < rect.min.x {
-        rect.min.x - point.x
-    } else if point.x > rect.max.x {
-        point.x - rect.max.x
-    } else {
-        0.0
-    };
-    let dy = if point.y < rect.min.y {
-        rect.min.y - point.y
-    } else if point.y > rect.max.y {
-        point.y - rect.max.y
-    } else {
-        0.0
-    };
+    // Displacement from the closest point keeps the side of the glyph the
+    // pointer is on. An unsigned distance would make a point across the line
+    // look like it advanced along it for diagonal baselines.
+    let dx = point.x - point.x.clamp(rect.min.x, rect.max.x);
+    let dy = point.y - point.y.clamp(rect.min.y, rect.max.y);
     let (bx, by) = glyph.baseline;
     let length = bx.hypot(by);
     let (bx, by) = if length > 0.0 {
@@ -1071,12 +1062,12 @@ mod tests {
     }
 
     #[test]
-    fn reflow_restores_the_top_page_and_its_offset() {
+    fn reflow_restores_the_top_page_and_its_offset_fraction() {
         let mut state = test_state();
         state.pages = vec![(600.0, 800.0); 30];
         let before = vec2(600.0, 712.0);
         let after = vec2(600.0, 672.0);
-        assert!(state.observe_scroll(before, 19, 200.0));
+        assert!(state.observe_scroll(before, 19, 0.25));
         assert_eq!(state.page(), 19);
         let pages = state.layout(after);
         let width = pages
@@ -1085,7 +1076,10 @@ mod tests {
             .fold(after.x, f32::max);
         assert_eq!(
             state.restored_offset(&pages, after, width),
-            Some(vec2((width - after.x) / 2.0, pages[19].top() + 200.0))
+            Some(vec2(
+                (width - after.x) / 2.0,
+                pages[19].top() + pages[19].height() * 0.25
+            ))
         );
         assert_eq!(state.restored_offset(&pages, before, width), None);
     }
@@ -1768,6 +1762,32 @@ mod tests {
             state.selection_text().as_deref(),
             Some("Firstdown"),
             "the nearer glyph along the vertical baseline wins"
+        );
+    }
+
+    #[test]
+    fn diagonal_glyph_distance_keeps_the_pointer_side() {
+        let diagonal = std::f32::consts::FRAC_1_SQRT_2;
+        let pointer = egui::pos2(35.0, 5.0);
+        let other_line = TextGlyph {
+            page: 0,
+            order: 0,
+            text: "A".into(),
+            origin: (10.0, 10.0),
+            baseline: (diagonal, diagonal),
+            rect: egui::Rect::from_min_max(egui::pos2(10.0, 10.0), egui::pos2(30.0, 30.0)),
+        };
+        let same_line = TextGlyph {
+            page: 0,
+            order: 1,
+            text: "A".into(),
+            origin: (43.0, 13.0),
+            baseline: (diagonal, diagonal),
+            rect: egui::Rect::from_min_max(egui::pos2(43.0, 13.0), egui::pos2(63.0, 33.0)),
+        };
+        assert!(
+            glyph_distance(&same_line, pointer) < glyph_distance(&other_line, pointer),
+            "the pointer lies across the first baseline, not along it"
         );
     }
 }
