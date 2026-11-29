@@ -18840,7 +18840,7 @@ mod tests {
     #[test]
     fn clearing_the_media_cache_reconciles_staged_zip_copies() {
         let root = tempfile::tempdir().unwrap();
-        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default()).0;
+        let mut app = App::headless(AppDirs::under(root.path()), Settings::default()).0;
         let (backend, mut commands, events) = Backend::recording_with_events();
         app.backend = backend;
         let ctx = egui::Context::default();
