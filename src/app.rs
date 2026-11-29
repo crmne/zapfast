@@ -18717,7 +18717,7 @@ mod tests {
         app.apply(
             Action::PdfSelectText {
                 pointer: (first.x, first.y),
-                geometry: geometry.clone(),
+                geometry: geometry.to_vec(),
                 extend: false,
             },
             &ctx,
@@ -18725,7 +18725,7 @@ mod tests {
         app.apply(
             Action::PdfSelectText {
                 pointer: (last.x, last.y),
-                geometry: geometry.clone(),
+                geometry: geometry.to_vec(),
                 extend: true,
             },
             &ctx,
