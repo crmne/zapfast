@@ -449,6 +449,21 @@ pub enum Command {
         chat: ChatId,
         id: String,
     },
+    /// Internal: WhatsApp accepted our revoke of `id`, so its cached `files`
+    /// and original protobuf may go.
+    RevokeAccepted {
+        chat: ChatId,
+        id: String,
+        files: Vec<std::path::PathBuf>,
+    },
+    /// Internal: WhatsApp refused our revoke of `id`; `restore` is the
+    /// content (and edited flag) it showed before.
+    RevokeFailed {
+        chat: ChatId,
+        id: String,
+        restore: Option<(crate::model::Content, bool)>,
+        error: String,
+    },
     DeleteLocal {
         chat: ChatId,
         id: String,
