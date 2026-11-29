@@ -998,6 +998,35 @@ pub(crate) fn header_row_id() -> egui::Id {
     egui::Id::unique("conversation-header-row")
 }
 
+/// What the header says of `names` doing `activity` in a group. Filled in
+/// one pass, so that a name which reads like a placeholder of the sentence
+/// goes in as it is.
+fn group_activity_line(
+    locale: crate::i18n::Locale,
+    activity: ChatActivity,
+    names: &[&str],
+) -> Option<String> {
+    match (activity, names) {
+        (_, []) => None,
+        (ChatActivity::RecordingAudio, [one]) => Some(crate::a11y::fill(
+            &crate::i18n::gettext(locale, "{name} is recording audio…"),
+            &[("name", *one)],
+        )),
+        (ChatActivity::RecordingAudio, [rest @ .., last]) => Some(crate::a11y::fill(
+            &crate::i18n::gettext(locale, "{names} and {last} are recording audio…"),
+            &[("names", &rest.join(", ")), ("last", *last)],
+        )),
+        (_, [one]) => Some(crate::a11y::fill(
+            &crate::i18n::gettext(locale, "{name} is typing…"),
+            &[("name", *one)],
+        )),
+        (_, [rest @ .., last]) => Some(crate::a11y::fill(
+            &crate::i18n::gettext(locale, "{names} and {last} are typing…"),
+            &[("names", &rest.join(", ")), ("last", *last)],
+        )),
+    }
+}
+
 /// Chat-header subtitle.
 fn subtitle(app: &App, chat: &Chat) -> (String, Color32) {
     let palette = app.palette;
@@ -1011,27 +1040,7 @@ fn subtitle(app: &App, chat: &Chat) -> (String, Color32) {
                     .filter(|(_, _, other)| *other == activity)
                     .map(|(_, name, _)| name.as_str())
                     .collect();
-                match (activity, names.as_slice()) {
-                    (_, []) => None,
-                    (ChatActivity::RecordingAudio, [one]) => Some(
-                        crate::i18n::gettext(app.locale, "{name} is recording audio…")
-                            .replace("{name}", one),
-                    ),
-                    (ChatActivity::RecordingAudio, [rest @ .., last]) => Some(
-                        crate::i18n::gettext(app.locale, "{names} and {last} are recording audio…")
-                            .replace("{names}", &rest.join(", "))
-                            .replace("{last}", last),
-                    ),
-                    (_, [one]) => Some(
-                        crate::i18n::gettext(app.locale, "{name} is typing…")
-                            .replace("{name}", one),
-                    ),
-                    (_, [rest @ .., last]) => Some(
-                        crate::i18n::gettext(app.locale, "{names} and {last} are typing…")
-                            .replace("{names}", &rest.join(", "))
-                            .replace("{last}", last),
-                    ),
-                }
+                group_activity_line(app.locale, activity, &names)
             };
             [ChatActivity::Typing, ChatActivity::RecordingAudio]
                 .into_iter()
@@ -12397,6 +12406,27 @@ fn chat_of(chat: &ChatId) -> &str {
 
 #[cfg(test)]
 mod tests {
+    /// A participant named like a placeholder of the header's line goes in
+    /// as they are, whoever else is typing or recording.
+    #[test]
+    fn a_typing_name_that_reads_like_a_placeholder_goes_in_as_it_is() {
+        use super::{ChatActivity, group_activity_line};
+        let english = crate::i18n::Locale::English;
+        let line = |activity, names: &[&str]| group_activity_line(english, activity, names);
+        assert_eq!(
+            line(
+                ChatActivity::Typing,
+                &["Ada {last}", "Grace {names}", "{last} Hopper"]
+            ),
+            Some("Ada {last}, Grace {names} and {last} Hopper are typing…".into())
+        );
+        assert_eq!(
+            line(ChatActivity::RecordingAudio, &["Ada {name}"]),
+            Some("Ada {name} is recording audio…".into())
+        );
+        assert_eq!(line(ChatActivity::Typing, &[]), None);
+    }
+
     /// Glass buttons leave the name no room in a narrow header (#626).
     #[test]
     fn a_vibrant_header_folds_its_buttons_rather_than_cover_the_name() {
