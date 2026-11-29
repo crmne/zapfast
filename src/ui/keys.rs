@@ -49,6 +49,9 @@ fn camera_keys(app: &mut App, ctx: &egui::Context) {
 pub fn handle(app: &mut App, ctx: &egui::Context) {
     // A focused menu takes what is typed before any shortcut sees it.
     super::widgets::menu_letters(ctx);
+    if ctx.input_mut(take_quit) {
+        app.actions.push(Action::Quit);
+    }
     if app.camera.is_some() {
         camera_keys(app, ctx);
         return;
@@ -78,9 +81,6 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         jump_keys_reach_chat(editing_text, composer_focused, app.composer.is_empty());
     let mut actions = Vec::new();
     ctx.input_mut(|input| {
-        if take_quit(input) {
-            actions.push(Action::Quit);
-        }
         // The message list's key counts only with its modifier alone:
         // `consume_key` would also take Alt+Shift+2, and on macOS
         // Command+Control+2, which is Command+2's chat.
