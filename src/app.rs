@@ -10948,6 +10948,7 @@ impl App {
         self.player.stop();
         self.voice_chat = None;
         self.voice_wanted = None;
+        self.cancel_sticker_sound();
         let starting = self.video.message() != Some(message.as_str());
         self.video.toggle(&message, &path);
         self.video_chat = Some(chat.clone());
@@ -11045,6 +11046,16 @@ impl App {
 
     /// Plays or pauses audio and sends the first played receipt when needed.
     fn play_voice(&mut self, message: String, path: PathBuf) {
+        // Clips play from the open chat. One queued for a chat that closed
+        // since, locked for one, stays silent.
+        if !self
+            .open_chat
+            .as_ref()
+            .and_then(|chat| self.conversations.get(chat))
+            .is_some_and(|conversation| conversation.message(&message).is_some())
+        {
+            return;
+        }
         self.video.stop();
         self.voice_wanted = None;
         self.cancel_sticker_sound();
@@ -25885,6 +25896,116 @@ mod tests {
             vec![sticker, message(chat, "voice", 2)];
         assert_eq!(app.voice_speed_for(Some("sticker")), 1.0);
         assert_eq!(app.voice_speed_for(Some("voice")), 2.0);
+    }
+
+    fn audio_sticker(chat: &str, id: &str, sound: Option<&str>) -> Message {
+        let mut sticker = message(chat, id, 1);
+        sticker.content = Content::Sticker {
+            media: crate::model::Media {
+                mime: "image/webp".into(),
+                size: 1,
+                width: None,
+                height: None,
+                album: None,
+                path: Some("/sticker.webp".into()),
+                state: MediaState::Idle,
+            },
+            animated: true,
+            audio: Some(crate::model::Motion {
+                path: sound.map(PathBuf::from),
+                state: MediaState::Idle,
+            }),
+        };
+        sticker
+    }
+
+    /// Opens `chat` on an audio sticker whose sound the reader asked for and
+    /// is still downloading.
+    fn app_fetching_a_sticker_sound(chat: &str, ctx: &egui::Context) -> App {
+        let mut app = app();
+        app.chats.push(Chat::new(chat.into(), "Ada".into()));
+        app.open_chat(chat.into());
+        app.conversations.entry(chat.into()).or_default().messages = vec![
+            audio_sticker(chat, "sticker", None),
+            message(chat, "video", 2),
+        ];
+        app.apply(
+            Action::ToggleMotion {
+                chat: chat.into(),
+                message: "sticker".into(),
+            },
+            ctx,
+        );
+        app.actions.clear();
+        app
+    }
+
+    #[test]
+    fn a_video_played_after_a_sticker_sound_was_asked_for_keeps_playing() {
+        let ctx = egui::Context::default();
+        let chat = "1@s.whatsapp.net";
+        let mut app = app_fetching_a_sticker_sound(chat, &ctx);
+        app.apply(
+            Action::PlayVideo {
+                message: "video".into(),
+                path: "/video.mp4".into(),
+            },
+            &ctx,
+        );
+        app.apply_backend_event(
+            Event::Motion {
+                chat: chat.into(),
+                message: "sticker".into(),
+                result: Ok("/sound.ogg".into()),
+            },
+            true,
+        );
+        app.apply_actions(&ctx);
+        assert_eq!(
+            app.player.status("sticker").state,
+            crate::audio::State::Idle
+        );
+    }
+
+    #[test]
+    fn a_sticker_sound_stays_silent_once_its_chat_locks() {
+        let ctx = egui::Context::default();
+        let chat = "1@s.whatsapp.net";
+        let mut app = app_fetching_a_sticker_sound(chat, &ctx);
+        app.apply_backend_event(
+            Event::Motion {
+                chat: chat.into(),
+                message: "sticker".into(),
+                result: Ok("/sound.ogg".into()),
+            },
+            true,
+        );
+        let mut locked = Chat::new(chat.into(), "Ada".into());
+        locked.locked = true;
+        app.apply_backend_event(Event::ChatUpdated(Box::new(locked)), true);
+        assert_eq!(app.open_chat, None);
+        app.apply_actions(&ctx);
+        assert_eq!(
+            app.player.status("sticker").state,
+            crate::audio::State::Idle
+        );
+    }
+
+    #[test]
+    fn a_paused_sticker_sound_starts_over_with_its_picture() {
+        let chat = "1@s.whatsapp.net";
+        let sticker = audio_sticker(chat, "sticker", Some("/sound.ogg"));
+        let audio = sticker.content.sticker_audio().unwrap();
+        // Resuming would play the sound from where the voice bar paused it,
+        // while the picture starts over. Playing it needs a sound device, so
+        // the action stands in for it.
+        let action = crate::ui::conversation::sound_action(
+            chat,
+            "sticker",
+            audio,
+            crate::audio::State::Paused,
+        );
+        assert!(matches!(action, Action::SeekVoice { fraction, .. } if fraction == 0.0));
     }
 
     #[test]

@@ -191,10 +191,16 @@ fn frame_inner(
                     })
                     .collect();
                 let animating = complete && frames.len() > 1;
+                // Frames for a poster already playing, such as an audio
+                // sticker's whose sound started, keep its clock.
+                let started = match animations.entries.get(&arrived_path) {
+                    Some(Entry::Ready(old)) if old.animating => old.started,
+                    _ => Instant::now(),
+                };
                 Entry::Ready(Playing {
                     frames,
                     total: total.max(Duration::from_millis(50)),
-                    started: Instant::now(),
+                    started,
                     last_drawn: Instant::now(),
                     animating,
                     played_in: 0,
@@ -326,13 +332,15 @@ fn frame_inner(
     }
 }
 
-/// Starts `path` over from its first frame the next time it is drawn
-/// moving, so an audio sticker's picture keeps time with its sound.
+/// Starts `path` over from its first frame now, its other frames too if
+/// they are still decoding, so an audio sticker's picture keeps time with
+/// its sound.
 pub fn restart(ctx: &egui::Context, path: &Path) {
     let cache = cache(ctx);
     let mut animations = cache.0.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(Entry::Ready(playing)) = animations.entries.get_mut(path) {
-        playing.animating = false;
+        playing.started = Instant::now();
+        playing.animating = true;
     }
 }
 
@@ -2054,6 +2062,60 @@ mod tests {
         assert_eq!(playing.frames.len(), 3);
         drop(animations);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An audio sticker's sound can start over its poster. The other frames
+    /// arrive later and must pick up where the sound already is.
+    #[test]
+    fn frames_arriving_after_a_restart_keep_time_from_the_restart() {
+        let ctx = egui::Context::default();
+        let path = PathBuf::from("sounding.webp");
+        let still = |color| ColorImage::new([1, 1], vec![color]);
+        let deliver = |frames, complete| {
+            let delivery = (path.clone(), Some(Decoded { frames }), complete);
+            inbox(&ctx).0.lock().unwrap().push(delivery);
+        };
+        let draw = |animate| {
+            let mut shown = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(200.0, 200.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(50.0, 50.0), egui::Sense::hover());
+                    if let Frame::Ready(texture) = frame(ui, &path, rect, animate) {
+                        shown = Some(texture.id());
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            shown
+        };
+        deliver(
+            vec![(still(egui::Color32::WHITE), Duration::from_millis(50))],
+            false,
+        );
+        assert!(draw(false).is_some(), "the poster is resident");
+        restart(&ctx, &path);
+        std::thread::sleep(Duration::from_millis(100));
+        deliver(
+            vec![
+                (still(egui::Color32::WHITE), Duration::from_millis(50)),
+                (still(egui::Color32::BLACK), Duration::from_secs(60)),
+            ],
+            true,
+        );
+        let shown = draw(true);
+        let second = match cache(&ctx).0.lock().unwrap().entries.get(&path) {
+            Some(Entry::Ready(playing)) => playing.frames[1].0.id(),
+            _ => panic!("the animation is resident"),
+        };
+        assert_eq!(shown, Some(second), "the picture keeps time with the sound");
     }
 
     #[test]
