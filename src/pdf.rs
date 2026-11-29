@@ -10,7 +10,7 @@ use std::thread;
 
 use egui::ColorImage;
 use hayro::hayro_interpret::font::{Glyph, GlyphRun};
-use hayro::hayro_interpret::hayro_cmap::BfString;
+use hayro::hayro_interpret::hayro_cmap::{BfString, WritingMode};
 use hayro::hayro_interpret::{
     BlendMode, ClipPath, Context, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache,
     InterpreterSettings, SoftMask, TransformExt, interpret_page,
@@ -590,17 +590,26 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
                 None => continue,
             };
             // Hayro scales glyph transforms by 1 / UNITS_PER_EM (1000), so
-            // the corners below are in the font's own coordinate space.
+            // the corners below are in the font's own coordinate space. A
+            // vertical-writing font advances upright outlines along Y, so
+            // the glyph transform's X axis is not its text baseline.
             let transform = props.transform * glyph.transform();
             let origin = transform * Point::ZERO;
             let [a, b, c, d, _, _] = transform.as_coeffs();
             let x_scale = a.hypot(b);
-            let baseline_units = (a / x_scale, b / x_scale);
+            let y_scale = c.hypot(d);
+            let vertical = matches!(glyph_run.writing_mode(), WritingMode::Vertical);
+            let advance_axis = if vertical { (c, d) } else { (a, b) };
+            let advance_scale = advance_axis.0.hypot(advance_axis.1);
+            let baseline_units = (
+                advance_axis.0 / advance_scale,
+                advance_axis.1 / advance_scale,
+            );
             let baseline = (baseline_units.0 as f32, baseline_units.1 as f32);
             let em_x = (x_scale * UNITS_PER_EM) as f32;
-            let em_y = (c.hypot(d) * UNITS_PER_EM) as f32;
+            let em_y = (y_scale * UNITS_PER_EM) as f32;
             let height = em_y.max(em_x * 0.25);
-            if !height.is_finite() || height <= 0.0 || x_scale <= 0.0 {
+            if !height.is_finite() || height <= 0.0 || advance_scale <= 0.0 {
                 continue;
             }
             let font_advance = match &**glyph {
@@ -612,18 +621,28 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
             let next_advance = glyphs
                 .get(index + 1)
                 .map(|next| {
-                    ((props.transform * next.transform() * Point::ZERO) - origin).hypot() / x_scale
+                    ((props.transform * next.transform() * Point::ZERO) - origin).hypot()
+                        / advance_scale
                 })
                 .filter(|units| units.is_finite() && *units > 0.0 && *units < UNITS_PER_EM * 1.8);
             let advance_units = font_advance
                 .or(next_advance)
                 .unwrap_or(UNITS_PER_EM * 0.55 * text.chars().count().max(1) as f64);
-            let corners = [
-                Point::new(0.0, GLYPH_BOTTOM_UNITS),
-                Point::new(0.0, GLYPH_TOP_UNITS),
-                Point::new(advance_units, GLYPH_TOP_UNITS),
-                Point::new(advance_units, GLYPH_BOTTOM_UNITS),
-            ];
+            let corners = if vertical {
+                [
+                    Point::new(GLYPH_BOTTOM_UNITS, 0.0),
+                    Point::new(GLYPH_TOP_UNITS, 0.0),
+                    Point::new(GLYPH_TOP_UNITS, advance_units),
+                    Point::new(GLYPH_BOTTOM_UNITS, advance_units),
+                ]
+            } else {
+                [
+                    Point::new(0.0, GLYPH_BOTTOM_UNITS),
+                    Point::new(0.0, GLYPH_TOP_UNITS),
+                    Point::new(advance_units, GLYPH_TOP_UNITS),
+                    Point::new(advance_units, GLYPH_BOTTOM_UNITS),
+                ]
+            };
             let mut min_x = f64::INFINITY;
             let mut min_y = f64::INFINITY;
             let mut max_x = f64::NEG_INFINITY;
@@ -861,6 +880,45 @@ mod tests {
         Pdf::new(serialize_pdf(&bodies)).unwrap()
     }
 
+    fn vertical_gap_pdf() -> Pdf {
+        let codes: [u16; 11] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+        let hex = |slice: &[u16]| {
+            format!(
+                "<{}>",
+                slice
+                    .iter()
+                    .map(|code| format!("{code:04X}"))
+                    .collect::<String>()
+            )
+        };
+        let content = format!(
+            "BT /F1 12 Tf 1 0 0 1 100 270 Tm [{} -400 {}] TJ ET\n",
+            hex(&codes[..5]),
+            hex(&codes[5..])
+        );
+        let bfchar = b"Hello world"
+            .iter()
+            .zip(codes.iter())
+            .map(|(byte, code)| format!("<{:04X}> <{:04X}>", code, u16::from(*byte)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let to_unicode = format!(
+            "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n{} beginbfchar\n{}\nendbfchar\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n",
+            codes.len(),
+            bfchar
+        );
+        let bodies = [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+            stream(content.as_bytes()),
+            b"<< /Type /Font /Subtype /Type0 /BaseFont /Courier /Encoding /Identity-V /DescendantFonts [6 0 R] /ToUnicode 7 0 R >>".to_vec(),
+            b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Courier /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 600 /DW2 [600 -1000] /CIDToGIDMap /Identity >>".to_vec(),
+            stream(to_unicode.as_bytes()),
+        ];
+        Pdf::new(serialize_pdf(&bodies)).unwrap()
+    }
+
     #[test]
     fn tj_word_gaps_emit_space_glyphs() {
         let pdf = tj_gap_pdf(b"1 0 0 1 20 260 Tm");
@@ -875,6 +933,19 @@ mod tests {
         let text = extract_text(pdf.pages());
         let joined: String = text[0].iter().map(|g| g.text.as_str()).collect();
         assert_eq!(joined, "Hello world");
+    }
+
+    #[test]
+    fn vertical_tj_word_gaps_follow_the_advance_direction() {
+        let pdf = vertical_gap_pdf();
+        let text = extract_text(pdf.pages());
+        let joined: String = text[0].iter().map(|g| g.text.as_str()).collect();
+        assert_eq!(joined, "Hello world", "{joined}");
+        assert_eq!(text[0][0].baseline, (0.0, -1.0));
+        assert!(
+            text[0][1].origin.1 < text[0][0].origin.1,
+            "an upright vertical run advances down the page"
+        );
     }
 
     #[test]

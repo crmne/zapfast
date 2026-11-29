@@ -7987,15 +7987,32 @@ impl App {
             }
             Action::PdfScrolled {
                 page,
-                offset,
+                fraction,
                 viewport,
             } => {
                 if let Some(preview) = &mut self.pdf_preview {
                     let changed =
-                        preview.observe_scroll(egui::vec2(viewport.0, viewport.1), page, offset);
+                        preview.observe_scroll(egui::vec2(viewport.0, viewport.1), page, fraction);
                     if changed {
                         ctx.request_repaint();
                     }
+                }
+            }
+            Action::PdfSelectText {
+                pointer,
+                geometry,
+                extend,
+            } => {
+                if let Some(preview) = &mut self.pdf_preview
+                    && preview.select(egui::pos2(pointer.0, pointer.1), &geometry, extend)
+                {
+                    ctx.request_repaint();
+                }
+            }
+            Action::PdfClearSelection => {
+                if let Some(preview) = &mut self.pdf_preview {
+                    preview.clear_selection();
+                    ctx.request_repaint();
                 }
             }
             Action::ZoomPdfBy(factor) => {
@@ -18684,7 +18701,7 @@ mod tests {
         app.apply(
             Action::PdfScrolled {
                 page: 0,
-                offset: 25.0,
+                fraction: 0.25,
                 viewport: (600.0, 712.0),
             },
             &ctx,
@@ -18697,7 +18714,7 @@ mod tests {
         )];
         assert_eq!(
             preview.restored_offset(&pages, egui::vec2(600.0, 672.0), 600.0),
-            Some(egui::vec2(0.0, 25.0))
+            Some(egui::vec2(0.0, 200.0))
         );
     }
 
@@ -18731,13 +18748,34 @@ mod tests {
         preview.set_text(text);
         preview.set_query("find".into());
         assert_eq!(preview.match_count(), 1);
-        preview.select(first, &geometry, false);
-        preview.select(last, &geometry, true);
+        app.apply(
+            Action::PdfSelectText {
+                pointer: (first.x, first.y),
+                geometry: geometry.clone(),
+                extend: false,
+            },
+            &ctx,
+        );
+        app.apply(
+            Action::PdfSelectText {
+                pointer: (last.x, last.y),
+                geometry: geometry.clone(),
+                extend: true,
+            },
+            &ctx,
+        );
         app.apply(Action::PdfCopySelection, &ctx);
         assert!(
             app.actions
                 .iter()
                 .any(|action| matches!(action, Action::CopyText(text) if text == "Find me"))
+        );
+        app.apply(Action::PdfClearSelection, &ctx);
+        assert_eq!(
+            app.pdf_preview
+                .as_ref()
+                .and_then(crate::pdf_preview::PreviewState::selection_text),
+            None
         );
     }
 

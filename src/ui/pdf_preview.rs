@@ -552,19 +552,35 @@ fn page(
             }
             if content.drag_started() {
                 if let Some(origin) = ui.input(|input| input.pointer.press_origin()) {
-                    preview.select(origin, &geometry, false);
+                    actions.push(Action::PdfSelectText {
+                        pointer: (origin.x, origin.y),
+                        geometry: geometry.clone(),
+                        extend: false,
+                    });
                     if let Some(pointer) = content.interact_pointer_pos() {
-                        preview.select(pointer, &geometry, true);
+                        actions.push(Action::PdfSelectText {
+                            pointer: (pointer.x, pointer.y),
+                            geometry: geometry.clone(),
+                            extend: true,
+                        });
                     }
                 } else if let Some(pointer) = content.interact_pointer_pos() {
-                    preview.select(pointer, &geometry, false);
+                    actions.push(Action::PdfSelectText {
+                        pointer: (pointer.x, pointer.y),
+                        geometry: geometry.clone(),
+                        extend: false,
+                    });
                 }
             } else if (content.dragged() || content.drag_stopped())
                 && let Some(pointer) = ui.ctx().pointer_latest_pos()
             {
-                preview.select(pointer, &geometry, true);
+                actions.push(Action::PdfSelectText {
+                    pointer: (pointer.x, pointer.y),
+                    geometry: geometry.clone(),
+                    extend: true,
+                });
             } else if content.clicked() {
-                preview.clear_selection();
+                actions.push(Action::PdfClearSelection);
             }
             if content.hovered()
                 && let Some(pointer) = ui.ctx().pointer_latest_pos()
@@ -580,9 +596,14 @@ fn page(
         // doesn't immediately skip it in favor of a taller sheet below it.
         let current = visible.start.min(pages.len() - 1);
         let offset = (top - pages[current].top()).clamp(0.0, pages[current].height());
+        let fraction = if pages[current].height() > 0.0 {
+            offset / pages[current].height()
+        } else {
+            0.0
+        };
         actions.push(Action::PdfScrolled {
             page: current,
-            offset,
+            fraction,
             viewport: (view.width(), view.height()),
         });
         preview.request_visible(
