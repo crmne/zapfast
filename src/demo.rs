@@ -22836,6 +22836,7 @@ mod tests {
                 Stop::Settings,
                 Stop::Profile,
                 Stop::NewChat,
+                Stop::MarkAllRead,
                 Stop::Sidebar,
                 Stop::Search,
                 Stop::All,
@@ -26120,9 +26121,7 @@ mod rail_tests {
         }
     }
 
-    /// The list header keeps only New chat and Hide the chat list beside its
-    /// title; the starred messages' header has only Back and its title, and
-    /// the Calls tab's only New call.
+    /// Only the Chats header offers Mark all as read alongside its other controls.
     #[test]
     fn the_list_header_has_only_its_own_buttons() {
         let in_header = |ctx: &egui::Context| {
@@ -26138,12 +26137,25 @@ mod rail_tests {
         };
         for macos in [false, true] {
             let (_app, ctx) = open("chat", macos);
-            assert_eq!(in_header(&ctx), [Stop::NewChat, Stop::Sidebar], "{macos}");
+            assert_eq!(
+                in_header(&ctx),
+                [Stop::NewChat, Stop::MarkAllRead, Stop::Sidebar],
+                "{macos}"
+            );
             let (_app, ctx) = open("starred", macos);
             assert_eq!(in_header(&ctx), [Stop::Back], "{macos}");
             let (_app, ctx) = open("calls", macos);
             assert_eq!(in_header(&ctx), [Stop::NewChat], "{macos}: New call");
         }
+    }
+
+    #[test]
+    fn mark_all_read_button_clears_unread_chats_and_disables_itself() {
+        let (mut app, ctx) = open("chat", false);
+        let button = stop_rect(&ctx, Stop::MarkAllRead).expect("unread chats enable the button");
+        click(&mut app, &ctx, 1180.0, button.center());
+        assert!(app.unread_unlocked_chats().next().is_none());
+        assert!(stop_rect(&ctx, Stop::MarkAllRead).is_none());
     }
 
     /// Opening Calls keeps the open chat beside the history; picking a row

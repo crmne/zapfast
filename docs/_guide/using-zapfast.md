@@ -815,6 +815,10 @@ When the chips do not fit the chat list's width, the row fades at its edge:
 scroll it with the mouse wheel or a touchpad. The label row scrolls the same
 way.
 
+Use **Mark all as read** in the chat list header to clear unread counts and
+unread marks for the current account, including archived chats. Locked chats
+keep their unread status. Read receipts follow your account preference.
+
 Right-click a chat to pin, favorite, archive, mark as unread, or mute it for
 eight hours, one week, or indefinitely. These changes also apply on your
 phone. **Clear chat** is in this menu and in the chat header's menu; it needs a

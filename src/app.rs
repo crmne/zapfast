@@ -6149,6 +6149,22 @@ impl App {
         });
     }
 
+    pub(crate) fn unread_unlocked_chats(&self) -> impl Iterator<Item = &Chat> {
+        self.chats
+            .iter()
+            .filter(|chat| chat.looks_unread() && !chat.locked)
+    }
+
+    fn mark_all_read(&mut self) {
+        let chats: Vec<_> = self
+            .unread_unlocked_chats()
+            .map(|chat| chat.id.clone())
+            .collect();
+        for chat in chats {
+            self.mark_read(&chat);
+        }
+    }
+
     fn mark_read(&mut self, chat: &str) {
         self.clear_chat_notifications(chat);
         self.reset_notification_throttle(chat);
@@ -7762,6 +7778,7 @@ impl App {
                 }
             }
             Action::MarkRead(chat) => self.mark_read(&chat),
+            Action::MarkAllRead => self.mark_all_read(),
             Action::MarkUnread(chat) => self.mark_unread(&chat),
             Action::LoadOlder { chat, explicit } => self.load_older(&chat, explicit),
             Action::FetchOlder(chat) => self.fetch_older(&chat, true),
@@ -20309,6 +20326,42 @@ mod tests {
         assert!(app.search_hits.is_empty());
         // The chat itself stays open.
         assert_eq!(app.open_chat.as_deref(), Some(chat));
+    }
+
+    #[test]
+    fn mark_all_read_uses_the_active_account_and_skips_locked_chats() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut other_commands) = two_accounts(directory.path());
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        app.account_mut().settings.send_read_receipts = false;
+        let mut counted = Chat::new("counted@s.whatsapp.net".into(), "Counted".into());
+        counted.unread = 2;
+        app.accounts[1].chats.push(counted.clone());
+        let mut archived = Chat::new("archived@s.whatsapp.net".into(), "Archived".into());
+        archived.archived = true;
+        archived.marked_unread = true;
+        let mut locked = Chat::new("locked@s.whatsapp.net".into(), "Locked".into());
+        locked.locked = true;
+        locked.unread = 1;
+        let read = Chat::new("read@s.whatsapp.net".into(), "Read".into());
+        app.chats = vec![counted, archived, locked, read];
+
+        app.apply(Action::MarkAllRead, &egui::Context::default());
+
+        assert_eq!(
+            app.chats.iter().map(Chat::looks_unread).collect::<Vec<_>>(),
+            [false, false, true, false]
+        );
+        assert_eq!(app.accounts[1].chats[0].unread, 2);
+        assert!(other_commands.try_recv().is_err());
+        for expected in ["counted@s.whatsapp.net", "archived@s.whatsapp.net"] {
+            assert!(matches!(
+                commands.try_recv().unwrap(),
+                Command::MarkRead { chat, receipts: false } if chat == expected
+            ));
+        }
+        assert!(commands.try_recv().is_err());
     }
 
     #[test]
