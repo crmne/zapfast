@@ -2222,8 +2222,6 @@ fn group_photo(
     chosen
 }
 
-/// The group name being typed. Returns `Some(true)` when Enter or the check
-/// submits it, `Some(false)` when the cross cancels it.
 /// Selectable text with WhatsApp's markup whose web addresses open when
 /// clicked, as they do in a message: the clicked address, if any.
 fn linked_text(
@@ -2342,6 +2340,8 @@ fn group_description_field_id() -> egui::Id {
     egui::Id::new("group-description-field")
 }
 
+/// The group name being typed. Returns `Some(true)` when Enter or the check
+/// submits it, `Some(false)` when the cross cancels it.
 fn group_name_field(app: &App, ui: &mut egui::Ui, draft: &mut String) -> Option<bool> {
     let palette = app.palette;
     let mut outcome = None;
