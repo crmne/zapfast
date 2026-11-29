@@ -150,6 +150,17 @@ fn same_baseline(previous: (f32, f32), current: (f64, f64)) -> bool {
     f64::from(x) * current.0 + f64::from(y) * current.1 > 0.98
 }
 
+/// Advance from one glyph origin to the next, measured on the previous
+/// baseline. Both this displacement and `extent` are relative to that origin,
+/// so a small difference in baseline direction cannot turn a line's own Y
+/// coordinate into a word gap.
+fn word_gap(previous: &TextGlyph, extent: f32, origin: (f64, f64)) -> f32 {
+    let (bx, by) = previous.baseline;
+    let advance =
+        (origin.0 as f32 - previous.origin.0) * bx + (origin.1 as f32 - previous.origin.1) * by;
+    advance - extent
+}
+
 fn run(
     path: std::path::PathBuf,
     requests: Receiver<Request>,
@@ -535,8 +546,9 @@ struct TextExtractor {
     limit: usize,
     truncated: bool,
     last_fill: Option<RunSignature>,
-    /// Furthest point of the last emitted glyph along its baseline. Kept out
-    /// of `TextGlyph` because only extraction needs it.
+    /// Furthest point of the last emitted glyph along its own baseline,
+    /// measured from that glyph's origin. Kept out of `TextGlyph` because only
+    /// extraction needs it.
     last_extent: Option<f32>,
 }
 
@@ -616,6 +628,7 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
             let mut min_y = f64::INFINITY;
             let mut max_x = f64::NEG_INFINITY;
             let mut max_y = f64::NEG_INFINITY;
+            let origin_projection = origin.x * baseline_units.0 + origin.y * baseline_units.1;
             let mut extent = f64::NEG_INFINITY;
             for corner in corners {
                 let point = transform * corner;
@@ -623,7 +636,9 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
                 min_y = min_y.min(point.y);
                 max_x = max_x.max(point.x);
                 max_y = max_y.max(point.y);
-                extent = extent.max(point.x * baseline_units.0 + point.y * baseline_units.1);
+                extent = extent.max(
+                    point.x * baseline_units.0 + point.y * baseline_units.1 - origin_projection,
+                );
             }
             if ![min_x, min_y, max_x, max_y]
                 .iter()
@@ -650,32 +665,31 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
                 // it. Device X and Y only coincide with those for upright text.
                 let aligned = (dx * by - dy * bx).abs() < height * 0.4;
                 if same_baseline(prev.baseline, baseline_units) && aligned {
-                    let projected =
-                        (origin.x * baseline_units.0 + origin.y * baseline_units.1) as f32;
-                    let gap = projected - prev_extent;
+                    let gap = word_gap(prev, prev_extent, (origin.x, origin.y));
                     let needs_space = gap > height * 0.22
                         && gap < height * 4.0
                         && !prev.text.chars().last().is_some_and(char::is_whitespace)
                         && !text.chars().next().is_some_and(char::is_whitespace);
                     if needs_space && self.glyphs.len() < self.limit {
-                        // Walk back along the current baseline from this
+                        // Walk back along the previous baseline from this
                         // glyph. An axis-aligned rect corner overreaches for
                         // oblique text and can consume the whole word gap.
+                        let (pbx, pby) = prev.baseline;
                         let start =
-                            egui::pos2(origin.x as f32 - bx * gap, origin.y as f32 - by * gap);
+                            egui::pos2(origin.x as f32 - pbx * gap, origin.y as f32 - pby * gap);
                         let end = egui::pos2(origin.x as f32, origin.y as f32);
                         self.glyphs.push(TextGlyph {
                             page: self.page,
                             order: self.order,
                             text: " ".into(),
                             origin: (start.x, start.y),
-                            baseline,
+                            baseline: prev.baseline,
                             rect: egui::Rect::from_min_max(
                                 egui::pos2(start.x.min(end.x), start.y.min(end.y)),
                                 egui::pos2(start.x.max(end.x), start.y.max(end.y)),
                             ),
                         });
-                        self.last_extent = Some(projected);
+                        self.last_extent = Some(gap);
                         self.order += 1;
                     }
                 }
@@ -877,6 +891,21 @@ mod tests {
         assert!(same_baseline((0.0, -1.0), (0.0, -1.0)));
         assert!(!same_baseline((1.0, 0.0), (0.0, -1.0)));
         assert!(!same_baseline((1.0, 0.0), (-1.0, 0.0)));
+    }
+
+    #[test]
+    fn word_gap_is_measured_from_the_previous_origin() {
+        let previous = TextGlyph {
+            page: 0,
+            order: 0,
+            text: "A".into(),
+            origin: (0.0, 1_000.0),
+            baseline: (1.0, 0.0),
+            rect: egui::Rect::from_min_max(egui::pos2(0.0, 990.0), egui::pos2(8.0, 1_010.0)),
+        };
+        assert!((word_gap(&previous, 8.0, (8.0, 1_000.0))).abs() < 0.001);
+        assert!((word_gap(&previous, 8.0, (8.0, 100.0))).abs() < 0.001);
+        assert!((word_gap(&previous, 8.0, (14.0, 1_000.0)) - 6.0).abs() < 0.001);
     }
 
     fn text_mode_pdf(mode: u8) -> Pdf {
