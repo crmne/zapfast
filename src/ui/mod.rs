@@ -319,13 +319,17 @@ pub(crate) fn narrow(ctx: &egui::Context) -> bool {
 
 fn central_background(app: &App) -> egui::Color32 {
     // The Calls tab shows the open chat beside its history, or its own pane.
-    let conversation =
-        app.page == Page::Chats || (app.page == Page::Calls && app.current_chat().is_some());
-    if conversation && app.palette.vibrant() {
+    let chats = app.page == Page::Chats;
+    let conversation = app.current_chat().is_some() && (chats || app.page == Page::Calls);
+    if (conversation || chats) && app.palette.vibrant() {
         // The conversation paints its own translucent background.
         egui::Color32::TRANSPARENT
     } else if conversation {
         app.settings.wallpaper_background(&app.palette)
+    } else if chats {
+        // No chat is open: the theme's own chat colour, not a wallpaper
+        // colour picked for conversations (#829).
+        app.palette.chat
     } else {
         app.palette.panel
     }
@@ -1045,6 +1049,36 @@ mod idle_tests {
                 1.0,
                 egui::Color32::from_rgba_unmultiplied(233, 237, 239, 32)
             )
+        );
+    }
+
+    /// With no chat open the pane follows the theme, even when a fixed
+    /// wallpaper colour is chosen for conversations (#829).
+    #[test]
+    fn the_pane_without_a_chat_follows_the_theme() {
+        let root = tempfile::tempdir().unwrap();
+        let settings = crate::settings::Settings {
+            wallpaper_color: crate::settings::WallpaperColor::Beige,
+            dark_wallpaper_color: crate::settings::WallpaperColor::Nordic,
+            ..Default::default()
+        };
+        let mut app = App::headless(crate::paths::AppDirs::under(root.path()), settings).0;
+        app.page = Page::Chats;
+        for palette in [
+            crate::theme::Palette::light(),
+            crate::theme::Palette::dark(),
+        ] {
+            app.palette = palette;
+            assert_eq!(central_background(&app), app.palette.chat);
+            assert_eq!(central_frame(&app).fill, app.palette.chat);
+        }
+        let chat = crate::model::Chat::new("test-chat".into(), "Test".into());
+        app.open_chat = Some(chat.id.clone());
+        app.chats.push(chat);
+        assert_eq!(
+            central_background(&app),
+            crate::settings::WallpaperColor::Nordic.color32(&app.palette),
+            "an open chat keeps its wallpaper colour"
         );
     }
 
