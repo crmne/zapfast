@@ -774,10 +774,9 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
                 let aligned = (dx * by - dy * bx).abs() < height * 0.4;
                 if same_baseline(prev.baseline, baseline_units) && aligned {
                     let gap = word_gap(prev, prev_extent, (origin.x, origin.y));
-                    // A wide gutter is still one word boundary, but an entire
-                    // page's width is not a single space.
+                    // A wide gutter is one word boundary. The separator has no
+                    // painted rect, so it never spans the gap in a highlight.
                     let needs_space = gap > height * 0.22
-                        && gap < height * 12.0
                         && !prev.text.chars().last().is_some_and(char::is_whitespace)
                         && !text.chars().next().is_some_and(char::is_whitespace);
                     if needs_space && self.glyphs.len() < self.limit {
@@ -896,6 +895,25 @@ fn stream(contents: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pdf_preview::{PageGeometry, PreviewState};
+    use std::path::PathBuf;
+
+    fn assert_find_and_copy(text: &[Vec<TextGlyph>], query: &str, expected: &str) {
+        let mut state = PreviewState::new(PathBuf::new(), "test".into());
+        state.set_text(text.to_vec());
+        state.set_query(query.into());
+        assert_eq!(state.match_count(), 1, "Find must see {query:?}");
+        let geometry = [PageGeometry {
+            page: 0,
+            rect: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(200.0, 300.0)),
+            size: egui::vec2(200.0, 300.0),
+        }];
+        let first = text[0].first().unwrap().rect.center();
+        let last = text[0].last().unwrap().rect.center();
+        assert!(state.select(first, &geometry, false));
+        assert!(state.select(last, &geometry, true));
+        assert_eq!(state.selection_text().as_deref(), Some(expected));
+    }
 
     #[test]
     fn render_bounds_reject_invalid_geometry_and_cap_large_pages() {
@@ -979,13 +997,15 @@ mod tests {
         Pdf::new(serialize_pdf(&bodies)).unwrap()
     }
 
-    fn wide_gap_pdf() -> Pdf {
-        let content = b"BT /F1 12 Tf 20 260 Td (cat) Tj ET\nBT /F1 12 Tf 140 260 Td (dog) Tj ET\n";
+    fn wide_gap_pdf(second_x: u32) -> Pdf {
+        let content = format!(
+            "BT /F1 12 Tf 20 260 Td (cat) Tj ET\nBT /F1 12 Tf {second_x} 260 Td (dog) Tj ET\n"
+        );
         let bodies = [
             b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
-            stream(content),
+            stream(content.as_bytes()),
             b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
         ];
         Pdf::new(serialize_pdf(&bodies)).unwrap()
@@ -1050,7 +1070,7 @@ mod tests {
 
     #[test]
     fn separate_runs_with_a_wide_gap_infer_a_word_boundary() {
-        let pdf = wide_gap_pdf();
+        let pdf = wide_gap_pdf(140);
         let text = extract_text(pdf.pages());
         let joined: String = text[0].iter().map(|g| g.text.as_str()).collect();
         assert_eq!(joined, "cat dog", "{joined}");
@@ -1061,11 +1081,20 @@ mod tests {
     }
 
     #[test]
+    fn a_very_wide_gap_still_infers_a_word_boundary() {
+        let pdf = wide_gap_pdf(170);
+        let text = extract_text(pdf.pages());
+        assert_find_and_copy(&text, "cat dog", "cat dog");
+        assert!(text[0].iter().any(|glyph| glyph.inferred_space));
+    }
+
+    #[test]
     fn vertical_tj_word_gaps_follow_the_advance_direction() {
         let pdf = vertical_gap_pdf();
         let text = extract_text(pdf.pages());
         let joined: String = text[0].iter().map(|g| g.text.as_str()).collect();
         assert_eq!(joined, "Hello world", "{joined}");
+        assert_find_and_copy(&text, "Hello world", "Hello world");
         assert_eq!(text[0][0].baseline, (0.0, 1.0));
         // The fixture's negative vertical metric moves the next origin down
         // the page in device coordinates, whatever sign the outline uses.

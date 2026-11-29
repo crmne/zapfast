@@ -1020,37 +1020,33 @@ fn match_line_rects(glyphs: &[TextGlyph], owners: &[usize]) -> Vec<egui::Rect> {
     indices.sort_unstable();
     indices.dedup();
     let mut rects = Vec::new();
-    let mut start: Option<usize> = None;
+    let mut group = Vec::new();
     let mut previous: Option<usize> = None;
     for index in indices {
         // An inferred word boundary is searchable text but not painted text.
         // Split on it so a match across a wide gutter gets one highlight per
         // word instead of a rectangle covering the empty space.
         if glyphs[index].inferred_space {
-            if let (Some(first), Some(last)) = (start.take(), previous) {
-                if first <= last {
-                    rects.push(union_rects(glyphs, first, last));
-                }
+            if let Some(rect) = union_owned_rects(glyphs, &group) {
+                rects.push(rect);
             }
+            group.clear();
             previous = None;
             continue;
         }
-        if let Some(first) = start {
-            if let Some(last) = previous
-                && line_changed(&glyphs[last], &glyphs[index])
-            {
-                rects.push(union_rects(glyphs, first, last));
-                start = Some(index);
+        if let Some(last) = previous
+            && line_changed(&glyphs[last], &glyphs[index])
+        {
+            if let Some(rect) = union_owned_rects(glyphs, &group) {
+                rects.push(rect);
             }
-        } else {
-            start = Some(index);
+            group.clear();
         }
+        group.push(index);
         previous = Some(index);
     }
-    if let (Some(first), Some(last)) = (start, previous)
-        && first <= last
-    {
-        rects.push(union_rects(glyphs, first, last));
+    if let Some(rect) = union_owned_rects(glyphs, &group) {
+        rects.push(rect);
     }
     rects
 }
