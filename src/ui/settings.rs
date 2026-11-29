@@ -2210,7 +2210,9 @@ mod tests {
     #[test]
     fn a_theme_status_is_found_in_english_too() {
         const SOURCE: &str = include_str!("settings.rs");
-        let said = SOURCE
+        // A checkout may hold the file's lines ended with CRLF.
+        let source = SOURCE.replace("\r\n", "\n");
+        let said = source
             .split("fn theme_status(")
             .nth(1)
             .and_then(|rest| rest.split("\n}\n").next())
