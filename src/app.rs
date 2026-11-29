@@ -178,6 +178,9 @@ const SEARCH_DELAY: Duration = Duration::from_millis(250);
 /// How long other apps' media stays paused while the next voice message of a
 /// run downloads. A stalled download must not keep music paused for good.
 const VOICE_FETCH_HOLD: Duration = Duration::from_secs(10);
+/// How often remembered profile pictures are checked against the disk. The
+/// check runs here, not in the per-frame lookups, so repaints never wait on it.
+const PICTURE_CHECK: Duration = Duration::from_secs(5);
 
 /// Loaded chat history and paging state.
 #[derive(Default)]
@@ -486,6 +489,8 @@ pub struct App {
     /// the next frame: it caches a picture by its URI for as long as it is
     /// on screen, and a chat's picture keeps one file name across changes.
     stale_images: Vec<String>,
+    /// When remembered profile pictures were last checked against the disk.
+    pictures_checked: Instant,
     pub composer: String,
     composer_mentions: Vec<ComposerMention>,
     /// The link preview above the composer.
@@ -1587,6 +1592,7 @@ impl App {
             wallpaper_image: crate::wallpaper::CustomImage::default(),
             scroll_chats_to_top: false,
             stale_images: Vec::new(),
+            pictures_checked: Instant::now(),
             composer: String::new(),
             composer_mentions: Vec::new(),
             composer_preview: None,
@@ -3576,8 +3582,8 @@ impl App {
 
     /// Returns or requests a full-size profile picture.
     pub fn avatar_full(&mut self, id: &str) -> Option<PathBuf> {
-        if let Some(known) = crate::account::known_picture(&mut self.avatars_full, id) {
-            return known;
+        if let Some(known) = self.avatars_full.get(id) {
+            return known.clone();
         }
         if self.avatar_full_requests.insert(id.to_owned()) {
             self.backend.send(Command::FetchAvatar {
@@ -10507,6 +10513,7 @@ impl App {
         // Before this frame's pages: a reader who moved on ends the wait.
         self.end_pending_follow(ctx);
         self.handle_events();
+        self.forget_vanished_pictures(Instant::now());
         for uri in std::mem::take(&mut self.stale_images) {
             crate::image_cache::forget(ctx, &uri);
         }
@@ -10520,6 +10527,23 @@ impl App {
         self.follow_receipts();
         self.sync_badge();
         self.request_attention(ctx);
+    }
+
+    /// Forgets remembered profile pictures whose file is gone, in every
+    /// account, so the next lookup fetches them again. The cache folder can
+    /// be emptied while the app runs (macOS purges it under disk pressure,
+    /// and cleaners delete it), and a forgotten path would draw initials
+    /// until a restart.
+    fn forget_vanished_pictures(&mut self, now: Instant) {
+        if now.duration_since(self.pictures_checked) < PICTURE_CHECK {
+            return;
+        }
+        self.pictures_checked = now;
+        for account in &mut self.accounts {
+            for pictures in [&mut account.avatars, &mut account.avatars_full] {
+                pictures.retain(|_, path| path.as_ref().is_none_or(|path| path.is_file()));
+            }
+        }
     }
 
     /// Answers the system's sleep and wake. Every account reconnects its link
@@ -24265,6 +24289,14 @@ mod tests {
             "a picture on disk is not fetched"
         );
         std::fs::remove_file(&path).unwrap();
+        let start = app.pictures_checked;
+        app.forget_vanished_pictures(start + PICTURE_CHECK / 2);
+        assert_eq!(
+            app.avatar(group),
+            Some(path.clone()),
+            "lookups never touch the disk; only the periodic check does"
+        );
+        app.forget_vanished_pictures(start + PICTURE_CHECK);
         assert_eq!(app.avatar(group), None);
         assert_eq!(app.avatar_full(group), None);
         for full in [false, true] {
