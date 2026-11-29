@@ -1299,9 +1299,7 @@ mod tests {
     }
 
     fn take_jump(state: &mut PreviewState) -> Option<(usize, bool)> {
-        let Some((page, from_search, generation)) = state.pending_jump() else {
-            return None;
-        };
+        let (page, from_search, generation) = state.pending_jump()?;
         state.acknowledge_jump(generation);
         Some((page, from_search))
     }
@@ -1454,7 +1452,7 @@ mod tests {
         state.move_page(1);
         assert!(!state.observe_scroll(vec2(200.0, 300.0), 0, 0.5));
         let drawn = match state.pending_jump() {
-            Some((page, false, generation)) if page == 1 => generation,
+            Some((1, false, generation)) => generation,
             other => panic!("unexpected jump: {other:?}"),
         };
         assert_eq!(state.page(), 1);
@@ -1607,9 +1605,11 @@ mod tests {
         state.set_text(vec![vec![first, second]]);
         state.set_query("cat ".into());
         assert_eq!(state.match_count(), 1);
+        let rects = state.match_rects(0);
+        assert_eq!(rects.len(), 1, "the trailing space must not hide 'cat'");
         assert!(
-            state.match_rects(0).is_empty(),
-            "only the synthetic space matched, so nothing is painted"
+            rects[0].0.max.x <= 30.0,
+            "the trailing space must not highlight the next line"
         );
         state.set_query("cat dog".into());
         assert_eq!(state.match_count(), 1);
