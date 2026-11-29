@@ -40,12 +40,12 @@ const LIGHTS_CLEARANCE: f32 = theme::TOP_BAR_HEIGHT / 2.0 + 12.0;
 
 /// Where the rail was laid out, for layout tests.
 pub(crate) fn rect_id() -> egui::Id {
-    egui::Id::new("nav-rail")
+    egui::Id::unique("nav-rail")
 }
 
 /// Stable id of a destination's button, for tests and the demo.
 pub fn destination_id(destination: Destination) -> egui::Id {
-    egui::Id::new(("nav-rail-destination", destination as u8))
+    egui::Id::unique(("nav-rail-destination", destination as u8))
 }
 
 /// How far the macOS traffic lights reach past the rail: what a header
@@ -351,12 +351,7 @@ fn destination_button(
         label.clone()
     };
     response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            ui.is_enabled(),
-            lit,
-            spoken.as_str(),
-        )
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), lit, spoken.as_str())
     });
     if ui.is_rect_visible(plate) {
         let hovered = response.hovered() || response.has_focus();

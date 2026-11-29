@@ -136,9 +136,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     theme::reveal_focus(&response);
     let described = crate::i18n::gettext(app.locale, "Voice message playing in {chat}")
         .replace("{chat}", &title);
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &described)
-    });
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &described));
     if toggled {
         app.actions.push(Action::ToggleVoice);
     } else if stopped {

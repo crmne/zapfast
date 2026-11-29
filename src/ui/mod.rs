@@ -222,8 +222,8 @@ const SLIDE_SECONDS: f64 = 0.22;
 /// the slide to it has come (0 to 1, eased) while one is under way. A view
 /// shown on widening or narrowing the window appears without one.
 fn narrow_slide(ctx: &egui::Context, view: Option<NarrowView>) -> Option<f32> {
-    let view_id = egui::Id::new("narrow-view");
-    let start_id = egui::Id::new("narrow-slide-start");
+    let view_id = egui::Id::unique("narrow-view");
+    let start_id = egui::Id::unique("narrow-slide-start");
     let now = ctx.input(|input| input.time);
     let before = ctx.data_mut(|data| {
         let before = data.get_temp::<NarrowView>(view_id);
@@ -293,7 +293,7 @@ fn slide_shield(ctx: &egui::Context, narrow: bool, sliding: bool) {
         return;
     }
     let rect = ctx.content_rect();
-    egui::Area::new(egui::Id::new("narrow-slide-shield"))
+    egui::Area::new(egui::Id::unique("narrow-slide-shield"))
         .order(egui::Order::Middle)
         .interactable(sliding)
         .constrain(false)
@@ -416,7 +416,7 @@ fn history_buttons(app: &mut App, ctx: &egui::Context) {
 
 /// Where the focus ring was drawn this frame, used by interaction tests.
 pub fn focus_ring_id() -> egui::Id {
-    egui::Id::new("focus-ring")
+    egui::Id::unique("focus-ring")
 }
 
 /// Tab shows where focus is; a pointer press hides it again. Widgets scroll
@@ -536,7 +536,7 @@ fn drop_target(app: &mut App, ctx: &egui::Context) {
         .current_chat()
         .map(|chat| app.chat_title(chat))
         .unwrap_or_default();
-    egui::Area::new(egui::Id::new("drop-target"))
+    egui::Area::new(egui::Id::unique("drop-target"))
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
         .order(egui::Order::Foreground)
         .interactable(false)
@@ -675,12 +675,12 @@ fn banner(app: &mut App, ui: &mut egui::Ui) {
 
 /// Where the open chat's composer was drawn this frame.
 pub fn composer_rect_id() -> egui::Id {
-    egui::Id::new("composer-rect")
+    egui::Id::unique("composer-rect")
 }
 
 /// Stable id of a toast's close button, used by interaction tests.
 pub fn toast_close_id(index: usize) -> egui::Id {
-    egui::Id::new(("toast-close", index))
+    egui::Id::unique(("toast-close", index))
 }
 
 fn toasts(app: &mut App, ctx: &egui::Context) {
@@ -702,7 +702,7 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
         .map_or(20.0, |composer| {
             ctx.content_rect().bottom() - composer.top() + 12.0
         });
-    egui::Area::new(egui::Id::new("toasts"))
+    egui::Area::new(egui::Id::unique("toasts"))
         .anchor(Align2::RIGHT_BOTTOM, vec2(-20.0, -bottom))
         .order(egui::Order::Tooltip)
         .interactable(has_error)
@@ -1014,7 +1014,7 @@ fn window_chrome(app: &App, ui: &mut egui::Ui) {
         }
         ui.ctx().move_to_top(egui::LayerId::new(
             egui::Order::Foreground,
-            egui::Id::new(area),
+            egui::Id::unique(area),
         ));
     }
     fastframe_titlebar::resize(ui);
@@ -1545,9 +1545,9 @@ mod idle_tests {
         };
         // The search field holds the keyboard over the narrow list.
         run(&mut app, Vec::new());
-        ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("chat-search")));
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("chat-search")));
         run(&mut app, Vec::new());
-        assert!(ctx.memory(|memory| memory.has_focus(egui::Id::new("chat-search"))));
+        assert!(ctx.memory(|memory| memory.has_focus(egui::Id::unique("chat-search"))));
         // A chat opens without the field giving the keyboard up (as a
         // notification click does), and slides in over the list.
         app.open_chat = Some(alan.id.clone());
@@ -1692,6 +1692,7 @@ mod idle_tests {
             delta: egui::vec2(0.0, -300.0),
             modifiers: egui::Modifiers::NONE,
             phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
         };
         for _ in 0..3 {
             run(

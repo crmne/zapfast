@@ -114,7 +114,7 @@ pub fn row_builder(
     // made from it, as it was. Automatic ids inside the row now come from
     // the fixed id too, so they no longer shift either.
     egui::UiBuilder::new()
-        .id(ui.make_persistent_id(egui::IdSalt::new(salt)))
+        .scope_id(ui.make_persistent_id(egui::IdSalt::new(salt)))
         .accessibility_parent(list)
 }
 
@@ -222,7 +222,7 @@ mod tests {
     fn the_container_node_has_its_place_and_none_while_hidden() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let id = egui::Id::new("list");
+        let id = egui::Id::unique("list");
         let list = id.accesskit_id();
         let run = |hidden: bool| {
             let mut asked = false;

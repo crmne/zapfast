@@ -95,24 +95,24 @@ type Delivery = (PathBuf, Option<Decoded>, bool);
 struct Inbox(Arc<Mutex<Vec<Delivery>>>);
 
 fn cache(ctx: &egui::Context) -> Cache {
-    cache_for(ctx, egui::Id::new("default"))
+    cache_for(ctx, egui::Id::unique("default"))
 }
 
 fn cache_for(ctx: &egui::Context, scope: egui::Id) -> Cache {
     ctx.data_mut(|data| {
-        data.get_temp_mut_or_default::<Cache>(egui::Id::new(("animations", scope)))
+        data.get_temp_mut_or_default::<Cache>(egui::Id::unique(("animations", scope)))
             .clone()
     })
 }
 
 #[cfg(test)]
 fn inbox(ctx: &egui::Context) -> Inbox {
-    inbox_for(ctx, egui::Id::new("default"))
+    inbox_for(ctx, egui::Id::unique("default"))
 }
 
 fn inbox_for(ctx: &egui::Context, scope: egui::Id) -> Inbox {
     ctx.data_mut(|data| {
-        data.get_temp_mut_or_default::<Inbox>(egui::Id::new(("animation-inbox", scope)))
+        data.get_temp_mut_or_default::<Inbox>(egui::Id::unique(("animation-inbox", scope)))
             .clone()
     })
 }
@@ -132,7 +132,7 @@ pub enum Frame {
 /// A visible but paused animation returns its first frame without scheduling
 /// another repaint. This keeps animated media idle until playback is wanted.
 pub fn frame(ui: &egui::Ui, path: &Path, rect: egui::Rect, animate: bool) -> Frame {
-    frame_with_cache(ui, path, rect, animate, egui::Id::new("default"))
+    frame_with_cache(ui, path, rect, animate, egui::Id::unique("default"))
 }
 
 /// Returns an animation frame from a separate cache.
@@ -1798,8 +1798,8 @@ mod tests {
     #[test]
     fn releasing_a_scope_drops_its_frames_and_only_its_own() {
         let ctx = egui::Context::default();
-        let scope = egui::Id::new("released");
-        let default = egui::Id::new("default");
+        let scope = egui::Id::unique("released");
+        let default = egui::Id::unique("default");
         let decoded = || Decoded {
             frames: vec![(
                 ColorImage::new([1, 1], vec![egui::Color32::WHITE]),

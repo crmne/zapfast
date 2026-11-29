@@ -114,7 +114,7 @@ pub fn attach(ctx: &egui::Context) {
         return;
     }
     *REPAINT.lock().unwrap_or_else(|p| p.into_inner()) = Some(ctx.clone());
-    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
         // The tray's menu shares muda's one handler; its ids are its own.
         if fastframe_tray::claim_menu_event(&event.id.0) {
             return;
@@ -136,7 +136,7 @@ pub fn attach(ctx: &egui::Context) {
         if let Some(ctx) = &*REPAINT.lock().unwrap_or_else(|p| p.into_inner()) {
             ctx.request_repaint();
         }
-    }));
+    })));
     MENU.with_borrow_mut(|menu| {
         if menu.is_none() {
             match build_menu() {
@@ -271,7 +271,7 @@ mod tests {
         let ctx = egui::Context::default();
         let events = Arc::new(Mutex::new(Vec::new()));
         ctx.add_plugin(MenuInput(Arc::clone(&events)));
-        let id = egui::Id::new("menu-edit-fixture");
+        let id = egui::Id::unique("menu-edit-fixture");
         let mut text = String::from("draft");
         let mut frame = |event: Option<egui::Event>| {
             events.lock().unwrap().extend(event);

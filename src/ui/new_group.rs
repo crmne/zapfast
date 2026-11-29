@@ -28,7 +28,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 /// The id of the rect a member row was drawn in, for tests.
 #[cfg(any(test, feature = "demo"))]
 pub fn member_row_id(id: &str) -> egui::Id {
-    egui::Id::new(("new-group-member", id))
+    egui::Id::unique(("new-group-member", id))
 }
 
 /// The dialog's heading, with Back before it and Close after it.
@@ -165,7 +165,7 @@ fn member_picker(app: &mut App, ui: &mut egui::Ui, members: &[String], adding: b
     let search = super::widgets::search_field(
         ui,
         &palette,
-        egui::Id::new("new-chat-search"),
+        egui::Id::unique("new-chat-search"),
         &mut app.new_chat_search,
         &hint,
         width,
@@ -221,8 +221,7 @@ fn chips(app: &mut App, ui: &mut egui::Ui, members: &[String]) {
             let size = vec2(4.0 + avatar + 6.0 + line.size().x + 6.0 + 12.0 + 8.0, 30.0);
             let (rect, response) = ui.allocate_exact_size(size, Sense::click());
             theme::reveal_focus(&response);
-            response
-                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
             if ui.is_rect_visible(rect) {
                 let fill = if response.hovered() || response.has_focus() {
                     palette.surface_hover
@@ -265,12 +264,7 @@ fn member_row(app: &mut App, ui: &mut egui::Ui, id: &str, picked: bool) {
         ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
     theme::reveal_focus(&response);
     response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            ui.is_enabled(),
-            picked,
-            &name,
-        )
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), picked, &name)
     });
     #[cfg(any(test, feature = "demo"))]
     ui.ctx()
@@ -454,7 +448,7 @@ fn naming_details(app: &mut App, ui: &mut egui::Ui, draft: &Draft) -> bool {
                         .frame(Frame::NONE)
                         .char_limit(crate::model::GROUP_NAME_LIMIT)
                         .desired_width(width)
-                        .horizontal_align(align)
+                        .align(egui::Align2([align, egui::Align::TOP]))
                         .layouter(&mut layouter),
                 );
                 let (spot, _) = ui.allocate_exact_size(counter.size(), Sense::hover());
@@ -532,5 +526,5 @@ fn naming_details(app: &mut App, ui: &mut egui::Ui, draft: &Draft) -> bool {
 
 /// The new group's name field.
 pub fn name_field_id() -> egui::Id {
-    egui::Id::new("new-group-name")
+    egui::Id::unique("new-group-name")
 }

@@ -2733,7 +2733,7 @@ impl App {
         });
         ctx.data_mut(|data| {
             data.insert_temp(
-                egui::Id::new("copy-rows"),
+                egui::Id::unique("copy-rows"),
                 std::sync::Arc::clone(&self.copy_rows),
             );
         });
@@ -6391,7 +6391,7 @@ impl App {
     /// Returns keyboard focus to the open conversation when no search or
     /// overlay is active.
     fn refocus_composer(&mut self, ctx: &egui::Context) {
-        let search_focused = ctx.memory(|memory| memory.has_focus(egui::Id::new("chat-search")));
+        let search_focused = ctx.memory(|memory| memory.has_focus(egui::Id::unique("chat-search")));
         if self.chat_view()
             && self.dialog.is_none()
             && self.picker.is_none()
@@ -8492,7 +8492,9 @@ impl App {
             Action::SendFiles(paths) => {
                 self.stage_files(paths);
                 if !self.pending.is_empty() {
-                    ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("composer-text")));
+                    ctx.memory_mut(|memory| {
+                        memory.request_focus(egui::Id::unique("composer-text"))
+                    });
                 }
             }
             Action::SendPending {
@@ -9001,7 +9003,7 @@ impl App {
                     });
                     self.focus_composer = true;
                     ctx.memory_mut(|memory| {
-                        memory.request_focus(egui::Id::new("composer-text"));
+                        memory.request_focus(egui::Id::unique("composer-text"));
                     });
                 }
             }
@@ -11511,7 +11513,7 @@ impl App {
         if regained_focus
             && ctx
                 .memory(|memory| memory.focused())
-                .is_none_or(|id| id == egui::Id::new(crate::ui::lock::PASSWORD_ID))
+                .is_none_or(|id| id == egui::Id::unique(crate::ui::lock::PASSWORD_ID))
         {
             self.refocus_composer(ctx);
         }
@@ -11593,7 +11595,7 @@ impl App {
             .iter()
             .map(|&(from, to)| (byte(from), byte(to)))
             .collect();
-        let id = egui::Id::new("composer-text");
+        let id = egui::Id::unique("composer-text");
         let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
         let original = egui::text::CCursorRange::two(
             egui::text::CCursor::new(start),
@@ -11626,7 +11628,7 @@ impl App {
 
     /// Inserts text at the composer cursor or end.
     fn insert_in_composer(&mut self, ctx: &egui::Context, text: &str) {
-        let id = egui::Id::new("composer-text");
+        let id = egui::Id::unique("composer-text");
         let at = egui::TextEdit::load_state(ctx, id)
             .and_then(|state| state.cursor.char_range())
             .map(|range| range.primary.index.0)
@@ -11648,7 +11650,7 @@ impl App {
     /// Keep the fixed editor id for focus/cursor handling, but discard undo
     /// snapshots before keyboard input reaches a different composer owner.
     pub(crate) fn prepare_composer_undo(&self, ctx: &egui::Context) {
-        let id = egui::Id::new("composer-text");
+        let id = egui::Id::unique("composer-text");
         let owner_id = id.with("undo-owner");
         let owner = (
             self.account().id.clone(),
@@ -11669,7 +11671,7 @@ impl App {
     }
 
     fn set_composer_cursor(&self, ctx: &egui::Context, at: usize) {
-        let id = egui::Id::new("composer-text");
+        let id = egui::Id::unique("composer-text");
         let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
         state
             .cursor
@@ -11712,7 +11714,9 @@ impl App {
         }
         // Tests inject fixtures and must never read the system clipboard.
         let text = if cfg!(test) {
-            ctx.data_mut(|data| data.remove_temp::<String>(egui::Id::new("fixture-clipboard-text")))
+            ctx.data_mut(|data| {
+                data.remove_temp::<String>(egui::Id::unique("fixture-clipboard-text"))
+            })
         } else {
             clipboard_text()
         };
@@ -11749,7 +11753,7 @@ impl App {
         });
         self.dropping = hovering && self.open_chat.is_some();
         let frame = ctx.cumulative_frame_nr();
-        let drop_id = egui::Id::new("dropped-files-input-frame");
+        let drop_id = egui::Id::unique("dropped-files-input-frame");
         let already_staged = ctx.data(|data| data.get_temp::<u64>(drop_id) == Some(frame));
         if !dropped.is_empty() && !already_staged {
             ctx.data_mut(|data| data.insert_temp(drop_id, frame));
@@ -11770,7 +11774,7 @@ impl App {
                 clipboard_contents(
                     || {
                         ctx.data_mut(|data| {
-                            data.remove_temp::<Vec<PathBuf>>(egui::Id::new(
+                            data.remove_temp::<Vec<PathBuf>>(egui::Id::unique(
                                 "fixture-clipboard-files",
                             ))
                         })
@@ -11778,7 +11782,7 @@ impl App {
                     },
                     || {
                         ctx.data_mut(|data| {
-                            data.remove_temp::<(usize, usize, Vec<u8>)>(egui::Id::new(
+                            data.remove_temp::<(usize, usize, Vec<u8>)>(egui::Id::unique(
                                 "fixture-clipboard-image",
                             ))
                         })
@@ -11821,7 +11825,7 @@ impl App {
         }
         if !self.pending.is_empty() {
             self.focus_composer = true;
-            ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("composer-text")));
+            ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("composer-text")));
         }
     }
 
@@ -11832,7 +11836,7 @@ impl App {
         read_clipboard: impl FnOnce() -> Option<ClipboardPaste>,
     ) {
         let frame = ctx.cumulative_frame_nr();
-        let frame_id = egui::Id::new("clipboard-input-frame");
+        let frame_id = egui::Id::unique("clipboard-input-frame");
         if let Some((last, staged)) = ctx.data(|data| data.get_temp::<(u64, bool)>(frame_id))
             && last == frame
         {
@@ -11851,10 +11855,10 @@ impl App {
         // Other text fields still own their clipboard input.
         let editing_text = ctx.text_edit_focused();
         let composing = ctx.memory(|memory| {
-            memory.has_focus(egui::Id::new("composer-text"))
+            memory.has_focus(egui::Id::unique("composer-text"))
                 || (!editing_text
-                    && !memory.has_focus(egui::Id::new("search"))
-                    && !memory.has_focus(egui::Id::new("chat-search")))
+                    && !memory.has_focus(egui::Id::unique("search"))
+                    && !memory.has_focus(egui::Id::unique("chat-search")))
         });
         if requested
             && composing
@@ -12508,7 +12512,7 @@ mod tests {
         time: f64,
         events: Vec<egui::Event>,
     ) {
-        let id = egui::Id::new("composer-text");
+        let id = egui::Id::unique("composer-text");
         ctx.memory_mut(|memory| memory.request_focus(id));
         if time == 0.0 {
             app.attach(ctx);
@@ -12906,7 +12910,7 @@ mod tests {
             app.composer = text.into();
             let ctx = egui::Context::default();
             app.format_composer(&ctx, format, start, end);
-            let range = egui::TextEdit::load_state(&ctx, egui::Id::new("composer-text"))
+            let range = egui::TextEdit::load_state(&ctx, egui::Id::unique("composer-text"))
                 .and_then(|state| state.cursor.char_range())
                 .map(|range| {
                     let sorted = range.as_sorted_char_range();
@@ -12956,7 +12960,8 @@ mod tests {
             app.format_composer(&ctx, format, 3, 9);
             let marker = format.marker();
             assert_eq!(app.composer, format!("Hi {marker}👋 café{marker}!"));
-            let state = egui::TextEdit::load_state(&ctx, egui::Id::new("composer-text")).unwrap();
+            let state =
+                egui::TextEdit::load_state(&ctx, egui::Id::unique("composer-text")).unwrap();
             let range = state.cursor.char_range().unwrap();
             assert_eq!(
                 range.as_sorted_char_range().start.0..range.as_sorted_char_range().end.0,
@@ -12972,16 +12977,17 @@ mod tests {
             assert_eq!(app.composer, unchanged);
             // A different format after Undo starts a new edit, not a redo branch.
             let mut state =
-                egui::TextEdit::load_state(&ctx, egui::Id::new("composer-text")).unwrap();
+                egui::TextEdit::load_state(&ctx, egui::Id::unique("composer-text")).unwrap();
             let range = state.cursor.char_range().unwrap();
             let mut undo = state.undoer();
             let before = undo.undo(&(range, app.composer.clone())).unwrap().clone();
             app.composer = before.1;
             state.cursor.set_char_range(Some(before.0));
             state.set_undoer(undo);
-            egui::TextEdit::store_state(&ctx, egui::Id::new("composer-text"), state);
+            egui::TextEdit::store_state(&ctx, egui::Id::unique("composer-text"), state);
             app.format_composer(&ctx, ComposerFormat::Italic, 3, 9);
-            let state = egui::TextEdit::load_state(&ctx, egui::Id::new("composer-text")).unwrap();
+            let state =
+                egui::TextEdit::load_state(&ctx, egui::Id::unique("composer-text")).unwrap();
             assert!(
                 !state
                     .undoer()
@@ -13009,9 +13015,8 @@ mod tests {
                 stepped,
             )
         };
-        let predicted = Duration::from_secs_f32(1.0 / 60.0);
-        assert_eq!(run(false), (Duration::from_millis(40) - predicted, false));
-        assert_eq!(run(true), (crate::motion::STEP - predicted, true));
+        assert_eq!(run(false), (Duration::from_millis(40), false));
+        assert_eq!(run(true), (crate::motion::STEP, true));
     }
 
     #[test]
@@ -15398,6 +15403,7 @@ mod tests {
                     delta,
                     modifiers: egui::Modifiers::NONE,
                     phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
                 }]
             };
             let mut output = ctx.run_ui(
@@ -16241,7 +16247,7 @@ mod tests {
                 });
                 ui.add(
                     egui::TextEdit::singleline(&mut app.composer)
-                        .id(egui::Id::new("composer-text")),
+                        .id(egui::Id::unique("composer-text")),
                 );
                 app.apply_actions(ui.ctx());
             },
@@ -16257,7 +16263,7 @@ mod tests {
             .push(Chat::new("fixture".into(), "Fixture".into()));
         app.composer = "caption".into();
         let ctx = egui::Context::default();
-        ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("composer-text")));
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("composer-text")));
         clipboard_frame(&mut app, &ctx, vec![], false);
         (app, ctx)
     }
@@ -16763,10 +16769,10 @@ mod tests {
     #[test]
     fn screenshot_paste_takes_focus_back_from_a_message() {
         let (mut app, ctx) = clipboard_app();
-        ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("fixture-message")));
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("fixture-message")));
         clipboard_frame(&mut app, &ctx, vec![paste_release()], true);
         assert_eq!(app.pending.len(), 1);
-        assert!(ctx.memory(|memory| memory.has_focus(egui::Id::new("composer-text"))));
+        assert!(ctx.memory(|memory| memory.has_focus(egui::Id::unique("composer-text"))));
     }
 
     #[test]
@@ -16873,7 +16879,7 @@ mod tests {
         let file = directory.path().join("fixture report.pdf");
         std::fs::write(&file, b"%PDF-fixture").unwrap();
         let (mut app, ctx) = clipboard_app();
-        ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("fixture-chat-row")));
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("fixture-chat-row")));
         let up = egui::Event::ModifiersChanged(egui::Modifiers::NONE);
         let down = egui::Event::ModifiersChanged(egui::Modifiers::COMMAND);
         let mut reads = 0;
@@ -16952,12 +16958,12 @@ mod tests {
     fn clipboard_fallback_leaves_overlay_and_recording_focus_alone() {
         for state in ["reaction", "popup", "recording"] {
             let (mut app, ctx) = clipboard_app();
-            let control = egui::Id::new("fixture-active-control");
+            let control = egui::Id::unique("fixture-active-control");
             match state {
                 "reaction" => {
                     app.reaction_target = Some(("fixture".into(), "fixture-message".into()))
                 }
-                "popup" => egui::Popup::open_id(&ctx, egui::Id::new("fixture-menu")),
+                "popup" => egui::Popup::open_id(&ctx, egui::Id::unique("fixture-menu")),
                 "recording" => app.recording = Some(crate::audio::Recorder::rehearsal()),
                 _ => unreachable!(),
             }
@@ -16995,7 +17001,9 @@ mod tests {
         for state in ["search", "dialog", "settings", "read-only", "closed"] {
             let (mut app, ctx) = clipboard_app();
             match state {
-                "search" => ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("search"))),
+                "search" => {
+                    ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("search")))
+                }
                 "dialog" => app.dialog = Some(Dialog::NewContact),
                 "settings" => app.page = Page::Settings,
                 "read-only" => app.chats[0].read_only = true,
@@ -17660,7 +17668,7 @@ mod tests {
             "fixture@s.whatsapp.net".into(),
             "m1".into(),
         ));
-        let control = egui::Id::new("fixture-video-control");
+        let control = egui::Id::unique("fixture-video-control");
         ctx.memory_mut(|memory| memory.request_focus(control));
         let mut reads = 0;
         let mut output = ctx.run_ui(
@@ -22161,7 +22169,7 @@ mod tests {
         assert!(strip.bottom() <= pill.top(), "{strip:?} above {pill:?}");
         assert!(strip.height() >= 64.0, "room for the thumbnail: {strip:?}");
         let close = ctx
-            .data(|data| data.get_temp::<egui::Rect>(egui::Id::new("link-preview-dismiss")))
+            .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique("link-preview-dismiss")))
             .unwrap();
         let at = close.center();
         composer_undo_boundary_frame(
@@ -26215,7 +26223,7 @@ mod tests {
         assert_eq!(count(&|ui| drop(ui.label("plain 😀"))), 1, "a label");
         assert_eq!(
             count(&|ui| {
-                egui::Area::new(egui::Id::new("tip"))
+                egui::Area::new(egui::Id::unique("tip"))
                     .order(egui::Order::Tooltip)
                     .show(ui.ctx(), |ui| ui.label("tip 👍🏽"));
             }),
@@ -26252,7 +26260,7 @@ mod tests {
         assert!(!app.focus_composer);
 
         app.search.clear();
-        ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("chat-search")));
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("chat-search")));
         app.dialog = Some(Dialog::About);
         app.apply(Action::CloseDialog, &ctx);
         assert!(!app.focus_composer);

@@ -274,7 +274,7 @@ fn history(app: &mut App, ui: &mut egui::Ui) {
 
 /// Stable id of a call filter chip, for tests.
 pub fn filter_chip_id(filter: CallFilter) -> egui::Id {
-    egui::Id::new(("call-filter", filter as u8))
+    egui::Id::unique(("call-filter", filter as u8))
 }
 
 /// The chips under the Calls page's search field, drawn as the chat list's
@@ -310,7 +310,7 @@ pub fn filter_chips(app: &mut App, ui: &mut egui::Ui) {
 
 /// Stable id of a history row, for tests.
 pub fn row_id(chat: &str, message: &str) -> egui::Id {
-    egui::Id::new(("call-row", chat, message))
+    egui::Id::unique(("call-row", chat, message))
 }
 
 /// One history row, as WhatsApp draws it: the person, a count when calls
@@ -356,7 +356,7 @@ fn history_row(app: &mut App, ui: &mut egui::Ui, row: &[Message], actions: &mut 
     let spoken = format!("{label}, {summary}, {stamp}");
     response.widget_info(|| {
         egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
+            egui::Role::Button,
             ui.is_enabled(),
             selected,
             spoken.as_str(),

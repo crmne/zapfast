@@ -31,13 +31,13 @@ enum Change {
 
 /// The cropper's layer.
 pub(crate) fn area_id() -> egui::Id {
-    egui::Id::new("picture-editor")
+    egui::Id::unique("picture-editor")
 }
 
 /// Where the cropper notes its "Keep this crop" button, which focus enters
 /// on when the keys or a screen reader opened it.
 pub(crate) fn keep_note_id() -> egui::Id {
-    egui::Id::new("picture-editor-keep")
+    egui::Id::unique("picture-editor-keep")
 }
 
 /// Draws the cropper over the whole window and records whatever its controls
@@ -85,7 +85,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             // into pixels before it is applied.
             let moving = ui.interact(
                 to_screen(edit.crop, picture, scale),
-                ui.id().with("crop-inside"),
+                ui.scope_id().with("crop-inside"),
                 // `Sense::DRAG` is not focusable: a drag needs the pointer,
                 // and a focusable area is a nameless Tab stop.
                 Sense::DRAG,
@@ -103,7 +103,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             for (edge, at) in handles(to_screen(edit.crop, picture, scale)) {
                 let grip = Rect::from_center_size(at, Vec2::splat(GRIP));
                 let response = ui
-                    .interact(grip, ui.id().with(("crop-edge", edge as u8)), Sense::DRAG)
+                    .interact(
+                        grip,
+                        ui.scope_id().with(("crop-edge", edge as u8)),
+                        Sense::DRAG,
+                    )
                     .on_hover_cursor(cursor(edge));
                 if response.dragged() {
                     let delta = response.drag_delta() / scale;

@@ -53,7 +53,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
     let find = find_action(app);
     let archive = archive_action(app);
     let next_account = next_account_action(app);
-    let composer_focused = ctx.memory(|memory| memory.has_focus(egui::Id::new("composer-text")));
+    let composer_focused = ctx.memory(|memory| memory.has_focus(egui::Id::unique("composer-text")));
     // Home/End (and Ctrl+End) move the text cursor in a field with text in
     // it, as in any editor; they scroll the chat only from an empty composer
     // or with no field focused.
@@ -180,7 +180,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
     drop_shortcut_text(ctx);
     // Escape cancels the topmost state. Menus handle Escape themselves.
     let menu_open = egui::Popup::is_any_open(ctx);
-    let search_focused = ctx.memory(|memory| memory.has_focus(egui::Id::new("chat-search")));
+    let search_focused = ctx.memory(|memory| memory.has_focus(egui::Id::unique("chat-search")));
     if app.chat_view()
         && app.selection.as_ref().is_some_and(|(chat, selected)| {
             app.open_chat.as_ref() == Some(chat) && !selected.is_empty()
@@ -1539,7 +1539,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                ui.memory_mut(|memory| memory.request_focus(egui::Id::new("composer-text")));
+                ui.memory_mut(|memory| memory.request_focus(egui::Id::unique("composer-text")));
                 handle(&mut app, ui.ctx());
             },
         );
@@ -1775,8 +1775,8 @@ mod tests {
         let ctx = egui::Context::default();
         let cropper =
             egui::LayerId::new(egui::Order::Foreground, crate::ui::image_editor::area_id());
-        let above = egui::Id::new("fixture-window-button");
-        let under = egui::Id::new("fixture-field-under");
+        let above = egui::Id::unique("fixture-window-button");
+        let under = egui::Id::unique("fixture-field-under");
         let place = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(40.0, 40.0));
         let enter = |app: &mut App, focus: egui::Id| {
             app.actions.clear();
@@ -1803,12 +1803,12 @@ mod tests {
                         }
                         let ctx = ui.ctx().clone();
                         ctx.memory_mut(|memory| memory.set_modal_layer(cropper));
-                        egui::Area::new(egui::Id::new("fixture-under"))
+                        egui::Area::new(egui::Id::unique("fixture-under"))
                             .order(egui::Order::Middle)
                             .show(&ctx, |ui| {
                                 ui.interact(place, under, egui::Sense::click());
                             });
-                        egui::Area::new(egui::Id::new("fixture-above"))
+                        egui::Area::new(egui::Id::unique("fixture-above"))
                             .order(egui::Order::Tooltip)
                             .show(&ctx, |ui| {
                                 ui.interact(place, above, egui::Sense::click());
@@ -1973,7 +1973,7 @@ mod tests {
         assert!(matches!(app.actions.as_slice(), [Action::ClearPending]));
         app.actions.clear();
         app.pending.clear();
-        ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("composer-text")));
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("composer-text")));
         escape(&mut app, &ctx);
         assert!(
             matches!(app.actions.as_slice(), [Action::CloseInfo]),

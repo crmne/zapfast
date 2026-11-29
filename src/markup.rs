@@ -159,11 +159,7 @@ pub fn paint_selectable(
     visible: bool,
 ) {
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::Label,
-            ui.is_enabled(),
-            &text.accessible_text,
-        )
+        egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), &text.accessible_text)
     });
     // egui treats non-overlapping text bounds as separate columns. Incoming
     // and outgoing bubbles are one transcript even when both contain short
