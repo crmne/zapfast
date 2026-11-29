@@ -76,6 +76,8 @@ struct Opened {
     /// Where the opener was: a chat or page changed since has moved on.
     chat: Option<ChatId>,
     page: Page,
+    /// The staged attachment that opened the editor, if this is the editor.
+    editor_target: Option<crate::app::AttachmentId>,
     /// Whether focus has gone into the overlay.
     entered: bool,
 }
@@ -162,6 +164,10 @@ pub fn settle(app: &mut App, ctx: &egui::Context) {
         && before.overlay.returns()
         && before.chat == app.open_chat
         && before.page == app.page
+        && (before.overlay != Overlay::Editor
+            || before
+                .editor_target
+                .is_some_and(|target| app.staged_at(target).is_some()))
         && let Some(opener) = before.opener
     {
         app.focus_composer = false;
@@ -190,6 +196,9 @@ pub fn settle(app: &mut App, ctx: &egui::Context) {
     let opened = now.map(|overlay| match &before {
         Some(before) => Opened {
             followed: follows(&overlay, app),
+            editor_target: (overlay == Overlay::Editor)
+                .then(|| app.picture_edit.as_ref().map(|edit| edit.target))
+                .flatten(),
             overlay,
             entered: false,
             ..before.clone()
@@ -216,6 +225,9 @@ pub fn settle(app: &mut App, ctx: &egui::Context) {
             }
             Opened {
                 followed: follows(&overlay, app),
+                editor_target: (overlay == Overlay::Editor)
+                    .then(|| app.picture_edit.as_ref().map(|edit| edit.target))
+                    .flatten(),
                 overlay,
                 opener,
                 chat: app.open_chat.clone(),
@@ -241,6 +253,7 @@ pub fn settle(app: &mut App, ctx: &egui::Context) {
 /// no control focus; the pass that shows it is asked for at once, in the
 /// same frame, and focus stays where it was until then.
 pub fn finish(ctx: &egui::Context) {
+    let opened = ctx.data(|data| data.get_temp::<Opened>(opened_id()));
     if let Some(opener) = ctx.data(|data| data.get_temp::<Id>(returned_id())) {
         if ctx.viewport(|viewport| viewport.this_pass.widgets.contains(opener)) {
             ctx.data_mut(|data| data.remove::<Id>(returned_id()));
@@ -250,10 +263,17 @@ pub fn finish(ctx: &egui::Context) {
             }) {
                 ctx.memory_mut(|memory| memory.request_focus(opener));
             }
+            return;
         }
-        return;
+        // A new overlay may appear before the old opener is drawn again.
+        // Its first control must still be allowed to take focus.
+        if opened.is_some() {
+            ctx.data_mut(|data| data.remove::<Id>(returned_id()));
+        } else {
+            return;
+        }
     }
-    let Some(mut opened) = ctx.data(|data| data.get_temp::<Opened>(opened_id())) else {
+    let Some(mut opened) = opened else {
         return;
     };
     // Entered once, it is entered again only when focus is gone, such as
@@ -305,4 +325,34 @@ pub fn finish(ctx: &egui::Context) {
         opened.entered = true;
     }
     ctx.data_mut(|data| data.insert_temp(opened_id(), opened));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_return_opener_does_not_block_a_new_overlay() {
+        let ctx = egui::Context::default();
+        ctx.data_mut(|data| {
+            data.insert_temp(returned_id(), Id::new("removed-attachment"));
+            data.insert_temp(
+                opened_id(),
+                Opened {
+                    overlay: Overlay::Picker,
+                    followed: false,
+                    opener: None,
+                    chat: None,
+                    page: Page::Chats,
+                    editor_target: None,
+                    entered: false,
+                },
+            );
+        });
+        finish(&ctx);
+        assert!(
+            ctx.data(|data| data.get_temp::<Id>(returned_id()))
+                .is_none()
+        );
+    }
 }

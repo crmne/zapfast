@@ -94,17 +94,11 @@ pub(crate) fn marked_preview(edit: &PictureEdit) -> Option<egui::ColorImage> {
         &edit.marks,
         true,
     );
-    let scale = (PREVIEW_SIDE as f32 / picture.width().max(picture.height()) as f32).min(1.0);
-    let (wide, tall) = (
-        ((picture.width() as f32 * scale).round() as u32).max(1),
-        ((picture.height() as f32 * scale).round() as u32).max(1),
-    );
-    let small =
-        image::imageops::resize(&picture, wide, tall, image::imageops::FilterType::Triangle);
-    Some(egui::ColorImage::from_rgba_unmultiplied(
-        [wide as usize, tall as usize],
-        small.as_raw(),
-    ))
+    preview(
+        picture.width() as usize,
+        picture.height() as usize,
+        picture.as_raw(),
+    )
 }
 
 /// A picture's size, read without keeping its pixels.
@@ -321,6 +315,7 @@ fn turned_cropped_marked_pixels(
                 color,
                 background,
                 size,
+                ..
             } => {
                 annotation_text(
                     &mut picture,
@@ -940,6 +935,7 @@ mod tests {
             }),
             PictureMark::Text {
                 at: (6.0, 48.0),
+                logical_at: None,
                 text: "Hi".into(),
                 color: [255, 255, 255],
                 background: true,
@@ -998,6 +994,7 @@ mod tests {
         edit.marks = vec![
             PictureMark::Text {
                 at: (12.0, 12.0),
+                logical_at: None,
                 text: "Overlaid".into(),
                 color: [255, 255, 255],
                 background: true,
@@ -1011,6 +1008,7 @@ mod tests {
             }),
             PictureMark::Text {
                 at: (56.0, 20.0),
+                logical_at: None,
                 text: "שלום".into(),
                 color: [255, 255, 255],
                 background: true,
@@ -1042,6 +1040,36 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn marked_preview_does_not_bleed_hidden_rgb_through_transparent_edges() {
+        let pixels: Vec<u8> = (0..4096 * 8)
+            .flat_map(|index| {
+                if index % 4096 < 2048 {
+                    [255, 0, 0, 0]
+                } else {
+                    [0, 0, 255, 255]
+                }
+            })
+            .collect();
+        let mut edit = PictureEdit::new(
+            1,
+            PictureSource::Pasted(std::sync::Arc::new(pixels)),
+            4096,
+            8,
+        );
+        edit.marks.push(PictureMark::Stroke {
+            points: vec![(3500.0, 4.0)],
+            color: [0, 255, 0],
+            radius: 1.0,
+        });
+        let preview = marked_preview(&edit).expect("marked preview");
+        assert_eq!(preview.size, [2048, 4]);
+        for x in 1018..1030 {
+            let pixel = preview.pixels[2 * 2048 + x];
+            assert_eq!(pixel.r(), 0, "hidden red reached visible pixel {x}");
         }
     }
 

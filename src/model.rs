@@ -2322,6 +2322,8 @@ pub enum PictureMark {
     },
     Text {
         at: (f32, f32),
+        /// Unclamped anchor across turns, so a turn and its inverse restore the mark.
+        logical_at: Option<(f32, f32)>,
         text: String,
         color: [u8; 3],
         background: bool,
@@ -2368,12 +2370,26 @@ impl PictureMark {
                     };
                 }
             }
-            Self::Text { at, text, size, .. } => {
+            Self::Text {
+                at,
+                logical_at,
+                text,
+                size,
+                ..
+            } => {
                 let bounds = (
                     text.chars().count().max(1) as f32 * *size * 0.6,
                     *size * 1.3,
                 );
-                *at = turned_mark_anchor(*at, bounds, clockwise, width, height);
+                let turned = turned_mark_anchor_unbounded(
+                    logical_at.unwrap_or(*at),
+                    bounds,
+                    clockwise,
+                    width,
+                    height,
+                );
+                *logical_at = Some(turned);
+                *at = clamp_mark_anchor(turned, bounds, (height, width));
             }
             Self::Stamp { at, size, .. } | Self::Emoji { at, size, .. } => {
                 *at = turned_mark_anchor(*at, (*size, *size), clockwise, width, height);
@@ -2389,16 +2405,30 @@ fn turned_mark_anchor(
     width: u32,
     height: u32,
 ) -> (f32, f32) {
+    let turned = turned_mark_anchor_unbounded(at, bounds, clockwise, width, height);
+    clamp_mark_anchor(turned, bounds, (height, width))
+}
+
+fn turned_mark_anchor_unbounded(
+    at: (f32, f32),
+    bounds: (f32, f32),
+    clockwise: bool,
+    width: u32,
+    height: u32,
+) -> (f32, f32) {
     let center = (at.0 + bounds.0 / 2.0, at.1 + bounds.1 / 2.0);
     let (x, y) = if clockwise {
         (height as f32 - center.1, center.0)
     } else {
         (center.1, width as f32 - center.0)
     };
-    let new_size = (height as f32, width as f32);
+    (x - bounds.0 / 2.0, y - bounds.1 / 2.0)
+}
+
+fn clamp_mark_anchor(at: (f32, f32), bounds: (f32, f32), size: (u32, u32)) -> (f32, f32) {
     (
-        (x - bounds.0 / 2.0).clamp(0.0, (new_size.0 - bounds.0).max(0.0)),
-        (y - bounds.1 / 2.0).clamp(0.0, (new_size.1 - bounds.1).max(0.0)),
+        at.0.clamp(0.0, (size.0 as f32 - bounds.0).max(0.0)),
+        at.1.clamp(0.0, (size.1 as f32 - bounds.1).max(0.0)),
     )
 }
 
@@ -2547,6 +2577,7 @@ mod picture_mark_tests {
         });
         edit.marks.push(PictureMark::Text {
             at: (10.0, 0.0),
+            logical_at: None,
             text: "Hi".into(),
             color: [255, 255, 255],
             background: false,
@@ -2570,6 +2601,34 @@ mod picture_mark_tests {
     }
 
     #[test]
+    fn turning_a_clamped_label_back_restores_its_logical_position() {
+        let mut edit = PictureEdit::new(
+            1,
+            PictureSource::Pasted(Arc::new(vec![255; 100 * 100 * 4])),
+            100,
+            100,
+        );
+        edit.marks.push(PictureMark::Text {
+            at: (0.0, 0.0),
+            logical_at: None,
+            text: "Hello".into(),
+            color: [255, 255, 255],
+            background: false,
+            size: 20.0,
+        });
+        let turned = edit.turned(true);
+        let PictureMark::Text { at, .. } = &turned.marks[0] else {
+            unreachable!()
+        };
+        assert!((at.0 - 40.0).abs() < 0.001 && (at.1 - 17.0).abs() < 0.001);
+        let restored = turned.turned(false);
+        let PictureMark::Text { at, .. } = &restored.marks[0] else {
+            unreachable!()
+        };
+        assert!(at.0.abs() < 0.001 && at.1.abs() < 0.001);
+    }
+
+    #[test]
     fn turning_keeps_a_label_and_emoji_inside_a_rotated_crop() {
         let mut edit = PictureEdit::new(
             1,
@@ -2585,6 +2644,7 @@ mod picture_mark_tests {
         };
         edit.marks.push(PictureMark::Text {
             at: (25.0, 20.0),
+            logical_at: None,
             text: "Hi".into(),
             color: [255, 255, 255],
             background: false,

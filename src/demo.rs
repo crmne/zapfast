@@ -9415,6 +9415,11 @@ mod tests {
             ),
             "the cropper opened on the pixels it came from"
         );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.picture_texture.is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            render(&mut app, &ctx);
+        }
         assert!(
             app.picture_texture.is_some(),
             "backend preview reached the editor"

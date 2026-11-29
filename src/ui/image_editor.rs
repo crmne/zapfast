@@ -61,6 +61,32 @@ struct ShapeDrag {
     move_whole: bool,
 }
 
+fn move_shape(
+    mark: &mut PictureMark,
+    drag: ShapeDrag,
+    point: (f32, f32),
+    size: (u32, u32),
+    scale: f32,
+) {
+    let PictureMark::Shape { from, to, head, .. } = mark else {
+        return;
+    };
+    let delta = (point.0 - drag.start.0, point.1 - drag.start.1);
+    if drag.move_whole {
+        *from = (
+            (drag.from.0 + delta.0).clamp(0.0, size.0 as f32),
+            (drag.from.1 + delta.1).clamp(0.0, size.1 as f32),
+        );
+        *to = (
+            (drag.to.0 + delta.0).clamp(0.0, size.0 as f32),
+            (drag.to.1 + delta.1).clamp(0.0, size.1 as f32),
+        );
+    } else {
+        *to = point;
+        *head = ((from.0 - to.0).hypot(from.1 - to.1) * scale * 0.25).clamp(8.0, 30.0) / scale;
+    }
+}
+
 #[derive(Clone, Copy)]
 struct TextDrag {
     index: usize,
@@ -514,35 +540,22 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
                     && let Some(drag) = ui
                         .ctx()
                         .data(|data| data.get_temp::<ShapeDrag>(area_id().with("shape-drag")))
-                    && let Some(PictureMark::Shape { from, to, head, .. }) =
-                        edit.marks.get_mut(drag.index)
+                    && let Some(mark) = edit.marks.get_mut(drag.index)
                 {
-                    let delta = (p.0 - drag.start.0, p.1 - drag.start.1);
-                    if drag.move_whole {
-                        *from = (
-                            (drag.from.0 + delta.0).clamp(0.0, wide as f32),
-                            (drag.from.1 + delta.1).clamp(0.0, tall as f32),
-                        );
-                        *to = (
-                            (drag.to.0 + delta.0).clamp(0.0, wide as f32),
-                            (drag.to.1 + delta.1).clamp(0.0, tall as f32),
-                        );
-                    } else {
-                        *to = p;
-                    }
-                    *head = ((from.0 - to.0).hypot(from.1 - to.1) * scale * 0.25).clamp(8.0, 30.0)
-                        / scale;
+                    move_shape(mark, drag, p, (wide, tall), scale);
                 }
                 if tool.kind == Tool::Text
                     && let Some(drag) = ui
                         .ctx()
                         .data(|data| data.get_temp::<TextDrag>(area_id().with("text-drag")))
-                    && let Some(PictureMark::Text { at, .. }) = edit.marks.get_mut(drag.index)
+                    && let Some(PictureMark::Text { at, logical_at, .. }) =
+                        edit.marks.get_mut(drag.index)
                 {
                     *at = (
                         (drag.at.0 + p.0 - drag.start.0).clamp(0.0, wide as f32),
                         (drag.at.1 + p.1 - drag.start.1).clamp(0.0, tall as f32),
                     );
+                    *logical_at = Some(*at);
                 }
                 if tool.kind == Tool::Emoji
                     && let Some(drag) = ui
@@ -596,6 +609,7 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
                         let index = hit.unwrap_or_else(|| {
                             edit.marks.push(PictureMark::Text {
                                 at: p,
+                                logical_at: None,
                                 text: String::new(),
                                 color: COLORS[tool.color],
                                 background: tool.background,
@@ -757,6 +771,7 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
                     color,
                     background,
                     size,
+                    ..
                 } => {
                     if editing_text == Some(mark_index) {
                         continue;
@@ -820,12 +835,14 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
                 .data(|data| data.get_temp::<usize>(area_id().with("editing-text")))
             && let Some(PictureMark::Text {
                 at,
+                logical_at,
                 text,
                 color,
                 background,
                 size,
             }) = edit.marks.get_mut(index)
         {
+            *logical_at = Some(*at);
             *color = COLORS[tool.color];
             *background = tool.background;
             let at = picture.min + vec2(at.0 * scale, at.1 * scale);
@@ -1611,12 +1628,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn moving_an_arrow_keeps_its_head_size() {
+        let mut mark = PictureMark::Shape {
+            kind: PictureShape::Arrow,
+            from: (100.0, 100.0),
+            to: (300.0, 100.0),
+            color: [255, 0, 0],
+            width: 3.0,
+            head: 50.0,
+            filled: false,
+        };
+        move_shape(
+            &mut mark,
+            ShapeDrag {
+                index: 0,
+                start: (150.0, 100.0),
+                from: (100.0, 100.0),
+                to: (300.0, 100.0),
+                move_whole: true,
+            },
+            (160.0, 110.0),
+            (500, 500),
+            1.0,
+        );
+        assert!(matches!(
+            mark,
+            PictureMark::Shape {
+                from: (110.0, 110.0),
+                to: (310.0, 110.0),
+                head: 50.0,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn cancelled_text_edit_does_not_block_the_next_preview() {
         let ctx = egui::Context::default();
         let mut edit =
             crate::model::PictureEdit::new(1, PictureSource::File("fixture.png".into()), 100, 100);
         edit.marks.push(PictureMark::Text {
             at: (10.0, 10.0),
+            logical_at: None,
             text: "label".into(),
             color: [255, 255, 255],
             background: false,
