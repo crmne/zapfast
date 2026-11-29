@@ -5115,8 +5115,9 @@ fn bubble(
         tailed,
     } = place;
     let own = message.from_me;
-    // The bubble's contents use its own palette, but the reaction pill sits
-    // beside it on the page, so it keeps the page's ink and fill.
+    // The bubble's contents use its own palette, but the hover controls,
+    // reaction pill and menu sit beside it on the page, so they keep the
+    // page's ink and fill.
     let page_view = view;
     let view = &View {
         palette: view.palette.on_bubble(own),
@@ -5171,6 +5172,7 @@ fn bubble(
                         response = Some(bubble_frame(
                             ui,
                             view,
+                            page_view,
                             message,
                             album,
                             show_sender,
@@ -5223,6 +5225,7 @@ fn bubble(
                 response = Some(bubble_frame(
                     ui,
                     view,
+                    page_view,
                     message,
                     album,
                     show_sender,
@@ -5658,6 +5661,7 @@ pub fn speed_button_id(chat: &str, message: &str, speed: f32) -> egui::Id {
 fn speed_pill(
     ui: &mut egui::Ui,
     view: &View<'_>,
+    surface: Color32,
     size: Vec2,
     speed: f32,
     active: bool,
@@ -5695,17 +5699,18 @@ fn speed_pill(
         } else {
             palette.secondary
         };
-        // The chip paints its own fill, which need not be the bubble's: in
-        // light Aurora an outgoing bubble's secondary is white for text on
-        // the bubble, but the resting chip is a pale surface. Keep the ink
-        // readable on the fill actually behind it.
+        // The chip paints its own fill over the surface behind it. An active
+        // fill is semi-transparent, so comparing its premultiplied colour to
+        // the ink misses the bubble showing through. Compare against what is
+        // actually displayed, and keep the ink when that already reads well.
+        let shown = surface.blend(fill);
         let toward =
-            if theme::contrast(fill, Color32::WHITE) >= theme::contrast(fill, Color32::BLACK) {
+            if theme::contrast(shown, Color32::WHITE) >= theme::contrast(shown, Color32::BLACK) {
                 Color32::WHITE
             } else {
                 Color32::BLACK
             };
-        let colour = theme::readable_on(fill, ink, toward, 4.5);
+        let colour = theme::readable_on(shown, ink, toward, 4.5);
         let colour = if preparing {
             colour.gamma_multiply(0.5)
         } else {
@@ -5755,6 +5760,7 @@ fn speed_menu_row(
                 let response = speed_pill(
                     ui,
                     view,
+                    view.palette.overlay,
                     vec2(44.0, 24.0),
                     option,
                     selected,
@@ -5851,6 +5857,7 @@ fn bubble_margin(palette: &Palette, message: &Message, over_picture: bool) -> Ma
 fn bubble_frame(
     ui: &mut egui::Ui,
     view: &View<'_>,
+    page_view: &View<'_>,
     message: &Message,
     album: Option<&[Message]>,
     show_sender: bool,
@@ -6065,7 +6072,7 @@ fn bubble_frame(
     // and footer. Double-click on the body keeps selecting the word.
     reply_on_double_click(&bubble, message, actions);
 
-    reaction_affordance(ui, view, message, &bubble, &tiles, actions);
+    reaction_affordance(ui, page_view, message, &bubble, &tiles, actions);
     // Read right-click from input because inner widgets own their responses.
     // The whole row counts, the empty strip beside the bubble included, as in
     // other messaging apps (#240). Count only the part inside the transcript's
@@ -6238,7 +6245,7 @@ fn bubble_frame(
             egui::PopupCloseBehavior::CloseOnClickOutside
         })
         .width(width)
-        .frame(widgets::menu_frame(&palette));
+        .frame(widgets::menu_frame(&page_view.palette));
     let popup = if reacting {
         // Keep the menu next to the picker, anchored to this message rather
         // than whichever pointer position happened to open the emoji grid.
@@ -6258,7 +6265,7 @@ fn bubble_frame(
         popup.at_pointer_fixed()
     };
     let menu = popup.show(|ui| {
-        context_menu(ui, view, menu_target, MenuOrigin::Chat, actions);
+        context_menu(ui, page_view, menu_target, MenuOrigin::Chat, actions);
     });
     if let Some(menu) = &menu {
         ui.ctx()
@@ -11942,7 +11949,12 @@ fn voice_player(
                 );
                 let response = ui
                     .scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
-                        speed_pill(ui, view, size, speed, speed > 1.0, preparing)
+                        let bubble = if message.from_me {
+                            palette.bubble_out
+                        } else {
+                            palette.bubble_in
+                        };
+                        speed_pill(ui, view, bubble, size, speed, speed > 1.0, preparing)
                     })
                     .inner;
                 ui.ctx().data_mut(|data| {
@@ -13895,7 +13907,15 @@ END:VCARD"
                         ..Default::default()
                     },
                     |ui| {
-                        speed_pill(ui, &view, vec2(44.0, 24.0), speed, active, false);
+                        speed_pill(
+                            ui,
+                            &view,
+                            bubble.bubble_out,
+                            vec2(44.0, 24.0),
+                            speed,
+                            active,
+                            false,
+                        );
                     },
                 );
                 output.textures_delta.clear();
@@ -13920,7 +13940,8 @@ END:VCARD"
                 } else {
                     bubble.surface_hover
                 };
-                let ratio = theme::contrast(ink, fill);
+                let shown = bubble.bubble_out.blend(fill);
+                let ratio = theme::contrast(ink, shown);
                 assert!(ratio >= 4.5, "{name}: {ratio:.2}:1");
             }
         });
