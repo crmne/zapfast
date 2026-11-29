@@ -7841,18 +7841,13 @@ impl Worker {
                 let cache = self.dirs.media_cache_dir();
                 let events = self.events.clone();
                 let waker = self.waker.clone();
-                tokio::task::spawn_blocking(move || {
-                    let result = attachment_compression::compress(&cache, &path, &cancelled);
-                    if !cancelled.load(std::sync::atomic::Ordering::Relaxed) {
-                        let _ = events.send(Event::AttachmentCompressed {
-                            chat,
-                            target,
-                            cancelled,
-                            result,
-                        });
-                        waker.wake();
-                    }
+                let task = tokio::task::spawn_blocking({
+                    let cancelled = cancelled.clone();
+                    move || attachment_compression::compress(&cache, &path, &cancelled)
                 });
+                tokio::spawn(finish_compression(
+                    task, events, waker, chat, target, cancelled,
+                ));
             }
             Command::ClearMediaCache { token, clear_token } => {
                 self.measure_storage(token, true, Some(clear_token))
@@ -15147,10 +15142,86 @@ fn clear_boundary(read: crate::archive::Result<Vec<Message>>) -> Option<i64> {
     })
 }
 
+/// A panicking compression task never returns a result to the UI on its own,
+/// which would leave the composer waiting for an event that cannot arrive.
+async fn finish_compression(
+    task: tokio::task::JoinHandle<Result<Option<attachment_compression::ZipCopy>, ()>>,
+    events: std::sync::mpsc::Sender<Event>,
+    waker: Waker,
+    chat: ChatId,
+    target: crate::app::AttachmentId,
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
+) {
+    let result = match task.await {
+        Ok(result) => result,
+        Err(error) => {
+            log::warn!("attachment compression task failed: {error}");
+            Err(())
+        }
+    };
+    if !cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+        let _ = events.send(Event::AttachmentCompressed {
+            chat,
+            target,
+            cancelled,
+            result,
+        });
+        waker.wake();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[tokio::test]
+    async fn a_panicking_compression_task_reports_failure_unless_cancelled() {
+        let (events, received) = std::sync::mpsc::channel();
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let chat: ChatId = "test-chat".into();
+        let target = 7;
+        let task = tokio::task::spawn_blocking(
+            || -> Result<Option<attachment_compression::ZipCopy>, ()> {
+                panic!("compression failed");
+            },
+        );
+        finish_compression(
+            task,
+            events.clone(),
+            Waker::default(),
+            chat.clone(),
+            target,
+            cancelled.clone(),
+        )
+        .await;
+        match received.try_recv().unwrap() {
+            Event::AttachmentCompressed {
+                chat: reported_chat,
+                target: reported_target,
+                cancelled: reported_cancelled,
+                result,
+            } => {
+                assert_eq!(reported_chat, chat);
+                assert_eq!(reported_target, target);
+                assert!(Arc::ptr_eq(&reported_cancelled, &cancelled));
+                assert!(matches!(result, Err(())));
+            }
+            _ => panic!("a panicking task did not report a failed compression"),
+        }
+
+        cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+        let task = tokio::task::spawn_blocking(
+            || -> Result<Option<attachment_compression::ZipCopy>, ()> {
+                panic!("compression failed");
+            },
+        );
+        finish_compression(task, events, Waker::default(), chat, target, cancelled).await;
+        assert!(
+            received.try_recv().is_err(),
+            "cancellation still suppresses a panic result"
+        );
+    }
 
     #[test]
     fn only_chat_history_chunks_say_history_is_loading() {
