@@ -2713,6 +2713,12 @@ impl App {
         self.call_remote_texture = None;
         self.call_member_textures.clear();
         self.picture_texture = None;
+        // A PDF preview can survive a hidden window. Its texture handles
+        // belong to the old egui context, so let the visible pages raster
+        // again in the new one.
+        if let Some(preview) = self.pdf_preview.as_mut() {
+            preview.clear_textures();
+        }
         for staged in self.pending.iter_mut().chain(
             self.accounts
                 .iter_mut()
@@ -11865,7 +11871,7 @@ impl App {
         let frame = ctx.cumulative_frame_nr();
         let drop_id = egui::Id::unique("dropped-files-input-frame");
         let already_staged = ctx.data(|data| data.get_temp::<u64>(drop_id) == Some(frame));
-        if !dropped.is_empty() && !already_staged {
+        if !dropped.is_empty() && !already_staged && self.pdf_preview.is_none() {
             ctx.data_mut(|data| data.insert_temp(drop_id, frame));
             self.stage_clipboard(ctx, ClipboardPaste::Files(dropped));
         }

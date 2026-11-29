@@ -74,7 +74,9 @@ pub struct PreviewState {
     requested: Option<(u64, usize, f32)>,
     rendered: VecDeque<(usize, f32, TextureHandle)>,
     cache_limit: usize,
-    page_errors: HashMap<usize, &'static str>,
+    /// A render error belongs to the scale that produced it. A different
+    /// viewport must be able to ask for the same page again.
+    page_errors: HashMap<usize, (f32, &'static str)>,
     next_request: u64,
     text: Vec<Vec<TextGlyph>>,
     index_complete: bool,
@@ -169,14 +171,13 @@ impl PreviewState {
                             || image.size[0] > max_side
                             || image.size[1] > max_side
                         {
-                            self.page_errors
-                                .insert(page, "This PDF page is too large for this display.");
+                            self.page_errors.insert(
+                                page,
+                                (scale, "This PDF page is too large for this display."),
+                            );
                             continue;
                         }
                         self.rendered.retain(|(cached, _, _)| *cached != page);
-                        while self.rendered.len() >= self.cache_limit {
-                            self.rendered.pop_front();
-                        }
                         self.rendered.push_back((
                             page,
                             scale,
@@ -186,6 +187,9 @@ impl PreviewState {
                                 egui::TextureOptions::LINEAR,
                             ),
                         ));
+                        while self.rendered.len() > self.cache_limit {
+                            self.rendered.pop_front();
+                        }
                     }
                 }
                 Event::Failed { request, message } => {
@@ -194,11 +198,11 @@ impl PreviewState {
                         self.status = Status::Failed(message);
                         break;
                     }
-                    if let Some((id, page, _)) = self.requested
+                    if let Some((id, page, scale)) = self.requested
                         && Some(id) == request
                     {
                         self.requested = None;
-                        self.page_errors.insert(page, message);
+                        self.page_errors.insert(page, (scale, message));
                     }
                 }
             }
@@ -212,12 +216,10 @@ impl PreviewState {
         max_texture_side: usize,
         visible: std::ops::Range<usize>,
     ) {
-        if self.requested.is_some() {
-            return;
-        }
         // Every sheet the paint loop draws is a candidate. The resident cache
         // grows with the visible range so these pages cannot evict one another
-        // before their raster arrives.
+        // before their raster arrives. Trim it even when every candidate
+        // already has a texture, so a shorter viewport frees its old sheets.
         self.cache_limit = cache_limit(&visible);
         let nearby = [visible.end, visible.start.saturating_sub(1)];
         let mut candidates: Vec<_> = visible
@@ -226,6 +228,11 @@ impl PreviewState {
             .collect();
         candidates.sort_unstable();
         candidates.dedup();
+        self.rendered
+            .retain(|(page, _, _)| candidates.binary_search(page).is_ok());
+        if self.requested.is_some() {
+            return;
+        }
         let Some((page, scale)) = candidates.iter().find_map(|&page| {
             let (width, height) = self.pages[page];
             let scale = pdf::render_scale_with_side(
@@ -234,7 +241,11 @@ impl PreviewState {
                 fit_scale((width, height), viewport) * self.zoom * pixels_per_point,
                 max_texture_side,
             )?;
-            (!self.page_errors.contains_key(&page)
+            let same_error = self
+                .page_errors
+                .get(&page)
+                .is_some_and(|(failed, _)| (scale - failed).abs() < scale * 0.05);
+            (!same_error
                 && !self.rendered.iter().any(|(cached, rendered_scale, _)| {
                     *cached == page && (scale - rendered_scale).abs() < scale * 0.05
                 }))
@@ -346,7 +357,14 @@ impl PreviewState {
     }
 
     pub fn page_error(&self, page: usize) -> Option<&'static str> {
-        self.page_errors.get(&page).copied()
+        self.page_errors.get(&page).map(|(_, message)| *message)
+    }
+
+    /// Drops textures tied to a previous egui context. The preview and its
+    /// search state stay; the visible pages are rastered again in the new one.
+    pub fn clear_textures(&mut self) {
+        self.rendered.clear();
+        self.requested = None;
     }
 
     pub fn texture(&self, page: usize) -> Option<&TextureHandle> {
@@ -682,7 +700,7 @@ impl PreviewState {
     fn recompute_matches(&mut self) {
         self.matches.clear();
         self.active_match = 0;
-        let needle: String = self.query.chars().flat_map(char::to_lowercase).collect();
+        let needle: String = case_fold_chars(self.query.chars()).collect();
         if needle.is_empty() {
             return;
         }
@@ -701,7 +719,7 @@ impl PreviewState {
                     folded.push(' ');
                     owners.push(index);
                 }
-                for c in glyph.text.chars().flat_map(char::to_lowercase) {
+                for c in case_fold_chars(glyph.text.chars()) {
                     // `String::find` returns a byte offset, so every UTF-8
                     // byte needs an owner, not every char.
                     let mut encoded = [0; 4];
@@ -729,6 +747,14 @@ impl PreviewState {
             }
         }
     }
+}
+
+/// Unicode caseless matching folds the Greek final sigma to the ordinary one.
+/// Keep every emitted char so each UTF-8 byte can still map to its glyph.
+fn case_fold_chars(input: impl Iterator<Item = char>) -> impl Iterator<Item = char> {
+    input
+        .flat_map(char::to_lowercase)
+        .map(|c| if c == '\u{03c2}' { '\u{03c3}' } else { c })
 }
 
 /// Whether two adjacent glyphs sit on different text baselines. Measure
@@ -1067,6 +1093,68 @@ mod tests {
     }
 
     #[test]
+    fn reattaching_drops_page_textures_but_keeps_the_search() {
+        let ctx = egui::Context::default();
+        let mut state = test_state();
+        state.rendered.push_back((
+            0,
+            1.0,
+            ctx.load_texture(
+                "old-pdf-page",
+                egui::ColorImage::example(),
+                egui::TextureOptions::LINEAR,
+            ),
+        ));
+        state.requested = Some((1, 0, 1.0));
+        state.set_query("notes".into());
+        state.clear_textures();
+        assert!(state.rendered.is_empty());
+        assert!(state.requested.is_none());
+        assert_eq!(state.query(), "notes");
+    }
+
+    #[test]
+    fn request_visible_trims_sheets_outside_the_viewport() {
+        let ctx = egui::Context::default();
+        let image = egui::ColorImage::example();
+        let mut state = test_state();
+        state.pages = vec![(200.0, 300.0); 4];
+        for page in 0..4 {
+            state.rendered.push_back((
+                page,
+                1.0,
+                ctx.load_texture(
+                    format!("old-page-{page}"),
+                    image.clone(),
+                    egui::TextureOptions::LINEAR,
+                ),
+            ));
+        }
+        state.request_visible(vec2(200.0, 300.0), 1.0, 4_096, 0..1);
+        let pages: Vec<_> = state.rendered.iter().map(|(page, _, _)| *page).collect();
+        assert_eq!(pages, [0, 1], "only the visible and nearby sheets stay");
+    }
+
+    #[test]
+    fn a_render_error_does_not_block_another_scale() {
+        let file = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
+        std::fs::write(file.path(), crate::pdf::demo_pdf()).unwrap();
+        let mut state = test_state();
+        state.pages = vec![(200.0, 300.0)];
+        state.worker = Some(Worker::spawn(file.path(), egui::Context::default()).unwrap());
+        state.page_errors.insert(0, (1.0, "too small"));
+        state.request_visible(vec2(400.0, 600.0), 1.0, 4_096, 0..1);
+        assert!(state.requested.is_some(), "the larger viewport is tried");
+
+        let mut blocked = test_state();
+        blocked.pages = vec![(200.0, 300.0)];
+        blocked.worker = Some(Worker::spawn(file.path(), egui::Context::default()).unwrap());
+        blocked.page_errors.insert(0, (2.0, "too small"));
+        blocked.request_visible(vec2(400.0, 600.0), 1.0, 4_096, 0..1);
+        assert!(blocked.requested.is_none(), "the same retry stays blocked");
+    }
+
+    #[test]
     fn request_visible_caps_the_raster_to_the_texture_limit() {
         let file = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
         std::fs::write(file.path(), crate::pdf::demo_pdf()).unwrap();
@@ -1104,6 +1192,14 @@ mod tests {
         state.set_query(String::new());
         assert_eq!(state.match_count(), 0);
         assert!(state.match_rects(0).is_empty());
+    }
+
+    #[test]
+    fn case_fold_matches_the_greek_final_sigma() {
+        let mut state = test_state();
+        state.set_text(vec![vec![glyph(0, 0, "ος", 0.0)]]);
+        state.set_query("ΟΣ".into());
+        assert_eq!(state.match_count(), 1);
     }
 
     #[test]
