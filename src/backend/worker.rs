@@ -12729,7 +12729,10 @@ fn named_media_path(dir: &Path, mime: &str, file_name: &str) -> Option<PathBuf> 
     let stem: String = stem
         .chars()
         .map(|c| {
-            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+            if c.is_control()
+                || crate::safety::disguises(c)
+                || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+            {
                 '_'
             } else {
                 c
@@ -13276,7 +13279,10 @@ fn classify_base(base: &wa::Message) -> Option<Content> {
     if let Some(document) = base.document_message.as_option() {
         let file_name = non_empty(&document.file_name)
             .or_else(|| non_empty(&document.title))
-            .unwrap_or_else(|| "Document".to_owned());
+            .map_or_else(
+                || "Document".to_owned(),
+                |name| crate::safety::plain_file_name(&name),
+            );
         return Some(Content::Document {
             media: media(document.mimetype.as_ref(), document.file_length, None, None),
             file_name,
@@ -16128,6 +16134,10 @@ mod tests {
         assert_eq!(
             named("../../.bashrc.pdf"),
             Some(PathBuf::from("/downloads/bashrc.pdf"))
+        );
+        assert_eq!(
+            named("invoice\u{202E}fdp.scr.pdf"),
+            Some(PathBuf::from("/downloads/invoice_fdp.scr.pdf"))
         );
         assert_eq!(named("con.pdf"), Some(PathBuf::from("/downloads/_con.pdf")));
         assert_eq!(
