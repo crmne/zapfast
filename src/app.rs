@@ -2938,8 +2938,24 @@ impl App {
     /// Who viewed our update is shown, and counted, only for people whose
     /// chats are shown: never someone blocked or behind the locked folder.
     pub fn shows_status_viewer(&self, viewer: &crate::status::Viewer) -> bool {
-        !self.blocklist.contains(&viewer.contact)
+        // Views saved before a block cannot be told apart until it is known.
+        self.blocklist.ids.is_some()
+            && !self.blocklist.contains(&viewer.contact)
             && !self.chat(&viewer.contact).is_some_and(|chat| chat.locked)
+    }
+
+    /// The audience picker lists contacts from a snapshot; one whose chat
+    /// has since been locked must leave it, so it is made again.
+    fn drop_locked_status_contacts(&mut self) {
+        let stale = self.status_privacy_contacts.as_ref().is_some_and(|cache| {
+            cache
+                .ids
+                .iter()
+                .any(|id| self.chat(id).is_some_and(|chat| chat.locked))
+        });
+        if stale {
+            self.status_privacy_contacts = None;
+        }
     }
 
     /// Status follows the account's blocks and locked-chat visibility.
@@ -4199,6 +4215,7 @@ impl App {
                     }
                 }
                 self.chats = chats;
+                self.drop_locked_status_contacts();
                 if live {
                     self.info_members = None;
                     self.drop_locked_panel();
@@ -4238,6 +4255,7 @@ impl App {
             }
             Event::ChatUpdated(chat) => {
                 self.handle_chat_updated(*chat, live);
+                self.drop_locked_status_contacts();
                 if live {
                     self.info_members = None;
                     // A chat unlocked alone opens the way for its waiting panel.
@@ -28469,6 +28487,59 @@ mod status_tests {
         assert!(app.can_view_status(&ours));
         app.blocklist.ids = Some(Default::default());
         assert!(app.can_view_status(&theirs));
+    }
+
+    #[test]
+    fn viewers_of_our_updates_wait_for_the_blocklist() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let viewer = crate::status::Viewer {
+            contact: "15550001111@s.whatsapp.net".into(),
+            timestamp: 1,
+        };
+        assert!(app.blocklist.ids.is_none());
+        assert!(
+            !app.shows_status_viewer(&viewer),
+            "a viewer blocked since the view was saved cannot be told apart yet"
+        );
+        app.blocklist.ids = Some(Default::default());
+        assert!(app.shows_status_viewer(&viewer));
+    }
+
+    #[test]
+    fn a_contact_locked_while_choosing_an_audience_leaves_the_picker() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        app.blocklist.ids = Some(Default::default());
+        let id = "15550001111@s.whatsapp.net";
+        let other = "15550002222@s.whatsapp.net";
+        app.chats = vec![
+            Chat::new(id.into(), "Ada".into()),
+            Chat::new(other.into(), "Grace".into()),
+        ];
+        let snapshot = || crate::status::ContactChoices {
+            ids: [id.to_owned(), other.to_owned()].into_iter().collect(),
+            ..Default::default()
+        };
+        app.status_privacy_contacts = Some(snapshot());
+        let mut unrelated = Chat::new(other.into(), "Grace Hopper".into());
+        unrelated.locked = false;
+        app.apply_backend_event(Event::ChatUpdated(Box::new(unrelated)), true);
+        assert!(
+            app.status_privacy_contacts.is_some(),
+            "an update that locks nothing keeps the snapshot"
+        );
+        let mut locked = Chat::new(id.into(), "Ada".into());
+        locked.locked = true;
+        app.apply_backend_event(Event::ChatUpdated(Box::new(locked)), true);
+        assert!(app.status_privacy_contacts.is_none());
+        app.status_privacy_contacts = Some(snapshot());
+        let chats = app.chats.clone();
+        app.apply_backend_event(Event::Chats(chats), true);
+        assert!(
+            app.status_privacy_contacts.is_none(),
+            "a full list with the locked chat drops the snapshot too"
+        );
     }
 
     #[test]
