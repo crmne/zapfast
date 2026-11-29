@@ -232,6 +232,7 @@ fn turned_cropped_marked_quality(
                 to,
                 color,
                 width,
+                head,
                 filled,
             } => {
                 shape(
@@ -240,7 +241,7 @@ fn turned_cropped_marked_quality(
                     (from.0 * factor as f32, from.1 * factor as f32),
                     (to.0 * factor as f32, to.1 * factor as f32),
                     *color,
-                    *width * factor as f32,
+                    (*width * factor as f32, *head * factor as f32),
                     *filled,
                 );
             }
@@ -380,9 +381,10 @@ fn shape(
     from: (f32, f32),
     to: (f32, f32),
     color: [u8; 3],
-    width: f32,
+    line: (f32, f32),
     filled: bool,
 ) {
+    let (width, head) = line;
     let (left, right) = (from.0.min(to.0), from.0.max(to.0));
     let (top, bottom) = (from.1.min(to.1), from.1.max(to.1));
     match kind {
@@ -451,7 +453,6 @@ fn shape(
             segment(picture, from, to, width, color);
             if kind == PictureShape::Arrow {
                 let angle = (to.1 - from.1).atan2(to.0 - from.0);
-                let head = ((to.0 - from.0).hypot(to.1 - from.1) * 0.25).clamp(8.0, 30.0);
                 for side in [-0.55_f32, 0.55] {
                     let back = angle + std::f32::consts::PI + side;
                     segment(
@@ -741,6 +742,21 @@ mod tests {
     }
 
     #[test]
+    fn saved_arrowhead_uses_the_editors_source_pixel_length() {
+        let mut pixels = image::RgbaImage::from_pixel(800, 800, image::Rgba([255, 255, 255, 255]));
+        shape(
+            &mut pixels,
+            PictureShape::Arrow,
+            (100.0, 500.0),
+            (600.0, 500.0),
+            [255, 0, 0],
+            (3.0, 300.0),
+            false,
+        );
+        assert!((340..350).any(|x| (652..663).any(|y| pixels.get_pixel(x, y)[1] == 0)));
+    }
+
+    #[test]
     fn large_emoji_keeps_its_requested_size_after_rasterization() {
         let background = image::Rgba([12, 20, 28, 255]);
         let mut pixels = image::RgbaImage::from_pixel(900, 900, background);
@@ -764,6 +780,7 @@ mod tests {
                 to: (25.0, 20.0),
                 color: [255, 0, 0],
                 width: 2.0,
+                head: 8.0,
                 filled: true,
             },
             PictureMark::Shape {
@@ -772,6 +789,7 @@ mod tests {
                 to: (48.0, 24.0),
                 color: [0, 255, 0],
                 width: 2.0,
+                head: 8.0,
                 filled: false,
             },
             PictureMark::Shape {
@@ -780,6 +798,7 @@ mod tests {
                 to: (28.0, 42.0),
                 color: [255, 0, 0],
                 width: 2.0,
+                head: 8.0,
                 filled: false,
             },
             PictureMark::Shape {
@@ -788,6 +807,7 @@ mod tests {
                 to: (28.0, 46.0),
                 color: [255, 0, 0],
                 width: 2.0,
+                head: 8.0,
                 filled: false,
             },
             PictureMark::Mosaic(PictureCrop {

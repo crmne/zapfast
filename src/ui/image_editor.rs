@@ -356,6 +356,7 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
                                 to: p,
                                 color: COLORS[tool.color],
                                 width: tool.width / scale,
+                                head: 8.0 / scale,
                                 filled: tool.filled,
                             });
                             ShapeDrag {
@@ -463,7 +464,7 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
                     && let Some(drag) = ui
                         .ctx()
                         .data(|data| data.get_temp::<ShapeDrag>(area_id().with("shape-drag")))
-                    && let Some(PictureMark::Shape { from, to, .. }) =
+                    && let Some(PictureMark::Shape { from, to, head, .. }) =
                         edit.marks.get_mut(drag.index)
                 {
                     let delta = (p.0 - drag.start.0, p.1 - drag.start.1);
@@ -479,6 +480,8 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
                     } else {
                         *to = p;
                     }
+                    *head = ((from.0 - to.0).hypot(from.1 - to.1) * scale * 0.25).clamp(8.0, 30.0)
+                        / scale;
                 }
                 if tool.kind == Tool::Text
                     && let Some(drag) = ui
@@ -622,6 +625,7 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
                     to,
                     color,
                     width,
+                    head,
                     filled,
                 } => {
                     let a = picture.min + vec2(from.0 * scale, from.1 * scale);
@@ -661,7 +665,7 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
                             ui.painter().line_segment([a, b], stroke);
                             if *kind == PictureShape::Arrow {
                                 let angle = (b.y - a.y).atan2(b.x - a.x);
-                                let head = a.distance(b).mul_add(0.25, 0.0).clamp(8.0, 30.0);
+                                let head = *head * scale;
                                 for side in [-0.55_f32, 0.55] {
                                     let back = angle + std::f32::consts::PI + side;
                                     ui.painter().line_segment(

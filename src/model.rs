@@ -2316,6 +2316,8 @@ pub enum PictureMark {
         to: (f32, f32),
         color: [u8; 3],
         width: f32,
+        /// Arrowhead length in source pixels, chosen at the editor's display scale.
+        head: f32,
         filled: bool,
     },
     Text {
