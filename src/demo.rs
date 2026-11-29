@@ -2626,8 +2626,27 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             // The call surface itself: the incoming call waiting to be answered, and a call that
             // has been up for a few minutes.
             "call" => call_sample(app, true, false),
-            // A call link from a message asks before joining, voice or video.
-            "call-link-confirm" | "call-link-confirm-video" => {
+            // A call rings while a proxy is set: the prompt says the call
+            // goes around it.
+            "call-proxy" | "call-proxy-asked" => {
+                app.proxy_for_calls = Some(true);
+                call_sample(app, true, false);
+                if part == "call-proxy-asked" {
+                    app.call_proxy_asked = app.call.as_ref().map(|call| call.generation);
+                }
+            }
+            // Placing a call while a proxy is set asks first.
+            "call-without-proxy" => {
+                app.proxy_for_calls = Some(true);
+                app.dialog = Some(Dialog::ConfirmCallWithoutProxy {
+                    chat: JONAS.to_owned(),
+                    video: false,
+                });
+            }
+            // A call link from a message asks before joining, voice or
+            // video, and with a proxy set says the call goes around it.
+            "call-link-confirm" | "call-link-confirm-video" | "call-link-confirm-proxy" => {
+                app.proxy_for_calls = Some(part == "call-link-confirm-proxy");
                 app.dialog = Some(Dialog::ConfirmJoinCallLink {
                     token: "AbCdEf1234567890".to_owned(),
                     video: part == "call-link-confirm-video",
@@ -9856,6 +9875,9 @@ mod tests {
             "call-bubbles",
             "call-bubbles,light",
             "call",
+            "call-proxy",
+            "call-proxy-asked",
+            "call-without-proxy",
             "call-active",
             "call-outgoing",
             "call-connecting",
@@ -9872,6 +9894,7 @@ mod tests {
             "call-link",
             "call-link-confirm",
             "call-link-confirm-video",
+            "call-link-confirm-proxy",
             "calls-link",
             "call-video",
             "call-video,light",
