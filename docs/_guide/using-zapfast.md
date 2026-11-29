@@ -592,9 +592,9 @@ Viewing creates no chat or message in your conversation history.
 
 When you link ZapFast, the phone sends the updates it has, including your own.
 After that, ZapFast sees updates as they arrive: one posted while ZapFast was
-closed doesn't appear when it opens again, because WhatsApp doesn't queue
-Status updates for a linked device, and the protocol library has no way to
-fetch them later.
+closed doesn't appear when it opens again, and ZapFast can't fetch it later:
+the protocol library offers no way to ask for Status updates, and how
+WhatsApp's own desktop app recovers them is not yet known.
 
 Viewing does not send a view receipt, mark its author's chat as read, or
 create a notification. Blocked contacts and updates from locked chats stay

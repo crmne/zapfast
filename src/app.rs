@@ -3846,10 +3846,18 @@ impl App {
                     .into_iter()
                     .map(|(sender, id)| (if sender == from { to.clone() } else { sender }, id))
                     .collect();
-                if let Some((sender, _)) = &mut account.status_selected
+                let moved = if let Some((sender, _)) = &mut account.status_selected
                     && *sender == from
                 {
                     *sender = to.clone();
+                    true
+                } else {
+                    false
+                };
+                if moved {
+                    // The player knows the story by its old id: start it
+                    // again under the new one instead of skipping past it.
+                    account.status_playback = Some(Default::default());
                 }
                 if account.status_hidden.remove(&from) {
                     account.status_hidden.insert(to.clone());
@@ -3869,6 +3877,10 @@ impl App {
                     && chat == &from
                 {
                     *chat = to;
+                }
+                if moved {
+                    let old = format!("status:{from}:");
+                    self.stop_status_media(|key| key.starts_with(&old));
                 }
                 self.blocklist = state;
                 self.apply_backend_event(Event::Chats(chats), live);
@@ -11437,6 +11449,10 @@ impl App {
             .is_some_and(|id| id.starts_with("status:"));
         let draft_video = self.status_draft.as_ref().is_some_and(|draft| {
             self.video.message() == Some(format!("status:compose:{}", draft.token).as_str())
+                && draft
+                    .media
+                    .as_deref()
+                    .is_some_and(|media| self.video.path() == Some(media))
         });
         if status_video
             && (self.page != Page::Status
@@ -28631,6 +28647,87 @@ mod status_tests {
         app.play_video(key.clone(), path);
         assert_eq!(app.video.message(), Some(key.as_str()));
         assert!(app.video_chat.is_none());
+    }
+
+    #[test]
+    fn replacing_a_draft_video_stops_its_preview() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        app.page = Page::Status;
+        let clip = root.path().join("clip.mp4");
+        let draft = crate::status::Draft {
+            media: Some(clip.clone()),
+            ..Default::default()
+        };
+        let key = format!("status:compose:{}", draft.token);
+        app.status_draft = Some(draft);
+        app.play_video(key.clone(), clip);
+        let ctx = egui::Context::default();
+        app.tick_video(&ctx);
+        assert_eq!(
+            app.video.message(),
+            Some(key.as_str()),
+            "the current file plays on"
+        );
+        app.status_draft.as_mut().unwrap().media = Some(root.path().join("photo.jpg"));
+        app.tick_video(&ctx);
+        assert!(
+            app.video.message().is_none(),
+            "the old clip must not play over the photo"
+        );
+    }
+
+    #[test]
+    fn leaving_status_keeps_a_chat_voice_message_playing() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        app.page = Page::Status;
+        app.player.hold_paused("chat-voice");
+        app.close_status();
+        assert_eq!(app.player.current(), Some("chat-voice"));
+        app.player
+            .hold_paused("status:15550002222@s.whatsapp.net:post");
+        app.close_status();
+        assert!(app.player.current().is_none());
+    }
+
+    #[test]
+    fn a_story_whose_author_gains_a_number_starts_again_under_it() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        app.blocklist.ids = Some(Default::default());
+        app.page = Page::Status;
+        let mut story = item();
+        story.sender = "9001@lid".into();
+        app.statuses.push(story);
+        app.status_selected = Some(("9001@lid".into(), "post".into()));
+        let mut clock = crate::status::Playback::default();
+        clock.started = true;
+        app.status_playback = Some(clock);
+        app.player.hold_paused("status:9001@lid:post");
+        app.apply_backend_event(
+            Event::BlocklistMapped {
+                from: "9001@lid".into(),
+                to: "15550002222@s.whatsapp.net".into(),
+                chats: Vec::new(),
+                state: app.blocklist.clone(),
+            },
+            true,
+        );
+        assert_eq!(
+            app.status_selected,
+            Some(("15550002222@s.whatsapp.net".into(), "post".into()))
+        );
+        assert!(
+            app.player.current().is_none(),
+            "the old key's session is let go"
+        );
+        assert!(
+            app.status_playback
+                .as_ref()
+                .is_some_and(|clock| !clock.started),
+            "the story plays again instead of being skipped"
+        );
     }
 
     #[test]

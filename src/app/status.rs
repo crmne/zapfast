@@ -279,8 +279,19 @@ impl App {
         self.status_delete_confirm = None;
         self.status_selected = None;
         self.status_playback = None;
-        self.video.stop();
-        self.player.stop();
+        self.stop_status_media(|_| true);
+    }
+
+    /// Stops a video or clip Status is playing when `owned` says it is the
+    /// one; a chat's own voice message or video keeps playing.
+    pub(super) fn stop_status_media(&mut self, owned: impl Fn(&str) -> bool) {
+        let ours = |key: &str| key.starts_with("status:") && owned(key);
+        if self.video.message().is_some_and(ours) {
+            self.video.stop();
+        }
+        if self.player.current().is_some_and(ours) {
+            self.player.stop();
+        }
     }
 
     pub(super) fn step_status(&mut self, direction: i8) {

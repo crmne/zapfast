@@ -1279,8 +1279,9 @@ impl Worker {
             })
             .await;
         }
+        // The window's story moved to the canonical id with the mapping.
         self.emit(Event::StatusReplied {
-            sender,
+            sender: self.canonical_str(&sender),
             id,
             text,
             reaction,
@@ -2334,6 +2335,26 @@ mod tests {
         );
         worker.learn_lid("9001", "15550002222");
         assert!(worker.status_posts.entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_reply_settles_under_the_number_learned_while_it_was_out() {
+        let (mut worker, events, _commands, _runtime) = super::super::receipt_tests::worker();
+        worker.learn_lid("9001", "15550002222");
+        worker
+            .status_reply_sent(
+                "9001@lid".into(),
+                "one".into(),
+                "Thanks".into(),
+                false,
+                None,
+                Err("offline".into()),
+            )
+            .await;
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::StatusReplied { sender, .. } if sender == AUTHOR
+        )));
     }
 
     #[test]
