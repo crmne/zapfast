@@ -2704,10 +2704,10 @@ impl App {
         self.call_member_textures.clear();
         self.picture_texture = None;
         // A PDF preview can survive a hidden window. Its texture handles
-        // belong to the old egui context, so let the visible pages raster
-        // again in the new one.
+        // belong to the old egui context, and its worker must wake the new
+        // one, without losing the loaded document or its search state.
         if let Some(preview) = self.pdf_preview.as_mut() {
-            preview.clear_textures();
+            preview.attach(ctx);
         }
         for staged in self.pending.iter_mut().chain(
             self.accounts
@@ -7993,6 +7993,11 @@ impl App {
                     ctx.memory_mut(|memory| {
                         memory.request_focus(crate::pdf_preview::PreviewState::search_id())
                     });
+                }
+            }
+            Action::SetPdfQuery(query) => {
+                if let Some(preview) = &mut self.pdf_preview {
+                    preview.set_query(query);
                 }
             }
             Action::ClosePdfSearch => {
@@ -18601,6 +18606,23 @@ mod tests {
         assert!(
             app.pdf_preview.is_none(),
             "authentication must not leave a locked chat's document visible"
+        );
+    }
+
+    #[test]
+    fn pdf_query_is_applied_after_the_frame() {
+        let ctx = egui::Context::default();
+        let file = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
+        std::fs::write(file.path(), crate::pdf::demo_pdf()).unwrap();
+        let mut app = app();
+        app.open_chat = Some("test-chat".into());
+        app.apply(Action::PreviewPdf(file.path().to_owned()), &ctx);
+        app.apply(Action::SetPdfQuery("needle".into()), &ctx);
+        assert_eq!(
+            app.pdf_preview
+                .as_ref()
+                .map(crate::pdf_preview::PreviewState::query),
+            Some("needle")
         );
     }
 

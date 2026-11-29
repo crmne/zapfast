@@ -4,6 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use egui::{Key, Modifiers, TextureHandle};
+use unicode_casefold::UnicodeCaseFold;
 
 use crate::model::ChatId;
 use crate::pdf::{self, Event, Request, TextGlyph, Worker};
@@ -125,6 +126,11 @@ impl PreviewState {
 
     pub fn search_id() -> egui::Id {
         egui::Id::new("pdf-search")
+    }
+
+    /// The document canvas. Enter belongs to the viewer when this has focus.
+    pub fn document_id() -> egui::Id {
+        egui::Id::new("pdf-document-canvas")
     }
 
     pub fn start(&mut self, ctx: &egui::Context) {
@@ -399,6 +405,16 @@ impl PreviewState {
         self.page_errors.get(&page).map(|(_, message)| *message)
     }
 
+    /// Rebinds a surviving preview to a newly created window. Its document and
+    /// search state stay, while textures belong to the old egui context and
+    /// the worker must wake the live one when a page finishes.
+    pub fn attach(&mut self, ctx: &egui::Context) {
+        self.clear_textures();
+        if let Some(worker) = &self.worker {
+            worker.set_context(ctx.clone());
+        }
+    }
+
     /// Drops textures tied to a previous egui context. The preview and its
     /// search state stay; the visible pages are rastered again in the new one.
     pub fn clear_textures(&mut self) {
@@ -448,7 +464,14 @@ impl PreviewState {
         });
         let active = self.matches.get(self.active_match).copied();
         let had_matches = !self.matches.is_empty();
-        let text_changed = if first_page == 0 {
+        // A worker batch of empty pages only lengthens the page list. No
+        // glyph changed, so rebuilding would discard matches from earlier
+        // pages and their active result for no reason.
+        let empty_append =
+            first_page > 0 && first_page >= self.text.len() && pages.iter().all(Vec::is_empty);
+        let text_changed = if empty_append {
+            false
+        } else if first_page == 0 {
             self.text.len() != pages.len()
                 || self.text.iter().zip(&pages).any(|(old, new)| old != new)
         } else {
@@ -765,7 +788,7 @@ impl PreviewState {
     fn recompute_matches(&mut self) {
         self.matches.clear();
         self.active_match = 0;
-        let needle: String = case_fold_chars(self.query.chars()).collect();
+        let needle: String = self.query.chars().case_fold().collect();
         if needle.is_empty() {
             return;
         }
@@ -784,9 +807,11 @@ impl PreviewState {
                     folded.push(' ');
                     owners.push(index);
                 }
-                for c in case_fold_chars(glyph.text.chars()) {
-                    // `String::find` returns a byte offset, so every UTF-8
-                    // byte needs an owner, not every char.
+                for c in glyph.text.chars().case_fold() {
+                    // Full folding can expand one glyph into several chars.
+                    // Each emitted char still belongs to the glyph that made
+                    // it, and `String::find` returns a byte offset, so every
+                    // UTF-8 byte needs an owner, not every char.
                     let mut encoded = [0; 4];
                     for _ in c.encode_utf8(&mut encoded).as_bytes() {
                         owners.push(index);
@@ -812,14 +837,6 @@ impl PreviewState {
             }
         }
     }
-}
-
-/// Unicode caseless matching folds the Greek final sigma to the ordinary one.
-/// Keep every emitted char so each UTF-8 byte can still map to its glyph.
-fn case_fold_chars(input: impl Iterator<Item = char>) -> impl Iterator<Item = char> {
-    input
-        .flat_map(char::to_lowercase)
-        .map(|c| if c == '\u{03c2}' { '\u{03c3}' } else { c })
 }
 
 /// Whether two adjacent glyphs sit on different text baselines. Measure
@@ -1112,6 +1129,7 @@ mod tests {
             "a cleared query drops its pending search jump"
         );
 
+        state.pages = vec![(200.0, 300.0), (200.0, 300.0)];
         state.move_page(1);
         state.set_query("missing".into());
         assert_eq!(
@@ -1253,7 +1271,7 @@ mod tests {
     }
 
     #[test]
-    fn reattaching_drops_page_textures_but_keeps_the_search() {
+    fn reattaching_drops_page_textures_but_keeps_the_worker_and_search() {
         let ctx = egui::Context::default();
         let mut state = test_state();
         state.rendered.push_back((
@@ -1267,9 +1285,13 @@ mod tests {
         ));
         state.requested = Some((1, 0, 1.0));
         state.set_query("notes".into());
-        state.clear_textures();
+        let file = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
+        std::fs::write(file.path(), crate::pdf::demo_pdf()).unwrap();
+        state.worker = Some(Worker::spawn(file.path(), egui::Context::default()).unwrap());
+        state.attach(&ctx);
         assert!(state.rendered.is_empty());
         assert!(state.requested.is_none());
+        assert!(state.worker.is_some(), "the loaded document stays open");
         assert_eq!(state.query(), "notes");
     }
 
@@ -1459,6 +1481,25 @@ mod tests {
         state.set_text(vec![vec![glyph(0, 0, "ος", 0.0)]]);
         state.set_query("ΟΣ".into());
         assert_eq!(state.match_count(), 1);
+    }
+
+    #[test]
+    fn full_case_folding_matches_an_expanded_glyph_and_owns_its_bytes() {
+        let mut state = test_state();
+        state.set_text(vec![vec![
+            glyph(0, 0, "Stra", 0.0),
+            glyph(0, 1, "ß", 20.0),
+            glyph(0, 2, "e", 40.0),
+        ]]);
+        state.set_query("STRASSE".into());
+        assert_eq!(state.match_count(), 1);
+        let found = state.matches[0];
+        assert_eq!(
+            (found.first, found.last),
+            (0, 2),
+            "the folded `ss` bytes stay owned by the ß glyph"
+        );
+        assert_eq!(state.match_rects(0).len(), 1);
     }
 
     #[test]

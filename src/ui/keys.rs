@@ -474,11 +474,13 @@ fn pdf_keys(app: &mut App, ctx: &egui::Context) {
             .as_ref()
             .is_some_and(|preview| preview.has_selection());
     // A focused header button gets Enter for itself. Otherwise its click and
-    // the match shortcut would both run, and cancel each other out.
+    // the match shortcut would both run, and cancel each other out. The
+    // document canvas is not a button, so Enter still steps a match there.
     let button_focused = ctx.memory(|memory| {
-        memory
-            .focused()
-            .is_some_and(|id| id != crate::pdf_preview::PreviewState::search_id())
+        memory.focused().is_some_and(|id| {
+            id != crate::pdf_preview::PreviewState::search_id()
+                && id != crate::pdf_preview::PreviewState::document_id()
+        })
     });
     let actions = ctx.input_mut(|input| {
         let mut actions = Vec::new();
@@ -2917,6 +2919,21 @@ mod tests {
         );
         assert_eq!(actions, [Action::PdfMatch(1)]);
         assert_eq!(left, 0, "TextEdit must not surrender search focus");
+    }
+
+    #[test]
+    fn a_focused_pdf_canvas_owns_enter() {
+        let (_root, mut app) = pdf_app();
+        let ctx = egui::Context::default();
+        let (actions, left) = press_in_pdf(
+            &mut app,
+            &ctx,
+            crate::pdf_preview::PreviewState::document_id(),
+            Key::Enter,
+            Modifiers::NONE,
+        );
+        assert_eq!(actions, [Action::PdfMatch(1)]);
+        assert_eq!(left, 1, "the canvas has no text to protect");
     }
 
     #[test]
