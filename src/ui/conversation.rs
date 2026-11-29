@@ -11368,9 +11368,7 @@ pub(crate) fn sound_badge(
         }
         _ => crate::i18n::gettext(locale, "Play the sticker's sound").into_owned(),
     };
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label)
-    });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
     if !response.hovered() {
         return response;
     }

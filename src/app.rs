@@ -8822,7 +8822,7 @@ impl App {
                     // Opening an audio sticker large plays its sound, as on
                     // the phone, unless it already plays or is on its way.
                     if let Some((chat, message, audio)) = &sound
-                        && !matches!(audio.state, MediaState::Downloading)
+                        && self.motion_playing != Some((chat.clone(), message.clone()))
                         && !matches!(
                             self.player.status(message).state,
                             crate::audio::State::Playing
@@ -28289,6 +28289,44 @@ mod tests {
             app.player.status("sticker").state,
             crate::audio::State::Idle
         );
+    }
+
+    #[test]
+    fn a_sticker_previewed_after_a_video_plays_its_sound_once_downloaded() {
+        let ctx = egui::Context::default();
+        let chat = "1@s.whatsapp.net";
+        let mut app = app_fetching_a_sticker_sound(chat, &ctx);
+        let directory = tempfile::tempdir().unwrap();
+        let picture = directory.path().join("sticker.webp");
+        std::fs::write(&picture, b"").unwrap();
+        if let Content::Sticker { media, audio, .. } =
+            &mut app.conversations.get_mut(chat).unwrap().messages[0].content
+        {
+            media.path = Some(picture.clone());
+            audio.as_mut().unwrap().state = MediaState::Downloading;
+        }
+        // The video drops the older request, and the large view asks again.
+        app.apply(
+            Action::PlayVideo {
+                message: "video".into(),
+                path: "/video.mp4".into(),
+            },
+            &ctx,
+        );
+        app.apply(Action::PreviewSticker(picture), &ctx);
+        app.apply_actions(&ctx);
+        app.apply_backend_event(
+            Event::Motion {
+                chat: chat.into(),
+                message: "sticker".into(),
+                result: Ok("/sound.ogg".into()),
+            },
+            true,
+        );
+        // Playing it needs a sound device, so the action stands in for it.
+        assert!(app.actions.iter().any(
+            |action| matches!(action, Action::PlayVoice { message, .. } if message == "sticker")
+        ));
     }
 
     #[test]
