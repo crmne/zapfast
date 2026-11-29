@@ -2979,6 +2979,8 @@ pub enum Action {
     FitPdf,
     /// Opens and focuses the PDF viewer's text search field.
     PdfFind,
+    /// Applies text edited in the PDF search field after the frame.
+    SetPdfQuery(String),
     /// Closes the PDF viewer's text search bar and clears matches.
     ClosePdfSearch,
     /// Moves to the next or previous text match, wrapping around.

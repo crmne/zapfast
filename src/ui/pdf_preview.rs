@@ -387,6 +387,8 @@ fn search_widgets(
                 }
             }
             ui.add_space(8.0);
+            // The field holds its own draft until the action is applied after
+            // the frame. Search text is a view field, not app state mid-draw.
             let mut query = preview.query().to_owned();
             let search = egui::TextEdit::singleline(&mut query)
                 .id(PreviewState::search_id())
@@ -395,7 +397,7 @@ fn search_widgets(
                 .show(ui)
                 .response;
             if search.changed() {
-                preview.set_query(query);
+                actions.push(Action::SetPdfQuery(query));
             }
         },
     );
@@ -467,8 +469,14 @@ fn page(
     }
     ui.scope_builder(UiBuilder::new().max_rect(view), |ui| {
         let output = scroll.show_viewport(ui, |ui, viewport| {
-            let (content_rect, content) =
-                ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
+            // An explicit id lets the key handler tell the document canvas
+            // from a header button that owns Enter.
+            let (_, content_rect) = ui.allocate_space(vec2(width, height));
+            let content = ui.interact(
+                content_rect,
+                PreviewState::document_id(),
+                Sense::click_and_drag(),
+            );
             let mut geometry = Vec::new();
             for index in visible_pages(&pages, viewport.top(), viewport.height()) {
                 let page = pages[index];
@@ -535,6 +543,9 @@ fn page(
                     egui::StrokeKind::Inside,
                 );
             }
+            if content.clicked() || content.drag_started() {
+                ui.memory_mut(|memory| memory.request_focus(PreviewState::document_id()));
+            }
             if content.drag_started() {
                 if let Some(origin) = ui.input(|input| input.pointer.press_origin()) {
                     preview.select(origin, &geometry, false);
@@ -544,8 +555,8 @@ fn page(
                 } else if let Some(pointer) = content.interact_pointer_pos() {
                     preview.select(pointer, &geometry, false);
                 }
-            } else if content.dragged()
-                && let Some(pointer) = content.interact_pointer_pos()
+            } else if (content.dragged() || content.drag_stopped())
+                && let Some(pointer) = ui.ctx().pointer_latest_pos()
             {
                 preview.select(pointer, &geometry, true);
             } else if content.clicked() {
@@ -637,8 +648,10 @@ mod tests {
     fn modal_header_clears_macos_traffic_lights() {
         let ctx = egui::Context::default();
         crate::theme::preview_macos(&ctx);
-        let mut input = egui::RawInput::default();
-        input.screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 600.0)));
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 600.0))),
+            ..Default::default()
+        };
         let mut output = ctx.run_ui(input, |ui| {
             let rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, HEADER));
             let inset = caption_inset(ui.ctx(), rect);

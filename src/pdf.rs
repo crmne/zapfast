@@ -3,6 +3,7 @@
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::thread;
@@ -73,10 +74,15 @@ pub struct Request {
     pub scale: f32,
 }
 
+/// The context a worker wakes. A window can be replaced while the document
+/// stays loaded, so the target is shared rather than captured once at spawn.
+type SharedContext = Arc<RwLock<egui::Context>>;
+
 pub struct Worker {
     requests: SyncSender<Request>,
     events: Receiver<Event>,
     cancelled: Arc<AtomicBool>,
+    context: SharedContext,
 }
 
 impl Drop for Worker {
@@ -94,14 +100,26 @@ impl Worker {
         let path = path.to_owned();
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancelled);
+        let context = Arc::new(RwLock::new(ctx));
+        let worker_context = Arc::clone(&context);
         thread::Builder::new()
             .name("zapfast-pdf-preview".into())
-            .spawn(move || run(path, request_rx, event_tx, ctx, worker_cancel))?;
+            .spawn(move || run(path, request_rx, event_tx, worker_context, worker_cancel))?;
         Ok(Self {
             requests: request_tx,
             events: event_rx,
             cancelled,
+            context,
         })
+    }
+
+    /// Sends later completion repaints to a recreated window without stopping
+    /// the worker or losing its document.
+    pub fn set_context(&self, ctx: egui::Context) {
+        *self
+            .context
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = ctx;
     }
 
     pub fn request(&self, request: Request) -> bool {
@@ -117,11 +135,26 @@ fn stopped(cancelled: &AtomicBool) -> bool {
     cancelled.load(Ordering::Relaxed)
 }
 
+/// Wakes whichever window currently owns the preview.
+fn repaint(context: &SharedContext) {
+    context
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .request_repaint();
+}
+
+/// Projections along different baselines are different coordinate systems.
+/// Only runs pointing the same way can share a word gap.
+fn same_baseline(previous: (f32, f32), current: (f64, f64)) -> bool {
+    let (x, y) = previous;
+    f64::from(x) * current.0 + f64::from(y) * current.1 > 0.98
+}
+
 fn run(
     path: std::path::PathBuf,
     requests: Receiver<Request>,
     events: SyncSender<Event>,
-    ctx: egui::Context,
+    context: SharedContext,
     cancelled: Arc<AtomicBool>,
 ) {
     if stopped(&cancelled) {
@@ -135,7 +168,7 @@ fn run(
                 request: None,
                 message,
             });
-            ctx.request_repaint();
+            repaint(&context);
             return;
         }
         Err(_) => {
@@ -143,7 +176,7 @@ fn run(
                 request: None,
                 message: "This PDF could not be read.",
             });
-            ctx.request_repaint();
+            repaint(&context);
             return;
         }
     };
@@ -158,7 +191,7 @@ fn run(
             request: None,
             message: "This PDF has no pages.",
         });
-        ctx.request_repaint();
+        repaint(&context);
         return;
     }
     if dimensions.len() > MAX_PAGES {
@@ -166,7 +199,7 @@ fn run(
             request: None,
             message: "This PDF has too many pages to preview.",
         });
-        ctx.request_repaint();
+        repaint(&context);
         return;
     }
     if dimensions
@@ -177,13 +210,13 @@ fn run(
             request: None,
             message: "This PDF has an invalid page size.",
         });
-        ctx.request_repaint();
+        repaint(&context);
         return;
     }
     if events.send(Event::Ready(dimensions)).is_err() {
         return;
     }
-    ctx.request_repaint();
+    repaint(&context);
 
     let interpreter = InterpreterSettings::default();
     let settings = RenderSettings::default();
@@ -204,7 +237,7 @@ fn run(
                 &interpreter,
                 &settings,
                 &events,
-                &ctx,
+                &context,
                 &cancelled,
             ) {
                 return;
@@ -242,7 +275,7 @@ fn run(
         {
             return;
         }
-        ctx.request_repaint();
+        repaint(&context);
         first = end;
     }
     while let Ok(request) = requests.recv() {
@@ -252,7 +285,7 @@ fn run(
             &interpreter,
             &settings,
             &events,
-            &ctx,
+            &context,
             &cancelled,
         ) {
             return;
@@ -266,7 +299,7 @@ fn serve_request<'a>(
     interpreter: &InterpreterSettings,
     settings: &RenderSettings,
     events: &SyncSender<Event>,
-    ctx: &egui::Context,
+    context: &SharedContext,
     cancelled: &AtomicBool,
 ) -> bool {
     if stopped(cancelled) {
@@ -299,7 +332,7 @@ fn serve_request<'a>(
     if outcome.is_err() {
         return false;
     }
-    ctx.request_repaint();
+    repaint(context);
     true
 }
 
@@ -616,10 +649,9 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
                 // Text advances along its baseline; a new line moves across
                 // it. Device X and Y only coincide with those for upright text.
                 let aligned = (dx * by - dy * bx).abs() < height * 0.4;
-                if aligned {
-                    let projected = (origin.x as f64 * baseline_units.0
-                        + origin.y as f64 * baseline_units.1)
-                        as f32;
+                if same_baseline(prev.baseline, baseline_units) && aligned {
+                    let projected =
+                        (origin.x * baseline_units.0 + origin.y * baseline_units.1) as f32;
                     let gap = projected - prev_extent;
                     let needs_space = gap > height * 0.22
                         && gap < height * 4.0
@@ -837,6 +869,14 @@ mod tests {
         let text = extract_text(pdf.pages());
         let joined: String = text[0].iter().map(|g| g.text.as_str()).collect();
         assert_eq!(joined, "Hello world", "{joined}");
+    }
+
+    #[test]
+    fn word_gap_inference_needs_compatible_baselines() {
+        assert!(same_baseline((1.0, 0.0), (1.0, 0.0)));
+        assert!(same_baseline((0.0, -1.0), (0.0, -1.0)));
+        assert!(!same_baseline((1.0, 0.0), (0.0, -1.0)));
+        assert!(!same_baseline((1.0, 0.0), (-1.0, 0.0)));
     }
 
     fn text_mode_pdf(mode: u8) -> Pdf {
