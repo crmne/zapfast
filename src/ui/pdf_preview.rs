@@ -583,7 +583,7 @@ fn page(
         actions.push(Action::PdfScrolled {
             page: current,
             offset,
-            viewport: (view.x, view.y),
+            viewport: (view.width(), view.height()),
         });
         preview.request_visible(
             view.size(),
