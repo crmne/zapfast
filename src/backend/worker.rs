@@ -8183,6 +8183,16 @@ impl Worker {
             Command::PicturePreviewReady { target, image } => {
                 self.emit(Event::PicturePreviewReady { target, image });
             }
+            Command::PrepareMarkedPicturePreview { edit } => {
+                let commands = self.commands.clone();
+                tokio::task::spawn_blocking(move || {
+                    let image = super::picture_edit::marked_preview(&edit);
+                    let _ = commands.send(Command::MarkedPicturePreviewReady { edit, image });
+                });
+            }
+            Command::MarkedPicturePreviewReady { edit, image } => {
+                self.emit(Event::MarkedPicturePreviewReady { edit, image });
+            }
             Command::InspectPicture { target, path } => {
                 let commands = self.commands.clone();
                 tokio::task::spawn_blocking(move || {

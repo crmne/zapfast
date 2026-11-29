@@ -9433,6 +9433,27 @@ mod tests {
     }
 
     #[test]
+    fn marked_editor_reuses_rendered_pixels_after_window_recreation() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("marked-photo"));
+        render(&mut app, &ctx);
+        let edit = app.picture_edit.as_ref().expect("editor is open");
+        let key = crate::ui::image_editor::preview_key(edit);
+        assert_eq!(app.picture_marked_requested.as_ref(), Some(&key));
+        app.picture_marked_ready = Some((key, egui::ColorImage::example()));
+        render(&mut app, &ctx);
+        assert!(app.picture_marked_texture.is_some());
+
+        let reopened = egui::Context::default();
+        app.attach(&reopened);
+        assert!(app.picture_marked_texture.is_none());
+        render(&mut app, &reopened);
+        assert!(app.picture_marked_texture.is_some());
+    }
+
+    #[test]
     fn the_crop_page_opens_on_the_photo_it_stages() {
         let mut app = app();
         let ctx = egui::Context::default();

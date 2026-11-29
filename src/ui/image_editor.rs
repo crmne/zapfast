@@ -174,6 +174,29 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
     // need the whole app.
     let source = edit.source.clone();
     let pasted = pasted_texture(app, ctx, &edit);
+    let key = preview_key(&edit);
+    let editing_text = ctx.data(|data| data.get_temp::<usize>(area_id().with("editing-text")));
+    let marked = if edit.marks.is_empty() || editing_text.is_some() {
+        None
+    } else if let Some((ready, image)) = &app.picture_marked_ready
+        && *ready == key
+    {
+        if let Some((cached, handle)) = &app.picture_marked_texture
+            && *cached == key
+        {
+            Some(handle.clone())
+        } else {
+            let handle = ctx.load_texture(
+                format!("marked-picture-{}", edit.target),
+                image.clone(),
+                egui::TextureOptions::LINEAR,
+            );
+            app.picture_marked_texture = Some((key.clone(), handle.clone()));
+            Some(handle)
+        }
+    } else {
+        None
+    };
     let screen = parent
         .as_ref()
         .map_or_else(|| ctx.content_rect(), |ui| ui.available_rect_before_wrap());
@@ -241,9 +264,17 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
         let scale = picture.width() / wide.max(1) as f32;
         ui.painter()
             .rect_filled(picture.expand(6.0), 0.0, palette.surface_hover);
-        let texture_id = texture(ui, &source, pasted.as_ref(), picture.size());
+        let texture_id = marked
+            .as_ref()
+            .map(egui::TextureHandle::id)
+            .or_else(|| texture(ui, &source, pasted.as_ref(), picture.size()));
         if let Some(id) = texture_id {
-            paint_turned(ui, id, picture, edit.turns);
+            paint_turned(
+                ui,
+                id,
+                picture,
+                if marked.is_some() { 0 } else { edit.turns },
+            );
         }
         // The region is kept in the picture's pixels, so a drag is turned
         // into pixels before it is applied.
@@ -578,6 +609,32 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
             .ctx()
             .data(|data| data.get_temp::<usize>(area_id().with("editing-text")));
         for (mark_index, mark) in edit.marks.iter().enumerate() {
+            if marked.is_some() {
+                match mark {
+                    PictureMark::Mosaic(rect) if tool.kind == Tool::Blur => {
+                        ui.painter().rect_stroke(
+                            to_screen(*rect, picture, scale),
+                            0.0,
+                            Stroke::new(2.0, Color32::WHITE),
+                            StrokeKind::Outside,
+                        );
+                    }
+                    PictureMark::Emoji { at, size, .. } if tool.kind == Tool::Emoji => {
+                        let place = picture.min + vec2(at.0 * scale, at.1 * scale);
+                        let rect = Rect::from_min_size(place, Vec2::splat(size * scale));
+                        ui.painter().rect_stroke(
+                            rect,
+                            0.0,
+                            Stroke::new(1.0, Color32::WHITE),
+                            StrokeKind::Outside,
+                        );
+                        ui.painter()
+                            .circle_filled(rect.right_bottom(), 4.0, Color32::WHITE);
+                    }
+                    _ => {}
+                }
+                continue;
+            }
             match mark {
                 PictureMark::Stroke {
                     points,
@@ -1161,9 +1218,34 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
         None => {}
     }
     app.picture_edit = Some(edit);
+    let key = preview_key(app.picture_edit.as_ref().expect("picture edit is open"));
+    let ready = app
+        .picture_marked_ready
+        .as_ref()
+        .is_some_and(|(rendered, _)| *rendered == key);
+    if !key.marks.is_empty()
+        && !ready
+        && app.picture_marked_requested.as_ref() != Some(&key)
+        && !ctx.input(|input| input.pointer.any_down())
+        && ctx
+            .data(|data| data.get_temp::<usize>(area_id().with("editing-text")))
+            .is_none()
+    {
+        app.picture_marked_requested = Some(key.clone());
+        app.backend
+            .send(crate::backend::Command::PrepareMarkedPicturePreview { edit: key });
+    }
     ctx.data_mut(|data| data.insert_temp(tool_id, tool));
     ctx.data_mut(|data| data.insert_temp(history_id, history));
     app.actions.extend(actions);
+}
+
+/// Crop handles do not change the whole-picture marked pixels.
+pub(crate) fn preview_key(edit: &crate::model::PictureEdit) -> crate::model::PictureEdit {
+    let mut key = edit.clone();
+    let (width, height) = key.displayed_size();
+    key.crop = PictureCrop::full(width, height);
+    key
 }
 
 /// Draw the editor's toolbar and canvas into an already allocated UI region.
@@ -1371,8 +1453,8 @@ fn paint_turned(ui: &egui::Ui, texture: egui::TextureId, rect: Rect, turns: u8) 
     ui.painter().add(egui::Shape::mesh(mesh));
 }
 
-/// Repeat each source sample across a small square, matching the exported
-/// mosaic's block boundaries even on a turned picture.
+/// Cheap feedback while a mosaic is being dragged or its exact backend
+/// preview is pending. The completed mark uses `marked_preview` instead.
 fn paint_mosaic(
     ui: &egui::Ui,
     texture: egui::TextureId,

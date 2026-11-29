@@ -835,6 +835,15 @@ pub enum Command {
         target: crate::app::AttachmentId,
         image: Option<egui::ColorImage>,
     },
+    /// Renders completed marks with the same pixels used by the send path.
+    PrepareMarkedPicturePreview {
+        edit: crate::model::PictureEdit,
+    },
+    /// Internal: a rendered marked-picture preview from the blocking worker.
+    MarkedPicturePreviewReady {
+        edit: crate::model::PictureEdit,
+        image: Option<egui::ColorImage>,
+    },
     /// Reads a staged picture's size, so the cropper can open on it.
     InspectPicture {
         target: crate::app::AttachmentId,
@@ -1415,6 +1424,11 @@ pub enum Event {
         target: crate::app::AttachmentId,
         image: Option<egui::ColorImage>,
     },
+    /// Rendered marked-picture pixels, matched against the current edit.
+    MarkedPicturePreviewReady {
+        edit: crate::model::PictureEdit,
+        image: Option<egui::ColorImage>,
+    },
     /// A staged picture's size, so the cropper can open on it.
     PictureInspected {
         target: crate::app::AttachmentId,
@@ -1903,6 +1917,23 @@ impl Backend {
                     .spawn(move || {
                         let image = picture_edit::preview(width, height, &rgba);
                         let _ = events.send(Event::PicturePreviewReady { target, image });
+                        waker.wake();
+                    })
+                    .ok();
+                return;
+            }
+            #[cfg(any(test, feature = "demo"))]
+            if let Command::PrepareMarkedPicturePreview { edit } = &command
+                && let Some(events) = &self.demo_events
+            {
+                let edit = edit.clone();
+                let events = events.clone();
+                let waker = self.demo_waker.clone();
+                std::thread::Builder::new()
+                    .name("demo-marked-picture-preview".into())
+                    .spawn(move || {
+                        let image = picture_edit::marked_preview(&edit);
+                        let _ = events.send(Event::MarkedPicturePreviewReady { edit, image });
                         waker.wake();
                     })
                     .ok();

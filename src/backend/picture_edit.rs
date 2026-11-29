@@ -48,6 +48,36 @@ pub(crate) fn preview(width: usize, height: usize, rgba: &[u8]) -> Option<egui::
     ))
 }
 
+/// Render the whole turned picture with its marks for the editor. Using the
+/// send renderer keeps text, block averages and mark order identical to Done.
+pub(crate) fn marked_preview(edit: &crate::model::PictureEdit) -> Option<egui::ColorImage> {
+    let picture = match &edit.source {
+        PictureSource::File(path) => image::open(path).ok()?.to_rgba8(),
+        PictureSource::Pasted(rgba) => {
+            image::RgbaImage::from_raw(edit.width, edit.height, rgba.to_vec())?
+        }
+    };
+    let (width, height) = edit.displayed_size();
+    let picture = turned_cropped_marked_pixels(
+        picture,
+        PictureCrop::full(width, height),
+        edit.turns,
+        &edit.marks,
+        true,
+    );
+    let scale = (PREVIEW_SIDE as f32 / picture.width().max(picture.height()) as f32).min(1.0);
+    let (wide, tall) = (
+        ((picture.width() as f32 * scale).round() as u32).max(1),
+        ((picture.height() as f32 * scale).round() as u32).max(1),
+    );
+    let small =
+        image::imageops::resize(&picture, wide, tall, image::imageops::FilterType::Triangle);
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        [wide as usize, tall as usize],
+        small.as_raw(),
+    ))
+}
+
 /// A picture's size, read without keeping its pixels.
 pub fn inspect(bytes: &[u8]) -> Result<(u32, u32), String> {
     let picture = image::load_from_memory(bytes)
@@ -158,6 +188,17 @@ fn turned_cropped_marked_quality(
     marks: &[PictureMark],
     hd: bool,
 ) -> Result<Edited, String> {
+    let kept = turned_cropped_marked_pixels(picture, crop, turns, marks, hd);
+    encode_quality(&kept, if hd { QUALITY } else { 80 })
+}
+
+fn turned_cropped_marked_pixels(
+    picture: image::RgbaImage,
+    crop: PictureCrop,
+    turns: u8,
+    marks: &[PictureMark],
+    hd: bool,
+) -> image::RgbaImage {
     let mut picture = match turns % 4 {
         1 => image::imageops::rotate90(&picture),
         2 => image::imageops::rotate180(&picture),
@@ -293,7 +334,7 @@ fn turned_cropped_marked_quality(
     };
     let kept =
         image::imageops::crop_imm(&picture, crop.x, crop.y, crop.width, crop.height).to_image();
-    let kept = if !hd && kept.width().max(kept.height()) > 1600 {
+    if !hd && kept.width().max(kept.height()) > 1600 {
         let scale = 1600.0 / kept.width().max(kept.height()) as f32;
         image::imageops::resize(
             &kept,
@@ -303,8 +344,7 @@ fn turned_cropped_marked_quality(
         )
     } else {
         kept
-    };
-    encode_quality(&kept, if hd { QUALITY } else { 80 })
+    }
 }
 
 fn emoji_mark(picture: &mut image::RgbaImage, emoji: &str, at: (f32, f32), size: f32) {
@@ -859,6 +899,59 @@ mod tests {
             result.pixels().any(|pixel| pixel.0[..3] == [255, 255, 0]),
             "stamp is exported"
         );
+    }
+
+    #[test]
+    fn marked_preview_uses_saved_text_and_mosaic_pixels() {
+        let mut picture = image::RgbaImage::from_fn(96, 64, |x, y| {
+            image::Rgba([((x * 7 + y * 3) % 255) as u8, (x * 2) as u8, 140, 255])
+        });
+        picture.put_pixel(0, 0, image::Rgba([0, 0, 0, 0]));
+        let mut edit = crate::model::PictureEdit::new(
+            1,
+            PictureSource::Pasted(std::sync::Arc::new(picture.as_raw().clone())),
+            96,
+            64,
+        );
+        edit.marks = vec![
+            PictureMark::Text {
+                at: (12.0, 12.0),
+                text: "Overlaid".into(),
+                color: [255, 255, 255],
+                background: true,
+                size: 12.0,
+            },
+            PictureMark::Mosaic(PictureCrop {
+                x: 10,
+                y: 10,
+                width: 45,
+                height: 30,
+            }),
+            PictureMark::Text {
+                at: (56.0, 20.0),
+                text: "Hi".into(),
+                color: [255, 255, 255],
+                background: true,
+                size: 14.0,
+            },
+        ];
+        let preview = marked_preview(&edit).expect("marked preview");
+        let saved =
+            turned_cropped_marked(picture, edit.crop, 0, &edit.marks).expect("saved picture");
+        let saved = decoded(&saved);
+        assert_eq!(preview.size, [96, 64]);
+        for y in 0..64 {
+            for x in 0..96 {
+                let expected = saved.get_pixel(x, y);
+                if expected[3] == 255 {
+                    assert_eq!(
+                        preview.pixels[y as usize * 96 + x as usize].to_array(),
+                        expected.0,
+                        "preview differs from saved pixel at ({x}, {y})"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -737,6 +737,12 @@ pub struct App {
     pub picture_texture: Option<(usize, egui::TextureHandle)>,
     /// Bounded pixels prepared by the backend when a pasted original is reopened.
     pub picture_preview_ready: Option<(AttachmentId, egui::ColorImage)>,
+    /// Most recent marked preview requested from the backend, keyed by edit state.
+    pub picture_marked_requested: Option<crate::model::PictureEdit>,
+    /// The backend's rendered pixels for completed marks.
+    pub picture_marked_ready: Option<(crate::model::PictureEdit, egui::ColorImage)>,
+    /// A window-local texture for those pixels.
+    pub picture_marked_texture: Option<(crate::model::PictureEdit, egui::TextureHandle)>,
     /// A pack shared in a chat, being viewed: the pack and its publisher.
     pub sticker_preview: Option<(StickerPack, String)>,
     /// Whether the viewed pack is still downloading.
@@ -1708,6 +1714,9 @@ impl App {
             picture_origins: Default::default(),
             picture_texture: None,
             picture_preview_ready: None,
+            picture_marked_requested: None,
+            picture_marked_ready: None,
+            picture_marked_texture: None,
             scrolling: fastframe_scroll::Scrolling::default(),
             scroll_route: ScrollRoute::default(),
             page: Page::Chats,
@@ -2702,6 +2711,7 @@ impl App {
         self.call_remote_texture = None;
         self.call_member_textures.clear();
         self.picture_texture = None;
+        self.picture_marked_texture = None;
         for staged in self.pending.iter_mut().chain(
             self.accounts
                 .iter_mut()
@@ -4831,6 +4841,20 @@ impl App {
                     staged.preview = Some(std::sync::Arc::new(
                         image.unwrap_or_else(egui::ColorImage::example),
                     ));
+                }
+            }
+            Event::MarkedPicturePreviewReady { edit, image } => {
+                let current = !self.events_hidden
+                    && self.picture_edit.as_ref().is_some_and(|current| {
+                        crate::ui::image_editor::preview_key(current) == edit
+                    });
+                if current && let Some(image) = image {
+                    self.picture_marked_ready = Some((edit, image));
+                    self.picture_marked_texture = None;
+                } else if self.picture_marked_requested.as_ref() == Some(&edit) && !current {
+                    // A newer mark overtook this render. If undo later returns
+                    // to it, the editor must be allowed to request it again.
+                    self.picture_marked_requested = None;
                 }
             }
 
@@ -8545,6 +8569,9 @@ impl App {
                 // Whatever was being waited for is not what is wanted now.
                 self.picture_inspecting = None;
                 self.picture_preview_ready = None;
+                self.picture_marked_requested = None;
+                self.picture_marked_ready = None;
+                self.picture_marked_texture = None;
                 self.picture_edit_followed = Some(crate::ui::overlay::followed(ctx));
                 // Read out before anything is written back, so the borrow of
                 // the strip ends here.
@@ -8608,6 +8635,9 @@ impl App {
             Action::ApplyPictureEdit => {
                 if let Some(edit) = self.picture_edit.take() {
                     self.picture_preview_ready = None;
+                    self.picture_marked_requested = None;
+                    self.picture_marked_ready = None;
+                    self.picture_marked_texture = None;
                     crate::ui::image_editor::clear_session(ctx);
                     // Held against the attachment until the file lands, so a
                     // second edit started meanwhile cannot take its origin.
@@ -8639,6 +8669,9 @@ impl App {
                 self.picture_edit = None;
                 self.picture_inspecting = None;
                 self.picture_preview_ready = None;
+                self.picture_marked_requested = None;
+                self.picture_marked_ready = None;
+                self.picture_marked_texture = None;
                 crate::ui::image_editor::clear_session(ctx);
             }
             Action::ClearPending => {
