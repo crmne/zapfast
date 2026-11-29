@@ -25378,6 +25378,29 @@ mod bubble_detail_tests {
         }
     }
 
+    /// The typing bubble is as tall as its dots or microphone and its
+    /// margins, no taller than a one-line message: a row laid out at a
+    /// control's height once made it twice that (#830).
+    #[test]
+    fn the_typing_bubble_is_as_short_as_a_message() {
+        for (flags, chat, content) in [
+            ("typers", SAMPLES[1].id, 9.0),
+            ("voice-presence", SAMPLES[0].id, 18.0),
+        ] {
+            let mut app = app();
+            apply_flags(&mut app, Some(flags));
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            frames(&mut app, &ctx, egui::vec2(1180.0, 780.0));
+            let bubble = rect(&ctx, crate::ui::conversation::typing_bubble_id(chat))
+                .unwrap_or_else(|| panic!("{flags}: the typing bubble is drawn"));
+            assert!(
+                (bubble.height() - (content + 18.0)).abs() < 0.5,
+                "{flags}: {bubble:?}"
+            );
+        }
+    }
+
     fn photos() -> (App, egui::Context) {
         let mut app = app();
         let ctx = egui::Context::default();
