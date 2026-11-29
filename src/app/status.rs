@@ -312,6 +312,13 @@ impl App {
         }
     }
 
+    /// A chat's video or voice message waiting on its download must not
+    /// start over a Status clip once the file arrives.
+    fn drop_wanted_chat_media(&mut self) {
+        self.video_wanted = None;
+        self.voice_wanted = None;
+    }
+
     pub(super) fn tick_status(&mut self, ctx: &egui::Context) {
         if self.app_lock.is_locked() {
             return;
@@ -387,7 +394,7 @@ impl App {
                     if self.video.message() != Some(key.as_str()) {
                         self.player.stop();
                         self.voice_chat = None;
-                        self.voice_wanted = None;
+                        self.drop_wanted_chat_media();
                     }
                     self.video.set_expanded(true);
                     self.video.toggle(&key, path);
@@ -400,12 +407,11 @@ impl App {
                     || !wants_play && state == crate::audio::State::Playing;
                 if toggle && self.player.current() != Some(key.as_str()) {
                     self.voice_chat = None;
-                    self.voice_wanted = None;
+                    self.drop_wanted_chat_media();
                     // ...and from a chat's video.
                     if self.video.message().is_some() {
                         self.video.stop();
                         self.video_chat = None;
-                        self.video_wanted = None;
                     }
                 }
                 if toggle && let Err(error) = self.player.toggle(&key, path) {

@@ -28818,6 +28818,7 @@ mod status_tests {
         app.statuses.push(story.clone());
         app.player.hold_paused("chat-voice");
         app.voice_chat = Some("15550001111@s.whatsapp.net".into());
+        app.video_wanted = Some(("15550001111@s.whatsapp.net".into(), "clip".into()));
         app.select_status(story.sender.clone(), story.id.clone());
         assert_eq!(app.player.current(), Some("chat-voice"));
         app.tick_status(&egui::Context::default());
@@ -28827,6 +28828,50 @@ mod status_tests {
             "the two never play together"
         );
         assert!(app.voice_chat.is_none());
+        assert!(
+            app.video_wanted.is_none(),
+            "a chat video still downloading must not replace the Status clip"
+        );
+    }
+
+    #[test]
+    fn a_voice_status_takes_the_sound_from_a_chat_video() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        app.blocklist.ids = Some(Default::default());
+        app.page = Page::Status;
+        app.window_focused = true;
+        let path = root.path().join("voice.ogg");
+        std::fs::write(&path, b"").unwrap();
+        let mut story = item();
+        story.content = Content::Audio {
+            media: crate::model::Media {
+                mime: "audio/ogg".into(),
+                size: 100,
+                width: None,
+                height: None,
+                album: None,
+                path: Some(path),
+                state: crate::model::MediaState::Idle,
+            },
+            seconds: Some(3),
+            voice_note: true,
+            waveform: Vec::new(),
+        };
+        app.statuses.push(story.clone());
+        app.video
+            .toggle("chat-video", &root.path().join("clip.mp4"));
+        app.video_chat = Some("15550001111@s.whatsapp.net".into());
+        app.video_wanted = Some(("15550001111@s.whatsapp.net".into(), "later".into()));
+        app.select_status(story.sender.clone(), story.id.clone());
+        assert_eq!(app.video.message(), Some("chat-video"));
+        app.tick_status(&egui::Context::default());
+        assert!(app.video.message().is_none(), "the two never play together");
+        assert!(app.video_chat.is_none());
+        assert!(
+            app.video_wanted.is_none(),
+            "a chat video still downloading must not stop the voice Status"
+        );
     }
 
     #[test]
