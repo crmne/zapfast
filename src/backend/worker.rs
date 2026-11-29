@@ -561,7 +561,13 @@ fn walk_media(
         };
         for entry in entries {
             let entry = entry?;
-            let metadata = entry.metadata()?;
+            let metadata = match entry.metadata() {
+                Ok(metadata) => metadata,
+                // A download finishing or an item leaving the cache while it
+                // is scanned is not a failed measurement or clear.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
             let path = entry.path();
             if metadata.is_dir() {
                 folders.push(path);
@@ -2701,7 +2707,7 @@ impl Worker {
 
     /// Measures the media cache off the runtime, emptying it first when
     /// `clear`, and hands the result back as `Command::StorageMeasured`.
-    fn measure_storage(&mut self, token: u64, clear: bool) {
+    fn measure_storage(&mut self, token: u64, clear: bool, clear_token: Option<u64>) {
         let dir = self.dirs.media_cache_dir();
         let commands = self.commands.clone();
         tokio::task::spawn_blocking(move || {
@@ -2719,6 +2725,7 @@ impl Worker {
                 stats,
                 token,
                 cleared: clear,
+                clear_token,
             });
         });
     }
@@ -7821,7 +7828,7 @@ impl Worker {
                     });
                 });
             }
-            Command::LoadStorageStats { token } => self.measure_storage(token, false),
+            Command::LoadStorageStats { token } => self.measure_storage(token, false, None),
             Command::CompressAttachment {
                 chat,
                 target,
@@ -7844,11 +7851,14 @@ impl Worker {
                     }
                 });
             }
-            Command::ClearMediaCache { token } => self.measure_storage(token, true),
+            Command::ClearMediaCache { token, clear_token } => {
+                self.measure_storage(token, true, Some(clear_token))
+            }
             Command::StorageMeasured {
                 stats,
                 token,
                 cleared,
+                clear_token,
             } => {
                 if cleared {
                     // The archive forgets the files that are gone, so they
@@ -7859,6 +7869,7 @@ impl Worker {
                     stats,
                     token,
                     cleared,
+                    clear_token,
                 });
             }
             Command::Picked {
@@ -7873,6 +7884,7 @@ impl Worker {
             Command::SendFiles {
                 chat,
                 paths,
+                zip_originals,
                 documents,
                 view_once,
                 caption,
@@ -7882,6 +7894,7 @@ impl Worker {
                 self.send_files(
                     chat,
                     paths,
+                    zip_originals,
                     FileSendOptions {
                         documents,
                         view_once,
@@ -11786,6 +11799,7 @@ impl Worker {
         &mut self,
         chat: ChatId,
         paths: Vec<PathBuf>,
+        zip_originals: Vec<Option<crate::app::ZipOriginal>>,
         options: FileSendOptions,
         caption: Option<String>,
         mentions: Vec<String>,
@@ -11797,6 +11811,7 @@ impl Worker {
         } = options;
         let unsent = |paths, caption| Unsent::Files {
             paths,
+            zip_originals: zip_originals.clone(),
             documents,
             view_once,
             caption,
@@ -23311,6 +23326,40 @@ mod receipt_tests {
         assert!(dir.join("cards").is_dir(), "the folders stay");
     }
 
+    /// A cache entry that goes away while the folder is walked is left out,
+    /// rather than failing the whole measurement or clear.
+    #[test]
+    fn a_media_cache_entry_removed_during_the_walk_is_skipped() {
+        let root = tempfile::tempdir().expect("temp");
+        let dir = root.path().join("media");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let files: Vec<_> = (0..16)
+            .map(|index| dir.join(format!("{index}.jpg")))
+            .collect();
+        for path in &files {
+            std::fs::write(path, vec![0u8; 8]).expect("write");
+        }
+        let mut first = true;
+        let mut seen = 0;
+        walk_media(&dir, &mut |path, _| {
+            seen += 1;
+            if first {
+                first = false;
+                for gone in &files {
+                    if gone.as_path() != path {
+                        let _ = std::fs::remove_file(gone);
+                    }
+                }
+            }
+            Ok(())
+        })
+        .expect("a file going away mid-walk is not an error");
+        assert!(
+            seen > 0,
+            "the files present when the walk began were visited"
+        );
+    }
+
     /// After the cache is emptied, the archive forgets the files that went,
     /// so they download again, and keeps a file in a chosen download folder.
     #[tokio::test]
@@ -23351,6 +23400,7 @@ mod receipt_tests {
                 stats: Some(measure_media(&cache).expect("measured")),
                 token: 7,
                 cleared: true,
+                clear_token: Some(3),
             })
             .await;
         let path = |id: &str| {
@@ -23372,7 +23422,7 @@ mod receipt_tests {
         assert!(kept.exists());
         assert!(events.try_iter().any(|event| matches!(
             event,
-            Event::StorageStats { token: 7, cleared: true, stats: Some(stats) }
+            Event::StorageStats { token: 7, cleared: true, clear_token: Some(3), stats: Some(stats) }
                 if stats.files_total() == 0
         )));
     }
@@ -24948,6 +24998,7 @@ mod receipt_tests {
                 .handle_command(Command::SendFiles {
                     chat: PEER.into(),
                     paths: paths.clone(),
+                    zip_originals: vec![None; paths.len()],
                     documents,
                     view_once: true,
                     caption: caption.clone(),
@@ -24959,8 +25010,10 @@ mod receipt_tests {
                 .try_iter()
                 .filter(|event| matches!(event, Event::SendRefused { .. }))
                 .collect();
+            let zip_originals = vec![None; paths.len()];
             let expected = Unsent::Files {
                 paths,
+                zip_originals,
                 documents,
                 view_once: true,
                 caption,
@@ -25022,6 +25075,7 @@ mod receipt_tests {
                 Command::SendFiles {
                     chat: PEER.into(),
                     paths: vec!["/fixture/a.pdf".into(), "/fixture/b.png".into()],
+                    zip_originals: vec![None, None],
                     documents: false,
                     view_once: false,
                     caption: Some("Caption fixture".into()),
@@ -25030,6 +25084,7 @@ mod receipt_tests {
                 },
                 Unsent::Files {
                     paths: vec!["/fixture/a.pdf".into(), "/fixture/b.png".into()],
+                    zip_originals: vec![None, None],
                     documents: false,
                     view_once: false,
                     caption: Some("Caption fixture".into()),
@@ -25039,6 +25094,7 @@ mod receipt_tests {
                 Command::SendFiles {
                     chat: PEER.into(),
                     paths: vec!["/fixture/c.png".into()],
+                    zip_originals: vec![None],
                     documents: true,
                     view_once: false,
                     caption: None,
@@ -25047,6 +25103,7 @@ mod receipt_tests {
                 },
                 Unsent::Files {
                     paths: vec!["/fixture/c.png".into()],
+                    zip_originals: vec![None],
                     documents: true,
                     view_once: false,
                     caption: None,

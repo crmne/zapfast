@@ -502,6 +502,9 @@ pub enum Command {
     SendFiles {
         chat: ChatId,
         paths: Vec<PathBuf>,
+        /// The file each ZIP copy replaced, in the same order as `paths`.
+        /// Carried back on refusal so the draft keeps its recovery path.
+        zip_originals: Vec<Option<crate::app::ZipOriginal>>,
         /// Sends every file as a document with its original bytes, instead
         /// of turning pictures, videos and audio into media messages.
         documents: bool,
@@ -1106,6 +1109,8 @@ pub enum Command {
     /// `LoadStorageStats`, with `cleared` set.
     ClearMediaCache {
         token: u64,
+        /// Identifies this clear separately from the measurement `token`.
+        clear_token: u64,
     },
     /// Internal: a measurement made off the runtime, after a clear when
     /// `cleared`.
@@ -1113,6 +1118,7 @@ pub enum Command {
         stats: Option<StorageStats>,
         token: u64,
         cleared: bool,
+        clear_token: Option<u64>,
     },
     /// Internal file-picker result.
     Picked {
@@ -1380,6 +1386,7 @@ pub enum Event {
         stats: Option<StorageStats>,
         token: u64,
         cleared: bool,
+        clear_token: Option<u64>,
     },
     /// Files selected for the composer, to go as documents when `documents`.
     Picked {
@@ -1785,6 +1792,8 @@ pub enum Unsent {
     Voice(Vec<f32>),
     Files {
         paths: Vec<PathBuf>,
+        /// The file each ZIP copy replaced, in the same order as `paths`.
+        zip_originals: Vec<Option<crate::app::ZipOriginal>>,
         documents: bool,
         view_once: bool,
         caption: Option<String>,
