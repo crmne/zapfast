@@ -12,8 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// Whether the desktop shows through the window this frame: a glass theme
-/// is on and the platform gave the window its material.
+/// Whether the platform gave the window its glass material this frame: a
+/// glass theme is on and the platform accepted it. A non-glass theme with a
+/// translucent window colour can also show the desktop; this stays false.
 pub fn active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
 }

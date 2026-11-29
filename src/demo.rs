@@ -3331,12 +3331,18 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             }
             "aurora" => {
                 app.settings.theme = ThemeChoice::Aurora;
+                app.settings.custom_theme = None;
+                app.settings.custom_theme_cache = None;
             }
             "aurora-green" => {
                 app.settings.theme = ThemeChoice::AuroraGreen;
+                app.settings.custom_theme = None;
+                app.settings.custom_theme_cache = None;
             }
             "aurora-alternative" => {
                 app.settings.theme = ThemeChoice::AuroraAlternative;
+                app.settings.custom_theme = None;
+                app.settings.custom_theme_cache = None;
             }
             // Force either appearance for synthetic previews on every desktop.
             "aurora-dark" | "aurora-light" => {
@@ -24531,6 +24537,28 @@ mod wallpaper_tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// A built-in Aurora flag wins over a custom theme chosen earlier in the
+    /// same flag list, as the interactive theme choice does.
+    #[test]
+    fn aurora_flags_clear_a_preceding_custom_theme() {
+        let mut app = app();
+        for (flag, choice) in [
+            ("aurora", crate::settings::ThemeChoice::Aurora),
+            ("aurora-green", crate::settings::ThemeChoice::AuroraGreen),
+            (
+                "aurora-alternative",
+                crate::settings::ThemeChoice::AuroraAlternative,
+            ),
+        ] {
+            let flags = format!("theme=Nord.json,{flag}");
+            apply_flags(&mut app, Some(&flags));
+            assert_eq!(app.settings.theme, choice, "{flag}");
+            assert!(app.settings.custom_theme.is_none(), "{flag}");
+            assert!(app.settings.custom_theme_cache.is_none(), "{flag}");
+            assert!(app.settings.cached_palette().is_none(), "{flag}");
+        }
     }
 
     /// The default Theme wallpaper is the palette's chat colour, in the chat,

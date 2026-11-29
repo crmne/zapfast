@@ -5115,7 +5115,9 @@ fn bubble(
         tailed,
     } = place;
     let own = message.from_me;
-    // Greys that read on the panel can vanish on the bubble; use its own.
+    // The bubble's contents use its own palette, but the reaction pill sits
+    // beside it on the page, so it keeps the page's ink and fill.
+    let page_view = view;
     let view = &View {
         palette: view.palette.on_bubble(own),
         ..*view
@@ -5262,7 +5264,7 @@ fn bubble(
                         ui.add_space(SENDER_AVATAR + 8.0);
                     }
                     for member in below {
-                        reactions(ui, view, member, actions);
+                        reactions(ui, page_view, member, actions);
                     }
                 });
                 ui.add_space(2.0);
@@ -14344,6 +14346,90 @@ mod reaction_tests {
             own_reaction(&with_reactions(vec![reaction(false, "😂")])),
             None
         );
+    }
+
+    /// The reaction pill sits beside the bubble on the page, so its count
+    /// keeps the page's ink even when our own bubble turns its text white.
+    #[test]
+    fn reaction_pills_keep_the_page_ink_on_our_light_bubbles() {
+        fn flatten(shape: egui::Shape, into: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        flatten(shape, into);
+                    }
+                }
+                shape => into.push(shape),
+            }
+        }
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        with_still_view(|view| {
+            for (name, palette) in [
+                ("aurora", Palette::aurora(false)),
+                ("aurora green", Palette::aurora_green(false)),
+                ("aurora alternative", Palette::aurora_alternative(false)),
+                ("messages light", Palette::messages_light()),
+            ] {
+                let page = View { palette, ..*view };
+                let message = Message {
+                    from_me: true,
+                    ..with_reactions(vec![reaction(false, "OK")])
+                };
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(800.0, 600.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        bubble(
+                            ui,
+                            &page,
+                            &message,
+                            None,
+                            RunPlace {
+                                show_sender: false,
+                                show_avatar: false,
+                                tailed: false,
+                            },
+                            &mut Vec::new(),
+                        );
+                    },
+                );
+                output.textures_delta.clear();
+                let mut shapes = Vec::new();
+                for clipped in output.shapes {
+                    flatten(clipped.shape, &mut shapes);
+                }
+                let pill = shapes
+                    .iter()
+                    .find_map(|shape| match shape {
+                        egui::Shape::Rect(rect)
+                            if rect.fill == palette.overlay && rect.rect.height() < 40.0 =>
+                        {
+                            Some(rect.rect)
+                        }
+                        _ => None,
+                    })
+                    .expect(name);
+                let ink = shapes.iter().find_map(|shape| match shape {
+                    egui::Shape::Text(text)
+                        if pill.contains(text.pos + text.galley.size() / 2.0) =>
+                    {
+                        text.galley
+                            .job
+                            .sections
+                            .first()
+                            .map(|section| section.format.color)
+                    }
+                    _ => None,
+                });
+                assert_eq!(ink, Some(palette.text), "{name}");
+            }
+        });
     }
 
     #[test]
