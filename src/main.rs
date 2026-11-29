@@ -189,7 +189,6 @@ impl Drop for RemoveOnDrop {
 }
 
 fn main() -> eframe::Result<()> {
-    install_panic_policy();
     let result = run();
     // A Windows release has no console, so an error that ends the start
     // would otherwise leave the reader nothing to see (#349). `run` has
@@ -359,6 +358,9 @@ fn run() -> eframe::Result<()> {
     logging
         .init()
         .map_err(|error| eframe::Error::AppCreation(error.into()))?;
+    // The logger installs its own panic hook. Wrap it only after it exists;
+    // workers that can panic start below this point.
+    install_panic_policy();
     // Moving a single-account setup into its account folder needs the
     // keyring; when it cannot finish, the log says why.
     if !demo && let Err(error) = dirs.adopt_single_account() {

@@ -84,8 +84,8 @@ pub struct Request {
 type SharedContext = Arc<RwLock<egui::Context>>;
 
 pub struct Worker {
-    requests: SyncSender<Request>,
-    events: Receiver<Event>,
+    requests: Option<SyncSender<Request>>,
+    events: Option<Receiver<Event>>,
     cancelled: Arc<AtomicBool>,
     context: SharedContext,
     join: Option<JoinHandle<()>>,
@@ -97,6 +97,10 @@ impl Drop for Worker {
         // for the one already running. A closed preview must not leave work
         // behind that a newly opened document has to compete with.
         self.cancelled.store(true, Ordering::Relaxed);
+        // The worker may be blocked in `recv` or in a bounded `send`. Dropping
+        // both endpoints lets it leave either wait before the join.
+        self.requests.take();
+        self.events.take();
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
@@ -116,8 +120,8 @@ impl Worker {
             .name(WORKER_THREAD_NAME.into())
             .spawn(move || run(path, request_rx, event_tx, worker_context, worker_cancel))?;
         Ok(Self {
-            requests: request_tx,
-            events: event_rx,
+            requests: Some(request_tx),
+            events: Some(event_rx),
             cancelled,
             context,
             join: Some(join),
@@ -134,11 +138,16 @@ impl Worker {
     }
 
     pub fn request(&self, request: Request) -> bool {
-        self.requests.try_send(request).is_ok()
+        self.requests
+            .as_ref()
+            .is_some_and(|requests| requests.try_send(request).is_ok())
     }
 
     pub fn next_event(&self) -> Result<Event, TryRecvError> {
-        self.events.try_recv()
+        match &self.events {
+            Some(events) => events.try_recv(),
+            None => Err(TryRecvError::Disconnected),
+        }
     }
 }
 
@@ -1364,13 +1373,34 @@ mod tests {
     }
 
     #[test]
-    fn dropping_worker_signals_cancellation() {
+    fn dropping_idle_worker_signals_cancellation_and_joins() {
         let file = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
         std::fs::write(file.path(), demo_pdf()).unwrap();
         let worker = Worker::spawn(file.path(), egui::Context::default()).unwrap();
         let cancelled = Arc::clone(&worker.cancelled);
         assert!(!stopped(&cancelled));
-        drop(worker);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match worker.next_event() {
+                Ok(Event::Text { complete: true, .. }) => break,
+                Ok(_) => {}
+                Err(TryRecvError::Empty) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(error) => panic!("the worker stopped before indexing finished: {error:?}"),
+            }
+        }
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(worker);
+            let _ = done_tx.send(());
+        });
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .is_ok(),
+            "dropping the worker must not wait on its blocked receive"
+        );
         assert!(stopped(&cancelled));
     }
 
