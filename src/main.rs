@@ -572,15 +572,19 @@ fn startup_failure_text(
     } else {
         i18n::gettext(locale, "ZapFast could not start.").into_owned()
     };
-    i18n::gettext(
-        locale,
-        "{summary}\n\nDetails: {details}\n\nThe log may say more: {log}",
+    // Filled in one pass: the error's own words and the log's path go in as
+    // they are, even when they read like a placeholder of the text.
+    zapfast::a11y::fill(
+        &i18n::gettext(
+            locale,
+            "{summary}\n\nDetails: {details}\n\nThe log may say more: {log}",
+        ),
+        &[
+            ("summary", &summary),
+            ("log", &log.display().to_string()),
+            ("details", details),
+        ],
     )
-    // The error's own words go in last, so nothing in them is read as a
-    // placeholder.
-    .replace("{summary}", &summary)
-    .replace("{log}", &log.display().to_string())
-    .replace("{details}", details)
 }
 
 /// Explains a failed start in a message box, the only thing a release
@@ -1175,6 +1179,23 @@ mod startup_failure_tests {
         );
         assert!(text.contains("Details: could not read {log}"));
         assert_eq!(text.matches("zapfast.log").count(), 1);
+    }
+
+    /// The log's path is shown as it came too, even when a folder of it
+    /// reads like a placeholder of the text around it.
+    #[test]
+    fn the_log_path_is_not_read_as_placeholders() {
+        let text = startup_failure_text(
+            ENGLISH,
+            false,
+            "The directory is not writable",
+            std::path::Path::new("C:/Users/{details}/zapfast.log"),
+        );
+        assert!(
+            text.contains("The log may say more: C:/Users/{details}/zapfast.log"),
+            "{text}"
+        );
+        assert_eq!(text.matches("The directory is not writable").count(), 1);
     }
 
     /// The dialog speaks the interface language chosen in the settings, and
