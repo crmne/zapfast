@@ -360,11 +360,19 @@ pub fn paint_avatar(
         let image = file_image(ui, picture)
             .fit_to_exact_size(Vec2::splat(size))
             .corner_radius(size / 2.0);
-        if let Ok(egui::load::TexturePoll::Ready { .. }) =
-            image.load_for_size(ui.ctx(), Vec2::splat(size))
-        {
-            image.paint_at(ui, rect);
-            painted = true;
+        match image.load_for_size(ui.ctx(), Vec2::splat(size)) {
+            Ok(egui::load::TexturePoll::Ready { .. }) => {
+                image.paint_at(ui, rect);
+                painted = true;
+            }
+            Ok(egui::load::TexturePoll::Pending { .. }) => {}
+            // The file may be gone from the cache folder: wake once the app
+            // next checks pictures against the disk, so it fetches it again.
+            // A file that is there but unreadable has nothing to wait for.
+            Err(_) if !picture.is_file() => {
+                ui.ctx().request_repaint_after(crate::app::PICTURE_CHECK);
+            }
+            Err(_) => {}
         }
     }
     if !painted {
