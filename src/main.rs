@@ -370,6 +370,9 @@ fn run() -> eframe::Result<()> {
         app.toast_error(error);
     }
     if let Some(guard) = &instance {
+        if let Some(error) = guard.legacy_unavailable() {
+            log::info!("not answering launches from 0.15 and earlier: {error}");
+        }
         app.set_remote_control(guard);
     }
     // The first launch owns the slot, so no verb reached a running copy and
