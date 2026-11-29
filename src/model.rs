@@ -2985,7 +2985,8 @@ pub enum Action {
         viewport: (f32, f32),
     },
     /// Acknowledges the page or match jump the PDF view used in this frame.
-    PdfJumpApplied,
+    /// A newer navigation queued in the same batch has a different generation.
+    PdfJumpApplied(u64),
     /// Requests rasters for the PDF pages the view drew in this frame.
     PdfRequestVisible {
         viewport: (f32, f32),

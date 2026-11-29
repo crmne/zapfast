@@ -13,6 +13,8 @@ use crate::pdf::{self, Event, Request, TextGlyph, Worker};
 
 const CACHED_PAGES: usize = 6;
 const PAGE_GAP: f32 = 16.0;
+/// Searchable text inserted between glyphs has no painted glyph of its own.
+const NO_GLYPH: usize = usize::MAX;
 
 /// A glyph in document order. The page comes first, so derived `Ord` is
 /// reading order for a document whose glyphs arrived in order.
@@ -84,8 +86,9 @@ pub struct PreviewState {
     pages: Vec<(f32, f32)>,
     page: usize,
     zoom: f32,
-    jump: Option<usize>,
+    jump: Option<(usize, u64)>,
     jump_from_search: bool,
+    jump_generation: u64,
     reading: Option<ReadingPosition>,
     requested: Option<(u64, usize, f32)>,
     /// Pages the current viewport may cache. A completion outside this set is
@@ -110,7 +113,7 @@ pub struct PreviewState {
 
 impl PreviewState {
     pub fn new(path: PathBuf, chat: ChatId) -> Self {
-        Self {
+        let mut state = Self {
             worker: None,
             started: false,
             path,
@@ -119,8 +122,9 @@ impl PreviewState {
             pages: Vec::new(),
             page: 0,
             zoom: 1.0,
-            jump: Some(0),
+            jump: None,
             jump_from_search: false,
+            jump_generation: 0,
             reading: None,
             requested: None,
             candidates: Vec::new(),
@@ -136,7 +140,15 @@ impl PreviewState {
             matches: Vec::new(),
             active_match: 0,
             selection: None,
-        }
+        };
+        state.set_jump(0, false);
+        state
+    }
+
+    fn set_jump(&mut self, page: usize, from_search: bool) {
+        self.jump_generation = self.jump_generation.wrapping_add(1);
+        self.jump = Some((page, self.jump_generation));
+        self.jump_from_search = from_search;
     }
 
     pub fn search_id() -> egui::Id {
@@ -338,16 +350,14 @@ impl PreviewState {
         };
         if next < self.pages.len() {
             self.page = next;
-            self.jump = Some(next);
-            self.jump_from_search = false;
+            self.set_jump(next, false);
         }
     }
 
     pub fn zoom_by(&mut self, factor: f32) {
         if factor.is_finite() && factor > 0.0 {
             self.zoom = (self.zoom * factor).clamp(0.25, 4.0);
-            self.jump = Some(self.page);
-            self.jump_from_search = false;
+            self.set_jump(self.page, false);
             self.page_errors.clear();
             // A raster still in flight belongs to the old size. Dropping its
             // id makes the matching failure or image arrive as stale.
@@ -357,8 +367,7 @@ impl PreviewState {
 
     pub fn fit(&mut self) {
         self.zoom = 1.0;
-        self.jump = Some(self.page);
-        self.jump_from_search = false;
+        self.set_jump(self.page, false);
         self.page_errors.clear();
         self.requested = None;
     }
@@ -401,17 +410,23 @@ impl PreviewState {
             .collect()
     }
 
-    /// Returns the page and whether the jump came from a search result. The
-    /// view reads this without consuming it; `App` acknowledges it after the
-    /// frame, once the view has used it for the scroll offset. Page buttons
-    /// must land at the top even when a match is active on that page.
-    pub fn pending_jump(&self) -> Option<(usize, bool)> {
-        self.jump.map(|page| (page, self.jump_from_search))
+    /// Returns the page, whether the jump came from a search result, and the
+    /// generation the view drew. The view reads this without consuming it;
+    /// `App` acknowledges that generation after the frame, once the view has
+    /// used it for the scroll offset. A newer jump queued in the same frame
+    /// has a different generation and must survive the older acknowledgement.
+    /// Page buttons must land at the top even when a match is active on that
+    /// page.
+    pub fn pending_jump(&self) -> Option<(usize, bool, u64)> {
+        self.jump
+            .map(|(page, generation)| (page, self.jump_from_search, generation))
     }
 
-    pub fn acknowledge_jump(&mut self) {
-        self.jump = None;
-        self.jump_from_search = false;
+    pub fn acknowledge_jump(&mut self, generation: u64) {
+        if self.jump.is_some_and(|(_, pending)| pending == generation) {
+            self.jump = None;
+            self.jump_from_search = false;
+        }
     }
 
     /// Records the position observed after drawing. Returns whether the page
@@ -585,8 +600,7 @@ impl PreviewState {
                 && let Some(first) = self.matches.first()
                 && (self.jump.is_none() || self.jump_from_search)
             {
-                self.jump = Some(first.page);
-                self.jump_from_search = true;
+                self.set_jump(first.page, true);
             }
         }
     }
@@ -610,11 +624,15 @@ impl PreviewState {
     pub fn close_search(&mut self) {
         self.search_open = false;
         self.query.clear();
+        self.clear_search_jump();
+        self.recompute_matches();
+    }
+
+    fn clear_search_jump(&mut self) {
         if self.jump_from_search {
             self.jump = None;
         }
         self.jump_from_search = false;
-        self.recompute_matches();
     }
 
     pub fn query(&self) -> &str {
@@ -623,10 +641,7 @@ impl PreviewState {
 
     pub fn set_query(&mut self, query: String) {
         if query != self.query {
-            if self.jump_from_search {
-                self.jump = None;
-            }
-            self.jump_from_search = false;
+            self.clear_search_jump();
         }
         if !query.is_empty() {
             self.search_open = true;
@@ -634,8 +649,7 @@ impl PreviewState {
         self.query = query;
         self.recompute_matches();
         if let Some(first) = self.matches.first() {
-            self.jump = Some(first.page);
-            self.jump_from_search = true;
+            self.set_jump(first.page, true);
         }
     }
 
@@ -659,8 +673,7 @@ impl PreviewState {
         let count = self.matches.len() as i64;
         let next = (self.active_match as i64 + i64::from(step)).rem_euclid(count);
         self.active_match = next as usize;
-        self.jump = Some(self.matches[next as usize].page);
-        self.jump_from_search = true;
+        self.set_jump(self.matches[next as usize].page, true);
     }
 
     pub fn has_selection(&self) -> bool {
@@ -718,7 +731,7 @@ impl PreviewState {
                 .iter()
                 .enumerate()
                 .rev()
-                .find(|(_, glyph)| glyph.rect.contains(document))
+                .find(|(_, glyph)| !glyph.inferred_space && glyph.rect.contains(document))
                 .map(|(glyph, _)| TextCursor {
                     page: geometry.page,
                     glyph,
@@ -733,6 +746,7 @@ impl PreviewState {
             glyphs
                 .iter()
                 .enumerate()
+                .filter(|(_, glyph)| !glyph.inferred_space)
                 .min_by(|(_, a), (_, b)| {
                     glyph_distance(a, document).total_cmp(&glyph_distance(b, document))
                 })
@@ -850,7 +864,11 @@ impl PreviewState {
         let mapper = CaseMapper::new();
         let normalizer = DecomposingNormalizerBorrowed::new_nfd();
         let classes = CanonicalCombiningClassMapBorrowed::new();
-        let folded_query = mapper.fold_string(&self.query);
+        // Canonical caseless matching is NFD(fold(NFD(text))). A folded mark
+        // can become a starter, so both normalizations have to see the whole
+        // page: each character carries its glyph through both reorderings.
+        let nfd_query = normalizer.normalize(&self.query);
+        let folded_query = mapper.fold_string(&nfd_query);
         let needle = normalizer.normalize(&folded_query).into_owned();
         if needle.is_empty() {
             return;
@@ -866,36 +884,31 @@ impl PreviewState {
                 {
                     // Copy inserts a newline at a baseline change; search
                     // uses a space so a byte offset still maps to a glyph.
-                    decomposed.push((' ', index));
+                    // Its owner is not the next painted glyph: a query ending
+                    // at this space must not highlight text on the next line.
+                    decomposed.push((' ', NO_GLYPH));
                 }
-                for folded in mapper.fold_string(&glyph.text).chars() {
-                    let folded_char = folded.to_string();
-                    let normalized = normalizer.normalize(&folded_char);
-                    decomposed.extend(normalized.chars().map(|c| (c, index)));
+                for c in normalizer.normalize(&glyph.text).chars() {
+                    decomposed.push((c, index));
                 }
                 previous = Some(glyph);
             }
-            // Canonical order is applied to the whole page, not per glyph:
-            // combining marks in separate glyphs can have to swap to make the
-            // same NFD sequence as the query. Each char still knows its glyph.
-            let mut ordered = Vec::with_capacity(decomposed.len());
-            let mut marks = Vec::new();
-            for (c, owner) in decomposed {
-                let class = classes.get_u8(c);
-                if class == 0 {
-                    marks.sort_by_key(|&(_, _, class)| class);
-                    ordered.extend(marks.drain(..));
-                    ordered.push((c, owner, class));
-                } else {
-                    marks.push((c, owner, class));
+            let nfd = canonical_order(decomposed, &classes);
+            let mut folded_chars = Vec::new();
+            for (c, owner) in nfd {
+                let folded = mapper.fold_string(&c.to_string());
+                for folded_char in folded.chars() {
+                    let refolded = normalizer.normalize(&folded_char.to_string());
+                    for c in refolded.chars() {
+                        folded_chars.push((c, owner));
+                    }
                 }
             }
-            marks.sort_by_key(|&(_, _, class)| class);
-            ordered.extend(marks);
+            let ordered = canonical_order(folded_chars, &classes);
 
             let mut folded = String::new();
             let mut owners = Vec::with_capacity(ordered.len());
-            for (c, owner, _) in ordered {
+            for (c, owner) in ordered {
                 // `String::find` returns a byte offset, so every UTF-8 byte of
                 // a decomposed char needs the glyph that produced it.
                 let mut encoded = [0; 4];
@@ -920,6 +933,30 @@ impl PreviewState {
             }
         }
     }
+}
+
+/// NFD order for already decomposed characters, keeping the glyph that
+/// produced each one. Stable sorting leaves equal combining classes in the
+/// order the PDF wrote them.
+fn canonical_order(
+    chars: Vec<(char, usize)>,
+    classes: &CanonicalCombiningClassMapBorrowed,
+) -> Vec<(char, usize)> {
+    let mut ordered = Vec::with_capacity(chars.len());
+    let mut marks = Vec::new();
+    for (c, owner) in chars {
+        let class = classes.get_u8(c);
+        if class == 0 {
+            marks.sort_by_key(|&(_, _, class)| class);
+            ordered.extend(marks.drain(..).map(|(c, owner, _)| (c, owner)));
+            ordered.push((c, owner));
+        } else {
+            marks.push((c, owner, class));
+        }
+    }
+    marks.sort_by_key(|&(_, _, class)| class);
+    ordered.extend(marks.into_iter().map(|(c, owner, _)| (c, owner)));
+    ordered
 }
 
 /// Whether two adjacent glyphs sit on different text baselines. Measure
@@ -983,14 +1020,6 @@ fn grow_rect(rect: &mut egui::Rect, glyph: &TextGlyph) {
     rect.max.y = rect.max.y.max(glyph.rect.max.y);
 }
 
-fn union_rects(glyphs: &[TextGlyph], first: usize, last: usize) -> egui::Rect {
-    let mut rect = glyphs[first].rect;
-    for glyph in glyphs.iter().take(last + 1).skip(first + 1) {
-        grow_rect(&mut rect, glyph);
-    }
-    rect
-}
-
 fn union_owned_rects(glyphs: &[TextGlyph], owners: &[usize]) -> Option<egui::Rect> {
     let mut rect: Option<egui::Rect> = None;
     for &index in owners {
@@ -1008,10 +1037,10 @@ fn union_owned_rects(glyphs: &[TextGlyph], owners: &[usize]) -> Option<egui::Rec
     rect
 }
 
-/// One rectangle per baseline in a match. Canonical reordering can make the
-/// owners non-contiguous, so only the matched glyphs are painted. The
-/// synthetic space inserted at a line change owns the first glyph of the next
-/// line, so splitting on it keeps whole lines together.
+/// One rectangle per contiguous run on one baseline in a match. Canonical
+/// reordering can make the owners non-contiguous, so an unmatched glyph between
+/// two matched ones must stay unpainted. The synthetic space at a line change
+/// owns no painted glyph, so splitting there keeps whole lines together.
 fn match_line_rects(glyphs: &[TextGlyph], owners: &[usize]) -> Vec<egui::Rect> {
     let mut indices: Vec<usize> = owners
         .iter()
@@ -1035,9 +1064,8 @@ fn match_line_rects(glyphs: &[TextGlyph], owners: &[usize]) -> Vec<egui::Rect> {
             previous = None;
             continue;
         }
-        if let Some(last) = previous
-            && line_changed(&glyphs[last], &glyphs[index])
-        {
+        let gap = previous.is_some_and(|last| index != last + 1);
+        if gap || previous.is_some_and(|last| line_changed(&glyphs[last], &glyphs[index])) {
             if let Some(rect) = union_owned_rects(glyphs, &group) {
                 rects.push(rect);
             }
@@ -1122,6 +1150,7 @@ mod tests {
             zoom: 1.0,
             jump: None,
             jump_from_search: false,
+            jump_generation: 0,
             reading: None,
             requested: None,
             candidates: Vec::new(),
@@ -1147,10 +1176,20 @@ mod tests {
         assert_eq!(state.page(), 1);
         state.zoom_by(2.0);
         assert_eq!(state.zoom(), 2.0);
+        let zoom_jump = state
+            .pending_jump()
+            .expect("zoom restores a reading position");
         state.zoom_by(f32::INFINITY);
         assert_eq!(state.zoom(), 2.0);
         state.fit();
         assert_eq!(state.zoom(), 1.0);
+        let fit_jump = state
+            .pending_jump()
+            .expect("fit restores a reading position");
+        assert_ne!(
+            zoom_jump.2, fit_jump.2,
+            "each navigation gets a fresh generation"
+        );
     }
 
     #[test]
@@ -1159,6 +1198,7 @@ mod tests {
         state.pages = vec![(600.0, 800.0); 30];
         let before = vec2(600.0, 712.0);
         let after = vec2(600.0, 672.0);
+        acknowledge_pending(&mut state);
         assert!(state.observe_scroll(before, 19, 0.25));
         assert_eq!(state.page(), 19);
         let pages = state.layout(after);
@@ -1223,9 +1263,17 @@ mod tests {
     }
 
     fn take_jump(state: &mut PreviewState) -> Option<(usize, bool)> {
-        let jump = state.pending_jump();
-        state.acknowledge_jump();
-        jump
+        let Some((page, from_search, generation)) = state.pending_jump() else {
+            return None;
+        };
+        state.acknowledge_jump(generation);
+        Some((page, from_search))
+    }
+
+    fn acknowledge_pending(state: &mut PreviewState) {
+        if let Some((_, _, generation)) = state.pending_jump() {
+            state.acknowledge_jump(generation);
+        }
     }
 
     fn glyph(page: usize, order: usize, text: &str, x: f32) -> TextGlyph {
@@ -1243,6 +1291,7 @@ mod tests {
     #[test]
     fn partial_index_batches_merge_and_keep_search_live() {
         let mut state = test_state();
+        acknowledge_pending(&mut state);
         state.set_query("later".into());
         state.add_text(0, vec![vec![glyph(0, 0, "early", 0.0)]], false, false);
         assert!(!state.index_complete());
@@ -1353,7 +1402,9 @@ mod tests {
         state.move_page(2);
         state.add_text(0, vec![vec![glyph(0, 0, "needle", 0.0)]], false, false);
         assert_eq!(
-            state.pending_jump(),
+            state
+                .pending_jump()
+                .map(|(page, from_search, _)| (page, from_search)),
             Some((2, false)),
             "an explicit page click must not become the first search result"
         );
@@ -1366,9 +1417,30 @@ mod tests {
         state.pages = vec![(200.0, 300.0); 2];
         state.move_page(1);
         assert!(!state.observe_scroll(vec2(200.0, 300.0), 0, 0.5));
-        assert_eq!(state.pending_jump(), Some((1, false)));
+        let drawn = match state.pending_jump() {
+            Some((page, false, generation)) if page == 1 => generation,
+            other => panic!("unexpected jump: {other:?}"),
+        };
         assert_eq!(state.page(), 1);
-        state.acknowledge_jump();
+        state.acknowledge_jump(drawn);
+        assert_eq!(state.pending_jump(), None);
+    }
+
+    #[test]
+    fn acknowledging_a_drawn_jump_keeps_newer_navigation() {
+        let mut state = test_state();
+        state.pages = vec![(200.0, 300.0); 3];
+        let drawn = state.pending_jump().expect("the opening jump is pending").2;
+        state.move_page(2);
+        let newer = state.pending_jump().expect("the page button jumps").2;
+        assert_ne!(drawn, newer);
+        state.acknowledge_jump(drawn);
+        assert_eq!(
+            state.pending_jump(),
+            Some((2, false, newer)),
+            "an older acknowledgement must not discard the newer jump"
+        );
+        state.acknowledge_jump(newer);
         assert_eq!(state.pending_jump(), None);
     }
 
@@ -1473,6 +1545,74 @@ mod tests {
         assert_eq!(rects.len(), 2, "one highlight for each word: {rects:?}");
         assert!(rects[0].0.max.x <= 30.0, "the gutter must stay unpainted");
         assert!(rects[1].0.min.x >= 120.0);
+    }
+
+    #[test]
+    fn a_synthetic_line_break_does_not_highlight_the_following_word() {
+        let mut state = test_state();
+        let first = TextGlyph {
+            page: 0,
+            order: 0,
+            text: "cat".into(),
+            origin: (0.0, 10.0),
+            baseline: (1.0, 0.0),
+            rect: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(30.0, 12.0)),
+            inferred_space: false,
+        };
+        let second = TextGlyph {
+            page: 0,
+            order: 1,
+            text: "dog".into(),
+            origin: (0.0, 40.0),
+            baseline: (1.0, 0.0),
+            rect: egui::Rect::from_min_max(egui::pos2(0.0, 30.0), egui::pos2(30.0, 42.0)),
+            inferred_space: false,
+        };
+        state.set_text(vec![vec![first, second]]);
+        state.set_query("cat ".into());
+        assert_eq!(state.match_count(), 1);
+        assert!(
+            state.match_rects(0).is_empty(),
+            "only the synthetic space matched, so nothing is painted"
+        );
+        state.set_query("cat dog".into());
+        assert_eq!(state.match_count(), 1);
+        assert_eq!(state.match_rects(0).len(), 2);
+    }
+
+    #[test]
+    fn inferred_spaces_are_not_selection_endpoints() {
+        let mut state = test_state();
+        let separator = TextGlyph {
+            page: 0,
+            order: 1,
+            text: " ".into(),
+            origin: (10.0, 20.0),
+            baseline: (1.0, 0.0),
+            rect: egui::Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(10.0, 20.0)),
+            inferred_space: true,
+        };
+        state.set_text(vec![vec![
+            glyph(0, 0, "cat", 0.0),
+            separator,
+            glyph(0, 2, "dog", 60.0),
+        ]]);
+        let pages = [PageGeometry {
+            page: 0,
+            rect: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(200.0, 300.0)),
+            size: vec2(200.0, 300.0),
+        }];
+        assert!(state.select(egui::pos2(10.0, 20.0), &pages, false));
+        assert_eq!(
+            state.selection_text().as_deref(),
+            Some("cat"),
+            "the separator's rect must not become an endpoint"
+        );
+        assert!(
+            state.select(egui::pos2(100.0, 20.0), &pages, true),
+            "the nearest fallback finds the dog glyph"
+        );
+        assert_eq!(state.selection_text().as_deref(), Some("cat dog"));
     }
 
     #[test]
@@ -1677,7 +1817,7 @@ mod tests {
         let mut state = test_state();
         state.pages = vec![(3_000.0, 1_000.0)];
         state.worker = Some(Worker::spawn(file.path(), egui::Context::default()).unwrap());
-        state.request_visible(vec2(600.0, 600.0), 1.0, 2_048, 0..1);
+        state.request_visible(vec2(3_000.0, 1_000.0), 1.0, 2_048, 0..1);
         let (_, page, scale) = state.requested.expect("the visible page is requested");
         assert_eq!(page, 0);
         assert!(scale * 3_000.0 <= 2_048.0 + 0.01);
@@ -1745,13 +1885,54 @@ mod tests {
         assert_eq!(state.match_count(), 1);
         assert_eq!(
             state.matches[0].owners,
-            vec![0, 2, 1],
-            "canonical order swaps the marks but keeps their glyphs"
+            vec![0, 2, 2, 1, 1],
+            "canonical order swaps the marks and keeps one owner per UTF-8 byte"
         );
         let rect = state.active_match_rect(0).unwrap();
         assert_eq!(rect.min.x, 0.0);
         assert_eq!(rect.max.x, 30.0, "both mark glyphs stay in the highlight");
         assert_eq!(state.match_rects(0).len(), 1);
+    }
+
+    #[test]
+    fn canonical_caseless_matching_normalizes_across_glyphs_before_folding() {
+        let mut state = test_state();
+        state.set_text(vec![vec![
+            glyph(0, 0, "\u{3b1}", 0.0),
+            glyph(0, 1, "\u{345}", 10.0),
+            glyph(0, 2, "\u{301}", 20.0),
+        ]]);
+        // NFD puts the acute before the iota subscript. Folding first would
+        // turn the subscript into a starter and freeze the wrong order.
+        state.set_query("\u{3b1}\u{301}\u{345}".into());
+        assert_eq!(state.match_count(), 1);
+    }
+
+    #[test]
+    fn unmatched_marks_between_owned_glyphs_stay_unpainted() {
+        let mut state = test_state();
+        state.set_text(vec![vec![
+            glyph(0, 0, "e", 0.0),
+            glyph(0, 1, "\u{301}", 10.0),
+            glyph(0, 2, "\u{323}", 20.0),
+        ]]);
+        state.set_query("e\u{323}".into());
+        assert_eq!(state.match_count(), 1);
+        let highlights = state.match_rects(0);
+        assert_eq!(highlights.len(), 2, "the acute glyph is not painted");
+        assert!(
+            highlights
+                .iter()
+                .all(|(rect, _)| rect.width() <= 10.0 + 0.01)
+        );
+        assert_eq!(
+            state.active_match_rect(0),
+            Some(egui::Rect::from_min_max(
+                egui::pos2(0.0, 0.0),
+                egui::pos2(30.0, 20.0)
+            )),
+            "jumping still uses the enclosing rectangle"
+        );
     }
 
     #[test]
@@ -1822,8 +2003,8 @@ mod tests {
         assert_eq!(state.match_count(), 1);
         assert_eq!(
             state.matches[0].owners,
-            vec![0, 1, 2],
-            "the folded `ss` bytes stay owned by the ß glyph"
+            vec![0, 0, 0, 0, 1, 1, 2],
+            "each folded byte stays owned by the glyph that produced it"
         );
         assert_eq!(state.match_rects(0).len(), 1);
     }

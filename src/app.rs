@@ -7384,6 +7384,10 @@ impl App {
         // A frame with no queued action still fixes the opening place, so the
         // first navigation has somewhere to return to.
         self.record_location();
+        // The leash's input hook runs before the next frame's drawing. Publish
+        // the preview state here, after every action that can open or close
+        // it, rather than from the view that draws it.
+        crate::ui::pdf_preview::set_modal_active(ctx, self.pdf_preview.is_some());
     }
 
     /// Applies one model action after drawing the views, respecting the app lock and account state.
@@ -8006,9 +8010,9 @@ impl App {
                     }
                 }
             }
-            Action::PdfJumpApplied => {
+            Action::PdfJumpApplied(generation) => {
                 if let Some(preview) = &mut self.pdf_preview {
-                    preview.acknowledge_jump();
+                    preview.acknowledge_jump(generation);
                 }
             }
             Action::PdfRequestVisible {
@@ -16727,6 +16731,53 @@ mod tests {
         let preview = app.pdf_preview.as_ref().expect("the preview stays open");
         assert!(!preview.search_open());
         assert_eq!(preview.query(), "");
+    }
+
+    #[test]
+    fn closing_the_pdf_preview_releases_the_selection_leash_before_the_next_input() {
+        use egui::plugin::Plugin;
+
+        let (mut app, ctx) = clipboard_app();
+        let file = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
+        std::fs::write(file.path(), crate::pdf::demo_pdf()).unwrap();
+
+        app.actions.push(Action::PreviewPdf(file.path().to_owned()));
+        app.apply_actions(&ctx);
+        assert!(ctx.data(|data| {
+            data.get_temp::<bool>(crate::ui::pdf_preview::modal_active_id())
+                .unwrap_or(false)
+        }));
+
+        app.actions.push(Action::ClosePdfPreview);
+        app.apply_actions(&ctx);
+        assert!(!ctx.data(|data| {
+            data.get_temp::<bool>(crate::ui::pdf_preview::modal_active_id())
+                .unwrap_or(false)
+        }));
+
+        let outside = egui::pos2(10.0, 10.0);
+        let view = std::sync::Arc::new(std::sync::Mutex::new(Some(egui::Rect::from_min_size(
+            egui::pos2(100.0, 100.0),
+            egui::vec2(200.0, 200.0),
+        ))));
+        let mut leash = crate::ui::conversation::SelectionLeash::new(view);
+        let mut input = egui::RawInput {
+            events: vec![
+                egui::Event::PointerButton {
+                    pos: egui::pos2(150.0, 150.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(outside),
+            ],
+            ..Default::default()
+        };
+        leash.input_hook(&ctx, &mut input);
+        assert!(
+            matches!(input.events[1], egui::Event::PointerMoved(pos) if pos != outside),
+            "the press after closing must still be leashed"
+        );
     }
 
     #[test]
