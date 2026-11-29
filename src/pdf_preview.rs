@@ -71,12 +71,17 @@ pub struct PreviewState {
     page: usize,
     zoom: f32,
     jump: Option<usize>,
+    jump_from_search: bool,
     requested: Option<(u64, usize, f32)>,
+    /// Pages the current viewport may cache. A completion outside this set is
+    /// stale and must not evict a page still on screen.
+    candidates: Vec<usize>,
     rendered: VecDeque<(usize, f32, TextureHandle)>,
     cache_limit: usize,
-    /// A render error belongs to the scale that produced it. A different
-    /// viewport must be able to ask for the same page again.
-    page_errors: HashMap<usize, (f32, &'static str)>,
+    /// A render error belongs to the raster it produced. A narrower viewport
+    /// can round a page down to zero rows within a 5% scale step, so the
+    /// failed raster size must decide whether a retry is the same attempt.
+    page_errors: HashMap<usize, ([usize; 2], &'static str)>,
     next_request: u64,
     text: Vec<Vec<TextGlyph>>,
     index_complete: bool,
@@ -100,7 +105,9 @@ impl PreviewState {
             page: 0,
             zoom: 1.0,
             jump: Some(0),
+            jump_from_search: false,
             requested: None,
+            candidates: Vec::new(),
             rendered: VecDeque::new(),
             cache_limit: CACHED_PAGES,
             page_errors: HashMap::new(),
@@ -143,70 +150,97 @@ impl PreviewState {
                     break;
                 }
             };
-            match event {
-                Event::Ready(pages) => {
-                    self.pages = pages;
-                    self.status = Status::Ready;
+            if !self.handle_event(ctx, event) {
+                break;
+            }
+        }
+    }
+
+    /// Applies one worker event. Returns false when the preview worker must be dropped.
+    fn handle_event(&mut self, ctx: &egui::Context, event: Event) -> bool {
+        match event {
+            Event::Ready(pages) => {
+                self.pages = pages;
+                self.status = Status::Ready;
+            }
+            Event::Text {
+                first_page,
+                pages,
+                complete,
+                partial,
+            } => self.add_text(first_page, pages, complete, partial),
+            Event::Rendered {
+                request,
+                page,
+                image,
+            } => {
+                let Some((id, requested, scale)) = self.requested else {
+                    return true;
+                };
+                if id != request {
+                    return true;
                 }
-                Event::Text {
-                    first_page,
-                    pages,
-                    complete,
-                    partial,
-                } => self.add_text(first_page, pages, complete, partial),
-                Event::Rendered {
-                    request,
+                self.requested = None;
+                if requested != page || self.candidates.binary_search(&page).is_err() {
+                    return true;
+                }
+                let max_side = ctx.input(|input| input.max_texture_side);
+                if image.size[0] == 0
+                    || image.size[1] == 0
+                    || image.size[0] > max_side
+                    || image.size[1] > max_side
+                {
+                    let raster = self
+                        .pages
+                        .get(page)
+                        .copied()
+                        .map_or([0, 0], |page| raster_size(page, scale));
+                    self.page_errors.insert(
+                        page,
+                        (raster, "This PDF page is too large for this display."),
+                    );
+                    return true;
+                }
+                self.rendered.retain(|(cached, _, _)| *cached != page);
+                self.rendered.push_back((
                     page,
-                    image,
-                } => {
-                    let current = self
-                        .requested
-                        .is_some_and(|(id, requested, _)| id == request && requested == page);
-                    if current {
-                        let scale = self.requested.map_or(1.0, |(_, _, scale)| scale);
-                        self.requested = None;
-                        let max_side = ctx.input(|input| input.max_texture_side);
-                        if image.size[0] == 0
-                            || image.size[1] == 0
-                            || image.size[0] > max_side
-                            || image.size[1] > max_side
-                        {
-                            self.page_errors.insert(
-                                page,
-                                (scale, "This PDF page is too large for this display."),
-                            );
-                            continue;
-                        }
-                        self.rendered.retain(|(cached, _, _)| *cached != page);
-                        self.rendered.push_back((
-                            page,
-                            scale,
-                            ctx.load_texture(
-                                format!("pdf-page-{request}"),
-                                image,
-                                egui::TextureOptions::LINEAR,
-                            ),
-                        ));
-                        while self.rendered.len() > self.cache_limit {
-                            self.rendered.pop_front();
-                        }
-                    }
+                    scale,
+                    ctx.load_texture(
+                        format!("pdf-page-{request}"),
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    ),
+                ));
+                while self.rendered.len() > self.cache_limit {
+                    self.rendered.pop_front();
                 }
-                Event::Failed { request, message } => {
-                    if request.is_none() {
-                        self.worker = None;
-                        self.status = Status::Failed(message);
-                        break;
-                    }
-                    if let Some((id, page, scale)) = self.requested
-                        && Some(id) == request
-                    {
-                        self.requested = None;
-                        self.page_errors.insert(page, (scale, message));
-                    }
+            }
+            Event::Failed {
+                request: None,
+                message,
+            } => {
+                self.worker = None;
+                self.status = Status::Failed(message);
+                return false;
+            }
+            Event::Failed {
+                request: Some(id),
+                message,
+            } => {
+                if let Some((request_id, page, scale)) = self.requested
+                    && request_id == id
+                {
+                    self.requested = None;
+                    let raster = self
+                        .pages
+                        .get(page)
+                        .copied()
+                        .map_or([0, 0], |page| raster_size(page, scale));
+                    self.page_errors.insert(page, (raster, message));
                 }
             }
         }
+        true
     }
 
     pub fn request_visible(
@@ -228,6 +262,7 @@ impl PreviewState {
             .collect();
         candidates.sort_unstable();
         candidates.dedup();
+        self.candidates = candidates.clone();
         self.rendered
             .retain(|(page, _, _)| candidates.binary_search(page).is_ok());
         if self.requested.is_some() {
@@ -244,7 +279,7 @@ impl PreviewState {
             let same_error = self
                 .page_errors
                 .get(&page)
-                .is_some_and(|(failed, _)| (scale - failed).abs() < scale * 0.05);
+                .is_some_and(|(failed, _)| *failed == raster_size((width, height), scale));
             (!same_error
                 && !self.rendered.iter().any(|(cached, rendered_scale, _)| {
                     *cached == page && (scale - rendered_scale).abs() < scale * 0.05
@@ -279,6 +314,7 @@ impl PreviewState {
         if next < self.pages.len() {
             self.page = next;
             self.jump = Some(next);
+            self.jump_from_search = false;
         }
     }
 
@@ -286,6 +322,7 @@ impl PreviewState {
         if factor.is_finite() && factor > 0.0 {
             self.zoom = (self.zoom * factor).clamp(0.25, 4.0);
             self.jump = Some(self.page);
+            self.jump_from_search = false;
             self.page_errors.clear();
             // A raster still in flight belongs to the old size. Dropping its
             // id makes the matching failure or image arrive as stale.
@@ -296,6 +333,7 @@ impl PreviewState {
     pub fn fit(&mut self) {
         self.zoom = 1.0;
         self.jump = Some(self.page);
+        self.jump_from_search = false;
         self.page_errors.clear();
         self.requested = None;
     }
@@ -339,6 +377,7 @@ impl PreviewState {
     }
 
     pub fn take_jump(&mut self) -> Option<usize> {
+        self.jump_from_search = false;
         self.jump.take()
     }
 
@@ -409,6 +448,16 @@ impl PreviewState {
         });
         let active = self.matches.get(self.active_match).copied();
         let had_matches = !self.matches.is_empty();
+        let text_changed = if first_page == 0 {
+            self.text.len() != pages.len()
+                || self.text.iter().zip(&pages).any(|(old, new)| old != new)
+        } else {
+            self.text.len() < first_page + pages.len()
+                || pages
+                    .iter()
+                    .enumerate()
+                    .any(|(offset, page)| self.text.get(first_page + offset) != Some(page))
+        };
         if first_page == 0 {
             self.text = pages;
         } else {
@@ -438,22 +487,25 @@ impl PreviewState {
                 self.selection = None;
             }
         }
-        self.recompute_matches();
-        if let Some(active) = active
-            && let Some(index) = self.matches.iter().position(|found| {
-                found.page == active.page
-                    && found.start == active.start
-                    && found.first == active.first
-                    && found.last == active.last
-            })
-        {
-            self.active_match = index;
-        }
-        if !had_matches
-            && !self.query.is_empty()
-            && let Some(first) = self.matches.first()
-        {
-            self.jump = Some(first.page);
+        if text_changed {
+            self.recompute_matches();
+            if let Some(active) = active
+                && let Some(index) = self.matches.iter().position(|found| {
+                    found.page == active.page
+                        && found.start == active.start
+                        && found.first == active.first
+                        && found.last == active.last
+                })
+            {
+                self.active_match = index;
+            }
+            if !had_matches
+                && !self.query.is_empty()
+                && let Some(first) = self.matches.first()
+            {
+                self.jump = Some(first.page);
+                self.jump_from_search = true;
+            }
         }
     }
 
@@ -476,6 +528,10 @@ impl PreviewState {
     pub fn close_search(&mut self) {
         self.search_open = false;
         self.query.clear();
+        if self.jump_from_search {
+            self.jump = None;
+        }
+        self.jump_from_search = false;
         self.recompute_matches();
     }
 
@@ -484,6 +540,12 @@ impl PreviewState {
     }
 
     pub fn set_query(&mut self, query: String) {
+        if query != self.query {
+            if self.jump_from_search {
+                self.jump = None;
+            }
+            self.jump_from_search = false;
+        }
         if !query.is_empty() {
             self.search_open = true;
         }
@@ -491,6 +553,7 @@ impl PreviewState {
         self.recompute_matches();
         if let Some(first) = self.matches.first() {
             self.jump = Some(first.page);
+            self.jump_from_search = true;
         }
     }
 
@@ -515,6 +578,7 @@ impl PreviewState {
         let next = (self.active_match as i64 + i64::from(step)).rem_euclid(count);
         self.active_match = next as usize;
         self.jump = Some(self.matches[next as usize].page);
+        self.jump_from_search = true;
     }
 
     pub fn has_selection(&self) -> bool {
@@ -834,6 +898,12 @@ fn cache_limit(visible: &std::ops::Range<usize>) -> usize {
     (visible.end.saturating_sub(visible.start) + 2).max(CACHED_PAGES)
 }
 
+/// Hayro truncates `render_dimensions * scale` to integer pixels. Failed
+/// requests must be keyed by those pixels, not by the floating scale.
+fn raster_size(page: (f32, f32), scale: f32) -> [usize; 2] {
+    [(page.0 * scale) as usize, (page.1 * scale) as usize]
+}
+
 fn fit_scale(page: (f32, f32), viewport: egui::Vec2) -> f32 {
     (viewport.x / page.0)
         .min(viewport.y / page.1)
@@ -893,7 +963,9 @@ mod tests {
             page: 0,
             zoom: 1.0,
             jump: None,
+            jump_from_search: false,
             requested: None,
+            candidates: Vec::new(),
             rendered: VecDeque::new(),
             cache_limit: CACHED_PAGES,
             page_errors: HashMap::new(),
@@ -998,6 +1070,73 @@ mod tests {
         assert!(state.index_complete());
         assert!(state.index_partial());
         assert_eq!(state.match_count(), 1);
+    }
+
+    #[test]
+    fn an_empty_batch_does_not_rebuild_matches() {
+        let mut state = test_state();
+        state.set_text(vec![vec![glyph(0, 0, "cat", 0.0)]]);
+        state.set_query("cat".into());
+        state.matches.push(SearchMatch {
+            page: 0,
+            start: 0,
+            first: 0,
+            last: 0,
+        });
+        assert_eq!(state.match_count(), 2);
+
+        state.add_text(1, vec![Vec::new()], false, true);
+
+        assert_eq!(
+            state.match_count(),
+            2,
+            "an empty append keeps the built matches"
+        );
+        assert!(!state.index_complete());
+        assert!(state.index_partial());
+    }
+
+    #[test]
+    fn changing_the_query_cancels_only_search_jumps() {
+        let mut state = test_state();
+        state.set_text(vec![
+            vec![glyph(0, 0, "needle", 0.0)],
+            vec![glyph(1, 0, "other", 0.0)],
+        ]);
+
+        state.set_query("needle".into());
+        state.set_query(String::new());
+        assert_eq!(
+            state.take_jump(),
+            None,
+            "a cleared query drops its pending search jump"
+        );
+
+        state.move_page(1);
+        state.set_query("missing".into());
+        assert_eq!(
+            state.take_jump(),
+            Some(1),
+            "navigation jumps survive query changes"
+        );
+
+        state.set_query("needle".into());
+        state.step_match(1);
+        state.set_query("missing".into());
+        assert_eq!(
+            state.take_jump(),
+            None,
+            "step-match jumps are search jumps too"
+        );
+
+        state.set_query("later".into());
+        state.add_text(2, vec![vec![glyph(2, 0, "later", 0.0)]], false, false);
+        state.set_query(String::new());
+        assert_eq!(
+            state.take_jump(),
+            None,
+            "late-match jumps are search jumps too"
+        );
     }
 
     #[test]
@@ -1163,16 +1302,69 @@ mod tests {
         let mut state = test_state();
         state.pages = vec![(200.0, 300.0)];
         state.worker = Some(Worker::spawn(file.path(), egui::Context::default()).unwrap());
-        state.page_errors.insert(0, (1.0, "too small"));
+        state
+            .page_errors
+            .insert(0, (raster_size((200.0, 300.0), 1.0), "too small"));
         state.request_visible(vec2(400.0, 600.0), 1.0, 4_096, 0..1);
         assert!(state.requested.is_some(), "the larger viewport is tried");
 
         let mut blocked = test_state();
         blocked.pages = vec![(200.0, 300.0)];
         blocked.worker = Some(Worker::spawn(file.path(), egui::Context::default()).unwrap());
-        blocked.page_errors.insert(0, (2.0, "too small"));
+        blocked
+            .page_errors
+            .insert(0, (raster_size((200.0, 300.0), 2.0), "too small"));
         blocked.request_visible(vec2(400.0, 600.0), 1.0, 4_096, 0..1);
         assert!(blocked.requested.is_none(), "the same retry stays blocked");
+    }
+
+    #[test]
+    fn a_zero_height_raster_retry_is_allowed_when_the_new_raster_has_a_row() {
+        let file = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
+        std::fs::write(file.path(), crate::pdf::demo_pdf()).unwrap();
+        let mut state = test_state();
+        state.pages = vec![(2_000.0, 2.0)];
+        state.worker = Some(Worker::spawn(file.path(), egui::Context::default()).unwrap());
+        state.page_errors.insert(0, ([990, 0], "too small"));
+        state.request_visible(vec2(1_010.0, 1_010.0), 1.0, 4_096, 0..1);
+        let (_, page, scale) = state.requested.expect("the taller raster is retried");
+        assert_eq!(page, 0);
+        assert_eq!(raster_size(state.pages[page], scale)[1], 1);
+    }
+
+    #[test]
+    fn a_stale_render_outside_the_candidate_set_does_not_evict_visible_pages() {
+        let ctx = egui::Context::default();
+        let image = egui::ColorImage::example();
+        let mut state = test_state();
+        state.pages = vec![(200.0, 300.0); 7];
+        state.candidates = (1..7).collect();
+        state.cache_limit = 6;
+        for page in 1..7 {
+            state.rendered.push_back((
+                page,
+                1.0,
+                ctx.load_texture(
+                    format!("visible-page-{page}"),
+                    image.clone(),
+                    egui::TextureOptions::LINEAR,
+                ),
+            ));
+        }
+        state.requested = Some((42, 0, 1.0));
+
+        state.handle_event(
+            &ctx,
+            Event::Rendered {
+                request: 42,
+                page: 0,
+                image,
+            },
+        );
+
+        assert!(state.requested.is_none());
+        let pages: Vec<_> = state.rendered.iter().map(|(page, _, _)| *page).collect();
+        assert_eq!(pages, (1..7).collect::<Vec<_>>());
     }
 
     #[test]

@@ -29,6 +29,15 @@ fn header_height(width: f32, search_open: bool) -> f32 {
     }
 }
 
+/// The header's usable rect. The modal reaches the window's left edge, so it
+/// must also clear macOS's traffic lights, which [`super::caption_room`] does
+/// not measure.
+fn caption_inset(ctx: &egui::Context, rect: Rect) -> Rect {
+    let room = super::caption_room(ctx, rect, 0.0);
+    let left = room.left.max(theme::traffic_light_inset(ctx));
+    Rect::from_min_max(rect.min + vec2(left, 0.0), rect.max - vec2(room.right, 0.0))
+}
+
 pub fn show(app: &mut App, ctx: &egui::Context) {
     ctx.data_mut(|data| data.insert_temp(modal_active_id(), app.pdf_preview.is_some()));
     let Some(preview) = app.pdf_preview.as_mut() else {
@@ -80,11 +89,7 @@ fn header(
 ) {
     let rect = ui.max_rect();
     super::caption_drag(ui, rect);
-    let room = super::caption_room(ui.ctx(), rect, 0.0);
-    let inset = Rect::from_min_max(
-        rect.min + vec2(room.left, 0.0),
-        rect.max - vec2(room.right, 0.0),
-    );
+    let inset = caption_inset(ui.ctx(), rect);
     let mut header = ui.new_child(UiBuilder::new().max_rect(inset));
     header.set_clip_rect(rect);
     Frame::new()
@@ -626,6 +631,25 @@ mod tests {
         assert_eq!(header_height(620.0, true), COMPACT_HEADER);
         assert_eq!(header_height(900.0, true), HEADER);
         assert_eq!(header_height(400.0, false), HEADER);
+    }
+
+    #[test]
+    fn modal_header_clears_macos_traffic_lights() {
+        let ctx = egui::Context::default();
+        crate::theme::preview_macos(&ctx);
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 600.0)));
+        let mut output = ctx.run_ui(input, |ui| {
+            let rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, HEADER));
+            let inset = caption_inset(ui.ctx(), rect);
+            assert!(
+                (inset.min.x - crate::theme::traffic_light_inset(ui.ctx())).abs() < 0.01,
+                "the header starts at {} but the lights need {}",
+                inset.min.x,
+                crate::theme::traffic_light_inset(ui.ctx())
+            );
+        });
+        output.textures_delta.clear();
     }
 
     #[test]

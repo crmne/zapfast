@@ -1702,8 +1702,10 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 });
                 return;
             }
-            emoji_suggestions(app, ui, id);
-            mention_picker(app, ui, chat, id);
+            if app.pdf_preview.is_none() {
+                emoji_suggestions(app, ui, id);
+                mention_picker(app, ui, chat, id);
+            }
             // `consume_key(NONE, Enter)` also matches Shift+Enter. Check the
             // event modifiers directly. An active suggestion list consumes
             // plain Enter first when it has a selection.

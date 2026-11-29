@@ -449,6 +449,7 @@ fn extract_page(
         limit: limit.min(MAX_GLYPHS_PER_PAGE),
         truncated: false,
         last_fill: None,
+        last_extent: None,
     };
     interpret_page(page_ref, &mut context, &mut extractor);
     (extractor.glyphs, extractor.truncated)
@@ -463,9 +464,10 @@ fn extraction_outcome<E>(result: Result<(Vec<TextGlyph>, bool), E>) -> (Vec<Text
     }
 }
 
-/// The visible contents of one run, enough to recognize Hayro's fill and
-/// stroke callbacks for the same positioned text.
-type RunSignature = Vec<(String, [u64; 2])>;
+/// The visible contents and positioned geometry of one run, enough to
+/// recognize Hayro's fill and stroke callbacks for the same text without
+/// merging independent runs that share only an origin.
+type RunSignature = Vec<(String, [u64; 6])>;
 
 fn run_signature(glyph_run: &GlyphRun<'_, '_>, props: &DrawProps<'_>) -> RunSignature {
     glyph_run
@@ -476,8 +478,19 @@ fn run_signature(glyph_run: &GlyphRun<'_, '_>, props: &DrawProps<'_>) -> RunSign
                 BfString::Char(c) => c.to_string(),
                 BfString::String(text) => text,
             };
-            let origin = props.transform * glyph.transform() * Point::ZERO;
-            Some((text, [origin.x.to_bits(), origin.y.to_bits()]))
+            let transform = props.transform * glyph.transform();
+            let [a, b, c, d, e, f] = transform.as_coeffs();
+            Some((
+                text,
+                [
+                    a.to_bits(),
+                    b.to_bits(),
+                    c.to_bits(),
+                    d.to_bits(),
+                    e.to_bits(),
+                    f.to_bits(),
+                ],
+            ))
         })
         .collect()
 }
@@ -489,6 +502,9 @@ struct TextExtractor {
     limit: usize,
     truncated: bool,
     last_fill: Option<RunSignature>,
+    /// Furthest point of the last emitted glyph along its baseline. Kept out
+    /// of `TextGlyph` because only extraction needs it.
+    last_extent: Option<f32>,
 }
 
 impl hayro::hayro_interpret::Device<'_> for TextExtractor {
@@ -534,7 +550,8 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
             let origin = transform * Point::ZERO;
             let [a, b, c, d, _, _] = transform.as_coeffs();
             let x_scale = a.hypot(b);
-            let baseline = ((a / x_scale) as f32, (b / x_scale) as f32);
+            let baseline_units = (a / x_scale, b / x_scale);
+            let baseline = (baseline_units.0 as f32, baseline_units.1 as f32);
             let em_x = (x_scale * UNITS_PER_EM) as f32;
             let em_y = (c.hypot(d) * UNITS_PER_EM) as f32;
             let height = em_y.max(em_x * 0.25);
@@ -566,16 +583,19 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
             let mut min_y = f64::INFINITY;
             let mut max_x = f64::NEG_INFINITY;
             let mut max_y = f64::NEG_INFINITY;
+            let mut extent = f64::NEG_INFINITY;
             for corner in corners {
                 let point = transform * corner;
                 min_x = min_x.min(point.x);
                 min_y = min_y.min(point.y);
                 max_x = max_x.max(point.x);
                 max_y = max_y.max(point.y);
+                extent = extent.max(point.x * baseline_units.0 + point.y * baseline_units.1);
             }
             if ![min_x, min_y, max_x, max_y]
                 .iter()
                 .all(|value| value.is_finite())
+                || !extent.is_finite()
             {
                 continue;
             }
@@ -585,8 +605,10 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
                 egui::pos2(min_x as f32, min_y as f32),
                 egui::pos2(max_x as f32, max_y as f32),
             );
+            let extent = extent as f32;
             if let Some(prev) = self.glyphs.last()
                 && prev.page == self.page
+                && let Some(prev_extent) = self.last_extent
             {
                 let (bx, by) = baseline;
                 let dx = origin.x as f32 - prev.origin.0;
@@ -595,35 +617,20 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
                 // it. Device X and Y only coincide with those for upright text.
                 let aligned = (dx * by - dy * bx).abs() < height * 0.4;
                 if aligned {
-                    let far_x = if bx >= 0.0 {
-                        prev.rect.max.x
-                    } else {
-                        prev.rect.min.x
-                    };
-                    let far_y = if by >= 0.0 {
-                        prev.rect.max.y
-                    } else {
-                        prev.rect.min.y
-                    };
-                    let gap =
-                        (origin.x as f32 * bx + origin.y as f32 * by) - (far_x * bx + far_y * by);
+                    let projected = (origin.x as f64 * baseline_units.0
+                        + origin.y as f64 * baseline_units.1)
+                        as f32;
+                    let gap = projected - prev_extent;
                     let needs_space = gap > height * 0.22
                         && gap < height * 4.0
                         && !prev.text.chars().last().is_some_and(char::is_whitespace)
                         && !text.chars().next().is_some_and(char::is_whitespace);
                     if needs_space && self.glyphs.len() < self.limit {
-                        let start = egui::pos2(
-                            if bx.abs() >= by.abs() {
-                                far_x
-                            } else {
-                                prev.origin.0
-                            },
-                            if by.abs() >= bx.abs() {
-                                far_y
-                            } else {
-                                prev.origin.1
-                            },
-                        );
+                        // Walk back along the current baseline from this
+                        // glyph. An axis-aligned rect corner overreaches for
+                        // oblique text and can consume the whole word gap.
+                        let start =
+                            egui::pos2(origin.x as f32 - bx * gap, origin.y as f32 - by * gap);
                         let end = egui::pos2(origin.x as f32, origin.y as f32);
                         self.glyphs.push(TextGlyph {
                             page: self.page,
@@ -636,6 +643,7 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
                                 egui::pos2(start.x.max(end.x), start.y.max(end.y)),
                             ),
                         });
+                        self.last_extent = Some(projected);
                         self.order += 1;
                     }
                 }
@@ -652,6 +660,7 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
                 baseline,
                 rect,
             });
+            self.last_extent = Some(extent);
             self.order += 1;
         }
     }
@@ -822,6 +831,14 @@ mod tests {
         assert_eq!(joined, "Hello world");
     }
 
+    #[test]
+    fn oblique_tj_word_gaps_keep_the_space() {
+        let pdf = tj_gap_pdf(b"0.7071 0.7071 -0.7071 0.7071 20 160 Tm");
+        let text = extract_text(pdf.pages());
+        let joined: String = text[0].iter().map(|g| g.text.as_str()).collect();
+        assert_eq!(joined, "Hello world", "{joined}");
+    }
+
     fn text_mode_pdf(mode: u8) -> Pdf {
         let content = format!("BT /F1 12 Tf {mode} Tr 20 260 Td (TOKEN) Tj ET\n");
         let bodies = [
@@ -842,6 +859,25 @@ mod tests {
             let joined: String = glyphs.iter().map(|glyph| glyph.text.as_str()).collect();
             assert_eq!(joined, expected, "text rendering mode {mode}");
         }
+    }
+
+    #[test]
+    fn independent_fill_and_stroke_runs_with_different_geometry_are_both_indexed() {
+        let content =
+            b"BT /F1 8 Tf 0 Tr 20 260 Td (A) Tj ET\nBT /F1 24 Tf 1 Tr 20 260 Td (A) Tj ET\n";
+        let bodies = [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+            stream(content),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+        ];
+        let pdf = Pdf::new(serialize_pdf(&bodies)).unwrap();
+        let (glyphs, _) = extract_page(&pdf.pages()[0], 0, MAX_GLYPHS_PER_PAGE);
+        let joined: String = glyphs.iter().map(|glyph| glyph.text.as_str()).collect();
+        assert_eq!(joined, "AA");
+        assert_eq!(glyphs.len(), 2);
+        assert!(glyphs[0].rect.width() < glyphs[1].rect.width());
     }
 
     #[test]
@@ -886,7 +922,7 @@ mod tests {
         let (glyphs, incomplete) = extraction_outcome(Err(()));
         assert!(glyphs.is_empty());
         assert!(incomplete, "a panic is not an empty page");
-        let (glyphs, incomplete) = extraction_outcome(Ok((Vec::new(), false)));
+        let (glyphs, incomplete) = extraction_outcome::<()>(Ok((Vec::new(), false)));
         assert!(glyphs.is_empty());
         assert!(!incomplete, "an empty page can be complete");
     }
