@@ -11063,6 +11063,38 @@ mod tests {
         }
     }
 
+    /// A starred row is dated when its message was sent, not when it was
+    /// starred, as on the phone (#882).
+    #[test]
+    fn starred_rows_show_the_message_date() {
+        fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+                _ => {}
+            }
+        }
+        let mut app = app();
+        apply_flags(&mut app, Some("starred"));
+        let sent = jiff::Timestamp::now().as_second() - 40 * 86_400;
+        let starred = sent + 20 * 86_400;
+        let entry = app.starred.first_mut().expect("a starred sample");
+        entry.message.timestamp = sent;
+        entry.starred_at = starred;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            shapes = frame_sized(&mut app, &ctx, 780.0, Vec::new());
+        }
+        let mut drawn = Vec::new();
+        for clipped in &shapes {
+            texts(&clipped.shape, &mut drawn);
+        }
+        assert!(drawn.contains(&crate::util::moment_stamp(app.locale, sent)));
+        assert!(!drawn.contains(&crate::util::moment_stamp(app.locale, starred)));
+    }
+
     /// The panel says when a contact was last seen as the chat header does:
     /// with the day and the time, in the reader's language.
     #[test]
