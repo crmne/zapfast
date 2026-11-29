@@ -98,6 +98,22 @@ pub fn request_frame(ctx: &egui::Context) {
     }
 }
 
+/// The wait between frames of a decorative animation that loops for as long
+/// as its state lasts, such as the typing dots: about 30 frames a second
+/// whatever the display's refresh rate. Every frame relays out the whole
+/// window, and at 144 Hz a contact typing kept half a core busy (#1149).
+pub const LOOP_FRAME: Duration = Duration::from_micros(33_333);
+
+/// Asks for the next frame of a looping decorative animation a
+/// [`LOOP_FRAME`] after this one, or a [`STEP`] while a screen reader is
+/// attached. egui takes its predicted frame time off every delay, which
+/// would leave 60 Hz's worth, so it is added back first.
+#[track_caller]
+pub fn request_loop_frame(ctx: &egui::Context) {
+    let predicted = ctx.input(|input| Duration::try_from_secs_f32(input.predicted_dt));
+    request_frame_after(ctx, LOOP_FRAME + predicted.unwrap_or_default());
+}
+
 /// Like [`request_frame`], for an animation that already waits `delay`
 /// between frames: at least a [`STEP`] while a screen reader is attached.
 #[track_caller]
@@ -323,6 +339,28 @@ pub(crate) mod tests {
             time += cost + delay.as_secs_f64().max(1.0 / 60.0 - cost);
         }
         frames
+    }
+
+    #[test]
+    fn looping_animations_wait_a_loop_frame_whatever_the_refresh_rate() {
+        for predicted_dt in [1.0 / 60.0, 1.0 / 144.0] {
+            let ctx = reading(false);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    predicted_dt,
+                    ..Default::default()
+                },
+                |ui| request_loop_frame(ui.ctx()),
+            );
+            output.textures_delta.clear();
+            let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            assert!(
+                delay.abs_diff(LOOP_FRAME) < Duration::from_millis(1),
+                "{delay:?} at {predicted_dt}"
+            );
+        }
+        let (stepped, _) = delay_after(&reading(true), 0.0, |ui| request_loop_frame(ui.ctx()));
+        assert!(is_a_step(stepped), "{stepped:?}");
     }
 
     #[test]
