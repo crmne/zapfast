@@ -869,7 +869,8 @@ impl PreviewState {
                     decomposed.push((' ', index));
                 }
                 for folded in mapper.fold_string(&glyph.text).chars() {
-                    let normalized = normalizer.normalize(&folded.to_string());
+                    let folded_char = folded.to_string();
+                    let normalized = normalizer.normalize(&folded_char);
                     decomposed.extend(normalized.chars().map(|c| (c, index)));
                 }
                 previous = Some(glyph);

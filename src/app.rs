@@ -16736,7 +16736,7 @@ mod tests {
             PathBuf::from("fixture.pdf"),
             "fixture".into(),
         ));
-        let output = ctx.run_ui(
+        let mut output = ctx.run_ui(
             egui::RawInput {
                 hovered_files: vec![egui::HoveredFile::default()],
                 ..Default::default()
