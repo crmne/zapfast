@@ -896,9 +896,11 @@ impl PreviewState {
             let nfd = canonical_order(decomposed, &classes);
             let mut folded_chars = Vec::new();
             for (c, owner) in nfd {
-                let folded = mapper.fold_string(&c.to_string());
+                let original = c.to_string();
+                let folded = mapper.fold_string(&original);
                 for folded_char in folded.chars() {
-                    let refolded = normalizer.normalize(&folded_char.to_string());
+                    let case_folded = folded_char.to_string();
+                    let refolded = normalizer.normalize(&case_folded);
                     for c in refolded.chars() {
                         folded_chars.push((c, owner));
                     }
