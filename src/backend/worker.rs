@@ -1306,6 +1306,9 @@ impl Worker {
             } => {
                 if session == self.account_session {
                     self.status_sticker_ready(sender, id, result);
+                } else if let Ok((row, _)) = &result {
+                    // The account it was staged for is gone.
+                    statuses::discard_staged_file(row);
                 }
             }
             RuntimeEvent::StatusReplySent {
@@ -3705,10 +3708,24 @@ impl Worker {
             }
             removed
         });
-        if changed || blocks_changed {
+        // Status updates come from contacts with no chat as often as not:
+        // their move alone still tells the window to follow the new id.
+        if self
+            .archive
+            .remap_status_identity(&lid_chat, &chat)
+            .is_err()
+        {
+            log::warn!("could not remap saved status updates");
+        }
+        let statuses_moved = self.status_posts.remap(&lid_chat, &chat);
+        if changed || blocks_changed || statuses_moved {
             // Separate events could expose either the old or the new id
             // without its lock for one frame. Apply both snapshots together.
             self.emit_chats_mapped(Some((lid_chat.clone(), chat.clone())));
+        }
+        if statuses_moved {
+            self.prune_status_media();
+            self.emit_statuses();
         }
         match self.archive.removed_message_ids(&chat) {
             Ok(ids) => {
@@ -3729,17 +3746,6 @@ impl Worker {
             self.settle_early_receipts(&chat, &id);
         }
         let mapped = self.canonical_str(&lid_chat);
-        if self
-            .archive
-            .remap_status_identity(&lid_chat, &mapped)
-            .is_err()
-        {
-            log::warn!("could not remap saved status updates");
-        }
-        if self.status_posts.remap(&lid_chat, &mapped) {
-            self.prune_status_media();
-            self.emit_statuses();
-        }
         for id in self.early.rekey(&lid_chat, &mapped) {
             if matches!(self.archive.message(&mapped, &id), Ok(Some(_))) {
                 self.settle_early_events(&mapped, &id);

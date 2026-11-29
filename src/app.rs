@@ -2944,16 +2944,21 @@ impl App {
             && !self.chat(&viewer.contact).is_some_and(|chat| chat.locked)
     }
 
-    /// The audience picker lists contacts from a snapshot; one whose chat
-    /// has since been locked must leave it, so it is made again.
-    fn drop_locked_status_contacts(&mut self) {
-        let stale = self.status_privacy_contacts.as_ref().is_some_and(|cache| {
-            cache
-                .ids
+    /// The locked chats, while the audience picker holds a contact snapshot.
+    fn status_contact_locks(&self) -> Option<HashSet<String>> {
+        self.status_privacy_contacts.as_ref().map(|_| {
+            self.chats
                 .iter()
-                .any(|id| self.chat(id).is_some_and(|chat| chat.locked))
-        });
-        if stale {
+                .filter(|chat| chat.locked)
+                .map(|chat| chat.id.clone())
+                .collect()
+        })
+    }
+
+    /// The audience picker lists contacts from a snapshot that leaves locked
+    /// chats out; a chat locked or unlocked since then has it made again.
+    fn refresh_status_contacts(&mut self, locks: Option<HashSet<String>>) {
+        if locks.is_some() && locks != self.status_contact_locks() {
             self.status_privacy_contacts = None;
         }
     }
@@ -3878,7 +3883,7 @@ impl App {
                 {
                     *chat = to;
                 }
-                if moved {
+                if moved && !self.events_hidden {
                     let old = format!("status:{from}:");
                     self.stop_status_media(|key| key.starts_with(&old));
                 }
@@ -3998,7 +4003,7 @@ impl App {
                 // Saves are answered in order, so a later success covers an
                 // earlier failure.
                 self.status_audience_unsaved = result.is_err();
-                if result.is_err() {
+                if result.is_err() && !self.events_hidden {
                     self.toast_error(
                         "Could not save the status audience. This draft still keeps your selection",
                     );
@@ -4221,13 +4226,14 @@ impl App {
                 }
             }
             Event::Chats(chats) => {
+                let locks = self.status_contact_locks();
                 for chat in &chats {
                     if chat.unread == 0 {
                         self.clear_chat_notifications(&chat.id);
                     }
                 }
                 self.chats = chats;
-                self.drop_locked_status_contacts();
+                self.refresh_status_contacts(locks);
                 if live {
                     self.info_members = None;
                     self.drop_locked_panel();
@@ -4266,8 +4272,9 @@ impl App {
                 }
             }
             Event::ChatUpdated(chat) => {
+                let locks = self.status_contact_locks();
                 self.handle_chat_updated(*chat, live);
-                self.drop_locked_status_contacts();
+                self.refresh_status_contacts(locks);
                 if live {
                     self.info_members = None;
                     // A chat unlocked alone opens the way for its waiting panel.
@@ -7851,7 +7858,7 @@ impl App {
                         draft.undo.clear();
                         draft.redo.clear();
                     }
-                    self.video.stop();
+                    self.stop_status_media(|key| key.starts_with("status:compose:"));
                 }
             }
             Action::DeleteStatus { account, id } => {
@@ -11216,6 +11223,11 @@ impl App {
         self.recording = None;
         self.player.stop();
         self.video.stop();
+        // The story's clip stopped with them: it plays again on unlock
+        // rather than reading as finished.
+        if self.status_selected.is_some() {
+            self.status_playback = Some(Default::default());
+        }
         self.voice_chat = None;
         self.voice_wanted = None;
         self.video_wanted = None;
@@ -11440,6 +11452,18 @@ impl App {
         self.backend.send(Command::RecentStickers);
     }
 
+    /// Whether the video playing is the Status draft's preview of its current
+    /// file: a clip the draft has since replaced is not.
+    fn plays_status_draft(&self) -> bool {
+        self.status_draft.as_ref().is_some_and(|draft| {
+            self.video.message() == Some(format!("status:compose:{}", draft.token).as_str())
+                && draft
+                    .media
+                    .as_deref()
+                    .is_some_and(|media| self.video.path() == Some(media))
+        })
+    }
+
     /// Shows the playing video's frames, stops it once its chat is left, and
     /// hands a video it cannot decode to the system player.
     fn tick_video(&mut self, ctx: &egui::Context) {
@@ -11447,13 +11471,7 @@ impl App {
             .video
             .message()
             .is_some_and(|id| id.starts_with("status:"));
-        let draft_video = self.status_draft.as_ref().is_some_and(|draft| {
-            self.video.message() == Some(format!("status:compose:{}", draft.token).as_str())
-                && draft
-                    .media
-                    .as_deref()
-                    .is_some_and(|media| self.video.path() == Some(media))
-        });
+        let draft_video = self.plays_status_draft();
         if status_video
             && (self.page != Page::Status
                 || !draft_video
@@ -28550,11 +28568,19 @@ mod status_tests {
         app.apply_backend_event(Event::ChatUpdated(Box::new(locked)), true);
         assert!(app.status_privacy_contacts.is_none());
         app.status_privacy_contacts = Some(snapshot());
-        let chats = app.chats.clone();
+        let mut chats = app.chats.clone();
+        chats.iter_mut().for_each(|chat| chat.locked = false);
         app.apply_backend_event(Event::Chats(chats), true);
         assert!(
             app.status_privacy_contacts.is_none(),
-            "a full list with the locked chat drops the snapshot too"
+            "a contact unlocked while the picker is open joins it"
+        );
+        app.status_privacy_contacts = Some(snapshot());
+        let chats = app.chats.clone();
+        app.apply_backend_event(Event::Chats(chats), true);
+        assert!(
+            app.status_privacy_contacts.is_some(),
+            "the same locks again keep the snapshot and its search"
         );
     }
 
@@ -28662,17 +28688,12 @@ mod status_tests {
         let key = format!("status:compose:{}", draft.token);
         app.status_draft = Some(draft);
         app.play_video(key.clone(), clip);
-        let ctx = egui::Context::default();
-        app.tick_video(&ctx);
-        assert_eq!(
-            app.video.message(),
-            Some(key.as_str()),
-            "the current file plays on"
-        );
+        assert_eq!(app.video.message(), Some(key.as_str()));
+        // Asked directly: a tick would race the decoder over the missing file.
+        assert!(app.plays_status_draft(), "the current file plays on");
         app.status_draft.as_mut().unwrap().media = Some(root.path().join("photo.jpg"));
-        app.tick_video(&ctx);
         assert!(
-            app.video.message().is_none(),
+            !app.plays_status_draft(),
             "the old clip must not play over the photo"
         );
     }
@@ -28689,6 +28710,59 @@ mod status_tests {
             .hold_paused("status:15550002222@s.whatsapp.net:post");
         app.close_status();
         assert!(app.player.current().is_none());
+    }
+
+    #[test]
+    fn a_text_story_leaves_a_chat_voice_message_playing() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        app.blocklist.ids = Some(Default::default());
+        app.page = Page::Status;
+        let story = item();
+        app.statuses.push(story.clone());
+        app.player.hold_paused("chat-voice");
+        app.select_status(story.sender, story.id);
+        assert!(app.status_selected.is_some());
+        assert_eq!(app.player.current(), Some("chat-voice"));
+    }
+
+    #[test]
+    fn locking_the_app_restarts_the_story_instead_of_skipping_it() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        app.settings.app_lock_hash = Some(crate::app_lock::verifier("secret"));
+        let story = item();
+        app.statuses.push(story.clone());
+        app.status_selected = Some((story.sender, story.id));
+        let mut clock = crate::status::Playback::default();
+        clock.started = true;
+        app.status_playback = Some(clock);
+        app.lock_app();
+        assert!(
+            app.status_playback
+                .as_ref()
+                .is_some_and(|clock| !clock.started),
+            "the stopped clip is not read as finished"
+        );
+    }
+
+    #[test]
+    fn another_accounts_mapping_leaves_the_window_playing() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        app.status_selected = Some(("9001@lid".into(), "post".into()));
+        app.player.hold_paused("status:9001@lid:post");
+        app.events_hidden = true;
+        app.apply_backend_event(
+            Event::BlocklistMapped {
+                from: "9001@lid".into(),
+                to: "15550002222@s.whatsapp.net".into(),
+                chats: Vec::new(),
+                state: app.blocklist.clone(),
+            },
+            true,
+        );
+        assert_eq!(app.player.current(), Some("status:9001@lid:post"));
     }
 
     #[test]

@@ -359,9 +359,15 @@ impl Worker {
                             .insert(record.id.clone(), (recipients, privacy));
                     }
                 }
-                self.status_posts
-                    .viewers
-                    .insert(record.id.clone(), details.viewers);
+                // Viewers saved before their number was learned come back
+                // under it, so blocks and locks filed there apply to them.
+                let mut viewers = details.viewers;
+                for viewer in &mut viewers {
+                    viewer.contact = self.canonical_str(&viewer.contact);
+                }
+                let mut seen = HashSet::new();
+                viewers.retain(|viewer| seen.insert(viewer.contact.clone()));
+                self.status_posts.viewers.insert(record.id.clone(), viewers);
             }
             self.status_posts.sequence = self.status_posts.sequence.wrapping_add(1);
             self.status_posts.entries.push(Entry {
@@ -1193,6 +1199,13 @@ impl Worker {
         id: String,
         result: Result<(Box<Message>, Vec<u8>), String>,
     ) {
+        // The author's number may have been learned while the sticker
+        // was prepared: the update, and the reply's chat, moved with it.
+        let sender = self.canonical_str(&sender);
+        let result = result.map(|(mut row, raw)| {
+            row.chat = sender.clone();
+            (row, raw)
+        });
         if !self.privacy_ready
             || self.status_author_hidden(&sender)
             || self.is_me(&sender)
@@ -1564,7 +1577,7 @@ impl Worker {
 }
 
 /// Removes the file a sticker reply staged when no message will own it.
-fn discard_staged_file(row: &Message) {
+pub(super) fn discard_staged_file(row: &Message) {
     if let Some(path) = row.content.media().and_then(|media| media.path.as_ref()) {
         let _ = std::fs::remove_file(path);
     }
@@ -1874,13 +1887,21 @@ mod tests {
         );
         worker.status_posts.viewers.insert(
             "own".into(),
-            vec![crate::status::Viewer {
-                contact: AUTHOR.into(),
-                timestamp: now,
-            }],
+            vec![
+                crate::status::Viewer {
+                    contact: AUTHOR.into(),
+                    timestamp: now,
+                },
+                // The same person, saved before their number was known.
+                crate::status::Viewer {
+                    contact: "9001@lid".into(),
+                    timestamp: now,
+                },
+            ],
         );
         worker.save_status_record(me, "own");
         worker.status_posts = Posts::default();
+        worker.lid_to_pn.insert("9001".into(), "15550002222".into());
         assert!(path.is_file(), "shutdown retains unexpired media");
         worker.restore_statuses();
         assert_eq!(
@@ -1894,7 +1915,14 @@ mod tests {
             Some(&path)
         );
         assert_eq!(worker.status_posts.audiences["own"].0.len(), 1);
-        assert_eq!(worker.status_posts.viewers["own"].len(), 1);
+        assert_eq!(
+            worker.status_posts.viewers["own"],
+            [crate::status::Viewer {
+                contact: AUTHOR.into(),
+                timestamp: now,
+            }],
+            "a viewer comes back under the number blocks and locks are filed by"
+        );
         worker.status_deleted("own".into(), Ok(()));
         worker.status_posts = Posts::default();
         worker.restore_statuses();
@@ -2335,6 +2363,44 @@ mod tests {
         );
         worker.learn_lid("9001", "15550002222");
         assert!(worker.status_posts.entries.is_empty());
+    }
+
+    #[test]
+    fn learning_a_status_authors_number_moves_the_window_with_it() {
+        let (mut worker, events, _commands, _runtime) = super::super::receipt_tests::worker();
+        let now = crate::util::now();
+        worker.ingest(&text(), &info("9001@lid", "one", now));
+        let _ = events.try_iter().count();
+        // No chat with them: only their update moves.
+        worker.learn_lid("9001", "15550002222");
+        let events: Vec<_> = events.try_iter().collect();
+        let mapped = events.iter().position(|event| {
+            matches!(event, Event::BlocklistMapped { from, to, .. } if from == "9001@lid" && to == AUTHOR)
+        });
+        let listed = events
+            .iter()
+            .position(|event| matches!(event, Event::Statuses(_)));
+        assert!(
+            mapped.is_some() && mapped < listed,
+            "the window follows the id before the moved list arrives"
+        );
+    }
+
+    #[test]
+    fn a_sticker_reply_follows_the_number_learned_while_it_was_prepared() {
+        let (mut worker, events, _commands, _runtime) = super::super::receipt_tests::worker();
+        worker.privacy_ready = true;
+        worker.blocklist.ids = Some(Default::default());
+        let now = crate::util::now();
+        worker.ingest(&text(), &info("9001@lid", "one", now));
+        worker.learn_lid("9001", "15550002222");
+        let _ = events.try_iter().count();
+        worker.status_sticker_ready("9001@lid".into(), "one".into(), Err("upload failed".into()));
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::StatusReplied { sender, result: Err(error), .. }
+                if sender == AUTHOR && error == "upload failed"
+        )));
     }
 
     #[tokio::test]

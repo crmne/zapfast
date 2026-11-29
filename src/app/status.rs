@@ -259,9 +259,9 @@ impl App {
         self.status_picker = None;
         self.status_viewers_open = false;
         self.status_delete_confirm = None;
-        self.video.stop();
-        self.player.stop();
-        self.voice_chat = None;
+        // A text or photo story leaves a chat's voice message playing; a
+        // clip replaces it when it starts.
+        self.stop_status_media(|_| true);
         self.status_selected = self
             .statuses
             .iter()
@@ -391,6 +391,10 @@ impl App {
                 let toggle = !started && wants_play
                     || wants_play && state == crate::audio::State::Paused
                     || !wants_play && state == crate::audio::State::Playing;
+                if toggle && self.player.current() != Some(key.as_str()) {
+                    self.voice_chat = None;
+                    self.voice_wanted = None;
+                }
                 if toggle && let Err(error) = self.player.toggle(&key, path) {
                     self.close_status();
                     self.toast_error(error);
