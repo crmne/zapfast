@@ -9392,10 +9392,12 @@ mod tests {
         // What keeping a crop leaves behind: a file in the strip, and the
         // pixels it came from remembered against that attachment.
         app.pending[at].item = crate::app::Pending::File("/fixture/edited.jpg".into());
+        app.pending[at].preview = None;
+        app.picture_texture = None;
         app.picture_origins.insert(
             target,
             crate::model::PictureOrigin {
-                source: crate::model::PictureSource::Pasted(rgba),
+                source: crate::model::PictureSource::Pasted(rgba.clone()),
                 width,
                 height,
                 crop: crate::model::PictureCrop::full(width, height),
@@ -9415,7 +9417,7 @@ mod tests {
         );
         assert!(
             app.picture_texture.is_some(),
-            "and found something to draw them with, rather than an empty frame"
+            "backend preview reached the editor"
         );
     }
 

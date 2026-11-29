@@ -1282,7 +1282,22 @@ fn pasted_texture(
     {
         return Some(handle.clone());
     }
-    let image = pasted_image(rgba, edit.width, edit.height)?;
+    let staged_preview = app
+        .staged_at(edit.target)
+        .and_then(|at| app.pending.get(at))
+        .and_then(|staged| staged.preview.as_ref())
+        .map(|preview| (**preview).clone());
+    let image = if let Some(preview) = staged_preview {
+        preview
+    } else {
+        match app.picture_preview_ready.take() {
+            Some((target, image)) if target == edit.target => image,
+            other => {
+                app.picture_preview_ready = other;
+                return None;
+            }
+        }
+    };
     let handle = ctx.load_texture(
         format!("edited-picture-{key}"),
         image,
@@ -1290,27 +1305,6 @@ fn pasted_texture(
     );
     app.picture_texture = Some((key, handle.clone()));
     Some(handle)
-}
-
-/// A pasted buffer as an image to upload, capped the way the strip caps its own
-/// copy so a large paste does not meet the GPU's texture limit here.
-fn pasted_image(rgba: &[u8], width: u32, height: u32) -> Option<egui::ColorImage> {
-    let full = image::RgbaImage::from_raw(width.max(1), height.max(1), rgba.to_vec())?;
-    let limit = crate::backend::picture_edit::PREVIEW_SIDE as u32;
-    let small = if width > limit || height > limit {
-        let scale = limit as f32 / width.max(height) as f32;
-        let (wide, tall) = (
-            ((width as f32 * scale) as u32).max(1),
-            ((height as f32 * scale) as u32).max(1),
-        );
-        image::imageops::resize(&full, wide, tall, image::imageops::FilterType::Triangle)
-    } else {
-        full
-    };
-    Some(egui::ColorImage::from_rgba_unmultiplied(
-        [small.width() as usize, small.height() as usize],
-        &small,
-    ))
 }
 
 /// The picture's texture, once it is ready to draw.
