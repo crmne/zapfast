@@ -20,3 +20,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 RUN rustup component add rustfmt clippy
+
+# Fetch git dependencies with git itself: cargo's built-in fetcher failed
+# intermittently to clone the pinned egui and winit fork revisions.
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
