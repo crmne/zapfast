@@ -42,7 +42,9 @@ has in its media cache, split into images, videos and GIFs, stickers, and other
 files. **Clear…** there deletes that account's cached attachments after asking:
 its messages, its other caches, and the other accounts' files stay, and so do
 files in a download folder you chose. ZIP copies made in attachment review are
-also stored in this cache and removed by **Clear…**; their originals stay put.
+also stored in this cache and removed by **Clear…**. An original outside the
+cache stays on disk and is staged again in attachment review; one inside the
+cache is deleted with it and its attachment is dropped from review.
 **Settings > Files > Change…** sends new downloads to another folder, leaving
 earlier ones in place. New downloads use one fixed layout inside that folder:
 `<account>/<chat name>/file`, where the account folder is the account's phone

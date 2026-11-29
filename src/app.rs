@@ -1230,12 +1230,15 @@ impl App {
         }
     }
 
-    /// Clearing this account's media cache can delete a staged ZIP copy. Put
+    /// Clearing an account's media cache can delete a staged ZIP copy. Put
     /// the file it came from back when that file survived, and drop the staged
-    /// attachment when it did not. Parked drafts are reconciled too, without
-    /// touching another account's composer.
-    fn reconcile_zip_copies_after_cache_clear(&mut self) -> (usize, usize) {
-        self.cancel_compression();
+    /// attachment when it did not. The visible composer and its in-flight copy
+    /// are reconciled only for a live event; every event still reconciles that
+    /// account's parked drafts, without touching another account's composer.
+    fn reconcile_zip_copies_after_cache_clear(&mut self, live: bool) -> (usize, usize) {
+        if live {
+            self.cancel_compression();
+        }
 
         fn restore(staged: &mut Staged) -> Option<bool> {
             let original = staged.zip_original.take()?;
@@ -1253,21 +1256,23 @@ impl App {
 
         let mut restored = 0;
         let mut dropped = 0;
-        let mut index = 0;
-        while index < self.pending.len() {
-            match restore(&mut self.pending[index]) {
-                Some(true) => {
-                    restored += 1;
-                    index += 1;
+        if live {
+            let mut index = 0;
+            while index < self.pending.len() {
+                match restore(&mut self.pending[index]) {
+                    Some(true) => {
+                        restored += 1;
+                        index += 1;
+                    }
+                    Some(false) => {
+                        self.pending.remove(index);
+                        dropped += 1;
+                    }
+                    None => index += 1,
                 }
-                Some(false) => {
-                    self.pending.remove(index);
-                    dropped += 1;
-                }
-                None => index += 1,
             }
+            self.pending_view_once &= !self.pending.is_empty();
         }
-        self.pending_view_once &= !self.pending.is_empty();
 
         let mut empty = Vec::new();
         for (chat, draft) in &mut self.attachment_drafts {
@@ -3924,7 +3929,7 @@ impl App {
                             message.content.forget_files_in(&dir);
                         }
                     }
-                    let (restored, dropped) = self.reconcile_zip_copies_after_cache_clear();
+                    let (restored, dropped) = self.reconcile_zip_copies_after_cache_clear(live);
                     if live {
                         let done = crate::i18n::gettext(self.locale, "Media cache cleared");
                         self.toast(done.into_owned());
@@ -18855,13 +18860,15 @@ mod tests {
         let source = root.path().join("notes.txt");
         std::fs::write(&source, b"notes").unwrap();
         let live = app.stage(Pending::Document(source.clone()));
-        app.pending[app.staged_at(live).unwrap()].zip_original = Some(ZipOriginal {
+        let live_at = app.staged_at(live).unwrap();
+        app.pending[live_at].zip_original = Some(ZipOriginal {
             path: source.clone(),
             document: true,
         });
         let gone = root.path().join("gone.txt");
         let missing = app.stage(Pending::File(gone.clone()));
-        app.pending[app.staged_at(missing).unwrap()].zip_original = Some(ZipOriginal {
+        let missing_at = app.staged_at(missing).unwrap();
+        app.pending[missing_at].zip_original = Some(ZipOriginal {
             path: gone,
             document: false,
         });
@@ -18876,6 +18883,26 @@ mod tests {
                     preview: None,
                     zip_original: Some(ZipOriginal {
                         path: source.clone(),
+                        document: false,
+                    }),
+                }],
+                view_once: false,
+                quoting: None,
+            },
+        );
+        let photo = root.path().join("photo.png");
+        std::fs::write(&photo, b"png").unwrap();
+        let view_once_chat = "view-once-chat".to_owned();
+        let view_once_id = app.next_attachment_id();
+        app.attachment_drafts.insert(
+            view_once_chat.clone(),
+            AttachmentDraft {
+                pending: vec![Staged {
+                    id: view_once_id,
+                    item: Pending::Document(root.path().join("photo.zip")),
+                    preview: None,
+                    zip_original: Some(ZipOriginal {
+                        path: photo.clone(),
                         document: false,
                     }),
                 }],
@@ -18912,9 +18939,15 @@ mod tests {
         assert!(matches!(&app.pending[0].item, Pending::Document(path) if path == &source));
         let draft = &app.attachment_drafts[&draft_chat];
         assert!(matches!(&draft.pending[0].item, Pending::File(path) if path == &source));
+        assert!(!draft.view_once, "an ordinary draft stays ordinary");
+        let view_once_draft = &app.attachment_drafts[&view_once_chat];
         assert!(
-            !draft.view_once,
-            "a restored document cannot stay view once"
+            matches!(&view_once_draft.pending[0].item, Pending::File(path) if path == &photo),
+            "the original photo is staged again"
+        );
+        assert!(
+            view_once_draft.view_once,
+            "a restored attachment keeps the draft's view-once choice"
         );
         assert!(
             app.toasts
@@ -18928,6 +18961,105 @@ mod tests {
                 .any(|toast| toast.message.contains("the attachment was dropped")),
             "the loss is explained"
         );
+    }
+
+    /// A hidden account's cache clear reconciles that account's parked drafts
+    /// without cancelling the ZIP copy in the visible composer.
+    #[test]
+    fn a_hidden_cache_clear_leaves_the_visible_zip_copy_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = two_accounts(root.path());
+        let (hidden_backend, mut hidden_commands, hidden_events) = Backend::recording_with_events();
+        app.accounts[1].backend = hidden_backend;
+        let ctx = egui::Context::default();
+
+        app.open_chat = Some("visible-chat".to_owned());
+        let visible_source = root.path().join("visible.txt");
+        std::fs::write(&visible_source, b"visible").unwrap();
+        let visible_target = app.stage(Pending::Document(visible_source.clone()));
+        app.apply(Action::CompressAttachment(visible_target), &ctx);
+        let cancelled = app.compression.as_ref().unwrap().cancelled.clone();
+        let visible_at = app.staged_at(visible_target).unwrap();
+        app.pending[visible_at].zip_original = Some(ZipOriginal {
+            path: visible_source,
+            document: true,
+        });
+        let zipped = root.path().join("visible.zip");
+        app.pending[visible_at].item = Pending::Document(zipped.clone());
+
+        let hidden_source = root.path().join("hidden.txt");
+        std::fs::write(&hidden_source, b"hidden").unwrap();
+        let hidden_chat = "hidden-chat".to_owned();
+        let hidden_id = app.next_attachment_id();
+        app.accounts[1].attachment_drafts.insert(
+            hidden_chat.clone(),
+            AttachmentDraft {
+                pending: vec![Staged {
+                    id: hidden_id,
+                    item: Pending::Document(root.path().join("hidden.zip")),
+                    preview: None,
+                    zip_original: Some(ZipOriginal {
+                        path: hidden_source.clone(),
+                        document: false,
+                    }),
+                }],
+                view_once: false,
+                quoting: None,
+            },
+        );
+
+        let gone = root.path().join("hidden-gone.txt");
+        let gone_chat = "hidden-gone-chat".to_owned();
+        let gone_id = app.next_attachment_id();
+        app.accounts[1].attachment_drafts.insert(
+            gone_chat.clone(),
+            AttachmentDraft {
+                pending: vec![Staged {
+                    id: gone_id,
+                    item: Pending::Document(root.path().join("hidden-gone.zip")),
+                    preview: None,
+                    zip_original: Some(ZipOriginal {
+                        path: gone,
+                        document: false,
+                    }),
+                }],
+                view_once: false,
+                quoting: None,
+            },
+        );
+
+        let id = app.accounts[1].id.clone();
+        app.apply(Action::ClearMediaCache(id), &ctx);
+        let token = match hidden_commands.try_recv() {
+            Ok(Command::ClearMediaCache { token }) => token,
+            other => panic!("the hidden account's backend empties its cache: {other:?}"),
+        };
+        hidden_events
+            .send(Event::StorageStats {
+                stats: None,
+                token,
+                cleared: true,
+            })
+            .unwrap();
+        app.handle_events();
+
+        assert!(app.compression.is_some(), "the visible copy still runs");
+        assert!(
+            !cancelled.load(std::sync::atomic::Ordering::Relaxed),
+            "a hidden cache clear did not cancel it"
+        );
+        assert!(
+            matches!(&app.pending[visible_at].item, Pending::Document(path) if path == &zipped)
+        );
+        assert!(app.pending[visible_at].zip_original.is_some());
+        let draft = &app.accounts[1].attachment_drafts[&hidden_chat];
+        assert!(matches!(&draft.pending[0].item, Pending::File(path) if path == &hidden_source));
+        assert!(draft.pending[0].zip_original.is_none());
+        assert!(
+            !app.accounts[1].attachment_drafts.contains_key(&gone_chat),
+            "a hidden draft with a missing original is dropped"
+        );
+        assert!(app.toasts.is_empty(), "a hidden clear says nothing here");
     }
 
     /// A view-once photo recovered while a ZIP copy runs keeps its privacy
