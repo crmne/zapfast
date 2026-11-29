@@ -3576,8 +3576,8 @@ impl App {
 
     /// Returns or requests a full-size profile picture.
     pub fn avatar_full(&mut self, id: &str) -> Option<PathBuf> {
-        if let Some(known) = self.avatars_full.get(id) {
-            return known.clone();
+        if let Some(known) = crate::account::known_picture(&mut self.avatars_full, id) {
+            return known;
         }
         if self.avatar_full_requests.insert(id.to_owned()) {
             self.backend.send(Command::FetchAvatar {
@@ -24242,6 +24242,43 @@ mod tests {
         );
         assert!(!old, "the old picture is gone, so the new file is read");
         assert_eq!(app.avatars.get(group), Some(&Some(path)));
+    }
+
+    /// A picture whose file is deleted while the app runs, as when the cache
+    /// folder is emptied, is fetched again instead of drawn as initials until
+    /// a restart. Both sizes are.
+    #[test]
+    fn a_picture_gone_from_the_cache_is_fetched_again() {
+        let mut app = app();
+        let (backend, mut commands, _events) = Backend::recording_with_events();
+        app.backend = backend;
+        let dir = tempfile::tempdir().unwrap();
+        let group = "fixture@g.us";
+        let path = dir.path().join("fixture.jpg");
+        std::fs::write(&path, b"picture").unwrap();
+        app.avatars.insert(group.into(), Some(path.clone()));
+        app.avatars_full.insert(group.into(), Some(path.clone()));
+        assert_eq!(app.avatar(group), Some(path.clone()));
+        assert_eq!(app.avatar_full(group), Some(path.clone()));
+        assert!(
+            commands.try_recv().is_err(),
+            "a picture on disk is not fetched"
+        );
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(app.avatar(group), None);
+        assert_eq!(app.avatar_full(group), None);
+        for full in [false, true] {
+            assert!(matches!(
+                commands.try_recv(),
+                Ok(Command::FetchAvatar { id, full: asked }) if id == group && asked == full
+            ));
+        }
+        assert_eq!(app.avatar(group), None);
+        assert_eq!(app.avatar_full(group), None);
+        assert!(
+            commands.try_recv().is_err(),
+            "a picture already asked for is not asked for again"
+        );
     }
 
     /// A picture a listing drops and the next one lists again, before the

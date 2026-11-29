@@ -10,6 +10,22 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use crate::app::{AttachmentDraft, ComposerMention, Conversation};
+
+/// The picture remembered for `id`, if any. One whose file is gone, as when
+/// the cache folder is emptied while the app runs, is forgotten, so the
+/// caller fetches it again instead of drawing initials until a restart.
+pub(crate) fn known_picture(
+    pictures: &mut HashMap<String, Option<PathBuf>>,
+    id: &str,
+) -> Option<Option<PathBuf>> {
+    match pictures.get(id) {
+        Some(Some(path)) if !path.is_file() => {
+            pictures.remove(id);
+            None
+        }
+        known => known.cloned(),
+    }
+}
 use crate::backend::{Backend, LinkStatus, Waker};
 use crate::model::{
     AccountId, Chat, ChatActivity, ChatFilter, ChatId, Contact, Label, Message, PollDraft,
@@ -344,8 +360,8 @@ impl Account {
 
     /// Returns or requests a cached profile picture from this account.
     pub fn avatar(&mut self, id: &str) -> Option<PathBuf> {
-        if let Some(known) = self.avatars.get(id) {
-            return known.clone();
+        if let Some(known) = known_picture(&mut self.avatars, id) {
+            return known;
         }
         if self.avatar_requests.insert(id.to_owned()) {
             self.backend.send(crate::backend::Command::FetchAvatar {
