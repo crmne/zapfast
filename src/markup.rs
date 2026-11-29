@@ -1628,6 +1628,15 @@ mod tests {
         assert_eq!(styled("a *b* c"), 5);
     }
 
+    /// A long line of markers that never close stays literal in a draft as
+    /// in a message, without a search ahead from each marker (#1177).
+    #[test]
+    fn a_long_line_of_unclosed_markers_stays_literal_in_a_draft() {
+        let text = "_a ".repeat(20_000);
+        assert_eq!(plain(&text, &[]), text);
+        assert!(draft(&text).iter().all(|span| !span.marker));
+    }
+
     #[test]
     fn the_last_closer_answers_what_a_search_ahead_did() {
         // The search each opener used to run, to check the shortcut against.
