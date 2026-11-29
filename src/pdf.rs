@@ -456,7 +456,7 @@ fn extract_page(
 
 /// Turns one page extraction into glyphs and whether the index is incomplete.
 /// A panic must not look like a successfully empty page.
-fn extraction_outcome(result: Result<(Vec<TextGlyph>, bool), ()>) -> (Vec<TextGlyph>, bool) {
+fn extraction_outcome<E>(result: Result<(Vec<TextGlyph>, bool), E>) -> (Vec<TextGlyph>, bool) {
     match result {
         Ok((glyphs, truncated)) => (glyphs, truncated),
         Err(_) => (Vec::new(), true),
@@ -629,7 +629,7 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
                             page: self.page,
                             order: self.order,
                             text: " ".into(),
-                            origin: start,
+                            origin: (start.x, start.y),
                             baseline,
                             rect: egui::Rect::from_min_max(
                                 egui::pos2(start.x.min(end.x), start.y.min(end.y)),
