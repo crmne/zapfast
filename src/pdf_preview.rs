@@ -1103,7 +1103,13 @@ pub fn key_action(key: Key, modifiers: Modifiers) -> Option<crate::model::Action
         (true, Key::C) if !modifiers.alt && !modifiers.shift => {
             Some(crate::model::Action::PdfCopySelection)
         }
-        (true, Key::Minus) => Some(crate::model::Action::ZoomPdfBy(0.8)),
+        (true, Key::Minus) if !modifiers.alt => Some(crate::model::Action::ZoomPdfBy(0.8)),
+        (true, Key::Plus | Key::Equals) if !modifiers.alt => {
+            Some(crate::model::Action::ZoomPdfBy(1.25))
+        }
+        (true, Key::Num0) if !modifiers.alt && !modifiers.shift => {
+            Some(crate::model::Action::FitPdf)
+        }
         (false, Key::Enter) if !modifiers.any() => Some(crate::model::Action::PdfMatch(1)),
         (false, Key::Enter) if modifiers.shift && !modifiers.alt && !command => {
             Some(crate::model::Action::PdfMatch(-1))
@@ -1217,7 +1223,7 @@ mod tests {
     }
 
     #[test]
-    fn plus_zooms_with_shift_but_not_with_system_modifiers() {
+    fn plus_zooms_with_shift_but_not_with_alt() {
         let shift = Modifiers {
             shift: true,
             ..Modifiers::NONE
@@ -1235,7 +1241,35 @@ mod tests {
             Some(crate::model::Action::ZoomPdfBy(1.25))
         );
         assert_eq!(key_action(Key::Plus, alt), None);
-        assert_eq!(key_action(Key::Equals, Modifiers::COMMAND), None);
+        assert_eq!(key_action(Key::Equals, alt), None);
+    }
+
+    #[test]
+    fn ctrl_zoom_shortcuts_have_matching_inverse_keys() {
+        let command = Modifiers::COMMAND;
+        assert_eq!(
+            key_action(Key::Minus, command),
+            Some(crate::model::Action::ZoomPdfBy(0.8))
+        );
+        assert_eq!(
+            key_action(Key::Equals, command),
+            Some(crate::model::Action::ZoomPdfBy(1.25))
+        );
+        assert_eq!(
+            key_action(Key::Plus, command),
+            Some(crate::model::Action::ZoomPdfBy(1.25))
+        );
+        assert_eq!(
+            key_action(Key::Num0, command),
+            Some(crate::model::Action::FitPdf)
+        );
+        let alt = Modifiers {
+            alt: true,
+            ..command
+        };
+        assert_eq!(key_action(Key::Minus, alt), None);
+        assert_eq!(key_action(Key::Equals, alt), None);
+        assert_eq!(key_action(Key::Num0, alt), None);
     }
 
     #[test]

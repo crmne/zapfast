@@ -175,7 +175,7 @@ fn run(
     if stopped(&cancelled) {
         return;
     }
-    let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(&path, &cancelled)));
+    let loaded = guarded(|| load(&path, &cancelled));
     let pdf = match loaded {
         Ok(Ok(pdf)) => pdf,
         Ok(Err(message)) => {
@@ -285,9 +285,8 @@ fn run(
                 batch.push(Vec::new());
                 continue;
             }
-            let (extracted, incomplete) = extraction_outcome(std::panic::catch_unwind(
-                std::panic::AssertUnwindSafe(|| extract_page(&pages[page], page, remaining)),
-            ));
+            let (extracted, incomplete) =
+                extraction_outcome(guarded(|| extract_page(&pages[page], page, remaining)));
             // A panic is not an empty page. Keep indexing the rest, but do
             // not present the result as complete.
             partial |= incomplete;
@@ -339,7 +338,7 @@ fn serve_request<'a>(
     if request.page >= pages.len() {
         return true;
     }
-    let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let rendered = guarded(|| {
         render_page(
             &pages[request.page],
             // Hayro cannot clear its cache. Don't retain resources from every page read.
@@ -348,7 +347,7 @@ fn serve_request<'a>(
             settings,
             request.scale,
         )
-    }));
+    });
     let outcome = match rendered {
         Ok(Some(image)) => events.send(Event::Rendered {
             request: request.id,
@@ -518,6 +517,12 @@ fn extract_page(
     };
     interpret_page(page_ref, &mut context, &mut extractor);
     (extractor.glyphs, extractor.truncated)
+}
+
+/// Keeps a panic from a malformed PDF on the worker instead of ending the app.
+/// Releases keep `panic = "unwind"` so this boundary can return an error.
+fn guarded<T>(operation: impl FnOnce() -> T) -> Result<T, ()> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation)).map_err(|_| ())
 }
 
 /// Turns one page extraction into glyphs and whether the index is incomplete.
@@ -934,6 +939,11 @@ mod tests {
         assert!(state.select(first, &geometry, false));
         assert!(state.select(last, &geometry, true));
         assert_eq!(state.selection_text().as_deref(), Some(expected));
+    }
+
+    #[test]
+    fn pdf_work_panics_are_caught_on_the_worker() {
+        assert!(guarded(|| panic!("malformed PDF")).is_err());
     }
 
     #[test]
