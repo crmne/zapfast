@@ -1242,6 +1242,18 @@ impl App {
         }
 
         fn restore(staged: &mut Staged) -> Option<bool> {
+            if staged.zip_original.is_none() {
+                return None;
+            }
+            // A failed clear can leave the ZIP copy in place. Keep that staged
+            // attachment as it is, even when its original is gone.
+            let copy = match &staged.item {
+                Pending::File(path) | Pending::Document(path) => path,
+                Pending::Picture { .. } => return None,
+            };
+            if copy.is_file() {
+                return None;
+            }
             let original = staged.zip_original.take()?;
             if !original.path.is_file() {
                 return Some(false);
@@ -7066,6 +7078,7 @@ impl App {
         let Some(target) = self.accounts.iter_mut().find(|known| known.id == account) else {
             return;
         };
+        let clearing = target.storage_clearing;
         if account != active || target.open_chat.as_deref() != Some(chat.as_str()) {
             if target
                 .attachment_drafts
@@ -7089,7 +7102,10 @@ impl App {
         if self.pending.is_empty() {
             return;
         }
-        if self.compression_in_progress() {
+        // The clear deletes files under the cache while staged ZIP copies live
+        // there. Keep the attachment staged until it has finished, so Send
+        // cannot hand the worker a path that is about to disappear.
+        if clearing || self.compression_in_progress() {
             self.composer = caption;
             self.composer_mentions = selected;
             return;
@@ -18766,7 +18782,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let source = root.path().join("notes.txt");
         let chat = "test-chat".to_owned();
-        let mut app = app();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
         app.backend.record_demo_commands();
         app.open_chat = Some(chat.clone());
         let target = app.stage(Pending::Document(source.clone()));
@@ -18869,7 +18885,7 @@ mod tests {
     fn a_zip_copy_waits_while_its_file_is_being_inspected_or_cropped() {
         let ctx = egui::Context::default();
         let root = tempfile::tempdir().unwrap();
-        let mut app = app();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
         app.backend.record_demo_commands();
         app.open_chat = Some("test-chat".to_owned());
         let inspecting = app.stage(Pending::Document(root.path().join("one.txt")));
@@ -18908,7 +18924,7 @@ mod tests {
         let ctx = egui::Context::default();
         let root = tempfile::tempdir().unwrap();
         let chat = "test-chat".to_owned();
-        let mut app = app();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
         app.open_chat = Some(chat.clone());
         let target = app.stage(Pending::Document(root.path().join("notes.txt")));
         app.apply(Action::CompressAttachment(target), &ctx);
@@ -18953,6 +18969,38 @@ mod tests {
         );
     }
 
+    /// Sending a staged ZIP copy waits for the cache clear that can delete it.
+    #[test]
+    fn sending_a_staged_zip_copy_waits_for_the_cache_clear() {
+        let ctx = egui::Context::default();
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        app.backend.record_demo_commands();
+        app.open_chat = Some("test-chat".to_owned());
+        let source = root.path().join("notes.txt");
+        let target = app.stage(Pending::Document(source.clone()));
+        let at = app.staged_at(target).unwrap();
+        app.pending[at].item = Pending::Document(root.path().join("notes.zip"));
+        app.pending[at].zip_original = Some(ZipOriginal {
+            path: source,
+            document: true,
+        });
+        let id = app.account().id.clone();
+        app.apply(Action::ClearMediaCache(id.clone()), &ctx);
+        assert!(app.storage_clearing);
+
+        app.send_pending(id, "test-chat".to_owned(), "notes".to_owned(), vec![]);
+        assert_eq!(app.composer, "notes", "the caption waits with the copy");
+        assert_eq!(app.pending.len(), 1, "the staged ZIP is kept");
+        assert!(
+            !app.backend
+                .take_demo_commands()
+                .iter()
+                .any(|command| matches!(command, Command::SendFiles { .. })),
+            "no path is sent while the clear can delete it"
+        );
+    }
+
     /// Clearing the media cache puts the source back for a staged ZIP copy
     /// whose file survived, and drops one whose source went with the cache.
     /// Drafts in other chats of the same account are reconciled too.
@@ -18985,6 +19033,16 @@ mod tests {
         app.pending[missing_at].zip_original = Some(ZipOriginal {
             path: gone,
             document: false,
+        });
+        // A clear that failed to delete one copy leaves a usable staged
+        // attachment, even though its original went with the cache.
+        let survived = root.path().join("survived.zip");
+        std::fs::write(&survived, b"zip").unwrap();
+        let survived_id = app.stage(Pending::Document(survived.clone()));
+        let survived_at = app.staged_at(survived_id).unwrap();
+        app.pending[survived_at].zip_original = Some(ZipOriginal {
+            path: root.path().join("survived-original.txt"),
+            document: true,
         });
         let draft_chat = "draft-chat".to_owned();
         let draft_id = app.next_attachment_id();
@@ -19048,10 +19106,18 @@ mod tests {
 
         assert_eq!(
             app.pending.len(),
-            1,
-            "the missing original's copy is dropped"
+            2,
+            "the missing original's copy is dropped, the surviving copy kept"
         );
         assert!(matches!(&app.pending[0].item, Pending::Document(path) if path == &source));
+        assert!(
+            matches!(&app.pending[1].item, Pending::Document(path) if path == &survived),
+            "a surviving ZIP copy stays staged"
+        );
+        assert!(
+            app.pending[1].zip_original.is_some(),
+            "and keeps its recovery path"
+        );
         let draft = &app.attachment_drafts[&draft_chat];
         assert!(matches!(&draft.pending[0].item, Pending::File(path) if path == &source));
         assert!(!draft.view_once, "an ordinary draft stays ordinary");
@@ -19185,7 +19251,7 @@ mod tests {
         let ctx = egui::Context::default();
         let root = tempfile::tempdir().unwrap();
         let chat = "test-chat".to_owned();
-        let mut app = app();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
         app.open_chat = Some(chat.clone());
         let target = app.stage(Pending::Document(root.path().join("notes.txt")));
         app.apply(Action::CompressAttachment(target), &ctx);

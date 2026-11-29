@@ -120,14 +120,24 @@ fn portable_entry_name(name: &str) -> String {
     }
 }
 
-/// Windows reserves these device names, with or without an extension.
+/// Windows reserves these device names, with or without an extension. The
+/// numbered forms include the superscript digits, which are several UTF-8
+/// bytes each, so the suffix is matched as a character.
 fn is_reserved_device_name(entry: &str) -> bool {
     let stem = entry.split('.').next().unwrap_or(entry);
     let upper = stem.to_ascii_uppercase();
-    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (upper.len() == 4
-            && (upper.starts_with("COM") || upper.starts_with("LPT"))
-            && matches!(upper.as_bytes()[3], b'1'..=b'9'))
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    let mut chars = upper.chars();
+    let prefix = [chars.next(), chars.next(), chars.next()];
+    if prefix != [Some('C'), Some('O'), Some('M')] && prefix != [Some('L'), Some('P'), Some('T')] {
+        return false;
+    }
+    matches!(
+        chars.next(),
+        Some('1'..='9' | '¹' | '²' | '³' | '⁴' | '⁵' | '⁶' | '⁷' | '⁸' | '⁹')
+    ) && chars.next().is_none()
 }
 
 #[cfg(test)]
@@ -140,7 +150,9 @@ mod tests {
         assert_eq!(portable_entry_name("con.txt"), "_con.txt");
         assert_eq!(portable_entry_name(".CON.txt"), "_CON.txt");
         assert_eq!(portable_entry_name("COM1.log"), "_COM1.log");
+        assert_eq!(portable_entry_name("COM¹.txt"), "_COM¹.txt");
         assert_eq!(portable_entry_name("lpt9"), "_lpt9");
+        assert_eq!(portable_entry_name("LPT⁹.log"), "_LPT⁹.log");
         assert_eq!(portable_entry_name("COM0"), "COM0");
         assert_eq!(portable_entry_name("COM10"), "COM10");
         assert_eq!(portable_entry_name("console.txt"), "console.txt");
