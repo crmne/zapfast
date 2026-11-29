@@ -3804,15 +3804,60 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                         top..=ui.min_rect().bottom(),
                                     )
                                     .expand2(vec2(0.0, ui.spacing().item_spacing.y / 2.0));
-                                    let pick = ui.interact(
-                                        row,
-                                        bubble_id(&chat.id, &message.id).with("pick"),
-                                        if selectable {
-                                            Sense::click_and_drag()
-                                        } else {
-                                            Sense::hover()
-                                        },
-                                    );
+                                    // A voice message's player keeps working, so
+                                    // one can be heard without losing the
+                                    // selection (#1054): the row picks around its
+                                    // controls, never over them. The player drew
+                                    // them earlier this frame and left their rect,
+                                    // so where the pick reaches never depends on
+                                    // where the pointer was a frame ago, and a
+                                    // press arriving with the move onto the
+                                    // controls still reaches them.
+                                    let controls = ui
+                                        .ctx()
+                                        .data(|data| {
+                                            data.get_temp::<Rect>(player_controls_id(
+                                                &chat.id,
+                                                &message.id,
+                                            ))
+                                        })
+                                        .map(|controls| controls.intersect(row))
+                                        .filter(|controls| selectable && controls.is_positive());
+                                    let pick_id = bubble_id(&chat.id, &message.id).with("pick");
+                                    let sense = if selectable {
+                                        Sense::click_and_drag()
+                                    } else {
+                                        Sense::hover()
+                                    };
+                                    let pick = match controls {
+                                        None => ui.interact(row, pick_id, sense),
+                                        Some(controls) => {
+                                            let (left, rest) =
+                                                row.split_left_right_at_x(controls.left());
+                                            let (middle, right) =
+                                                rest.split_left_right_at_x(controls.right());
+                                            let (above, rest) =
+                                                middle.split_top_bottom_at_y(controls.top());
+                                            let (_, below) =
+                                                rest.split_top_bottom_at_y(controls.bottom());
+                                            // The left piece keeps the row's id, so focus,
+                                            // the keyboard and the menu stay on it.
+                                            [right, above, below]
+                                                .into_iter()
+                                                .enumerate()
+                                                .filter(|(_, piece)| piece.is_positive())
+                                                .fold(
+                                                    ui.interact(left, pick_id, sense),
+                                                    |pick, (i, piece)| {
+                                                        pick | ui.interact(
+                                                            piece,
+                                                            pick_id.with(i),
+                                                            sense,
+                                                        )
+                                                    },
+                                                )
+                                        }
+                                    };
                                     let fill = if checked {
                                         palette.accent.gamma_multiply(0.16)
                                     } else if pick.hovered() {
@@ -5451,6 +5496,12 @@ pub fn message_row_id(chat: &str, message: &str) -> egui::Id {
 /// The open chat's message list: its one Tab stop and its ListBox node.
 pub fn messages_list_id(chat: &str) -> egui::Id {
     egui::Id::new(("messages-list", chat))
+}
+
+/// Where a voice or audio player keeps the rect around its controls this
+/// frame, so a selecting row leaves them their clicks and drags (#1054).
+fn player_controls_id(chat: &str, message: &str) -> egui::Id {
+    bubble_id(chat, message).with("player-controls")
 }
 
 /// Stable message-bubble id used by interaction tests.
@@ -11421,6 +11472,9 @@ fn voice_player(
     };
     // Force left-to-right layout at the player's width inside own bubbles.
     let mut duration = None;
+    // The play button, waveform and speed chip, which keep their clicks
+    // while messages are being selected (#1054).
+    let mut controls = Rect::NOTHING;
     let row = ui.allocate_ui_with_layout(
         vec2(width.max(0.0), button),
         Layout::left_to_right(Align::Center),
@@ -11456,7 +11510,7 @@ fn voice_player(
                         } else {
                             (Icon::Play, "Play")
                         };
-                        if theme::circle_button(
+                        let response = theme::circle_button(
                             ui,
                             icon,
                             button,
@@ -11464,9 +11518,9 @@ fn voice_player(
                             hover,
                             palette.accent,
                             tooltip,
-                        )
-                        .clicked()
-                        {
+                        );
+                        controls = controls.union(response.rect);
+                        if response.clicked() {
                             actions.push(Action::PlayVoice {
                                 message: message.id.clone(),
                                 path: path.clone(),
@@ -11545,6 +11599,7 @@ fn voice_player(
                     );
                 }
                 if let Some(path) = &media.path {
+                    controls = controls.union(rect);
                     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
                     if response.clicked()
                         && let Some(pointer) = response.interact_pointer_pos()
@@ -11646,6 +11701,7 @@ fn voice_player(
                 ui.ctx().data_mut(|data| {
                     data.insert_temp(speed_chip_id(&view.chat.id, &message.id), response.rect);
                 });
+                controls = controls.union(response.rect);
                 if response.clicked() {
                     actions.push(speed_action(
                         view.chat,
@@ -11660,6 +11716,16 @@ fn voice_player(
             }
         },
     );
+    // Only this frame's rect: one left from an earlier frame, before the row
+    // scrolled or the controls went, would keep its clicks from the row.
+    let controls_id = player_controls_id(&view.chat.id, &message.id);
+    ui.ctx().data_mut(|data| {
+        if controls.is_positive() {
+            data.insert_temp(controls_id, controls);
+        } else {
+            data.remove::<Rect>(controls_id);
+        }
+    });
     let auto = media.path.is_none()
         && matches!(media.state, MediaState::Idle)
         && view.auto_download
