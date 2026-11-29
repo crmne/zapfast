@@ -121,6 +121,7 @@ pub fn prepare(app: &mut App) {
         row.thumbnail = None;
         let summary = row.summary();
         if let Some(last) = app.chats.first_mut().and_then(|chat| chat.last.as_mut()) {
+            last.full = summary.clone();
             last.summary = summary;
         }
     }

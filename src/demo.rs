@@ -2566,6 +2566,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     chat.name = "שלום יזמות ונדל\"ן".into();
                     if let Some(last) = &mut chat.last {
                         last.summary = "٤٥".into();
+                        last.full = "٤٥".into();
                     }
                 }
                 app.conversations.get_mut(id).expect("demo group").messages = messages;
@@ -11091,6 +11092,56 @@ mod tests {
             count(&texts, "tail marker"),
             1,
             "an open menu hides the tooltip"
+        );
+    }
+
+    /// A chat row runs the last message's lines together, so a short first
+    /// line reads on into the next and ends in an ellipsis, in either script.
+    #[test]
+    fn a_chat_preview_runs_the_message_lines_together() {
+        fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+                _ => {}
+            }
+        }
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let english = "Hi there\nYour class is at six,\n\nplease come ten minutes early";
+        let hebrew = "שלום\nהאימון מחר בשש בערב,\n\nנא להגיע עשר דקות לפני";
+        for (chat, full) in [(SAMPLES[2].id, english), (SAMPLES[3].id, hebrew)] {
+            let chat = app.chats.iter_mut().find(|row| row.id == chat).unwrap();
+            chat.last = Some(crate::model::LastMessage {
+                labelled: false,
+                from_me: false,
+                sender: chat.id.clone(),
+                sender_name: None,
+                summary: full.lines().next().unwrap().into(),
+                full: full.into(),
+                status: Delivery::Read,
+            });
+        }
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            shapes = frame_sized(&mut app, &ctx, 780.0, Vec::new());
+        }
+        let mut drawn = Vec::new();
+        for clipped in &shapes {
+            texts(&clipped.shape, &mut drawn);
+        }
+        assert!(
+            drawn
+                .iter()
+                .any(|text| text.starts_with("Hi there Your class is at six,")),
+            "the second line follows the first: {drawn:?}"
+        );
+        assert!(
+            drawn
+                .iter()
+                .any(|text| text.starts_with("שלום האימון") && text.ends_with('…')),
+            "a right-to-left row reads on and ends in an ellipsis: {drawn:?}"
         );
     }
 

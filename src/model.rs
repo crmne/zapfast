@@ -359,11 +359,6 @@ pub struct LastMessage {
 }
 
 impl LastMessage {
-    /// `summary` with its content label in `locale`.
-    pub fn summary_in(&self, locale: crate::i18n::Locale) -> std::borrow::Cow<'_, str> {
-        self.localized(locale, &self.summary)
-    }
-
     /// `full` with its content label in `locale`.
     pub fn full_in(&self, locale: crate::i18n::Locale) -> std::borrow::Cow<'_, str> {
         self.localized(locale, &self.full)
@@ -4214,9 +4209,8 @@ mod tests {
             labelled,
             status: Delivery::Read,
         };
-        assert_eq!(last(true).summary_in(Locale::Spanish), "Foto: look");
         assert_eq!(last(true).full_in(Locale::Spanish), "Foto: look\nagain");
-        assert_eq!(last(false).summary_in(Locale::Spanish), "Photo: look");
+        assert_eq!(last(false).full_in(Locale::Spanish), "Photo: look\nagain");
     }
 
     /// Every label has its own literal `gettext` call, so xgettext extracts
