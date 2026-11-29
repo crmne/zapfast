@@ -10180,7 +10180,7 @@ mod tests {
                 let size = egui::vec2(700.0, 600.0);
                 render_sized(&mut app, &ctx, size);
                 assert!(app.voice_elsewhere().is_some());
-                let under = widgets_under(&ctx, &caption_rects(footprint, size.x));
+                let under = widgets_under(&ctx, &caption_rects(footprint, size.x), None);
                 assert!(under.is_empty(), "{page} with {footprint:?}: {under:?}");
             }
         }
