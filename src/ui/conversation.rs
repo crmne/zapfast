@@ -5690,11 +5690,22 @@ fn speed_pill(
             palette.surface_hover
         };
         ui.painter().rect_filled(rect, rect.height() / 2.0, fill);
-        let colour = if active {
+        let ink = if active {
             palette.accent
         } else {
             palette.secondary
         };
+        // The chip paints its own fill, which need not be the bubble's: in
+        // light Aurora an outgoing bubble's secondary is white for text on
+        // the bubble, but the resting chip is a pale surface. Keep the ink
+        // readable on the fill actually behind it.
+        let toward =
+            if theme::contrast(fill, Color32::WHITE) >= theme::contrast(fill, Color32::BLACK) {
+                Color32::WHITE
+            } else {
+                Color32::BLACK
+            };
+        let colour = theme::readable_on(fill, ink, toward, 4.5);
         let colour = if preparing {
             colour.gamma_multiply(0.5)
         } else {
@@ -13788,7 +13799,7 @@ END:VCARD"
 
     /// Runs `check` with a still view of one plain chat, as a footer test
     /// needs one to paint into.
-    fn with_still_view(check: impl FnOnce(&View<'_>)) {
+    pub(super) fn with_still_view(check: impl FnOnce(&View<'_>)) {
         let directory = tempfile::tempdir().unwrap();
         let (app, _events) = App::headless(
             crate::paths::AppDirs::under(directory.path()),
@@ -13833,6 +13844,86 @@ END:VCARD"
             pin_notices: &[],
         };
         check(&view);
+    }
+
+    /// The chip paints its own glass, so its label must contrast with that
+    /// fill even where an outgoing bubble's secondary is white for text on
+    /// the bubble itself.
+    #[test]
+    fn speed_chip_label_contrasts_with_the_chip_fill() {
+        fn flatten(shape: egui::Shape, into: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        flatten(shape, into);
+                    }
+                }
+                shape => into.push(shape),
+            }
+        }
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        with_still_view(|view| {
+            for (name, palette, speed, active) in [
+                ("aurora light, resting", Palette::aurora(false), 1.0, false),
+                ("aurora light, active", Palette::aurora(false), 1.5, true),
+                (
+                    "aurora green light, resting",
+                    Palette::aurora_green(false),
+                    1.0,
+                    false,
+                ),
+                (
+                    "aurora alternative light, resting",
+                    Palette::aurora_alternative(false),
+                    1.0,
+                    false,
+                ),
+            ] {
+                let bubble = palette.on_bubble(true);
+                let view = View {
+                    palette: bubble,
+                    ..*view
+                };
+                let label = crate::audio::speed_label(speed);
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(400.0, 200.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        speed_pill(ui, &view, vec2(44.0, 24.0), speed, active, false);
+                    },
+                );
+                output.textures_delta.clear();
+                let mut shapes = Vec::new();
+                for clipped in output.shapes {
+                    flatten(clipped.shape, &mut shapes);
+                }
+                let ink = shapes
+                    .iter()
+                    .find_map(|shape| match shape {
+                        egui::Shape::Text(text) if text.galley.text() == label => text
+                            .galley
+                            .job
+                            .sections
+                            .first()
+                            .map(|section| section.format.color),
+                        _ => None,
+                    })
+                    .expect(name);
+                let fill = if active {
+                    bubble.accent.gamma_multiply(0.30)
+                } else {
+                    bubble.surface_hover
+                };
+                let ratio = theme::contrast(ink, fill);
+                assert!(ratio >= 4.5, "{name}: {ratio:.2}:1");
+            }
+        });
     }
 
     #[test]
@@ -14142,6 +14233,7 @@ END:VCARD"
 
 #[cfg(test)]
 mod reaction_tests {
+    use super::tests::with_still_view;
     use super::*;
     use crate::model::{Delivery, Reaction};
 
