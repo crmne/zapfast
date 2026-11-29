@@ -2566,6 +2566,58 @@ mod picture_mark_tests {
             }
         ));
     }
+
+    #[test]
+    fn turning_keeps_a_label_and_emoji_inside_a_rotated_crop() {
+        let mut edit = PictureEdit::new(
+            1,
+            PictureSource::Pasted(Arc::new(vec![255; 100 * 100 * 4])),
+            100,
+            100,
+        );
+        edit.crop = PictureCrop {
+            x: 20,
+            y: 20,
+            width: 40,
+            height: 40,
+        };
+        edit.marks.push(PictureMark::Text {
+            at: (25.0, 20.0),
+            text: "Hi".into(),
+            color: [255, 255, 255],
+            background: false,
+            size: 20.0,
+        });
+        edit.marks.push(PictureMark::Emoji {
+            at: (25.0, 20.0),
+            emoji: "🙂".into(),
+            size: 20.0,
+        });
+        let turned = edit.turned(true);
+        assert_eq!(
+            turned.crop,
+            PictureCrop {
+                x: 40,
+                y: 20,
+                width: 40,
+                height: 40
+            }
+        );
+        assert!(matches!(
+            turned.marks[0],
+            PictureMark::Text {
+                at: (55.0, 24.0),
+                ..
+            }
+        ));
+        assert!(matches!(
+            turned.marks[1],
+            PictureMark::Emoji {
+                at: (60.0, 25.0),
+                ..
+            }
+        ));
+    }
 }
 
 /// Where a staged picture came from before it was cropped. Keeping it means
