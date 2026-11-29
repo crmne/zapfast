@@ -3854,13 +3854,16 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             }
             "zip-copy" => {
                 let path = app.dirs.media_cache_dir().join("demo-zip-copy.txt");
-                std::fs::write(
+                match std::fs::write(
                     &path,
                     "Flight plan for the synthetic archive.\n".repeat(512),
-                )
-                .expect("write the compressible demo file");
-                app.stage(crate::app::Pending::File(path));
-                app.composer = "Sharing the notes".into();
+                ) {
+                    Ok(()) => {
+                        app.stage(crate::app::Pending::File(path));
+                        app.composer = "Sharing the notes".into();
+                    }
+                    Err(_) => app.toast_error("Could not create the ZIP demo file"),
+                }
             }
             "staged" => {
                 let (photo, _) = sample_files(app);
