@@ -9421,7 +9421,10 @@ mod tests {
         );
         let reopened = egui::Context::default();
         app.attach(&reopened);
-        assert!(app.picture_texture.is_none(), "a new window drops the old texture");
+        assert!(
+            app.picture_texture.is_none(),
+            "a new window drops the old texture"
+        );
         render(&mut app, &reopened);
         assert!(
             app.picture_texture.is_some(),
