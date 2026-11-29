@@ -14666,16 +14666,25 @@ mod pdf_leash_tests {
         ))));
         let mut leash = SelectionLeash::new(Arc::clone(&view));
         let pos = egui::pos2(10.0, 10.0);
-        let mut input = egui::RawInput {
-            events: vec![egui::Event::PointerMoved(pos)],
-            ..Default::default()
-        };
+        let mut input = egui::RawInput::default();
 
         ctx.data_mut(|data| {
             data.insert_temp(crate::ui::pdf_preview::modal_active_id(), true);
         });
+        // Start a transcript drag first. Without the modal bypass, this press
+        // makes the leash own the following outside move and clamps it.
+        input.events = vec![
+            egui::Event::PointerButton {
+                pos: egui::pos2(150.0, 150.0),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerMoved(pos),
+        ];
         leash.input_hook(&ctx, &mut input);
-        assert!(matches!(input.events.as_slice(), [egui::Event::PointerMoved(p)] if *p == pos));
+        assert_eq!(input.events.len(), 2);
+        assert!(matches!(input.events[1], egui::Event::PointerMoved(p) if p == pos));
 
         ctx.data_mut(|data| {
             data.insert_temp(crate::ui::pdf_preview::modal_active_id(), false);

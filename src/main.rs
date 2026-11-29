@@ -189,6 +189,7 @@ impl Drop for RemoveOnDrop {
 }
 
 fn main() -> eframe::Result<()> {
+    install_panic_policy();
     let result = run();
     // A Windows release has no console, so an error that ends the start
     // would otherwise leave the reader nothing to see (#349). `run` has
@@ -198,6 +199,37 @@ fn main() -> eframe::Result<()> {
         startup_failure_dialog(error);
     }
     result
+}
+
+/// Release builds unwind so the PDF worker's panic guards can keep a malformed
+/// document inside its bubble. Every other panic must still end the process:
+/// a panic in the backend or an audio thread would otherwise leave the window
+/// showing controls whose worker is gone.
+fn install_panic_policy() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        previous(info);
+        if panic_policy_aborts(std::thread::current().name()) {
+            std::process::abort();
+        }
+    }));
+}
+
+fn panic_policy_aborts(thread: Option<&str>) -> bool {
+    thread != Some(zapfast::pdf::WORKER_THREAD_NAME)
+}
+
+#[cfg(test)]
+mod panic_policy_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_pdf_worker_may_unwind() {
+        assert!(!panic_policy_aborts(Some(zapfast::pdf::WORKER_THREAD_NAME)));
+        assert!(panic_policy_aborts(Some("voice-record")));
+        assert!(panic_policy_aborts(Some("backend")));
+        assert!(panic_policy_aborts(None));
+    }
 }
 
 fn run() -> eframe::Result<()> {

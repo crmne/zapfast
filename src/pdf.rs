@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
-use std::thread;
+use std::thread::{self, JoinHandle};
 
 use egui::ColorImage;
 use hayro::hayro_interpret::font::{Glyph, GlyphRun};
@@ -25,6 +25,7 @@ pub const MAX_PAGES: usize = 2_000;
 pub const MAX_OBJECTS: usize = 100_000;
 pub const MAX_RENDER_SIDE: f32 = 4096.0;
 pub const MAX_RENDER_PIXELS: f32 = 8_000_000.0;
+pub const WORKER_THREAD_NAME: &str = "zapfast-pdf-preview";
 
 const MAX_RENDER_SCALE: f32 = 4.0;
 const MAX_PAGE_POINTS: f32 = 100_000.0;
@@ -87,13 +88,18 @@ pub struct Worker {
     events: Receiver<Event>,
     cancelled: Arc<AtomicBool>,
     context: SharedContext,
+    join: Option<JoinHandle<()>>,
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        // The thread is detached. Tell it to stop before its next expensive
-        // phase so a closed preview does not keep a document alive.
+        // Tell the worker to stop before its next expensive phase, then wait
+        // for the one already running. A closed preview must not leave work
+        // behind that a newly opened document has to compete with.
         self.cancelled.store(true, Ordering::Relaxed);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
     }
 }
 
@@ -106,14 +112,15 @@ impl Worker {
         let worker_cancel = Arc::clone(&cancelled);
         let context = Arc::new(RwLock::new(ctx));
         let worker_context = Arc::clone(&context);
-        thread::Builder::new()
-            .name("zapfast-pdf-preview".into())
+        let join = thread::Builder::new()
+            .name(WORKER_THREAD_NAME.into())
             .spawn(move || run(path, request_rx, event_tx, worker_context, worker_cancel))?;
         Ok(Self {
             requests: request_tx,
             events: event_rx,
             cancelled,
             context,
+            join: Some(join),
         })
     }
 

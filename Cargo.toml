@@ -371,6 +371,7 @@ lto = "thin"
 codegen-units = 1
 strip = true
 # Malformed PDFs are handled on a worker whose panic guards need unwinding.
+# The entry point installs a hook that aborts on any other thread's panic.
 panic = "unwind"
 
 # Full debuginfo tripled link time and test-build time; CARGO_PROFILE_DEV_DEBUG=true restores it.
