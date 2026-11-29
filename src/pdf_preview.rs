@@ -1613,8 +1613,8 @@ mod tests {
     #[test]
     fn full_case_folding_matches_the_georgian_asomtavruli_letter_an() {
         let mut state = test_state();
-        state.set_text(vec![vec![glyph(0, 0, "\u{10D0}\u{10D1}", 0.0)]]);
-        state.set_query("\u{1C90}\u{1C91}".into());
+        state.set_text(vec![vec![glyph(0, 0, "\u{1C90}\u{1C91}", 0.0)]]);
+        state.set_query("\u{10D0}\u{10D1}".into());
         assert_eq!(
             state.match_count(),
             1,
