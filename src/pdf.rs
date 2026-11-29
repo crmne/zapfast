@@ -574,9 +574,6 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
                 rect,
             });
             self.order += 1;
-            if self.glyphs.len() >= self.limit {
-                return;
-            }
         }
     }
 
@@ -777,6 +774,32 @@ mod tests {
         assert!(truncated, "the next glyph was kept out of the index");
         let (_, truncated) = extract_page(&pdf.pages()[0], 0, MAX_GLYPHS_PER_PAGE);
         assert!(!truncated, "a page under the cap is complete");
+    }
+
+    fn one_run_pdf(text: &str) -> Pdf {
+        let content = format!("BT /F1 12 Tf 20 260 Td ({text}) Tj ET\n");
+        let bodies = [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+            stream(content.as_bytes()),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+        ];
+        Pdf::new(serialize_pdf(&bodies)).expect("the one-run PDF parses")
+    }
+
+    #[test]
+    fn a_single_run_cap_marks_partial_but_an_exact_fill_is_complete() {
+        let overflow = one_run_pdf("ABC");
+        let (glyphs, truncated) = extract_page(&overflow.pages()[0], 0, 2);
+        let joined: String = glyphs.iter().map(|glyph| glyph.text.as_str()).collect();
+        assert_eq!(joined, "AB");
+        assert!(truncated, "the next glyph in the same run was left out");
+
+        let exact = one_run_pdf("AB");
+        let (glyphs, truncated) = extract_page(&exact.pages()[0], 0, 2);
+        assert_eq!(glyphs.len(), 2);
+        assert!(!truncated, "a run ending at the cap did not lose a glyph");
     }
 
     #[test]
