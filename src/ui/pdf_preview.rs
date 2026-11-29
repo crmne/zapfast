@@ -21,6 +21,10 @@ pub(crate) fn modal_active_id() -> egui::Id {
     egui::Id::new("pdf-preview-active")
 }
 
+pub(crate) fn set_modal_active(ctx: &egui::Context, active: bool) {
+    ctx.data_mut(|data| data.insert_temp(modal_active_id(), active));
+}
+
 fn header_height(width: f32, search_open: bool) -> f32 {
     if search_open && width < WIDE_HEADER_MIN {
         COMPACT_HEADER
@@ -39,7 +43,6 @@ fn caption_inset(ctx: &egui::Context, rect: Rect) -> Rect {
 }
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
-    ctx.data_mut(|data| data.insert_temp(modal_active_id(), app.pdf_preview.is_some()));
     let Some(preview) = app.pdf_preview.as_mut() else {
         return;
     };
@@ -458,8 +461,8 @@ fn page(
     let mut scroll = egui::ScrollArea::both()
         .id_salt(("pdf-document", preview.path()))
         .auto_shrink(false);
-    let jumping = preview.pending_jump().is_some();
-    if let Some((page, from_search)) = preview.pending_jump() {
+    let jump = preview.pending_jump();
+    if let Some((page, from_search, _)) = jump {
         let doc_size = preview.page_dimensions(page);
         let matched = from_search
             .then(|| preview.active_match_rect(page))
@@ -617,8 +620,8 @@ fn page(
     });
     // Acknowledge last: the scroll observation queued inside the viewport
     // must still see the pending jump and leave the page it chose alone.
-    if jumping {
-        actions.push(Action::PdfJumpApplied);
+    if let Some((_, _, generation)) = jump {
+        actions.push(Action::PdfJumpApplied(generation));
     }
 }
 

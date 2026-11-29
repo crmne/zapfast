@@ -638,17 +638,21 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
     ) {
         let marker = run_marker(glyph_run);
         if self.glyphs.len() >= self.limit {
-            // No run can be stored now. A compact marker still consumes the
-            // stroke paired with a fill that ran out of room, so the next
-            // unrelated run cannot inherit its identity.
-            self.truncated = true;
+            // A compact marker still consumes the stroke paired with a fill
+            // that ended at the cap, so the next unrelated run cannot inherit
+            // its identity and the complete page stays complete.
             if matches!(draw_mode, DrawMode::Stroke(_)) && self.dropped_fill == Some(marker) {
                 self.dropped_fill = None;
-            } else if matches!(draw_mode, DrawMode::Fill(_)) {
-                self.dropped_fill = Some(marker);
-            } else {
-                self.dropped_fill = None;
+                self.last_fill = None;
+                return;
             }
+            // No run can be stored now. A distinct eligible run loses text.
+            self.truncated = true;
+            self.dropped_fill = if matches!(draw_mode, DrawMode::Fill(_)) {
+                Some(marker)
+            } else {
+                None
+            };
             self.last_fill = None;
             return;
         }
@@ -673,6 +677,17 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
                 Some(BfString::String(text)) => text,
                 None => continue,
             };
+            // Reaching the cap is not loss: only another glyph that needs a
+            // slot is. Checking here also leaves a marker for this fill's
+            // paired stroke callback.
+            if self.glyphs.len() >= self.limit {
+                self.truncated = true;
+                if matches!(draw_mode, DrawMode::Fill(_)) {
+                    self.dropped_fill = Some(marker);
+                    self.last_fill = None;
+                }
+                return;
+            }
             // Hayro scales glyph transforms by 1 / UNITS_PER_EM (1000), so
             // the corners below are in the font's own coordinate space. A
             // vertical-writing font advances upright outlines along Y, so
@@ -700,12 +715,20 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
             if !height.is_finite() || height <= 0.0 || advance_scale <= 0.0 {
                 continue;
             }
-            let font_advance = match &**glyph {
-                Glyph::Outline(g) => g.advance_width(),
-                Glyph::Type3(g) => g.advance_width(),
-            }
-            .map(f64::from)
-            .filter(|units| units.is_finite() && *units > 0.0 && *units < UNITS_PER_EM * 4.0);
+            let font_advance = if vertical {
+                // `advance_width` is the horizontal metric and is zero for an
+                // upright vertical font. Use the em's nominal vertical step:
+                // W2/DW2 is not exposed here, and the next origin's distance
+                // would fold a TJ gap into the preceding glyph's extent.
+                Some(UNITS_PER_EM)
+            } else {
+                match &**glyph {
+                    Glyph::Outline(g) => g.advance_width(),
+                    Glyph::Type3(g) => g.advance_width(),
+                }
+                .map(f64::from)
+                .filter(|units| units.is_finite() && *units > 0.0 && *units < UNITS_PER_EM * 4.0)
+            };
             let next_advance = glyphs
                 .get(index + 1)
                 .map(|next| {
@@ -806,14 +829,6 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
                     }
                 }
             }
-            if self.glyphs.len() >= self.limit {
-                self.truncated = true;
-                if matches!(draw_mode, DrawMode::Fill(_)) {
-                    self.dropped_fill = Some(marker);
-                    self.last_fill = None;
-                }
-                return;
-            }
             self.glyphs.push(TextGlyph {
                 page: self.page,
                 order: self.order,
@@ -825,6 +840,12 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
             });
             self.last_extent = Some(extent);
             self.order += 1;
+        }
+        if self.glyphs.len() >= self.limit && matches!(draw_mode, DrawMode::Fill(_)) {
+            // The last glyph filled the index. Remember this run so its
+            // fill-and-stroke duplicate is not mistaken for lost text.
+            self.dropped_fill = Some(marker);
+            self.last_fill = None;
         }
     }
 
@@ -1245,8 +1266,8 @@ mod tests {
         assert!(!truncated, "a page under the cap is complete");
     }
 
-    fn one_run_pdf(text: &str) -> Pdf {
-        let content = format!("BT /F1 12 Tf 20 260 Td ({text}) Tj ET\n");
+    fn one_run_pdf_with_mode(text: &str, mode: u8) -> Pdf {
+        let content = format!("BT /F1 12 Tf {mode} Tr 20 260 Td ({text}) Tj ET\n");
         let bodies = [
             b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
@@ -1255,6 +1276,10 @@ mod tests {
             b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
         ];
         Pdf::new(serialize_pdf(&bodies)).expect("the one-run PDF parses")
+    }
+
+    fn one_run_pdf(text: &str) -> Pdf {
+        one_run_pdf_with_mode(text, 0)
     }
 
     #[test]
@@ -1269,6 +1294,16 @@ mod tests {
         let (glyphs, truncated) = extract_page(&exact.pages()[0], 0, 2);
         assert_eq!(glyphs.len(), 2);
         assert!(!truncated, "a run ending at the cap did not lose a glyph");
+
+        // Mode 2 asks Hayro for a fill then a stroke of the same glyphs. The
+        // second callback arrives when the index is already full.
+        let exact_fill_stroke = one_run_pdf_with_mode("AB", 2);
+        let (glyphs, truncated) = extract_page(&exact_fill_stroke.pages()[0], 0, 2);
+        assert_eq!(glyphs.len(), 2);
+        assert!(
+            !truncated,
+            "the paired stroke of an exact fill did not lose a glyph"
+        );
     }
 
     #[test]
