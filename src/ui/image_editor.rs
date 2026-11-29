@@ -122,7 +122,23 @@ pub(crate) fn opener_note_id() -> egui::Id {
 }
 
 pub(crate) fn clear_session(ctx: &egui::Context) {
-    ctx.data_mut(|data| data.remove::<EditorHistory>(area_id().with("history")));
+    ctx.data_mut(|data| {
+        data.remove::<EditorHistory>(area_id().with("history"));
+        data.remove::<usize>(area_id().with("editing-text"));
+        data.remove::<bool>(area_id().with("focus-text"));
+        data.remove::<TextDrag>(area_id().with("text-drag"));
+    });
+}
+
+fn active_text_index(
+    ctx: &egui::Context,
+    edit: &crate::model::PictureEdit,
+    tool: Tool,
+) -> Option<usize> {
+    (tool == Tool::Text)
+        .then(|| ctx.data(|data| data.get_temp::<usize>(area_id().with("editing-text"))))
+        .flatten()
+        .filter(|&index| matches!(edit.marks.get(index), Some(PictureMark::Text { .. })))
 }
 
 /// Draws the cropper over the whole window and records whatever its controls
@@ -175,7 +191,10 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
     let source = edit.source.clone();
     let pasted = pasted_texture(app, ctx, &edit);
     let key = preview_key(&edit);
-    let editing_text = ctx.data(|data| data.get_temp::<usize>(area_id().with("editing-text")));
+    let current_tool = ctx
+        .data(|data| data.get_temp::<EditorTool>(area_id().with("tool")))
+        .map_or(Tool::Crop, |tool| tool.kind);
+    let editing_text = active_text_index(ctx, &edit, current_tool);
     let marked = if edit.marks.is_empty() || editing_text.is_some() {
         None
     } else if let Some((ready, image)) = &app.picture_marked_ready
@@ -605,9 +624,7 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
                 }
             }
         }
-        let editing_text = ui
-            .ctx()
-            .data(|data| data.get_temp::<usize>(area_id().with("editing-text")));
+        let editing_text = active_text_index(ui.ctx(), &edit, tool.kind);
         for (mark_index, mark) in edit.marks.iter().enumerate() {
             if marked.is_some() {
                 match mark {
@@ -1227,9 +1244,12 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
         && !ready
         && app.picture_marked_requested.as_ref() != Some(&key)
         && !ctx.input(|input| input.pointer.any_down())
-        && ctx
-            .data(|data| data.get_temp::<usize>(area_id().with("editing-text")))
-            .is_none()
+        && active_text_index(
+            ctx,
+            app.picture_edit.as_ref().expect("picture edit is open"),
+            tool.kind,
+        )
+        .is_none()
     {
         app.picture_marked_requested = Some(key.clone());
         app.backend
@@ -1589,6 +1609,32 @@ fn shade_outside(ui: &egui::Ui, palette: theme::Palette, picture: Rect, crop: Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_text_edit_does_not_block_the_next_preview() {
+        let ctx = egui::Context::default();
+        let mut edit =
+            crate::model::PictureEdit::new(1, PictureSource::File("fixture.png".into()), 100, 100);
+        edit.marks.push(PictureMark::Text {
+            at: (10.0, 10.0),
+            text: "label".into(),
+            color: [255, 255, 255],
+            background: false,
+            size: 20.0,
+        });
+        ctx.data_mut(|data| {
+            data.insert_temp(area_id().with("editing-text"), 0_usize);
+            data.insert_temp(area_id().with("focus-text"), true);
+        });
+        assert_eq!(active_text_index(&ctx, &edit, Tool::Text), Some(0));
+        assert_eq!(active_text_index(&ctx, &edit, Tool::Crop), None);
+        clear_session(&ctx);
+        assert_eq!(active_text_index(&ctx, &edit, Tool::Text), None);
+        assert!(
+            ctx.data(|data| data.get_temp::<bool>(area_id().with("focus-text")))
+                .is_none()
+        );
+    }
 
     #[test]
     fn pen_width_is_independent_of_source_resolution() {

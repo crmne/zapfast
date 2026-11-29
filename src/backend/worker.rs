@@ -1007,6 +1007,7 @@ pub async fn run(
         dirs,
         events,
         commands,
+        marked_preview_queue: Default::default(),
         waker,
         archive,
         client: None,
@@ -1560,6 +1561,7 @@ struct Worker {
     dirs: AccountDirs,
     events: std::sync::mpsc::Sender<Event>,
     commands: mpsc::UnboundedSender<Command>,
+    marked_preview_queue: super::picture_edit::PreviewQueue,
     waker: Waker,
     archive: Archive,
     client: Option<Arc<Client>>,
@@ -7274,6 +7276,14 @@ impl Worker {
     }
 
     /// Applies a UI or task command after checking current send permissions.
+    fn start_marked_preview(&self, edit: crate::model::PictureEdit) {
+        let commands = self.commands.clone();
+        tokio::task::spawn_blocking(move || {
+            let image = super::picture_edit::marked_preview(&edit);
+            let _ = commands.send(Command::MarkedPicturePreviewReady { edit, image });
+        });
+    }
+
     async fn handle_command(&mut self, command: Command) {
         let destination = match &command {
             Command::SendText { chat, .. }
@@ -8184,14 +8194,15 @@ impl Worker {
                 self.emit(Event::PicturePreviewReady { target, image });
             }
             Command::PrepareMarkedPicturePreview { edit } => {
-                let commands = self.commands.clone();
-                tokio::task::spawn_blocking(move || {
-                    let image = super::picture_edit::marked_preview(&edit);
-                    let _ = commands.send(Command::MarkedPicturePreviewReady { edit, image });
-                });
+                if let Some(edit) = self.marked_preview_queue.request(edit) {
+                    self.start_marked_preview(edit);
+                }
             }
             Command::MarkedPicturePreviewReady { edit, image } => {
                 self.emit(Event::MarkedPicturePreviewReady { edit, image });
+                if let Some(edit) = self.marked_preview_queue.finished() {
+                    self.start_marked_preview(edit);
+                }
             }
             Command::InspectPicture { target, path } => {
                 let commands = self.commands.clone();
@@ -20408,6 +20419,7 @@ mod receipt_tests {
             dirs: crate::paths::AppDirs::under(&root).as_account(),
             events,
             commands,
+            marked_preview_queue: Default::default(),
             waker: Waker::default(),
             archive: Archive::in_memory().expect("archive"),
             client: None,

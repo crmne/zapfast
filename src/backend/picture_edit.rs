@@ -4,7 +4,9 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use crate::model::{PictureCrop, PictureMark, PictureShape, PictureSource, PictureStamp};
+use crate::model::{
+    PictureCrop, PictureEdit, PictureMark, PictureShape, PictureSource, PictureStamp,
+};
 
 /// Quality of an opaque picture written back. The send path passes a JPEG
 /// through untouched, so this is the only lossy step for one.
@@ -19,6 +21,33 @@ pub struct Edited {
 
 /// Largest side of a staged picture's review texture.
 pub(crate) const PREVIEW_SIDE: usize = 2048;
+
+/// One full-size render at a time; while it runs, only the newest edit waits.
+#[derive(Default)]
+pub(crate) struct PreviewQueue {
+    running: bool,
+    newest: Option<PictureEdit>,
+}
+
+impl PreviewQueue {
+    pub(crate) fn request(&mut self, edit: PictureEdit) -> Option<PictureEdit> {
+        if self.running {
+            self.newest = Some(edit);
+            None
+        } else {
+            self.running = true;
+            Some(edit)
+        }
+    }
+
+    pub(crate) fn finished(&mut self) -> Option<PictureEdit> {
+        let next = self.newest.take();
+        if next.is_none() {
+            self.running = false;
+        }
+        next
+    }
+}
 
 /// Resize pasted pixels on a blocking worker, premultiplying transparent colours first.
 pub(crate) fn preview(width: usize, height: usize, rgba: &[u8]) -> Option<egui::ColorImage> {
@@ -50,7 +79,7 @@ pub(crate) fn preview(width: usize, height: usize, rgba: &[u8]) -> Option<egui::
 
 /// Render the whole turned picture with its marks for the editor. Using the
 /// send renderer keeps text, block averages and mark order identical to Done.
-pub(crate) fn marked_preview(edit: &crate::model::PictureEdit) -> Option<egui::ColorImage> {
+pub(crate) fn marked_preview(edit: &PictureEdit) -> Option<egui::ColorImage> {
     let picture = match &edit.source {
         PictureSource::File(path) => image::open(path).ok()?.to_rgba8(),
         PictureSource::Pasted(rgba) => {
@@ -800,6 +829,20 @@ fn encode_quality(picture: &image::RgbaImage, quality: u8) -> Result<Edited, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_queue_keeps_only_the_latest_edit() {
+        let edit = |target| PictureEdit::new(target, PictureSource::File("photo.png".into()), 4, 4);
+        let mut queue = PreviewQueue::default();
+        assert_eq!(queue.request(edit(1)).unwrap().target, 1);
+        assert!(queue.request(edit(2)).is_none());
+        assert!(queue.request(edit(3)).is_none());
+        assert_eq!(queue.finished().unwrap().target, 3);
+        assert!(queue.request(edit(4)).is_none());
+        assert_eq!(queue.finished().unwrap().target, 4);
+        assert!(queue.finished().is_none());
+        assert_eq!(queue.request(edit(5)).unwrap().target, 5);
+    }
 
     #[test]
     fn chosen_emoji_is_composited_into_exported_pixels() {

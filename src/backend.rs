@@ -1794,6 +1794,41 @@ pub struct Backend {
     demo_events: Option<std::sync::mpsc::Sender<Event>>,
     #[cfg(any(test, feature = "demo"))]
     demo_waker: Waker,
+    #[cfg(any(test, feature = "demo"))]
+    demo_marked_queue: Arc<std::sync::Mutex<picture_edit::PreviewQueue>>,
+}
+
+#[cfg(any(test, feature = "demo"))]
+fn start_demo_marked_preview(
+    mut edit: crate::model::PictureEdit,
+    queue: Arc<std::sync::Mutex<picture_edit::PreviewQueue>>,
+    events: std::sync::mpsc::Sender<Event>,
+    waker: Waker,
+) {
+    let running = queue.clone();
+    if std::thread::Builder::new()
+        .name("demo-marked-picture-preview".into())
+        .spawn(move || {
+            loop {
+                let image = picture_edit::marked_preview(&edit);
+                let _ = events.send(Event::MarkedPicturePreviewReady { edit, image });
+                waker.wake();
+                let next = running
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .finished();
+                match next {
+                    Some(newest) => edit = newest,
+                    None => break,
+                }
+            }
+        })
+        .is_err()
+    {
+        *queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Default::default();
+    }
 }
 
 impl Backend {
@@ -1832,6 +1867,8 @@ impl Backend {
             demo_events: None,
             #[cfg(any(test, feature = "demo"))]
             demo_waker: Waker::default(),
+            #[cfg(any(test, feature = "demo"))]
+            demo_marked_queue: Arc::new(std::sync::Mutex::new(Default::default())),
         }
     }
 
@@ -1852,6 +1889,8 @@ impl Backend {
                 demo_events: Some(event_tx.clone()),
                 #[cfg(any(test, feature = "demo"))]
                 demo_waker: Waker::default(),
+                #[cfg(any(test, feature = "demo"))]
+                demo_marked_queue: Arc::new(std::sync::Mutex::new(Default::default())),
             },
             event_tx,
         )
@@ -1926,17 +1965,19 @@ impl Backend {
             if let Command::PrepareMarkedPicturePreview { edit } = &command
                 && let Some(events) = &self.demo_events
             {
-                let edit = edit.clone();
-                let events = events.clone();
-                let waker = self.demo_waker.clone();
-                std::thread::Builder::new()
-                    .name("demo-marked-picture-preview".into())
-                    .spawn(move || {
-                        let image = picture_edit::marked_preview(&edit);
-                        let _ = events.send(Event::MarkedPicturePreviewReady { edit, image });
-                        waker.wake();
-                    })
-                    .ok();
+                let start = self
+                    .demo_marked_queue
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .request(edit.clone());
+                if let Some(start) = start {
+                    start_demo_marked_preview(
+                        start,
+                        self.demo_marked_queue.clone(),
+                        events.clone(),
+                        self.demo_waker.clone(),
+                    );
+                }
                 return;
             }
             #[cfg(any(test, feature = "demo"))]
