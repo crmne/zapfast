@@ -337,38 +337,37 @@ fn search(app: &mut App, ui: &mut egui::Ui) {
 
 /// What the theme setting says under it while the catalogue loads or when
 /// something went wrong. Each message is asked for by itself, so every
-/// language can say it its own way.
+/// language can say it its own way, and through `translated`, so that the
+/// search keeps its English words.
 fn theme_status(locale: Locale, status: fastframe_theme::Status) -> Text {
-    use crate::i18n::gettext;
     use fastframe_theme::{Problem, Status};
-    let text = match status {
-        Status::Loading => gettext(locale, "Loading local themes…"),
-        Status::SelectedUnavailable => gettext(
+    match status {
+        Status::Loading => translated(locale, "Loading local themes…"),
+        Status::SelectedUnavailable => translated(
             locale,
             "The selected theme is unavailable. Keeping the last usable appearance. See the log for details.",
         ),
-        Status::Problem(Problem::Unreadable) => gettext(
+        Status::Problem(Problem::Unreadable) => translated(
             locale,
             "The themes folder could not be read. See the log for details.",
         ),
-        Status::Problem(Problem::TooManyEntries) => gettext(
+        Status::Problem(Problem::TooManyEntries) => translated(
             locale,
             "The themes folder has more than 512 entries. Keep fewer files there to list the custom palettes.",
         ),
-        Status::Problem(Problem::TooManyThemes) => gettext(
+        Status::Problem(Problem::TooManyThemes) => translated(
             locale,
             "Only 128 custom palettes can be listed. Keep fewer JSON files in the themes folder to see the rest.",
         ),
-        Status::Problem(Problem::OmarchyUnreadable) => gettext(
+        Status::Problem(Problem::OmarchyUnreadable) => translated(
             locale,
             "The Omarchy palette could not be loaded. Keeping the last usable appearance. See the log for details.",
         ),
-        Status::Problem(Problem::LoaderFailed | _) => gettext(
+        Status::Problem(Problem::LoaderFailed | _) => translated(
             locale,
             "Custom themes could not be loaded. Run zapfast reload-themes to try again.",
         ),
-    };
-    text.into_owned().into()
+    }
 }
 
 /// Every settings section, in page order, with the rows this setup offers.
@@ -2203,6 +2202,29 @@ mod tests {
         let german = |query| titles(window(Locale::German), &Filter::new(query));
         assert_eq!(german("Nachrichtenton"), ["Nachrichtenton"]);
         assert_eq!(german("message sound"), ["Nachrichtenton"]);
+    }
+
+    /// What the theme setting says of a status is found in English too. It is
+    /// asked for through `translated`, as the rows are: text asked for
+    /// through `gettext` keeps no English words for the search.
+    #[test]
+    fn a_theme_status_is_found_in_english_too() {
+        const SOURCE: &str = include_str!("settings.rs");
+        let said = SOURCE
+            .split("fn theme_status(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("the function that says them");
+        assert!(
+            !said.contains("gettext("),
+            "asked for through gettext, a status loses its English words: {said}"
+        );
+        let text = theme_status(Locale::German, fastframe_theme::Status::Loading);
+        assert_eq!(text.source, "Loading local themes…");
+        assert_eq!(
+            text.shown,
+            crate::i18n::gettext(Locale::German, "Loading local themes…")
+        );
     }
 
     #[test]
