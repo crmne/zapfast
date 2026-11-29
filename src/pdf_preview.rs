@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use egui::{Key, Modifiers, TextureHandle};
 use icu_casemap::CaseMapper;
 use icu_normalizer::DecomposingNormalizerBorrowed;
+use icu_normalizer::properties::CanonicalCombiningClassMapBorrowed;
 
 use crate::model::ChatId;
 use crate::pdf::{self, Event, Request, TextGlyph, Worker};
@@ -23,13 +24,14 @@ pub struct TextCursor {
 
 /// One contiguous, non-overlapping result of the current query. `start` is
 /// its byte offset in the folded page text, so two occurrences in one glyph
-/// stay distinct when a later batch rebuilds the matches.
-#[derive(Clone, Copy, Debug)]
+/// stay distinct when a later batch rebuilds the matches. Canonical ordering
+/// can move a mark across a glyph boundary, so `owners` need not be ordered or
+/// contiguous even though the folded bytes are.
+#[derive(Clone, Debug)]
 struct SearchMatch {
     page: usize,
     start: usize,
-    first: usize,
-    last: usize,
+    owners: Vec<usize>,
 }
 
 /// The reading position observed after a frame, used when a later layout has
@@ -519,7 +521,7 @@ impl PreviewState {
             };
             (first, at(first), second, at(second))
         });
-        let active = self.matches.get(self.active_match).copied();
+        let active = self.matches.get(self.active_match).cloned();
         let had_matches = !self.matches.is_empty();
         // A worker batch of empty pages only lengthens the page list. No
         // glyph changed, so rebuilding would discard matches from earlier
@@ -573,8 +575,7 @@ impl PreviewState {
                 && let Some(index) = self.matches.iter().position(|found| {
                     found.page == active.page
                         && found.start == active.start
-                        && found.first == active.first
-                        && found.last == active.last
+                        && found.owners == active.owners
                 })
             {
                 self.active_match = index;
@@ -771,8 +772,7 @@ impl PreviewState {
         if found.page != page {
             return None;
         }
-        let glyphs = self.text.get(page)?;
-        Some(union_rects(glyphs, found.first, found.last))
+        union_owned_rects(self.text.get(page)?, &found.owners)
     }
 
     /// Inactive first, active last, so the UI paints the current result over
@@ -788,7 +788,7 @@ impl PreviewState {
             if found.page != page {
                 continue;
             }
-            let rects = match_line_rects(glyphs, found.first, found.last);
+            let rects = match_line_rects(glyphs, &found.owners);
             if index == self.active_match {
                 active = Some(rects);
             } else {
@@ -849,14 +849,14 @@ impl PreviewState {
         self.active_match = 0;
         let mapper = CaseMapper::new();
         let normalizer = DecomposingNormalizerBorrowed::new_nfd();
+        let classes = CanonicalCombiningClassMapBorrowed::new();
         let folded_query = mapper.fold_string(&self.query);
         let needle = normalizer.normalize(&folded_query).into_owned();
         if needle.is_empty() {
             return;
         }
         for (page, glyphs) in self.text.iter().enumerate() {
-            let mut folded = String::new();
-            let mut owners = Vec::new();
+            let mut decomposed = Vec::new();
             let mut previous: Option<&TextGlyph> = None;
             for (index, glyph) in glyphs.iter().enumerate() {
                 if let Some(prev) = previous
@@ -866,36 +866,54 @@ impl PreviewState {
                 {
                     // Copy inserts a newline at a baseline change; search
                     // uses a space so a byte offset still maps to a glyph.
-                    folded.push(' ');
-                    owners.push(index);
+                    decomposed.push((' ', index));
                 }
-                let folded_glyph = mapper.fold_string(&glyph.text);
-                let normalized = normalizer.normalize(&folded_glyph);
-                for c in normalized.chars() {
-                    // Full folding and canonical decomposition can expand one
-                    // glyph into several chars. Each emitted char still belongs
-                    // to the glyph that made it, and `String::find` returns a
-                    // byte offset, so every UTF-8 byte needs an owner.
-                    let mut encoded = [0; 4];
-                    for _ in c.encode_utf8(&mut encoded).as_bytes() {
-                        owners.push(index);
-                    }
-                    folded.push(c);
+                for folded in mapper.fold_string(&glyph.text).chars() {
+                    let normalized = normalizer.normalize(&folded.to_string());
+                    decomposed.extend(normalized.chars().map(|c| (c, index)));
                 }
                 previous = Some(glyph);
+            }
+            // Canonical order is applied to the whole page, not per glyph:
+            // combining marks in separate glyphs can have to swap to make the
+            // same NFD sequence as the query. Each char still knows its glyph.
+            let mut ordered = Vec::with_capacity(decomposed.len());
+            let mut marks = Vec::new();
+            for (c, owner) in decomposed {
+                let class = classes.get_u8(c);
+                if class == 0 {
+                    marks.sort_by_key(|&(_, _, class)| class);
+                    ordered.extend(marks.drain(..));
+                    ordered.push((c, owner, class));
+                } else {
+                    marks.push((c, owner, class));
+                }
+            }
+            marks.sort_by_key(|&(_, _, class)| class);
+            ordered.extend(marks);
+
+            let mut folded = String::new();
+            let mut owners = Vec::with_capacity(ordered.len());
+            for (c, owner, _) in ordered {
+                // `String::find` returns a byte offset, so every UTF-8 byte of
+                // a decomposed char needs the glyph that produced it.
+                let mut encoded = [0; 4];
+                for _ in c.encode_utf8(&mut encoded).as_bytes() {
+                    owners.push(owner);
+                }
+                folded.push(c);
             }
             let mut from = 0;
             while let Some(offset) = folded[from..].find(&needle) {
                 let start = from + offset;
                 let end = start + needle.len();
-                let (Some(&first), Some(&last)) = (owners.get(start), owners.get(end - 1)) else {
+                let Some(matched) = owners.get(start..end) else {
                     break;
                 };
                 self.matches.push(SearchMatch {
                     page,
                     start,
-                    first,
-                    last,
+                    owners: matched.to_vec(),
                 });
                 from = end;
             }
@@ -957,43 +975,82 @@ fn glyph_distance(glyph: &TextGlyph, point: egui::Pos2) -> f32 {
     across * 4.0 + along
 }
 
+fn grow_rect(rect: &mut egui::Rect, glyph: &TextGlyph) {
+    rect.min.x = rect.min.x.min(glyph.rect.min.x);
+    rect.min.y = rect.min.y.min(glyph.rect.min.y);
+    rect.max.x = rect.max.x.max(glyph.rect.max.x);
+    rect.max.y = rect.max.y.max(glyph.rect.max.y);
+}
+
 fn union_rects(glyphs: &[TextGlyph], first: usize, last: usize) -> egui::Rect {
     let mut rect = glyphs[first].rect;
     for glyph in glyphs.iter().take(last + 1).skip(first + 1) {
-        rect.min.x = rect.min.x.min(glyph.rect.min.x);
-        rect.min.y = rect.min.y.min(glyph.rect.min.y);
-        rect.max.x = rect.max.x.max(glyph.rect.max.x);
-        rect.max.y = rect.max.y.max(glyph.rect.max.y);
+        grow_rect(&mut rect, glyph);
     }
     rect
 }
 
-/// One rectangle per baseline in a match. The synthetic space inserted at a
-/// line change owns the first glyph of the next line, so grouping by a change
-/// of baseline keeps whole lines together.
-fn match_line_rects(glyphs: &[TextGlyph], first: usize, last: usize) -> Vec<egui::Rect> {
-    if first >= glyphs.len() || first > last {
-        return Vec::new();
+fn union_owned_rects(glyphs: &[TextGlyph], owners: &[usize]) -> Option<egui::Rect> {
+    let mut rect: Option<egui::Rect> = None;
+    for &index in owners {
+        let Some(glyph) = glyphs.get(index) else {
+            continue;
+        };
+        if glyph.inferred_space {
+            continue;
+        }
+        match &mut rect {
+            Some(rect) => grow_rect(rect, glyph),
+            None => rect = Some(glyph.rect),
+        }
     }
-    let last = last.min(glyphs.len() - 1);
+    rect
+}
+
+/// One rectangle per baseline in a match. Canonical reordering can make the
+/// owners non-contiguous, so only the matched glyphs are painted. The
+/// synthetic space inserted at a line change owns the first glyph of the next
+/// line, so splitting on it keeps whole lines together.
+fn match_line_rects(glyphs: &[TextGlyph], owners: &[usize]) -> Vec<egui::Rect> {
+    let mut indices: Vec<usize> = owners
+        .iter()
+        .copied()
+        .filter(|&index| index < glyphs.len())
+        .collect();
+    indices.sort_unstable();
+    indices.dedup();
     let mut rects = Vec::new();
-    let mut start = first;
-    for index in first..=last {
+    let mut start: Option<usize> = None;
+    let mut previous: Option<usize> = None;
+    for index in indices {
         // An inferred word boundary is searchable text but not painted text.
         // Split on it so a match across a wide gutter gets one highlight per
         // word instead of a rectangle covering the empty space.
         if glyphs[index].inferred_space {
-            if start < index {
-                rects.push(union_rects(glyphs, start, index - 1));
+            if let (Some(first), Some(last)) = (start.take(), previous) {
+                if first <= last {
+                    rects.push(union_rects(glyphs, first, last));
+                }
             }
-            start = index + 1;
-        } else if index > start && line_changed(&glyphs[index - 1], &glyphs[index]) {
-            rects.push(union_rects(glyphs, start, index - 1));
-            start = index;
+            previous = None;
+            continue;
         }
+        if let Some(first) = start {
+            if let Some(last) = previous
+                && line_changed(&glyphs[last], &glyphs[index])
+            {
+                rects.push(union_rects(glyphs, first, last));
+                start = Some(index);
+            }
+        } else {
+            start = Some(index);
+        }
+        previous = Some(index);
     }
-    if start <= last {
-        rects.push(union_rects(glyphs, start, last));
+    if let (Some(first), Some(last)) = (start, previous)
+        && first <= last
+    {
+        rects.push(union_rects(glyphs, first, last));
     }
     rects
 }
@@ -1215,8 +1272,7 @@ mod tests {
         state.matches.push(SearchMatch {
             page: 0,
             start: 0,
-            first: 0,
-            last: 0,
+            owners: vec![0],
         });
         assert_eq!(state.match_count(), 2);
 
@@ -1681,6 +1737,27 @@ mod tests {
     }
 
     #[test]
+    fn canonical_ordering_matches_marks_from_separate_glyphs() {
+        let mut state = test_state();
+        state.set_text(vec![vec![
+            glyph(0, 0, "e", 0.0),
+            glyph(0, 1, "\u{301}", 10.0),
+            glyph(0, 2, "\u{323}", 20.0),
+        ]]);
+        state.set_query("\u{1eb9}\u{301}".into());
+        assert_eq!(state.match_count(), 1);
+        assert_eq!(
+            state.matches[0].owners,
+            vec![0, 2, 1],
+            "canonical order swaps the marks but keeps their glyphs"
+        );
+        let rect = state.active_match_rect(0).unwrap();
+        assert_eq!(rect.min.x, 0.0);
+        assert_eq!(rect.max.x, 30.0, "both mark glyphs stay in the highlight");
+        assert_eq!(state.match_rects(0).len(), 1);
+    }
+
+    #[test]
     fn a_match_across_two_lines_paints_two_highlights_but_jumps_to_both() {
         let mut state = test_state();
         let first = TextGlyph {
@@ -1746,10 +1823,9 @@ mod tests {
         ]]);
         state.set_query("STRASSE".into());
         assert_eq!(state.match_count(), 1);
-        let found = state.matches[0];
         assert_eq!(
-            (found.first, found.last),
-            (0, 2),
+            state.matches[0].owners,
+            vec![0, 1, 2],
             "the folded `ss` bytes stay owned by the ß glyph"
         );
         assert_eq!(state.match_rects(0).len(), 1);
