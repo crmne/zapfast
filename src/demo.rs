@@ -13319,6 +13319,26 @@ mod tests {
         assert_eq!(app.pdf_preview.as_ref().unwrap().page(), 1);
     }
 
+    #[test]
+    fn pdf_copy_is_not_rewritten_as_a_chat_transcript() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("pdf-preview"));
+        render(&mut app, &ctx);
+        assert!(app.pdf_preview.is_some());
+        assert!(
+            app.copy_rows.lock().unwrap().is_empty(),
+            "the modal keeps drawn chat bodies out of the copy annotator"
+        );
+        app.actions.push(crate::model::Action::ClosePdfPreview);
+        render(&mut app, &ctx);
+        assert!(
+            !app.copy_rows.lock().unwrap().is_empty(),
+            "the transcript returns when the modal closes"
+        );
+    }
+
     /// Tab reaches review controls and Space activates the focused close button.
     #[test]
     fn attachment_review_controls_join_the_keyboard_cycle() {

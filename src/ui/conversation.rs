@@ -3207,9 +3207,12 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         voice_speed: app.voice_speed_in(Some(&chat.id)),
         video: &app.video,
         // Whole-message exports are already formatted. Do not let the
-        // text-selection annotator reinterpret them as drawn body text.
-        copy_rows: (!app.selection.as_ref().is_some_and(|(id, _)| *id == chat.id))
-            .then_some(app.copy_rows.as_ref()),
+        // text-selection annotator reinterpret them as drawn body text. A PDF
+        // copy must stay literal too, even though the transcript still draws
+        // under the modal.
+        copy_rows: (app.pdf_preview.is_none()
+            && !app.selection.as_ref().is_some_and(|(id, _)| *id == chat.id))
+        .then_some(app.copy_rows.as_ref()),
         download_progress: app.download_progress.get(&chat.id),
     };
     let mut actions = Vec::new();
