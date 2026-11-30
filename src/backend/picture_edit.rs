@@ -245,7 +245,7 @@ fn turned_cropped_marked_pixels(
         1
     };
     if factor > 1 {
-        picture = image::imageops::resize(
+        picture = resize_alpha_aware(
             &picture,
             picture.width() * factor,
             picture.height() * factor,
@@ -360,7 +360,7 @@ fn turned_cropped_marked_pixels(
         image::imageops::crop_imm(&picture, crop.x, crop.y, crop.width, crop.height).to_image();
     if !hd && kept.width().max(kept.height()) > 1600 {
         let scale = 1600.0 / kept.width().max(kept.height()) as f32;
-        image::imageops::resize(
+        resize_alpha_aware(
             &kept,
             ((kept.width() as f32 * scale).round() as u32).max(1),
             ((kept.height() as f32 * scale).round() as u32).max(1),
@@ -369,6 +369,35 @@ fn turned_cropped_marked_pixels(
     } else {
         kept
     }
+}
+
+fn resize_alpha_aware(
+    picture: &image::RgbaImage,
+    width: u32,
+    height: u32,
+    filter: image::imageops::FilterType,
+) -> image::RgbaImage {
+    if picture.pixels().all(|pixel| pixel[3] == 255) {
+        return image::imageops::resize(picture, width, height, filter);
+    }
+    let mut premultiplied = picture.clone();
+    for pixel in premultiplied.pixels_mut() {
+        let alpha = u16::from(pixel[3]);
+        for color in &mut pixel.0[..3] {
+            *color = ((u16::from(*color) * alpha + 127) / 255) as u8;
+        }
+    }
+    let mut resized = image::imageops::resize(&premultiplied, width, height, filter);
+    for pixel in resized.pixels_mut() {
+        let alpha = u16::from(pixel[3]);
+        for color in &mut pixel.0[..3] {
+            *color = (u16::from(*color) * 255 + alpha / 2)
+                .checked_div(alpha)
+                .unwrap_or(0)
+                .min(255) as u8;
+        }
+    }
+    resized
 }
 
 fn emoji_mark(picture: &mut image::RgbaImage, emoji: &str, at: (f32, f32), size: f32) {
@@ -1085,6 +1114,63 @@ mod tests {
         let standard =
             turned_cropped_marked_quality(thin, PictureCrop::full(4000, 1), 0, &[], false).unwrap();
         assert_eq!(decoded(&standard).dimensions(), (1600, 1));
+    }
+
+    #[test]
+    fn standard_export_ignores_hidden_rgb_when_downsampling() {
+        let picture = |hidden: [u8; 3]| {
+            image::RgbaImage::from_fn(4096, 8, |x, _| {
+                if x < 2048 {
+                    image::Rgba([hidden[0], hidden[1], hidden[2], 0])
+                } else {
+                    image::Rgba([0, 0, 255, 255])
+                }
+            })
+        };
+        let save = |hidden| {
+            let edited = turned_cropped_marked_quality(
+                picture(hidden),
+                PictureCrop::full(4096, 8),
+                0,
+                &[],
+                false,
+            )
+            .expect("standard export");
+            assert_eq!(edited.extension, "png");
+            decoded(&edited)
+        };
+        let red = save([255, 0, 0]);
+        let green = save([0, 255, 0]);
+        assert_eq!(red.dimensions(), (1600, 3));
+        assert_eq!(red, green, "hidden RGB changed visible exported pixels");
+    }
+
+    #[test]
+    fn thin_stroke_upscale_ignores_hidden_rgb() {
+        let picture = |hidden: [u8; 3]| {
+            image::RgbaImage::from_fn(32, 32, |x, _| {
+                if x < 16 {
+                    image::Rgba([hidden[0], hidden[1], hidden[2], 0])
+                } else {
+                    image::Rgba([0, 0, 255, 255])
+                }
+            })
+        };
+        let marks = [PictureMark::Stroke {
+            points: vec![(24.0, 24.0)],
+            color: [0, 255, 0],
+            radius: 0.125,
+        }];
+        let save = |hidden| {
+            let edited =
+                turned_cropped_marked(picture(hidden), PictureCrop::full(32, 32), 0, &marks)
+                    .expect("thin stroke export");
+            decoded(&edited)
+        };
+        let red = save([255, 0, 0]);
+        let green = save([0, 255, 0]);
+        assert_eq!(red.dimensions(), (256, 256));
+        assert_eq!(red, green, "hidden RGB changed visible marked pixels");
     }
 
     #[test]

@@ -835,14 +835,13 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
                 .data(|data| data.get_temp::<usize>(area_id().with("editing-text")))
             && let Some(PictureMark::Text {
                 at,
-                logical_at,
                 text,
                 color,
                 background,
                 size,
+                ..
             }) = edit.marks.get_mut(index)
         {
-            *logical_at = Some(*at);
             *color = COLORS[tool.color];
             *background = tool.background;
             let at = picture.min + vec2(at.0 * scale, at.1 * scale);
