@@ -3198,6 +3198,10 @@ impl App {
         }
         match phone {
             Some(digits) => crate::util::phone(digits),
+            // A bot whose profile has not named it yet (#1243).
+            None if crate::model::is_bot(id) => {
+                crate::i18n::gettext(self.locale, "AI assistant").into_owned()
+            }
             None => "Unknown".to_owned(),
         }
     }
@@ -26633,6 +26637,20 @@ mod name_tests {
         assert_eq!(app.chat_title_of(&chat.id), app.participant_names(&chat));
         assert_eq!(app.chat_title_of(&chat.id), "Ada, You");
         assert_eq!(app.chat_title_of("gone@g.us"), "Unknown");
+    }
+
+    /// An AI bot's chat is titled by the name its profile gave, and before
+    /// that by a generic label, never "Unknown" or its bare id (#1243).
+    #[test]
+    fn a_bot_chat_is_never_titled_unknown() {
+        let mut app = app();
+        let id = "1807000000000001@bot";
+        app.chats
+            .push(Chat::new(id.into(), "1807000000000001".into()));
+        assert_eq!(app.chat_title_of(id), "AI assistant");
+        assert_eq!(app.display_name("1807000000000002@bot"), "AI assistant");
+        app.chats.last_mut().unwrap().name = "Fixture AI".into();
+        assert_eq!(app.chat_title_of(id), "Fixture AI");
     }
 
     #[test]

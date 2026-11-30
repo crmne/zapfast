@@ -553,6 +553,12 @@ pub fn is_number_only(name: &str) -> bool {
             .all(|c| c.is_ascii_digit() || matches!(c, '+' | ' ' | '(' | ')' | '-' | '\u{2219}'))
 }
 
+/// Whether `id` is an AI bot's chat (Meta AI, or an agent such as Muse).
+pub fn is_bot(id: &str) -> bool {
+    id.rsplit_once('@')
+        .is_some_and(|(_, server)| server == "bot")
+}
+
 /// Extracts digits from a `<phone>@s.whatsapp.net` id.
 pub fn phone_of(id: &str) -> Option<&str> {
     let (user, server) = id.split_once('@')?;
