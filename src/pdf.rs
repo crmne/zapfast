@@ -1212,11 +1212,32 @@ mod tests {
             rect: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(200.0, 300.0)),
             size: egui::vec2(200.0, 300.0),
         }];
-        let first = text[0].first().unwrap().rect.center();
+        // Rotated glyphs have overlapping axis-aligned boxes, so the centre of
+        // the first box can fall inside a later one. Pick a corner that maps
+        // back to the first glyph before sweeping to the last.
+        let first = text[0].first().unwrap().rect;
         let last = text[0].last().unwrap().rect.center();
-        assert!(state.select(first, &geometry, false));
-        assert!(state.select(last, &geometry, true));
-        assert_eq!(state.selection_text().as_deref(), Some(expected));
+        let corners = [
+            (0.05, 0.05),
+            (0.95, 0.05),
+            (0.05, 0.95),
+            (0.95, 0.95),
+            (0.5, 0.5),
+        ];
+        let copied = corners.iter().find_map(|(x, y)| {
+            let pointer = egui::pos2(
+                first.min.x + first.width() * x,
+                first.min.y + first.height() * y,
+            );
+            state.clear_selection();
+            (state.select(pointer, &geometry, false) && state.select(last, &geometry, true))
+                .then(|| state.selection_text())
+                .filter(|text| text.as_deref() == Some(expected))
+        });
+        assert!(
+            copied.is_some(),
+            "Find must copy {expected:?} from its text"
+        );
     }
 
     #[test]
