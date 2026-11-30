@@ -915,6 +915,11 @@ Members who are not admins see **Add members** and **Invite via link** only
 when the group lets every member add people or share its link. ZapFast keeps
 the link only while the details are open, never on disk.
 
+Click **View all** beside **Members** (or **View all N members** beneath a long
+member list) to expand the full member list across the height of the info panel.
+Use the search box to filter members by name or phone number, and press `Escape`
+or the back button to return to the overview.
+
 **Media, links and docs** in the panel lists the photos and videos, the
 documents, and the links shared in the chat, newest first: click a photo or a
 document to go to its message, or a link to open it in the browser.
