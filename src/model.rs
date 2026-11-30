@@ -3440,6 +3440,10 @@ pub enum Action {
     DeactivateCommunity(ChatId),
     /// Loads participants across all linked groups of a community.
     LoadCommunityMembers(ChatId),
+    /// Pins or unpins a community in the Communities tab.
+    TogglePinCommunity(ChatId),
+    /// Collapses or expands a community card in the Communities tab.
+    ToggleCollapseCommunity(ChatId),
     /// Replaces the labels worn by one chat.
     SetChatLabels {
         chat: ChatId,

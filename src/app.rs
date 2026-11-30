@@ -3049,6 +3049,36 @@ impl App {
         chat.is_parent_group || self.communities.iter().any(|c| c.id == chat.id)
     }
 
+    /// Whether `community_id` is pinned in the Communities tab for the active account.
+    pub fn is_community_pinned(&self, community_id: &str) -> bool {
+        self.account()
+            .settings
+            .pinned_communities
+            .iter()
+            .any(|id| id == community_id)
+    }
+
+    /// Whether `community_id` is collapsed in the Communities tab for the active account.
+    pub fn is_community_collapsed(&self, community_id: &str) -> bool {
+        self.account()
+            .settings
+            .collapsed_communities
+            .iter()
+            .any(|id| id == community_id)
+    }
+
+    /// Most recent `last_activity` timestamp across all non-locked chats in `community`.
+    pub fn community_last_activity(&self, community: &crate::model::CommunityInfo) -> i64 {
+        community
+            .subgroups
+            .iter()
+            .filter_map(|sg| self.chat(&sg.id))
+            .filter(|chat| !chat.locked && !chat.left)
+            .map(|chat| chat.last_activity)
+            .max()
+            .unwrap_or(0)
+    }
+
     /// Whether the current user can manage `community_id` (add/unlink groups or deactivate).
     pub fn can_manage_community(&self, community_id: &str) -> bool {
         if self
@@ -5579,6 +5609,8 @@ impl App {
                 self.communities_loading = false;
                 self.joining_subgroups.clear();
                 self.community_ui.clear_all();
+                self.account_mut().settings.pinned_communities.clear();
+                self.account_mut().settings.collapsed_communities.clear();
                 self.open_chat = None;
                 // Every recorded place named a chat of the account that just
                 // went away, but only when that account is the one on screen.
@@ -9991,6 +10023,24 @@ impl App {
                     self.community_ui.members_loading = false;
                     self.community_ui.members_error = Some("Not connected to WhatsApp.".to_owned());
                 }
+            }
+            Action::TogglePinCommunity(community) => {
+                let pinned = &mut self.account_mut().settings.pinned_communities;
+                if let Some(pos) = pinned.iter().position(|id| id == &community) {
+                    pinned.remove(pos);
+                } else {
+                    pinned.push(community);
+                }
+                self.apply(Action::SettingsChanged, ctx);
+            }
+            Action::ToggleCollapseCommunity(community) => {
+                let collapsed = &mut self.account_mut().settings.collapsed_communities;
+                if let Some(pos) = collapsed.iter().position(|id| id == &community) {
+                    collapsed.remove(pos);
+                } else {
+                    collapsed.push(community);
+                }
+                self.apply(Action::SettingsChanged, ctx);
             }
             Action::SetChatLabels { chat, labels } => {
                 self.backend.send(Command::SetChatLabels { chat, labels });

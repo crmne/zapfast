@@ -206,7 +206,7 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
     }
 
     let needle = crate::util::search_key(app.communities_search.trim());
-    let communities: Vec<CommunityInfo> = app
+    let mut communities: Vec<CommunityInfo> = app
         .communities
         .iter()
         .filter(|community| {
@@ -220,6 +220,16 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
         })
         .cloned()
         .collect();
+    communities.sort_by(|a, b| {
+        let a_pinned = app.is_community_pinned(&a.id);
+        let b_pinned = app.is_community_pinned(&b.id);
+        let a_activity = app.community_last_activity(a);
+        let b_activity = app.community_last_activity(b);
+        b_pinned
+            .cmp(&a_pinned)
+            .then_with(|| b_activity.cmp(&a_activity))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
 
     if communities.is_empty() {
         widgets::empty_state(
@@ -272,6 +282,10 @@ fn community_card(
     };
     let locale = app.locale;
     let visible_count = visible_subgroups(app, community).len();
+    let pinned = app.is_community_pinned(&community.id);
+    let collapsed = needle.is_empty() && app.is_community_collapsed(&community.id);
+    let last_activity = app.community_last_activity(community);
+    let locale = app.locale;
 
     Frame::new()
         .fill(fill)
@@ -284,6 +298,28 @@ fn community_card(
             // Community header row
             let (header_rect, header_resp) =
                 ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
+            let toggle_spot = Rect::from_center_size(
+                pos2(header_rect.right() - 14.0, header_rect.center().y),
+                Vec2::splat(24.0),
+            );
+            let toggle_resp = ui
+                .interact(
+                    toggle_spot,
+                    ui.scope_id().with(("community-toggle", &community.id)),
+                    Sense::click(),
+                )
+                .tab_stop(next_stop(stop_index, Stop::CommunityList))
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let toggle_label = if collapsed {
+                format!("{} {}", gettext(locale, "Expand"), community.name)
+            } else {
+                format!("{} {}", gettext(locale, "Collapse"), community.name)
+            };
+            toggle_resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &toggle_label)
+            });
+            theme::reveal_focus(&toggle_resp);
+
             let header_resp = header_resp.tab_stop(next_stop(stop_index, Stop::CommunityList));
             theme::reveal_focus(&header_resp);
             header_resp.widget_info(|| {
@@ -299,7 +335,7 @@ fn community_card(
                 )
             });
             if ui.is_rect_visible(header_rect) {
-                if header_resp.hovered() || header_resp.has_focus() {
+                if (header_resp.hovered() && !toggle_resp.hovered()) || header_resp.has_focus() {
                     ui.painter().rect_filled(
                         header_rect,
                         CornerRadius::same(8),
@@ -319,10 +355,51 @@ fn community_card(
                     &community.id,
                     picture.as_deref(),
                 );
-                let text_left = header_rect.left() + 50.0;
                 let unread = app.community_unread(community);
-                let right_reserve = if unread > 0 { 28.0 } else { 18.0 };
-                let text_width = (header_rect.right() - text_left - right_reserve).max(40.0);
+                let mut right_edge = toggle_spot.left() - 4.0;
+                if toggle_resp.hovered() || toggle_resp.has_focus() {
+                    ui.painter()
+                        .circle_filled(toggle_spot.center(), 12.0, palette.surface_active);
+                }
+                let toggle_icon = if collapsed {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronUp
+                };
+                theme::paint_icon(
+                    ui,
+                    toggle_icon,
+                    toggle_spot,
+                    15.0,
+                    if toggle_resp.hovered() {
+                        palette.text
+                    } else {
+                        palette.secondary
+                    },
+                );
+
+                if unread > 0 {
+                    let badge_width = widgets::unread_indicator(
+                        ui,
+                        palette,
+                        pos2(right_edge - 10.0, header_rect.center().y),
+                        u32::try_from(unread).unwrap_or(u32::MAX),
+                        false,
+                        false,
+                    );
+                    right_edge -= badge_width + 6.0;
+                }
+                if pinned {
+                    let pin_rect = Rect::from_center_size(
+                        pos2(right_edge - 8.0, header_rect.center().y),
+                        Vec2::splat(14.0),
+                    );
+                    theme::paint_icon(ui, Icon::Pin, pin_rect, 13.0, palette.accent);
+                    right_edge = pin_rect.left() - 6.0;
+                }
+
+                let text_left = header_rect.left() + 50.0;
+                let text_width = (right_edge - text_left).max(40.0);
                 let title = widgets::line(
                     ui,
                     &community.name,
@@ -333,45 +410,73 @@ fn community_card(
                 );
                 title.paint(ui, pos2(text_left, header_rect.top() + 7.0), palette.text);
 
-                let meta = match (visible_count, community.participant_count) {
-                    (g, Some(m)) if g > 0 => format!(
-                        "{} · {}",
-                        groups_count_label(locale, g),
-                        members_count_label(locale, m as usize)
-                    ),
-                    (g, None) if g > 0 => groups_count_label(locale, g),
-                    (_, Some(m)) => members_count_label(locale, m as usize),
-                    _ => gettext(locale, "Community").into_owned(),
+                let mut meta_parts: Vec<String> = Vec::new();
+                if visible_count > 0 {
+                    meta_parts.push(groups_count_label(locale, visible_count));
+                }
+                if collapsed && last_activity > 0 {
+                    meta_parts.push(crate::util::chat_stamp(locale, last_activity));
+                } else if let Some(m) = community.participant_count {
+                    meta_parts.push(members_count_label(locale, m as usize));
+                }
+                let meta = if meta_parts.is_empty() {
+                    gettext(locale, "Community").into_owned()
+                } else {
+                    meta_parts.join(" · ")
                 };
                 let meta_line =
                     widgets::line(ui, &meta, theme::regular(11.5), palette.dim, text_width, 1);
                 meta_line.paint(ui, pos2(text_left, header_rect.top() + 26.0), palette.dim);
+            }
 
-                if unread > 0 {
-                    widgets::unread_indicator(
+            let header_resp = header_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            egui::Popup::context_menu(&header_resp)
+                .width(196.0)
+                .frame(widgets::menu_frame(palette))
+                .show(|ui| {
+                    let (pin_icon, pin_label) = if pinned {
+                        (Icon::PinOff, gettext(locale, "Unpin community"))
+                    } else {
+                        (Icon::Pin, gettext(locale, "Pin community"))
+                    };
+                    if widgets::menu_item(ui, palette, Some(pin_icon), pin_label.as_ref()) {
+                        app.actions
+                            .push(Action::TogglePinCommunity(community.id.clone()));
+                        ui.close();
+                    }
+                    let (fold_icon, fold_label) = if collapsed {
+                        (Icon::ChevronDown, gettext(locale, "Expand"))
+                    } else {
+                        (Icon::ChevronUp, gettext(locale, "Collapse"))
+                    };
+                    if widgets::menu_item(ui, palette, Some(fold_icon), fold_label.as_ref()) {
+                        app.actions
+                            .push(Action::ToggleCollapseCommunity(community.id.clone()));
+                        ui.close();
+                    }
+                    widgets::menu_separator(ui, palette);
+                    if widgets::menu_item(
                         ui,
                         palette,
-                        pos2(header_rect.right() - 14.0, header_rect.center().y),
-                        u32::try_from(unread).unwrap_or(u32::MAX),
-                        false,
-                        false,
-                    );
-                } else {
-                    let chev = Rect::from_center_size(
-                        pos2(header_rect.right() - 10.0, header_rect.center().y),
-                        Vec2::splat(14.0),
-                    );
-                    Icon::ChevronRight
-                        .image(palette.dim, 14.0)
-                        .paint_at(ui, chev);
-                }
-            }
-            if header_resp
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
+                        Some(Icon::ChevronRight),
+                        gettext(locale, "Open overview").as_ref(),
+                    ) {
+                        app.actions
+                            .push(Action::OpenCommunity(community.id.clone()));
+                        ui.close();
+                    }
+                });
+
+            if toggle_resp.clicked() {
+                app.actions
+                    .push(Action::ToggleCollapseCommunity(community.id.clone()));
+            } else if header_resp.clicked() {
                 app.actions
                     .push(Action::OpenCommunity(community.id.clone()));
+            }
+
+            if collapsed {
+                return;
             }
 
             // Announcements row pinned right under the community header
@@ -784,6 +889,18 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                     Dialog::CreateCommunitySubgroup(community.id.clone()),
                                 ));
                             }
+                        }
+                        let pinned = app.is_community_pinned(&community.id);
+                        let pin_label = if pinned {
+                            gettext(locale, "Unpin")
+                        } else {
+                            gettext(locale, "Pin")
+                        };
+                        let pin_btn = theme::pill_button(ui, &palette, pin_label.as_ref(), false)
+                            .tab_stop(next_stop(&mut overview_stop, Stop::CommunityOverview));
+                        if pin_btn.clicked() {
+                            app.actions
+                                .push(Action::TogglePinCommunity(community.id.clone()));
                         }
                         let refresh_label = if app.communities_loading {
                             gettext(locale, "Refreshing…")
@@ -2474,5 +2591,120 @@ mod tests {
             .unwrap_or_default();
         assert!(labels.iter().any(|l| l == "José Silva"), "{labels:?}");
         assert!(!labels.iter().any(|l| l == "Ada Lovelace"), "{labels:?}");
+    }
+
+    #[test]
+    fn communities_sort_pinned_then_newest_activity_and_support_collapse_expand() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+
+        let make_comm = |id: &str, name: &str, sub_id: &str| CommunityInfo {
+            id: id.into(),
+            name: name.into(),
+            description: None,
+            participant_count: Some(5),
+            subgroups: vec![CommunitySubgroup {
+                id: sub_id.into(),
+                name: format!("{name} Chat"),
+                participant_count: Some(5),
+                is_default_sub_group: false,
+                is_general_chat: false,
+                is_hidden_group: false,
+            }],
+        };
+
+        app.communities = vec![
+            make_comm("alpha@g.us", "Alpha", "alpha-sub@g.us"),
+            make_comm("beta@g.us", "Beta", "beta-sub@g.us"),
+            make_comm("gamma@g.us", "Gamma", "gamma-sub@g.us"),
+        ];
+
+        let mut c_alpha = Chat::new("alpha-sub@g.us".into(), "Alpha Chat".into());
+        c_alpha.last_activity = 100;
+        let mut c_beta = Chat::new("beta-sub@g.us".into(), "Beta Chat".into());
+        c_beta.last_activity = 500;
+        let mut c_gamma = Chat::new("gamma-sub@g.us".into(), "Gamma Chat".into());
+        c_gamma.last_activity = 300;
+        app.chats = vec![c_alpha, c_beta, c_gamma];
+
+        // Pin Alpha even though it has the oldest activity; order must be Alpha, Beta, Gamma.
+        app.account_mut()
+            .settings
+            .pinned_communities
+            .push("alpha@g.us".into());
+        // Collapse Beta so its subgroup row is hidden unless searching.
+        app.account_mut()
+            .settings
+            .collapsed_communities
+            .push("beta@g.us".into());
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let draw_list = |app: &mut App| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(360.0, 720.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    list(app, ui);
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+
+        let _ = draw_list(&mut app);
+        let output = draw_list(&mut app);
+        let nodes = output
+            .platform_output
+            .accesskit_update
+            .expect("accessibility tree")
+            .nodes;
+        let header_y = |label: &str| {
+            nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .and_then(|(_, node)| node.bounds().map(|b| b.y0))
+                .unwrap_or_else(|| panic!("missing header {label}"))
+        };
+        assert!(header_y("Alpha (1 groups)") < header_y("Beta (1 groups)"));
+        assert!(header_y("Beta (1 groups)") < header_y("Gamma (1 groups)"));
+
+        // Collapsed Beta hides its subgroup row when not searching.
+        assert!(
+            !nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Beta Chat")),
+            "collapsed community hides subgroup rows"
+        );
+        // Expanded Alpha and Gamma show their subgroup rows.
+        assert!(
+            nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Alpha Chat"))
+        );
+        assert!(
+            nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Gamma Chat"))
+        );
+
+        // Searching temporarily expands matching collapsed communities.
+        app.communities_search = "Beta Chat".into();
+        let _ = draw_list(&mut app);
+        let search_out = draw_list(&mut app);
+        let search_nodes = search_out
+            .platform_output
+            .accesskit_update
+            .expect("search tree")
+            .nodes;
+        assert!(
+            search_nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Beta Chat")),
+            "search reveals subgroup inside collapsed community"
+        );
     }
 }
