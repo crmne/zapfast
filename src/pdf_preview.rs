@@ -1394,6 +1394,7 @@ mod tests {
     #[test]
     fn an_explicit_page_button_keeps_priority_over_search() {
         let mut state = test_state();
+        state.pages = vec![(200.0, 300.0); 2];
         acknowledge_pending(&mut state);
         state.move_page(1);
         state.set_query("later".into());

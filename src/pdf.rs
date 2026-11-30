@@ -6,9 +6,10 @@ use std::sync::Arc;
 use std::sync::Condvar;
 use std::sync::Mutex;
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use egui::ColorImage;
 use hayro::hayro_interpret::font::{Glyph, GlyphRun};
@@ -89,19 +90,33 @@ pub struct Request {
 /// stays loaded, so the target is shared rather than captured once at spawn.
 type SharedContext = Arc<RwLock<egui::Context>>;
 
-/// Cleanups outlive the `Worker` value. A new document waits for them on its
-/// worker thread, so dismissal stays quick without two pages rendering at once.
-static PENDING_CLEANUPS: Mutex<usize> = Mutex::new(0);
+/// Cleanups outlive the `Worker` value. A new document waits on its worker
+/// thread only for the cleanups already pending when it was spawned, so
+/// dismissal stays quick without two pages rendering at once. A worker never
+/// waits for the cleanup that joins itself.
+static NEXT_CLEANUP: AtomicU64 = AtomicU64::new(1);
+static PENDING_CLEANUPS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 static CLEANUP_DONE: Condvar = Condvar::new();
 
-fn wait_for_previous_workers() {
+fn pending_cleanups() -> Vec<u64> {
+    PENDING_CLEANUPS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+fn wait_for_previous_cleanups(ids: &[u64], cancelled: &AtomicBool) {
     let mut pending = PENDING_CLEANUPS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    while *pending != 0 {
-        pending = CLEANUP_DONE
-            .wait(pending)
+    while ids.iter().any(|id| pending.contains(id)) {
+        if stopped(cancelled) {
+            return;
+        }
+        let (guard, _) = CLEANUP_DONE
+            .wait_timeout(pending, Duration::from_millis(50))
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        pending = guard;
     }
 }
 
@@ -124,11 +139,12 @@ impl Drop for Worker {
         self.requests.take();
         self.events.take();
         if let Some(join) = self.join.take() {
+            let id = NEXT_CLEANUP.fetch_add(1, Ordering::Relaxed);
             {
                 let mut pending = PENDING_CLEANUPS
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                *pending += 1;
+                pending.push(id);
             }
             let spawned = thread::Builder::new()
                 .name(CLEANUP_THREAD_NAME.into())
@@ -137,7 +153,7 @@ impl Drop for Worker {
                     let mut pending = PENDING_CLEANUPS
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    *pending -= 1;
+                    pending.retain(|pending| *pending != id);
                     CLEANUP_DONE.notify_all();
                 });
             if spawned.is_err() {
@@ -146,7 +162,7 @@ impl Drop for Worker {
                 let mut pending = PENDING_CLEANUPS
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                *pending -= 1;
+                pending.retain(|pending| *pending != id);
                 CLEANUP_DONE.notify_all();
             }
         }
@@ -162,9 +178,19 @@ impl Worker {
         let worker_cancel = Arc::clone(&cancelled);
         let context = Arc::new(RwLock::new(ctx));
         let worker_context = Arc::clone(&context);
+        let predecessors = pending_cleanups();
         let join = thread::Builder::new()
             .name(WORKER_THREAD_NAME.into())
-            .spawn(move || run(path, request_rx, event_tx, worker_context, worker_cancel))?;
+            .spawn(move || {
+                run(
+                    path,
+                    request_rx,
+                    event_tx,
+                    worker_context,
+                    worker_cancel,
+                    predecessors,
+                )
+            })?;
         Ok(Self {
             requests: Some(request_tx),
             events: Some(event_rx),
@@ -233,8 +259,9 @@ fn run(
     events: SyncSender<Event>,
     context: SharedContext,
     cancelled: Arc<AtomicBool>,
+    predecessors: Vec<u64>,
 ) {
-    wait_for_previous_workers();
+    wait_for_previous_cleanups(&predecessors, &cancelled);
     if stopped(&cancelled) {
         return;
     }
@@ -1078,6 +1105,42 @@ mod tests {
         started_rx.recv().unwrap();
         drop(worker);
         release_tx.send(()).unwrap();
+    }
+
+    #[test]
+    fn a_worker_does_not_wait_for_its_own_cleanup() {
+        let id = NEXT_CLEANUP.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut pending = PENDING_CLEANUPS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            pending.push(id);
+        }
+        wait_for_previous_cleanups(&[], &AtomicBool::new(false));
+        let mut pending = PENDING_CLEANUPS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        pending.retain(|pending| *pending != id);
+    }
+
+    #[test]
+    fn a_cancelled_worker_leaves_the_predecessor_wait() {
+        let id = NEXT_CLEANUP.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut pending = PENDING_CLEANUPS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            pending.push(id);
+        }
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancelled);
+        let join = thread::spawn(move || wait_for_previous_cleanups(&[id], &worker_cancel));
+        cancelled.store(true, Ordering::Relaxed);
+        join.join().unwrap();
+        let mut pending = PENDING_CLEANUPS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        pending.retain(|pending| *pending != id);
     }
 
     #[test]
