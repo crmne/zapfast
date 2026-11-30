@@ -295,7 +295,7 @@ fn search_and_filters(app: &mut App, ui: &mut egui::Ui) {
             ui,
             app.locale,
             &palette,
-            egui::Id::new("communities-search"),
+            egui::Id::unique("communities-search"),
             &mut text,
             hint.as_ref(),
             width,
