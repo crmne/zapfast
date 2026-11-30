@@ -1892,6 +1892,7 @@ mod tests {
                         delta: vec2(0.0, -30.0),
                         modifiers: Modifiers::NONE,
                         phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
                     },
                 ],
             );
@@ -1918,6 +1919,7 @@ mod tests {
                         delta: vec2(0.0, 30.0),
                         modifiers: Modifiers::NONE,
                         phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
                     },
                 ],
             );
@@ -1934,6 +1936,7 @@ mod tests {
                         delta: vec2(0.0, 30.0),
                         modifiers: Modifiers::NONE,
                         phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
                     },
                 ],
             );
