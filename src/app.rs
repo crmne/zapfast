@@ -11569,6 +11569,14 @@ impl App {
 
     /// Plays or pauses a video in its message. A video message, the round
     /// kind, sends its played receipt like a voice message.
+    /// Whether a Status story is on screen. Its page draws no chat, so a
+    /// chat's media asked to play meanwhile (a download that finished, the
+    /// next of a run of voice messages) was queued before and must not
+    /// take the story's sound.
+    fn status_story_open(&self) -> bool {
+        self.page == Page::Status && self.status_selected.is_some()
+    }
+
     fn play_video(&mut self, message: String, path: PathBuf) {
         // The Status draft's preview belongs to no chat: the Status page
         // usually has none open.
@@ -11585,6 +11593,9 @@ impl App {
             self.video.set_expanded(true);
             self.video.toggle(&message, &path);
             self.video_chat = None;
+            return;
+        }
+        if self.status_story_open() {
             return;
         }
         let Some(chat) = self.open_chat.clone() else {
@@ -11691,6 +11702,9 @@ impl App {
 
     /// Plays or pauses audio and sends the first played receipt when needed.
     fn play_voice(&mut self, message: String, path: PathBuf) {
+        if self.status_story_open() {
+            return;
+        }
         self.video.stop();
         self.voice_wanted = None;
         self.voice_chat = self.open_chat.clone();
@@ -28886,6 +28900,42 @@ mod status_tests {
             app.video_wanted.is_none(),
             "a chat video still downloading must not replace the Status clip"
         );
+    }
+
+    #[test]
+    fn a_chat_voice_queued_before_a_status_clip_does_not_take_its_sound() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        app.blocklist.ids = Some(Default::default());
+        app.page = Page::Status;
+        let story = item();
+        app.statuses.push(story.clone());
+        app.select_status(story.sender, story.id);
+        let status_key = "status:15550002222@s.whatsapp.net:post";
+        app.video.toggle(status_key, &root.path().join("clip.mp4"));
+        app.open_chat = Some("15550001111@s.whatsapp.net".into());
+        let ctx = egui::Context::default();
+        // A chat download finished in the same frame and queued its play.
+        app.apply(
+            Action::PlayVoice {
+                message: "chat-voice".into(),
+                path: root.path().join("voice.ogg"),
+            },
+            &ctx,
+        );
+        app.apply(
+            Action::PlayVideo {
+                message: "chat-video".into(),
+                path: root.path().join("chat.mp4"),
+            },
+            &ctx,
+        );
+        assert_eq!(
+            app.video.message(),
+            Some(status_key),
+            "the story keeps its clip"
+        );
+        assert!(app.player.current().is_none());
     }
 
     #[test]
