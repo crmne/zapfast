@@ -4030,3 +4030,82 @@ msgstr "přehráno"
 #: src/a11y.rs:362
 msgid "not sent"
 msgstr "neodesláno"
+
+msgctxt "month in a date"
+msgid "January"
+msgstr "ledna"
+
+msgctxt "month in a date"
+msgid "February"
+msgstr "února"
+
+msgctxt "month in a date"
+msgid "March"
+msgstr "března"
+
+msgctxt "month in a date"
+msgid "April"
+msgstr "dubna"
+
+msgctxt "month in a date"
+msgid "May"
+msgstr "května"
+
+msgctxt "month in a date"
+msgid "June"
+msgstr "června"
+
+msgctxt "month in a date"
+msgid "July"
+msgstr "července"
+
+msgctxt "month in a date"
+msgid "August"
+msgstr "srpna"
+
+msgctxt "month in a date"
+msgid "September"
+msgstr "září"
+
+msgctxt "month in a date"
+msgid "October"
+msgstr "října"
+
+msgctxt "month in a date"
+msgid "November"
+msgstr "listopadu"
+
+msgctxt "month in a date"
+msgid "December"
+msgstr "prosince"
+
+msgid "Voice message speed"
+msgstr "Rychlost hlasových zpráv"
+
+msgid "Join the call?"
+msgstr "Připojit se k hovoru?"
+
+msgid ""
+"This link joins a video call. Your microphone and camera turn on as you join."
+msgstr ""
+"Tento odkaz vás připojí k videohovoru. Po připojení se zapne mikrofon a "
+"kamera."
+
+msgid "This link joins a voice call. Your microphone turns on as you join."
+msgstr "Tento odkaz vás připojí k hlasovému hovoru. Po připojení se zapne mikrofon."
+
+msgid "Join"
+msgstr "Připojit se"
+
+msgid "Show in the menu bar"
+msgstr "Zobrazit v řádku nabídek"
+
+msgid "Closing the window keeps ZapFast in the Dock. Quit with Ctrl+Q."
+msgstr "Zavřením okna ZapFast zůstane v Docku. Ukončíte ho pomocí Ctrl+Q."
+
+#, rust-format
+msgid "{} group in common"
+msgid_plural "{} groups in common"
+msgstr[0] "{} společná skupina"
+msgstr[1] "{} společné skupiny"
+msgstr[2] "{} společných skupin"

@@ -1537,6 +1537,16 @@ mod tests {
         assert_eq!(month_in_date(Locale::Polish, 9), "września");
     }
 
+    /// Czech writes a month after a day's number in its genitive form too.
+    #[test]
+    fn czech_dates_take_the_month_in_a_date() {
+        let date = jiff::civil::date(2026, 11, 26);
+        assert_eq!(month_in_date(Locale::Czech, 11), "listopadu");
+        assert_eq!(month_in_date(Locale::Czech, 9), "září");
+        assert_eq!(month_heading(Locale::Czech, date), "listopad 2026");
+        assert!(long_date(Locale::Czech, date).ends_with(" 26 listopadu 2026"));
+    }
+
     #[test]
     fn portuguese_stamps_are_translated() {
         let when = Timestamp::from_second(1_700_000_000)
