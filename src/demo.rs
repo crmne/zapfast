@@ -12463,6 +12463,127 @@ mod tests {
         }
     }
 
+    /// A video's poster fills its bubble without being stretched: a wide
+    /// poster on a tall video shows its middle at its own shape (#1191).
+    #[test]
+    fn a_video_poster_of_another_shape_is_cropped_not_stretched() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let chat = sample_ids()[0].to_owned();
+        let poster = {
+            let image = image::RgbImage::from_pixel(120, 40, image::Rgb([200, 120, 40]));
+            let mut bytes = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 80)
+                .encode_image(&image)
+                .unwrap();
+            bytes
+        };
+        let mut clip = message(
+            &chat,
+            "tall-video",
+            false,
+            100,
+            Content::Video {
+                caption: None,
+                media: media("video/mp4", 900_000, Some(360), Some(640)),
+                seconds: Some(10),
+                gif: false,
+                note: false,
+            },
+        );
+        clip.thumbnail = Some(poster);
+        app.conversations.get_mut(&chat).unwrap().messages = vec![clip];
+        let bubble = crate::ui::conversation::bubble_id(&chat, "tall-video").with("rect");
+        // A picture paints as a rectangle filled with its texture. The
+        // poster is the one painted inside the bubble with only part of its
+        // texture: anything else there covers its whole texture.
+        let mut painted = Vec::new();
+        for _ in 0..200 {
+            let shapes = frame_sized(&mut app, &ctx, 780.0, vec![]);
+            let rect = ctx.data(|data| data.get_temp::<egui::Rect>(bubble));
+            painted = rect.map_or_else(Vec::new, |rect| {
+                shapes
+                    .iter()
+                    .filter_map(|clipped| match &clipped.shape {
+                        egui::Shape::Rect(shape) if rect.contains_rect(shape.rect) => shape
+                            .brush
+                            .as_ref()
+                            .filter(|brush| brush.fill_texture_id != egui::TextureId::default())
+                            .map(|brush| (shape.rect, brush.uv)),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            if painted.iter().any(|(_, uv)| uv.width() < 0.99) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let uv = painted
+            .iter()
+            .map(|(_, uv)| *uv)
+            .find(|uv| uv.width() < 0.99)
+            .unwrap_or_else(|| panic!("no cropped poster among {painted:?}"));
+        // 3:1 into 9:16 keeps a 0.1875-wide middle strip, all of its height.
+        assert!(
+            (uv.width() - 0.1875).abs() < 0.01,
+            "{uv:?} stretches the poster"
+        );
+        assert!((uv.height() - 1.0).abs() < 0.01, "{uv:?}");
+    }
+
+    /// The notice on a picture whose download failed wraps inside its
+    /// tile, however narrow the picture is (#1191).
+    #[test]
+    fn a_failed_download_notice_stays_inside_a_narrow_picture() {
+        for from_me in [false, true] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            let chat = sample_ids()[0].to_owned();
+            let mut picture = media("image/jpeg", 40_000, Some(90), Some(160));
+            picture.state = crate::model::MediaState::Failed("timed out".into());
+            app.conversations.get_mut(&chat).unwrap().messages = vec![message(
+                &chat,
+                "narrow-failed",
+                from_me,
+                100,
+                Content::Image {
+                    caption: None,
+                    media: picture,
+                    motion: None,
+                },
+            )];
+            render(&mut app, &ctx);
+            let shapes = frame_sized(&mut app, &ctx, 780.0, vec![]);
+            let rect = ctx
+                .data(|data| {
+                    data.get_temp::<egui::Rect>(
+                        crate::ui::conversation::bubble_id(&chat, "narrow-failed").with("rect"),
+                    )
+                })
+                .expect("the picture is on screen");
+            fn find(shape: &egui::Shape) -> Option<egui::Rect> {
+                match shape {
+                    egui::Shape::Text(text) if text.galley.text().contains("Download failed") => {
+                        Some(text.galley.rect.translate(text.pos.to_vec2()))
+                    }
+                    egui::Shape::Vec(shapes) => shapes.iter().find_map(find),
+                    _ => None,
+                }
+            }
+            let notice = shapes
+                .iter()
+                .find_map(|clipped| find(&clipped.shape))
+                .expect("the failure notice is drawn");
+            assert!(
+                rect.contains_rect(notice),
+                "from_me={from_me}: {notice:?} runs out of {rect:?}"
+            );
+        }
+    }
+
     #[test]
     fn the_speed_chip_cycles_and_the_menu_offers_every_speed() {
         let mut app = app();
