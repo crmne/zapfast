@@ -19,7 +19,7 @@ use hayro::hayro_interpret::{
 };
 use hayro::hayro_syntax::object::dict::Dict;
 use hayro::hayro_syntax::object::dict::keys::{PREV, XREF_STM};
-use hayro::hayro_syntax::object::{ObjectIdentifier, Stream};
+use hayro::hayro_syntax::object::{Object, ObjectIdentifier, Stream};
 use hayro::hayro_syntax::reader::{Reader, ReaderContext, ReaderExt};
 use hayro::hayro_syntax::{Filter, Pdf};
 use hayro::kurbo::{Point, Rect as KurboRect};
@@ -563,7 +563,6 @@ fn cross_reference_streams_within_bounds(
     let Some(start) = last_xref_offset(data) else {
         return Ok(());
     };
-    let invalid = "This file is not a readable PDF.";
     let context = ReaderContext::dummy();
     let mut visited = Vec::new();
     let mut pending = vec![start];
@@ -571,11 +570,11 @@ fn cross_reference_streams_within_bounds(
         if stopped(cancelled) {
             return Err("This PDF is no longer available.");
         }
-        if visited.contains(&offset) {
+        if offset >= data.len()
+            || visited.contains(&offset)
+            || visited.len() >= MAX_XREF_CHAIN_DEPTH
+        {
             continue;
-        }
-        if offset >= data.len() || visited.len() >= MAX_XREF_CHAIN_DEPTH {
-            return Err("This PDF is too complex to preview.");
         }
         visited.push(offset);
         let mut reader = Reader::new(data);
@@ -584,13 +583,13 @@ fn cross_reference_streams_within_bounds(
         let mut header = reader.clone();
         if header.read_without_context::<ObjectIdentifier>().is_some() {
             header.skip_white_spaces_and_comments();
-            let stream = header
-                .read_with_context::<Stream<'_>>(&context)
-                .ok_or(invalid)?;
+            let Some(Object::Stream(stream)) = header.read_with_context::<Object<'_>>(&context)
+            else {
+                continue;
+            };
             data_stream_within_bounds(&stream, &stream.filters(), limit)?;
             pending.extend(xref_predecessors(stream.dict()));
-        } else {
-            let trailer = xref_table_trailer(&mut reader, &context).ok_or(invalid)?;
+        } else if let Some(trailer) = xref_table_trailer(&mut reader, &context) {
             pending.extend(xref_predecessors(&trailer));
         }
     }
@@ -1411,8 +1410,15 @@ mod tests {
             .windows(8)
             .position(|window| window == b"trailer\n")
             .unwrap();
+        let tail = &bytes[trailer..];
+        let startxref = trailer
+            + tail
+                .windows(9)
+                .position(|window| window == b"startxref")
+                .unwrap();
         let mut fallback = bytes[..xref].to_vec();
-        fallback.extend_from_slice(&bytes[trailer..]);
+        fallback.extend_from_slice(&bytes[trailer..startxref]);
+        fallback.extend_from_slice(b"%%EOF\n");
         assert!(!fallback.windows(9).any(|window| window == b"startxref"));
         let cancelled = AtomicBool::new(false);
         assert_eq!(
@@ -1420,6 +1426,26 @@ mod tests {
             Ok(())
         );
         assert!(Pdf::new(fallback).is_ok(), "Hayro can rebuild this table");
+    }
+
+    #[test]
+    fn preflight_leaves_a_stale_startxref_to_hayro_fallback() {
+        let bytes = demo_pdf();
+        let startxref = bytes
+            .windows(9)
+            .rposition(|window| window == b"startxref")
+            .unwrap();
+        let mut fallback = bytes[..startxref].to_vec();
+        fallback.extend_from_slice(b"startxref\n9999\n%%EOF\n");
+        let cancelled = AtomicBool::new(false);
+        assert_eq!(
+            cross_reference_streams_within_bounds(&fallback, 64, &cancelled),
+            Ok(())
+        );
+        assert!(
+            Pdf::new(fallback).is_ok(),
+            "Hayro can ignore a stale offset"
+        );
     }
 
     #[test]
