@@ -8,7 +8,16 @@ use crate::i18n::Locale;
 /// Normalizes supported formatting without changing an international recipient.
 /// Accepts 7 to 15 ASCII digits, an optional leading plus, and balanced brackets.
 pub fn international_phone(input: &str) -> Option<String> {
+    let (_, digits) = phone_digits(input)?;
+    ((7..=15).contains(&digits.len()) && !digits.starts_with('0')).then_some(digits)
+}
+
+/// The digits of a typed or clicked number and whether it began with a plus.
+/// A plus, spaces, hyphens and one pair of brackets are formatting; anything
+/// else (an extension, a letter) would change the number, so it is refused.
+fn phone_digits(input: &str) -> Option<(bool, String)> {
     let input = input.trim();
+    let plus = input.starts_with('+');
     let input = input.strip_prefix('+').unwrap_or(input);
     let mut digits = String::new();
     let mut bracket = false;
@@ -21,7 +30,88 @@ pub fn international_phone(input: &str) -> Option<String> {
             _ => return None,
         }
     }
-    (!bracket && (7..=15).contains(&digits.len()) && !digits.starts_with('0')).then_some(digits)
+    (!bracket).then_some((plus, digits))
+}
+
+/// Like [`international_phone`], but reads a number without `+` or `00` as
+/// someone in `home` (the account's own region, from [`home_region`]) would
+/// dial it, using libphonenumber's metadata:
+///
+/// - a number with `+` or `00` is international, as typed;
+/// - otherwise it is read both as international digits and as a number
+///   dialled in `home`, and the one libphonenumber finds valid wins;
+/// - when both are valid, the home reading wins if the number starts with the
+///   region's trunk prefix (`0` in France, `8` in Russia), or if only it can
+///   be a mobile number, which a WhatsApp account almost always is; otherwise
+///   the digits stay international, as they always were;
+/// - when neither is valid, the digits are taken as international if
+///   [`international_phone`] accepts them, as before.
+///
+/// Italian landlines keep their leading `0`, which is part of the number.
+pub fn international_phone_with_default(
+    input: &str,
+    home: Option<phonenumber::country::Id>,
+) -> Option<String> {
+    let (plus, digits) = phone_digits(input)?;
+    if plus {
+        return international_phone(input);
+    }
+    if let Some(rest) = digits.strip_prefix("00") {
+        return international_phone(rest);
+    }
+    let Some(home) = home else {
+        return international_phone(&digits);
+    };
+    let valid = |number: phonenumber::PhoneNumber| {
+        phonenumber::is_valid(&number).then(|| {
+            let mut out = number.country().code().to_string();
+            out.push_str(&number.national().to_string());
+            (out, number)
+        })
+    };
+    let abroad = phonenumber::parse(None, format!("+{digits}"))
+        .ok()
+        .and_then(valid);
+    let local = phonenumber::parse(Some(home), &digits).ok().and_then(valid);
+    let chosen = match (abroad, local) {
+        (Some((abroad, _)), None) => abroad,
+        (None, Some((local, _))) => local,
+        (Some((abroad, abroad_number)), Some((local, local_number))) => {
+            let trunk = phonenumber::metadata::DATABASE
+                .by_id(home.as_ref())
+                .and_then(phonenumber::Metadata::national_prefix)
+                .is_some_and(|prefix| digits.starts_with(prefix));
+            let mobile = |number: &phonenumber::PhoneNumber| {
+                matches!(
+                    number.number_type(&phonenumber::metadata::DATABASE),
+                    phonenumber::Type::Mobile | phonenumber::Type::FixedLineOrMobile
+                )
+            };
+            if trunk || (mobile(&local_number) && !mobile(&abroad_number)) {
+                local
+            } else {
+                abroad
+            }
+        }
+        (None, None) => digits,
+    };
+    international_phone(&chosen)
+}
+
+/// The region of an account's own number (its digits, without `+`), whose
+/// dialling conventions [`international_phone_with_default`] applies. A
+/// number libphonenumber cannot place falls back to the main region of its
+/// country code (the United States for `1`).
+pub fn home_region(account: &str) -> Option<phonenumber::country::Id> {
+    let number = phonenumber::parse(None, format!("+{account}")).ok()?;
+    number.country().id().or_else(|| {
+        let regions = phonenumber::metadata::DATABASE.by_code(&number.country().code())?;
+        let main = regions
+            .iter()
+            .find(|region| region.is_main_country_for_code())
+            .or(regions.first())?;
+        main.id().parse().ok()
+    })
 }
 
 /// File-loader identifier for a native path. egui requires a slash after
@@ -1619,5 +1709,153 @@ mod international_phone_tests {
         ] {
             assert!(super::international_phone(input).is_none(), "{input}");
         }
+    }
+
+    use phonenumber::country::Id;
+
+    fn read(input: &str, home: Option<Id>) -> Option<String> {
+        super::international_phone_with_default(input, home)
+    }
+
+    /// The account's own number names its region, and a number libphonenumber
+    /// cannot place still names its country code's main region.
+    #[test]
+    fn the_home_region_comes_from_the_account_number() {
+        assert_eq!(super::home_region("393123456789"), Some(Id::IT));
+        assert_eq!(super::home_region("12015550123"), Some(Id::US));
+        assert_eq!(super::home_region("447400123456"), Some(Id::GB));
+        assert_eq!(super::home_region("15550000001"), Some(Id::US));
+        assert_eq!(super::home_region(""), None);
+    }
+
+    /// A number valid only as dialled at home gets the home country code;
+    /// Italian landlines keep the 0 that is part of the number.
+    #[test]
+    fn a_number_valid_only_at_home_gets_the_home_country_code() {
+        assert_eq!(
+            read("02 1234 5678", Some(Id::IT)),
+            Some("390212345678".into())
+        );
+        assert_eq!(
+            read("312 345 6789", Some(Id::IT)),
+            Some("393123456789".into())
+        );
+        assert_eq!(
+            read("06 12 34 56 78", Some(Id::FR)),
+            Some("33612345678".into())
+        );
+        assert_eq!(
+            read("07400 123456", Some(Id::GB)),
+            Some("447400123456".into())
+        );
+        assert_eq!(
+            read("0151 23456789", Some(Id::DE)),
+            Some("4915123456789".into())
+        );
+        assert_eq!(
+            read("8 912 345-67-89", Some(Id::RU)),
+            Some("79123456789".into())
+        );
+        assert_eq!(
+            read("1 (201) 555-0123", Some(Id::US)),
+            Some("12015550123".into())
+        );
+    }
+
+    /// International digits typed without a plus stay international when they
+    /// mean nothing at home, as they did before the home region was known.
+    #[test]
+    fn a_number_valid_only_abroad_stays_international() {
+        assert_eq!(
+            read("49 151 23456789", Some(Id::IT)),
+            Some("4915123456789".into())
+        );
+        assert_eq!(
+            read("44 7400 123456", Some(Id::US)),
+            Some("447400123456".into())
+        );
+        assert_eq!(
+            read("39 312 345 6789", Some(Id::FR)),
+            Some("393123456789".into())
+        );
+    }
+
+    /// Both readings are valid: as international digits, and as dialled in `home`.
+    fn valid_both_ways(digits: &str, home: Id) -> bool {
+        let valid = |number: Result<phonenumber::PhoneNumber, _>| {
+            number.is_ok_and(|number| phonenumber::is_valid(&number))
+        };
+        valid(phonenumber::parse(None, format!("+{digits}")))
+            && valid(phonenumber::parse(Some(home), digits))
+    }
+
+    /// When both readings are valid, a trunk prefix or a mobile number only
+    /// at home picks the home reading; otherwise the digits stay international.
+    #[test]
+    fn a_number_valid_both_ways_prefers_international_unless_home_says_otherwise() {
+        // +7 495 123-45-67 (Moscow) or +84 95 123 4567 (a Vietnamese mobile):
+        // Russia's trunk prefix 8 picks Moscow.
+        assert!(valid_both_ways("84951234567", Id::RU));
+        assert_eq!(
+            read("8 495 123-45-67", Some(Id::RU)),
+            Some("74951234567".into())
+        );
+        // +1 201-555-0123 or +20 15 550123, an Egyptian landline.
+        assert!(valid_both_ways("2015550123", Id::US));
+        assert_eq!(
+            read("(201) 555-0123", Some(Id::US)),
+            Some("12015550123".into())
+        );
+        // +39 361 234 5678, an Italian mobile, or +36 1 234 5678 in Budapest.
+        assert!(valid_both_ways("3612345678", Id::IT));
+        assert_eq!(
+            read("361 234 5678", Some(Id::IT)),
+            Some("393612345678".into())
+        );
+        // +1 501-612-3456 in Arkansas or +501 612-3456, a mobile in Belize:
+        // either could be a mobile, so the digits stay international.
+        assert!(valid_both_ways("5016123456", Id::US));
+        assert_eq!(
+            read("501 612 3456", Some(Id::US)),
+            Some("5016123456".into())
+        );
+    }
+
+    /// When neither reading is valid, the strict international rule decides.
+    #[test]
+    fn a_number_valid_neither_way_follows_the_strict_rule() {
+        assert_eq!(
+            read("15550000001", Some(Id::IT)),
+            Some("15550000001".into())
+        );
+        assert_eq!(
+            read("15550000001", Some(Id::US)),
+            Some("15550000001".into())
+        );
+        assert_eq!(read("0123456789", Some(Id::US)), None);
+        assert_eq!(read("not a number", Some(Id::US)), None);
+        assert_eq!(read("+1 555 1234567 ext. 89", Some(Id::US)), None);
+    }
+
+    /// A plus or 00 marks an international number, read as typed whatever the
+    /// home region; without a home region only the strict rule applies.
+    #[test]
+    fn plus_and_00_numbers_and_unknown_regions_are_read_as_typed() {
+        assert_eq!(
+            read("+1 (201) 555-0123", Some(Id::IT)),
+            Some("12015550123".into())
+        );
+        assert_eq!(
+            read("+39 02 1234 5678", Some(Id::US)),
+            Some("390212345678".into())
+        );
+        assert_eq!(read("+02 1234 5678", Some(Id::IT)), None);
+        assert_eq!(
+            read("0044 7400 123456", Some(Id::US)),
+            Some("447400123456".into())
+        );
+        assert_eq!(read("0044 7400 123456", None), Some("447400123456".into()));
+        assert_eq!(read("4915123456789", None), Some("4915123456789".into()));
+        assert_eq!(read("02 1234 5678", None), None);
     }
 }

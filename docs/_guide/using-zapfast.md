@@ -731,6 +731,17 @@ anything else, such as an extension, is refused rather than dropped. ZapFast
 asks WhatsApp whether the number is registered before it opens the chat, and
 a failed check can be retried. Add a name instead to save the contact.
 
+A number that starts with `+` or `00` is used as it is. A number typed or
+clicked without either is read the way someone in your account's country
+would dial it, so a local number such as `06 12 34 56 78` on a French account
+gets France's code, and a leading `0` that is part of the number, as on
+Italian landlines, stays. Digits that only make sense as an international
+number, such as `44 7400 123456`, stay international. When a number makes
+sense both ways, the local reading wins only if it starts with your country's
+trunk prefix (the `0` or `8` dialled before an area code) or only it can be a
+mobile number; otherwise it stays international. A `+` and the country code
+always settle it.
+
 To make a group, open **New chat** and choose **New group**. Each contact gets a
 check box: search for a name, check the person, and search for the next; the
 people you pick appear above the list, and clicking one there takes them off

@@ -1836,6 +1836,17 @@ impl App {
         &self.accounts[self.active]
     }
 
+    /// The region of the account's own number, whose dialling conventions
+    /// read a number typed or clicked without a country code. `None` when
+    /// the account is not linked or is known only by a privacy id.
+    pub fn home_region(&self) -> Option<phonenumber::country::Id> {
+        self.account()
+            .me
+            .as_deref()
+            .and_then(crate::model::phone_of)
+            .and_then(crate::util::home_region)
+    }
+
     pub fn account_mut(&mut self) -> &mut Account {
         &mut self.accounts[self.active]
     }
@@ -9229,7 +9240,9 @@ impl App {
                 last,
                 to_phone,
             } => {
-                let Some(phone) = crate::util::international_phone(&phone) else {
+                let Some(phone) =
+                    crate::util::international_phone_with_default(&phone, self.home_region())
+                else {
                     self.toast_error(
                         crate::i18n::gettext(
                             self.locale,
