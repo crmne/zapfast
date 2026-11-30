@@ -327,6 +327,8 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
             let moving = ui.interact(
                 to_screen(edit.crop, picture, scale),
                 ui.id().with("crop-inside"),
+                // `Sense::DRAG` is not focusable: a drag needs the pointer,
+                // and a focusable area is a nameless Tab stop.
                 Sense::DRAG,
             );
             if moving.drag_started() {
@@ -363,7 +365,11 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
             }
         }
         if tool.kind != Tool::Crop {
-            let canvas = ui.interact(picture, ui.id().with("markup"), Sense::click_and_drag());
+            let canvas = ui.interact(
+                picture,
+                ui.make_persistent_id("markup"),
+                Sense::click_and_drag(),
+            );
             let point = |pos: Pos2| {
                 (
                     ((pos.x - picture.min.x) / scale).clamp(0.0, wide as f32),
@@ -1291,6 +1297,12 @@ fn draw_editor_contents(ui: &mut egui::Ui, draw: impl FnOnce(&mut egui::Ui)) {
     draw(ui);
 }
 
+// The PR's pinned egui takes WidgetType; main's egui still accepts its deprecated alias.
+#[allow(deprecated)]
+fn selected_button_info(active: bool, label: &str) -> egui::WidgetInfo {
+    egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, label)
+}
+
 fn tool_button(
     ui: &mut egui::Ui,
     icon: Icon,
@@ -1299,8 +1311,7 @@ fn tool_button(
     palette: &theme::Palette,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::click());
-    response
-        .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, label));
+    response.widget_info(|| selected_button_info(active, label));
     if ui.is_rect_visible(rect) {
         if active || response.hovered() {
             ui.painter().rect_filled(
@@ -1338,8 +1349,7 @@ fn swatch(
     palette: &theme::Palette,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
-    response
-        .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, label));
+    response.widget_info(|| selected_button_info(active, label));
     let color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
     ui.painter().circle_filled(rect.center(), 9.0, color);
     if active {
@@ -1359,8 +1369,7 @@ fn size_dot(
     palette: &theme::Palette,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
-    response
-        .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, label));
+    response.widget_info(|| selected_button_info(active, label));
     ui.painter()
         .circle_filled(rect.center(), 2.0 + size * 0.42, palette.secondary);
     if active {

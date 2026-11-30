@@ -335,7 +335,7 @@ mod tests {
     fn missing_return_opener_does_not_block_a_new_overlay() {
         let ctx = egui::Context::default();
         ctx.data_mut(|data| {
-            data.insert_temp(returned_id(), Id::new("removed-attachment"));
+            data.insert_temp(returned_id(), returned_id().with("removed-attachment"));
             data.insert_temp(
                 opened_id(),
                 Opened {
