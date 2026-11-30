@@ -964,47 +964,62 @@ fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: 
         return;
     };
     let count = members.len();
-    ui.horizontal(|ui| {
-        let heading =
-            crate::i18n::gettext(app.locale, "Members ({})").replace("{}", &count.to_string());
-        theme::text(ui, heading, theme::medium(12.5), palette.secondary);
-        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            let label = crate::i18n::gettext(app.locale, "View all");
-            let galley = ui.painter().layout_no_wrap(
-                label.into_owned(),
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 0.0;
+        ui.horizontal(|ui| {
+            let title =
+                crate::i18n::gettext(app.locale, "Members ({})").replace("{}", &count.to_string());
+            let heading = theme::text(
+                ui,
+                title,
                 theme::medium(12.5),
-                palette.accent,
+                palette.secondary,
             );
-            let size = galley.size() + vec2(12.0, 6.0);
-            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-            let response = response
-                .tab_stop(Stop::InfoControl(MEMBERS_VIEW_STOP))
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            if app.info_focus == Some(InfoFocus::MembersRow) {
-                app.info_focus = None;
-                response.request_focus();
-            }
-            theme::reveal_focus(&response);
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::Role::Button,
-                    true,
-                    crate::i18n::gettext(app.locale, "View all members"),
-                )
-            });
-            if ui.is_rect_visible(rect) {
-                if response.hovered() {
-                    ui.painter().rect_filled(rect, 6.0, palette.surface_hover);
-                }
-                ui.painter().galley(
-                    pos2(rect.left() + 6.0, rect.center().y - galley.size().y / 2.0),
-                    galley,
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                let label = crate::i18n::gettext(app.locale, "View all");
+                let galley = ui.painter().layout_no_wrap(
+                    label.into_owned(),
+                    theme::medium(12.5),
                     palette.accent,
                 );
-            }
-            if response.clicked() {
-                app.actions.push(Action::ShowInfo(InfoView::Members));
-            }
+                let size = vec2(
+                    galley.size().x + 12.0,
+                    heading.rect.height().max(galley.size().y),
+                );
+                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                let response = response
+                    .tab_stop(Stop::InfoControl(MEMBERS_VIEW_STOP))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if app.info_focus == Some(InfoFocus::MembersRow) {
+                    app.info_focus = None;
+                    response.request_focus();
+                }
+                theme::reveal_focus(&response);
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        true,
+                        crate::i18n::gettext(app.locale, "View all members"),
+                    )
+                });
+                if ui.is_rect_visible(rect) {
+                    if response.hovered() {
+                        ui.painter().rect_filled(
+                            rect.expand2(vec2(0.0, 2.0)),
+                            6.0,
+                            palette.surface_hover,
+                        );
+                    }
+                    ui.painter().galley(
+                        pos2(rect.left() + 6.0, rect.center().y - galley.size().y / 2.0),
+                        galley,
+                        palette.accent,
+                    );
+                }
+                if response.clicked() {
+                    app.actions.push(Action::ShowInfo(InfoView::Members));
+                }
+            });
         });
     });
     ui.add_space(4.0);
