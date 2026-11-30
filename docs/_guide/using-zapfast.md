@@ -731,6 +731,12 @@ anything else, such as an extension, is refused rather than dropped. ZapFast
 asks WhatsApp whether the number is registered before it opens the chat, and
 a failed check can be retried. Add a name instead to save the contact.
 
+When a clicked phone number or a number typed without a country code is a
+local number, ZapFast uses the signed-in account's country code to make it
+international; numbers that already start with `+` or `00` are used as they
+are. Local numbers whose trunk prefix is part of the number, such as Italian
+landlines, keep that prefix.
+
 To make a group, open **New chat** and choose **New group**. Each contact gets a
 check box: search for a name, check the person, and search for the next; the
 people you pick appear above the list, and clicking one there takes them off

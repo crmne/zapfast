@@ -32,8 +32,11 @@ pub fn international_phone_with_default(
     input: &str,
     default_country_code: Option<&str>,
 ) -> Option<String> {
-    if let Some(digits) = international_phone(input) {
-        return Some(digits);
+    let explicit_prefix = input.trim().starts_with('+') || input.trim().starts_with("00");
+    if default_country_code.is_none() || explicit_prefix {
+        if let Some(digits) = international_phone(input) {
+            return Some(digits);
+        }
     }
     let input = input.trim();
     let input = input.strip_prefix('+').unwrap_or(input);
@@ -1691,5 +1694,46 @@ mod international_phone_tests {
         ] {
             assert!(super::international_phone(input).is_none(), "{input}");
         }
+    }
+
+    #[test]
+    fn a_default_country_code_adapts_local_numbers() {
+        assert_eq!(
+            super::international_phone_with_default("0123456789", Some("1")),
+            Some("10123456789".to_owned())
+        );
+        assert_eq!(
+            super::international_phone_with_default("2125551212", Some("1")),
+            Some("12125551212".to_owned())
+        );
+        assert_eq!(
+            super::international_phone_with_default("0212345678", Some("39")),
+            Some("390212345678".to_owned())
+        );
+        assert_eq!(
+            super::international_phone_with_default("0612345678", Some("33")),
+            Some("33612345678".to_owned())
+        );
+        assert_eq!(
+            super::international_phone_with_default("00442079460958", Some("1")),
+            Some("442079460958".to_owned())
+        );
+        assert_eq!(
+            super::international_phone_with_default("+1 (555) 123-4567", Some("55")),
+            Some("15551234567".to_owned())
+        );
+        assert!(super::international_phone_with_default("0123456789", None).is_none());
+        assert!(super::international_phone_with_default("not a number", Some("1")).is_none());
+    }
+
+    #[test]
+    fn country_code_of_reads_the_account_country_code() {
+        assert_eq!(super::country_code_of("15551234567"), Some("1".to_owned()));
+        assert_eq!(super::country_code_of("5511999999999"), Some("55".to_owned()));
+        assert_eq!(
+            super::country_code_of("15550001234@s.whatsapp.net"),
+            Some("1".to_owned())
+        );
+        assert!(super::country_code_of("").is_none());
     }
 }
