@@ -19,7 +19,7 @@ If you discover a potential security vulnerability in ZapFast, please report it 
 
 Use GitHub's private vulnerability reporting feature:
 
-[Report a vulnerability privately](https://github.com/shlok2721-web/zapfast/security/advisories/new)
+[Report a vulnerability privately](https://github.com/crmne/zapfast/security/advisories/new)
 
 When submitting a report, include:
 
