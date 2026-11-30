@@ -3,6 +3,8 @@
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::Condvar;
+use std::sync::Mutex;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
@@ -15,17 +17,21 @@ use hayro::hayro_interpret::{
     BlendMode, ClipPath, Context, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache,
     InterpreterSettings, SoftMask, TransformExt, interpret_page,
 };
-use hayro::hayro_syntax::Pdf;
+use hayro::hayro_syntax::{Filter, Pdf};
 use hayro::kurbo::{Point, Rect as KurboRect};
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
 
 pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+/// Hayro inflates Flate streams into memory without a size setting. Refuse a
+/// stream that would expand past this bound before it reaches the interpreter.
+pub const MAX_DECODED_STREAM_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_PAGES: usize = 2_000;
 pub const MAX_OBJECTS: usize = 100_000;
 pub const MAX_RENDER_SIDE: f32 = 4096.0;
 pub const MAX_RENDER_PIXELS: f32 = 8_000_000.0;
 pub const WORKER_THREAD_NAME: &str = "zapfast-pdf-preview";
+const CLEANUP_THREAD_NAME: &str = "zapfast-pdf-preview-cleanup";
 
 const MAX_RENDER_SCALE: f32 = 4.0;
 const MAX_PAGE_POINTS: f32 = 100_000.0;
@@ -83,6 +89,22 @@ pub struct Request {
 /// stays loaded, so the target is shared rather than captured once at spawn.
 type SharedContext = Arc<RwLock<egui::Context>>;
 
+/// Cleanups outlive the `Worker` value. A new document waits for them on its
+/// worker thread, so dismissal stays quick without two pages rendering at once.
+static PENDING_CLEANUPS: Mutex<usize> = Mutex::new(0);
+static CLEANUP_DONE: Condvar = Condvar::new();
+
+fn wait_for_previous_workers() {
+    let mut pending = PENDING_CLEANUPS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    while *pending != 0 {
+        pending = CLEANUP_DONE
+            .wait(pending)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    }
+}
+
 pub struct Worker {
     requests: Option<SyncSender<Request>>,
     events: Option<Receiver<Event>>,
@@ -93,16 +115,40 @@ pub struct Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        // Tell the worker to stop before its next expensive phase, then wait
-        // for the one already running. A closed preview must not leave work
-        // behind that a newly opened document has to compete with.
+        // Tell the worker to stop before its next expensive phase. Joining on
+        // this thread would hold the window still for an in-flight render, so
+        // the wait runs on a cleanup thread that a later worker joins first.
         self.cancelled.store(true, Ordering::Relaxed);
         // The worker may be blocked in `recv` or in a bounded `send`. Dropping
         // both endpoints lets it leave either wait before the join.
         self.requests.take();
         self.events.take();
         if let Some(join) = self.join.take() {
-            let _ = join.join();
+            {
+                let mut pending = PENDING_CLEANUPS
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *pending += 1;
+            }
+            let spawned = thread::Builder::new()
+                .name(CLEANUP_THREAD_NAME.into())
+                .spawn(move || {
+                    let _ = join.join();
+                    let mut pending = PENDING_CLEANUPS
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    *pending -= 1;
+                    CLEANUP_DONE.notify_all();
+                });
+            if spawned.is_err() {
+                // Resource exhaustion: the handle has already been dropped,
+                // so the worker is detached. Do not block the caller here.
+                let mut pending = PENDING_CLEANUPS
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *pending -= 1;
+                CLEANUP_DONE.notify_all();
+            }
         }
     }
 }
@@ -188,6 +234,7 @@ fn run(
     context: SharedContext,
     cancelled: Arc<AtomicBool>,
 ) {
+    wait_for_previous_workers();
     if stopped(&cancelled) {
         return;
     }
@@ -409,7 +456,58 @@ fn load(path: &Path, cancelled: &AtomicBool) -> Result<Pdf, &'static str> {
     if pdf.len() > MAX_OBJECTS {
         return Err("This PDF is too complex to preview.");
     }
+    streams_within_bounds(&pdf)?;
     Ok(pdf)
+}
+
+enum FlateSize {
+    Within(u64),
+    TooLarge,
+    Unsupported,
+}
+
+fn bounded_flate_count(reader: impl Read, limit: u64) -> FlateSize {
+    let copied = match std::io::copy(&mut reader.take(limit + 1), &mut std::io::sink()) {
+        Ok(copied) => copied,
+        Err(_) => return FlateSize::Unsupported,
+    };
+    if copied > limit {
+        FlateSize::TooLarge
+    } else {
+        FlateSize::Within(copied)
+    }
+}
+
+/// Hayro's default Flate decoder grows a `Vec` without a size setting. Count
+/// the inflated bytes through `take` first, so a compressed bomb is refused
+/// before the interpreter asks for the whole stream.
+fn flate_size(data: &[u8], limit: u64) -> FlateSize {
+    use flate2::read::{DeflateDecoder, ZlibDecoder};
+
+    match bounded_flate_count(ZlibDecoder::new(data), limit) {
+        FlateSize::Unsupported => bounded_flate_count(DeflateDecoder::new(data), limit),
+        within_or_large => within_or_large,
+    }
+}
+
+fn streams_within_bounds(pdf: &Pdf) -> Result<(), &'static str> {
+    for object in pdf.objects() {
+        let Some(stream) = object.into_stream() else {
+            continue;
+        };
+        let filters = stream.filters();
+        if filters.len() != 1 || filters[0] != Filter::FlateDecode {
+            continue;
+        }
+        let raw = stream.raw_data();
+        if matches!(
+            flate_size(raw.as_ref(), MAX_DECODED_STREAM_BYTES),
+            FlateSize::TooLarge
+        ) {
+            return Err("This PDF has a stream that expands too far.");
+        }
+    }
+    Ok(())
 }
 
 fn valid_dimensions(width: f32, height: f32) -> bool {
@@ -555,24 +653,23 @@ fn extraction_outcome<E>(result: Result<(Vec<TextGlyph>, bool), E>) -> (Vec<Text
 /// merging independent runs that share only an origin.
 type RunSignature = Vec<(String, [u64; 6])>;
 
-/// A bounded identity used once a page has no index capacity left. It lets a
-/// paired stroke be recognized without walking or allocating the full visible
-/// content signature for a run that cannot be stored.
+/// A fixed-size identity used once a page has no index capacity left. It walks
+/// the whole run, so an independent stroke that differs in the middle cannot
+/// masquerade as the paired stroke of a fill, without retaining its signature.
 #[derive(Clone, Copy, PartialEq)]
 struct RunMarker {
     glyphs: usize,
-    hash: u64,
+    hash: u128,
 }
 
 fn run_marker(glyph_run: &GlyphRun<'_, '_>, props: &DrawProps<'_>) -> RunMarker {
-    const OFFSET: u64 = 0xcbf29ce484222325;
-    const PRIME: u64 = 0x100000001b3;
-    const SAMPLE: usize = 8;
-    fn mix(hash: &mut u64, value: u64) {
-        *hash ^= value;
+    const OFFSET: u128 = 0x6a09_e667_f3bc_cc90_8bb2_1366_ea95_7d3e;
+    const PRIME: u128 = 0x100_0000_01b3;
+    fn mix(hash: &mut u128, value: u64) {
+        *hash ^= u128::from(value);
         *hash = hash.wrapping_mul(PRIME);
     }
-    fn mix_unicode(hash: &mut u64, unicode: BfString) {
+    fn mix_unicode(hash: &mut u128, unicode: BfString) {
         match unicode {
             BfString::Char(ch) => mix(hash, u64::from(ch)),
             BfString::String(text) => {
@@ -586,16 +683,7 @@ fn run_marker(glyph_run: &GlyphRun<'_, '_>, props: &DrawProps<'_>) -> RunMarker 
     let glyphs = glyph_run.glyphs();
     let mut hash = OFFSET;
     mix(&mut hash, glyphs.len() as u64);
-    for glyph in glyphs.iter().take(SAMPLE) {
-        let [a, b, c, d, e, f] = (props.transform * glyph.transform()).as_coeffs();
-        for value in [a, b, c, d, e, f] {
-            mix(&mut hash, value.to_bits());
-        }
-        if let Some(unicode) = glyph.as_unicode() {
-            mix_unicode(&mut hash, unicode);
-        }
-    }
-    for glyph in glyphs.iter().rev().take(SAMPLE) {
+    for glyph in glyphs.iter() {
         let [a, b, c, d, e, f] = (props.transform * glyph.transform()).as_coeffs();
         for value in [a, b, c, d, e, f] {
             mix(&mut hash, value.to_bits());
@@ -971,6 +1059,44 @@ mod tests {
     }
 
     #[test]
+    fn dropping_a_worker_does_not_join_on_the_caller() {
+        let (request_tx, _request_rx) = sync_channel(1);
+        let (_event_tx, event_rx) = sync_channel(1);
+        let (started_tx, started_rx) = sync_channel(0);
+        let (release_tx, release_rx) = sync_channel::<()>(0);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancelled);
+        let join = thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            assert!(stopped(&worker_cancel), "dropping cancels the worker");
+        });
+        let worker = Worker {
+            requests: Some(request_tx),
+            events: Some(event_rx),
+            cancelled,
+            context: Arc::new(RwLock::new(egui::Context::default())),
+            join: Some(join),
+        };
+        started_rx.recv().unwrap();
+        drop(worker);
+        release_tx.send(()).unwrap();
+    }
+
+    #[test]
+    fn flate_size_stops_at_the_bound_without_collecting_the_stream() {
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        std::io::Write::write_all(&mut encoder, &vec![b'x'; 4_096]).unwrap();
+        let encoded = encoder.finish().unwrap();
+        assert!(matches!(flate_size(&encoded, 64), FlateSize::TooLarge));
+
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        std::io::Write::write_all(&mut encoder, b"tiny").unwrap();
+        let encoded = encoder.finish().unwrap();
+        assert!(matches!(flate_size(&encoded, 64), FlateSize::Within(4)));
+    }
+
+    #[test]
     fn render_bounds_reject_invalid_geometry_and_cap_large_pages() {
         assert_eq!(render_scale(f32::NAN, 100.0, 1.0), None);
         assert_eq!(render_scale(100.0, f32::INFINITY, 1.0), None);
@@ -1343,6 +1469,20 @@ mod tests {
             !truncated,
             "the paired stroke of an exact fill did not lose a glyph"
         );
+    }
+
+    #[test]
+    fn a_different_middle_glyph_is_not_taken_for_a_paired_stroke() {
+        // Both runs have the same first and last eight glyphs. A sampled
+        // marker treats the independent stroke as the fill's paired stroke
+        // and loses it; the full-run marker must not.
+        let pdf = text_runs_pdf(
+            "BT /F1 12 Tf 2 Tr 20 260 Td (ABCDEFGHIJKLMNOPQ) Tj ET\n\
+             BT /F1 12 Tf 1 Tr 20 260 Td (ABCDEFGHXJKLMNOPQ) Tj ET\n",
+        );
+        let (glyphs, truncated) = extract_page(&pdf.pages()[0], 0, 17);
+        assert_eq!(glyphs.len(), 17);
+        assert!(truncated, "the second run at the cap was silently dropped");
     }
 
     #[test]

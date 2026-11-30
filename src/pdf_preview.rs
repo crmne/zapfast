@@ -88,6 +88,9 @@ pub struct PreviewState {
     zoom: f32,
     jump: Option<(usize, u64)>,
     jump_from_search: bool,
+    /// Page buttons and zoom changes must win over a search result that
+    /// arrives in the same batch. The opening jump must not.
+    jump_explicit: bool,
     jump_generation: u64,
     reading: Option<ReadingPosition>,
     requested: Option<(u64, usize, f32)>,
@@ -124,6 +127,7 @@ impl PreviewState {
             zoom: 1.0,
             jump: None,
             jump_from_search: false,
+            jump_explicit: false,
             jump_generation: 0,
             reading: None,
             requested: None,
@@ -149,6 +153,12 @@ impl PreviewState {
         self.jump_generation = self.jump_generation.wrapping_add(1);
         self.jump = Some((page, self.jump_generation));
         self.jump_from_search = from_search;
+        self.jump_explicit = false;
+    }
+
+    fn set_explicit_jump(&mut self, page: usize) {
+        self.set_jump(page, false);
+        self.jump_explicit = true;
     }
 
     pub fn search_id() -> egui::Id {
@@ -341,6 +351,9 @@ impl PreviewState {
             .is_some_and(|worker| worker.request(request))
         {
             self.requested = Some((self.next_request, page, scale));
+            // A retry at another raster has started. Its own failure will be
+            // recorded; the old failure must not show while it renders.
+            self.page_errors.remove(&page);
         }
     }
 
@@ -350,25 +363,31 @@ impl PreviewState {
         };
         if next < self.pages.len() {
             self.page = next;
-            self.set_jump(next, false);
+            self.set_explicit_jump(next);
         }
     }
 
     pub fn zoom_by(&mut self, factor: f32) {
         if factor.is_finite() && factor > 0.0 {
-            self.zoom = (self.zoom * factor).clamp(0.25, 4.0);
-            self.set_jump(self.page, false);
-            self.page_errors.clear();
-            // A raster still in flight belongs to the old size. Dropping its
-            // id makes the matching failure or image arrive as stale.
-            self.requested = None;
+            self.set_zoom((self.zoom * factor).clamp(0.25, 4.0));
         }
     }
 
     pub fn fit(&mut self) {
-        self.zoom = 1.0;
-        self.set_jump(self.page, false);
+        self.set_zoom(1.0);
+    }
+
+    fn set_zoom(&mut self, zoom: f32) {
+        // A clamped zoom is not a navigation. Requeueing a jump would pull a
+        // reader partway down the page back to its top without a new scale.
+        if zoom == self.zoom {
+            return;
+        }
+        self.zoom = zoom;
+        self.set_explicit_jump(self.page);
         self.page_errors.clear();
+        // A raster still in flight belongs to the old size. Dropping its id
+        // makes the matching failure or image arrive as stale.
         self.requested = None;
     }
 
@@ -426,6 +445,7 @@ impl PreviewState {
         if self.jump.is_some_and(|(_, pending)| pending == generation) {
             self.jump = None;
             self.jump_from_search = false;
+            self.jump_explicit = false;
         }
     }
 
@@ -598,7 +618,7 @@ impl PreviewState {
             if !had_matches
                 && !self.query.is_empty()
                 && let Some(first) = self.matches.first()
-                && (self.jump.is_none() || self.jump_from_search)
+                && (self.jump.is_none() || self.jump_from_search || !self.jump_explicit)
             {
                 self.set_jump(first.page, true);
             }
@@ -631,6 +651,7 @@ impl PreviewState {
     fn clear_search_jump(&mut self) {
         if self.jump_from_search {
             self.jump = None;
+            self.jump_explicit = false;
         }
         self.jump_from_search = false;
     }
@@ -1158,6 +1179,7 @@ mod tests {
             zoom: 1.0,
             jump: None,
             jump_from_search: false,
+            jump_explicit: false,
             jump_generation: 0,
             reading: None,
             requested: None,
@@ -1187,8 +1209,20 @@ mod tests {
         let zoom_jump = state
             .pending_jump()
             .expect("zoom restores a reading position");
-        state.zoom_by(f32::INFINITY);
-        assert_eq!(state.zoom(), 2.0);
+        state.acknowledge_jump(zoom_jump.2);
+        state.zoom_by(4.0);
+        assert_eq!(state.zoom(), 4.0);
+        let max_jump = state
+            .pending_jump()
+            .expect("the new zoom restores a reading position");
+        state.acknowledge_jump(max_jump.2);
+        state.zoom_by(2.0);
+        assert_eq!(state.zoom(), 4.0);
+        assert_eq!(
+            state.pending_jump(),
+            None,
+            "a clamped zoom does not move the reading position"
+        );
         state.fit();
         assert_eq!(state.zoom(), 1.0);
         let fit_jump = state
@@ -1342,6 +1376,33 @@ mod tests {
         assert!(state.index_complete());
         assert!(state.index_partial());
         assert_eq!(state.match_count(), 1);
+    }
+
+    #[test]
+    fn the_first_search_result_overrides_the_opening_jump() {
+        let mut state = test_state();
+        state.set_query("later".into());
+        state.add_text(0, vec![vec![glyph(0, 0, "early", 0.0)]], false, false);
+        state.add_text(1, vec![vec![glyph(1, 0, "later", 0.0)]], false, false);
+        assert_eq!(
+            take_jump(&mut state),
+            Some((1, true)),
+            "the default opening jump must not hide the first match"
+        );
+    }
+
+    #[test]
+    fn an_explicit_page_button_keeps_priority_over_search() {
+        let mut state = test_state();
+        acknowledge_pending(&mut state);
+        state.move_page(1);
+        state.set_query("later".into());
+        state.add_text(0, vec![vec![glyph(0, 0, "later", 0.0)]], false, false);
+        assert_eq!(
+            take_jump(&mut state),
+            Some((1, false)),
+            "a page button is not replaced by a match on another page"
+        );
     }
 
     #[test]
@@ -1786,6 +1847,11 @@ mod tests {
             .insert(0, (raster_size((200.0, 300.0), 1.0), "too small"));
         state.request_visible(vec2(400.0, 600.0), 1.0, 4_096, 0..1);
         assert!(state.requested.is_some(), "the larger viewport is tried");
+        assert_eq!(
+            state.page_error(0),
+            None,
+            "the retry hides the old raster's error"
+        );
 
         let mut blocked = test_state();
         blocked.pages = vec![(200.0, 300.0)];

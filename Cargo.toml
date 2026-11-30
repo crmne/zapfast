@@ -53,6 +53,8 @@ egui = { version = "0.37.0", features = ["monochrome_emoji_fonts"] }
 egui_extras = { version = "0.37.0", features = ["file", "image", "svg", "webp", "gif"] }
 # Renders downloaded PDFs in the native viewer without a browser or native library.
 hayro = "0.9.0"
+# Counts inflated PDF streams without allocating the decoded copy.
+flate2 = "1.1"
 # Reads the colour emoji font's bitmaps for the demo tour's GIF fixtures. Keep
 # this aligned with epaint; Hayro's PDF font stack uses a newer skrifa release.
 skrifa = "0.44"
@@ -119,8 +121,6 @@ qrcode = { version = "0.14", default-features = false }
 # and TLS stack.
 ureq = { version = "3", default-features = false, features = ["rustls", "socks-proxy"] }
 jiff = "1.0"
-# Full Unicode case folding for PDF text search, including expansions like ß to ss.
-unicode-casefold = "0.2.0"
 # Treats joined emoji as one grapheme. Already included through egui.
 unicode-segmentation = "1"
 # Unicode bidi properties; already included through URL/IDNA handling.
