@@ -1479,6 +1479,8 @@ const STICKER_BUTTON_ROOM: f32 = 110.0;
 /// Height kept for each line naming the sticker's pack or publisher, the gap
 /// after them included.
 const STICKER_LINE_ROOM: f32 = 26.0;
+/// The smallest side a sticker is shrunk to on a short window.
+const STICKER_MIN_SIDE: f32 = 64.0;
 /// Space between the pack's lines and the favorite button.
 const STICKER_LABEL_GAP: f32 = 12.0;
 /// A sticker's side in the viewer, as in WhatsApp's: a card, not the window.
@@ -1494,7 +1496,7 @@ pub fn show_sticker(app: &mut App, ctx: &egui::Context) {
     let palette = app.palette;
     let favorite = preview.favorite(&app.stickers_saved).cloned();
     // The pack's name and publisher, as WhatsApp shows them under a sticker.
-    let labels: Vec<_> = [
+    let mut labels: Vec<_> = [
         preview
             .pack_name()
             .map(|text| (text, theme::medium(14.5), palette.text)),
@@ -1505,7 +1507,11 @@ pub fn show_sticker(app: &mut App, ctx: &egui::Context) {
     .into_iter()
     .flatten()
     .collect();
-    let side = sticker_side(ctx.content_rect().size(), labels.len());
+    let viewport = ctx.content_rect().size();
+    // The publisher goes first, then the name, before the button would leave
+    // a very short window.
+    labels.truncate(sticker_lines(viewport, labels.len()));
+    let side = sticker_side(viewport, labels.len());
     let card = Frame::new()
         .fill(palette.overlay)
         .stroke(Stroke::new(1.0, palette.outline))
@@ -1588,7 +1594,20 @@ pub fn sticker_favorite_id() -> egui::Id {
 /// cannot fit the card.
 fn sticker_side(viewport: Vec2, lines: usize) -> f32 {
     let room = STICKER_BUTTON_ROOM + lines as f32 * STICKER_LINE_ROOM;
-    ((viewport.y - room).min(viewport.x - 48.0)).clamp(64.0, STICKER_VIEW_SIDE)
+    ((viewport.y - room).min(viewport.x - 48.0)).clamp(STICKER_MIN_SIDE, STICKER_VIEW_SIDE)
+}
+
+/// How many of `wanted` lines naming the pack fit above the favorite button
+/// while the sticker keeps its smallest side. A small window at a large
+/// interface zoom leaves too little height for all of them, and the card
+/// cannot scroll, so lines go rather than the button.
+fn sticker_lines(viewport: Vec2, wanted: usize) -> usize {
+    (0..=wanted)
+        .rev()
+        .find(|&lines| {
+            viewport.y >= STICKER_MIN_SIDE + STICKER_BUTTON_ROOM + lines as f32 * STICKER_LINE_ROOM
+        })
+        .unwrap_or(0)
 }
 
 fn paint_sticker(
@@ -1731,6 +1750,25 @@ mod tests {
             300.0 - STICKER_BUTTON_ROOM - 2.0 * STICKER_LINE_ROOM
         );
         assert_eq!(sticker_side(vec2(10.0, 10.0), 2), 64.0);
+        // A window too short for every line (the smallest window at a large
+        // interface zoom) drops the publisher, then the name, so the card
+        // never grows past what fitted without them.
+        assert_eq!(sticker_lines(vec2(1180.0, 780.0), 2), 2);
+        assert_eq!(sticker_lines(vec2(1180.0, 226.0), 2), 2);
+        assert_eq!(sticker_lines(vec2(1180.0, 225.0), 2), 1);
+        assert_eq!(sticker_lines(vec2(1180.0, 200.0), 2), 1);
+        assert_eq!(sticker_lines(vec2(1180.0, 199.0), 2), 0);
+        assert_eq!(sticker_lines(vec2(1180.0, 174.0), 1), 0);
+        assert_eq!(sticker_lines(vec2(1180.0, 100.0), 2), 0);
+        for height in [150.0, 174.0, 180.0, 200.0, 226.0, 300.0] {
+            let viewport = vec2(1180.0, height);
+            let lines = sticker_lines(viewport, 2);
+            let card = sticker_side(viewport, lines)
+                + STICKER_BUTTON_ROOM
+                + lines as f32 * STICKER_LINE_ROOM;
+            let without = sticker_side(viewport, 0) + STICKER_BUTTON_ROOM;
+            assert!(card <= height.max(without), "{height}: {card}");
+        }
         let square = Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(600.0));
         assert_eq!(fit_within(vec2(512.0, 512.0), square), square);
         assert_eq!(

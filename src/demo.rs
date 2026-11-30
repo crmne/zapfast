@@ -14492,7 +14492,9 @@ mod tests {
             })
             .expect("the favorite button is drawn")
         };
-        for height in [780.0, 360.0, 260.0] {
+        // Down to the smallest window at a large interface zoom, where the
+        // names give way before the button would.
+        for height in [780.0, 360.0, 260.0, 220.0, 190.0, 176.0] {
             let size = egui::vec2(1180.0, height);
             render_sized(&mut app, &ctx, size);
             assert!(button().bottom() <= size.y, "{height}: {:?}", button());

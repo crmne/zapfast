@@ -345,8 +345,11 @@ const STICKER_LABEL_CHARS: usize = 128;
 
 /// A sender's pack name or publisher as it may be shown: without control or
 /// disguising characters, its whitespace runs collapsed, cut to
-/// `STICKER_LABEL_CHARS`, and `None` when nothing is left.
+/// `STICKER_LABEL_CHARS` at a whole character as a reader sees it (an emoji
+/// sequence is kept or dropped whole, never split into another emoji), and
+/// `None` when nothing is left.
 fn sticker_label(text: &str) -> Option<String> {
+    use unicode_segmentation::UnicodeSegmentation;
     let label = text
         .split(|c: char| c.is_whitespace() || c.is_control())
         .map(|word| {
@@ -357,7 +360,15 @@ fn sticker_label(text: &str) -> Option<String> {
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
-    let label: String = label.chars().take(STICKER_LABEL_CHARS).collect();
+    let mut kept = 0;
+    let label: String = label
+        .graphemes(true)
+        .take_while(|grapheme| {
+            kept += grapheme.chars().count();
+            kept <= STICKER_LABEL_CHARS
+        })
+        .collect();
+    let label = label.trim_end().to_owned();
     (!label.is_empty()).then_some(label)
 }
 
@@ -606,6 +617,22 @@ mod tests {
         assert_eq!(label.chars().count(), STICKER_LABEL_CHARS);
         // The joiners of an emoji sequence are not disguises.
         assert_eq!(sticker_label("Família 👨‍👩‍👧"), Some("Família 👨‍👩‍👧".to_owned()));
+        // A sequence across the limit is dropped whole, never cut to its first
+        // person, which would name another emoji.
+        let family = "👨‍👩‍👧";
+        let across = format!("{}{family}", "a".repeat(STICKER_LABEL_CHARS - 1));
+        assert_eq!(
+            sticker_label(&across),
+            Some("a".repeat(STICKER_LABEL_CHARS - 1))
+        );
+        let fits = format!("{}{family}", "a".repeat(STICKER_LABEL_CHARS - 5));
+        assert_eq!(sticker_label(&fits), Some(fits.clone()));
+        // A cut after a space leaves no space at the end.
+        let spaced = format!("{} b", "a".repeat(STICKER_LABEL_CHARS - 1));
+        assert_eq!(
+            sticker_label(&spaced),
+            Some("a".repeat(STICKER_LABEL_CHARS - 1))
+        );
     }
 
     #[test]
