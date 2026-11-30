@@ -4109,3 +4109,6 @@ msgid_plural "{} groups in common"
 msgstr[0] "{} společná skupina"
 msgstr[1] "{} společné skupiny"
 msgstr[2] "{} společných skupin"
+
+msgid "AI assistant"
+msgstr "AI asistent"
