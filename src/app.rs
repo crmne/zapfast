@@ -378,10 +378,12 @@ fn add_range(messages: &[Message], ids: &mut Vec<String>, anchor: &str, to: &str
 /// The info panel control the keyboard moves to after a view change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InfoFocus {
-    /// The Back button, after the media row opened the media view.
+    /// The Back button, after a sub-view opened from the overview.
     Back,
     /// The media row, after Back returned to the overview.
     MediaRow,
+    /// The "View all" members button, after Back returned to the overview.
+    MembersRow,
 }
 
 /// The "unread messages" divider of the open chat. It stays until another
@@ -593,6 +595,8 @@ pub struct App {
     /// The shown group's members in display order, sorted once per change
     /// rather than every frame.
     pub(crate) info_members: Option<(ChatId, Vec<(String, String)>)>,
+    /// Live filter typed inside the expanded group members view.
+    pub(crate) info_members_search: String,
     /// The shown group's invite link, asked for when its row is drawn and
     /// dropped with the panel: it is a secret, never kept longer.
     pub info_invite: Option<(ChatId, crate::group_admin::LinkState)>,
@@ -1685,6 +1689,7 @@ impl App {
             info_media_request: 0,
             info_media_failed: false,
             info_members: None,
+            info_members_search: String::new(),
             info_invite: None,
             info_focus: None,
             chat_search: String::new(),
@@ -6005,6 +6010,7 @@ impl App {
             // when this chat cannot be asked for yet.
             self.reset_info_media();
             self.info_members = None;
+            self.info_members_search.clear();
             self.info_invite = None;
             self.revalidate_avatar(&chat, true, Instant::now());
             self.info = Some(InfoPanel {
@@ -6046,6 +6052,7 @@ impl App {
         self.info = None;
         self.reset_info_media();
         self.info_members = None;
+        self.info_members_search.clear();
         self.info_invite = None;
         self.info_focus = None;
         self.contact_edit = None;
@@ -10442,15 +10449,20 @@ impl App {
             }
             Action::ShowInfo(view) => {
                 if let Some(info) = self.info.as_mut() {
-                    // The keyboard follows the view: Back after the media row
-                    // opened the media view, the row after Back closed it.
+                    // The keyboard follows the view: Back after a sub-view
+                    // opened, the opener row after Back closed it.
                     self.info_focus = match (info.view, view) {
-                        (InfoView::Overview, InfoView::Media(_) | InfoView::Permissions) => {
-                            Some(InfoFocus::Back)
-                        }
+                        (
+                            InfoView::Overview,
+                            InfoView::Media(_) | InfoView::Permissions | InfoView::Members,
+                        ) => Some(InfoFocus::Back),
                         (InfoView::Media(_), InfoView::Overview) => Some(InfoFocus::MediaRow),
+                        (InfoView::Members, InfoView::Overview) => Some(InfoFocus::MembersRow),
                         _ => None,
                     };
+                    if info.view != view {
+                        self.info_members_search.clear();
+                    }
                     info.view = view;
                 }
             }
