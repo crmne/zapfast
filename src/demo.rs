@@ -12395,6 +12395,74 @@ mod tests {
         }
     }
 
+    /// Our own audio files in a group of one stay inside the message view,
+    /// downloaded or not, with or without a failure notice (#989).
+    #[test]
+    fn own_audio_files_in_a_group_of_one_stay_inside_the_view() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        let chat = FAMILY.to_owned();
+        if let Some(group) = app.chats.iter_mut().find(|group| group.id == chat) {
+            group.participants = vec![ME.to_owned()];
+        }
+        let states = [
+            crate::model::MediaState::Idle,
+            crate::model::MediaState::Downloading,
+            crate::model::MediaState::Failed(
+                "every media host failed: the server answered 403 for this attachment after \
+                 three attempts on two hosts"
+                    .into(),
+            ),
+        ];
+        let messages = states
+            .into_iter()
+            .enumerate()
+            .map(|(index, state)| {
+                let mut clip = media("audio/mpeg", 5_600_000, None, None);
+                clip.state = state;
+                message(
+                    &chat,
+                    &format!("own-audio-{index}"),
+                    true,
+                    100 + index as i64,
+                    Content::Audio {
+                        media: clip,
+                        seconds: Some(353),
+                        voice_note: false,
+                        waveform: Vec::new(),
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        app.conversations.get_mut(&chat).unwrap().messages = messages;
+        app.actions
+            .push(crate::model::Action::OpenChat(chat.clone()));
+        for _ in 0..3 {
+            render(&mut app, &ctx);
+        }
+        let viewport = app
+            .selection_view
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .expect("the message viewport is on screen");
+        for index in 0..3 {
+            let id = format!("own-audio-{index}");
+            let rect = ctx
+                .data(|data| {
+                    data.get_temp::<egui::Rect>(
+                        crate::ui::conversation::bubble_id(&chat, &id).with("rect"),
+                    )
+                })
+                .unwrap_or_else(|| panic!("{id} is on screen"));
+            assert!(
+                rect.right() <= viewport.right() && rect.left() >= viewport.left(),
+                "{id} spans {rect:?}, outside the view's {viewport:?}"
+            );
+        }
+    }
+
     #[test]
     fn the_speed_chip_cycles_and_the_menu_offers_every_speed() {
         let mut app = app();
