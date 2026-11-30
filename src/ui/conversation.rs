@@ -10197,7 +10197,7 @@ fn rich_body(
                     });
                     if message_clicked {
                         actions.push(Action::NewContact {
-                            phone: number.to_owned(),
+                            phone: phone.to_owned(),
                             first: String::new(),
                             last: String::new(),
                             to_phone: None,
