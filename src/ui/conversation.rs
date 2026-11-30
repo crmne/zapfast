@@ -8816,7 +8816,7 @@ fn content(
                                 let (first, last) =
                                     crate::util::editor_names(name, first_name.as_deref());
                                 actions.push(Action::NewContact {
-                                    phone: account.clone(),
+                                    phone: format!("+{account}"),
                                     first,
                                     last,
                                     to_phone: None,
