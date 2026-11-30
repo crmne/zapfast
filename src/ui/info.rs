@@ -1115,12 +1115,17 @@ fn members_view(app: &mut App, ui: &mut egui::Ui, id: &str) {
             .tab_stop(Stop::InfoControl(MEMBERS_SEARCH_STOP));
             app.info_members_search = query;
 
-            let needle = crate::util::search_key(app.info_members_search.trim());
-            let digits: String = app
-                .info_members_search
-                .chars()
-                .filter(char::is_ascii_digit)
-                .collect();
+            let trimmed = app.info_members_search.trim();
+            let needle = crate::util::search_key(trimmed);
+            let phone_shaped = !trimmed.is_empty()
+                && trimmed
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | ' ' | '(' | ')' | '.'));
+            let digits: String = if phone_shaped {
+                trimmed.chars().filter(char::is_ascii_digit).collect()
+            } else {
+                String::new()
+            };
             if shown.can_add && needle.is_empty() {
                 let label = crate::i18n::gettext(locale, "Add members");
                 let response = nav_row(app, ui, Icon::UserPlus, &label, ADD_MEMBERS_STOP);
@@ -2801,6 +2806,29 @@ mod tests {
         assert!(
             !phone_labels.iter().any(|l| l == "Member 00"),
             "{phone_labels:?}"
+        );
+
+        // Mixed name-and-digit queries do not fall back to matching arbitrary JID digits.
+        app.info_members_search = "Member 00".into();
+        let _ = draw(&mut app);
+        let by_mixed = draw(&mut app);
+        let mixed_labels: Vec<String> = by_mixed
+            .platform_output
+            .accesskit_update
+            .map(|u| {
+                u.nodes
+                    .into_iter()
+                    .filter_map(|(_, n)| n.label().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            mixed_labels.iter().any(|l| l == "Member 00"),
+            "{mixed_labels:?}"
+        );
+        assert!(
+            !mixed_labels.iter().any(|l| l == "Member 15"),
+            "{mixed_labels:?}"
         );
 
         // Accent-insensitive search keeps only José García.
