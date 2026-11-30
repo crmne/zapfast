@@ -460,33 +460,30 @@ fn load(path: &Path, cancelled: &AtomicBool) -> Result<Pdf, &'static str> {
     Ok(pdf)
 }
 
-enum FlateSize {
-    Within(u64),
+enum FlateError {
     TooLarge,
     Unsupported,
 }
 
-fn bounded_flate_count(reader: impl Read, limit: u64) -> FlateSize {
-    let copied = match std::io::copy(&mut reader.take(limit + 1), &mut std::io::sink()) {
-        Ok(copied) => copied,
-        Err(_) => return FlateSize::Unsupported,
-    };
+fn bounded_flate_count(reader: impl Read, limit: u64) -> Result<u64, FlateError> {
+    let copied = std::io::copy(&mut reader.take(limit + 1), &mut std::io::sink())
+        .map_err(|_| FlateError::Unsupported)?;
     if copied > limit {
-        FlateSize::TooLarge
+        Err(FlateError::TooLarge)
     } else {
-        FlateSize::Within(copied)
+        Ok(copied)
     }
 }
 
 /// Hayro's default Flate decoder grows a `Vec` without a size setting. Count
 /// the inflated bytes through `take` first, so a compressed bomb is refused
 /// before the interpreter asks for the whole stream.
-fn flate_size(data: &[u8], limit: u64) -> FlateSize {
+fn flate_size(data: &[u8], limit: u64) -> Result<u64, FlateError> {
     use flate2::read::{DeflateDecoder, ZlibDecoder};
 
     match bounded_flate_count(ZlibDecoder::new(data), limit) {
-        FlateSize::Unsupported => bounded_flate_count(DeflateDecoder::new(data), limit),
-        within_or_large => within_or_large,
+        Err(FlateError::Unsupported) => bounded_flate_count(DeflateDecoder::new(data), limit),
+        sized_or_large => sized_or_large,
     }
 }
 
@@ -502,7 +499,7 @@ fn streams_within_bounds(pdf: &Pdf) -> Result<(), &'static str> {
         let raw = stream.raw_data();
         if matches!(
             flate_size(raw.as_ref(), MAX_DECODED_STREAM_BYTES),
-            FlateSize::TooLarge
+            Err(FlateError::TooLarge)
         ) {
             return Err("This PDF has a stream that expands too far.");
         }
@@ -1088,12 +1085,15 @@ mod tests {
         let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
         std::io::Write::write_all(&mut encoder, &vec![b'x'; 4_096]).unwrap();
         let encoded = encoder.finish().unwrap();
-        assert!(matches!(flate_size(&encoded, 64), FlateSize::TooLarge));
+        assert!(matches!(
+            flate_size(&encoded, 64),
+            Err(FlateError::TooLarge)
+        ));
 
         let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
         std::io::Write::write_all(&mut encoder, b"tiny").unwrap();
         let encoded = encoder.finish().unwrap();
-        assert!(matches!(flate_size(&encoded, 64), FlateSize::Within(4)));
+        assert!(matches!(flate_size(&encoded, 64), Ok(4)));
     }
 
     #[test]
