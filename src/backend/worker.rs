@@ -2556,9 +2556,16 @@ impl Worker {
         });
     }
 
-    fn create_community(&mut self, name: String, description: String, create_general_chat: bool) {
+    fn create_community(
+        &mut self,
+        request: u64,
+        name: String,
+        description: String,
+        create_general_chat: bool,
+    ) {
         let Some(client) = self.client.clone() else {
             self.emit(Event::CommunityCreated {
+                request,
                 community: None,
                 error: Some("Not connected to WhatsApp.".to_owned()),
             });
@@ -2568,6 +2575,7 @@ impl Worker {
             Ok(options) => options,
             Err(error) => {
                 self.emit(Event::CommunityCreated {
+                    request,
                     community: None,
                     error: Some(error.to_string()),
                 });
@@ -2580,6 +2588,7 @@ impl Worker {
                 Ok(desc) => options = options.with_description(desc),
                 Err(error) => {
                     self.emit(Event::CommunityCreated {
+                        request,
                         community: None,
                         error: Some(error.to_string()),
                     });
@@ -2606,16 +2615,23 @@ impl Worker {
             };
             let _ = commands.send(Command::CreateCommunityResult {
                 session,
+                request,
                 community,
                 error,
             });
         });
     }
 
-    fn link_community_subgroups(&mut self, community: ChatId, subgroups: Vec<ChatId>) {
+    fn link_community_subgroups(
+        &mut self,
+        request: u64,
+        community: ChatId,
+        subgroups: Vec<ChatId>,
+    ) {
         let (Some(client), Some(community_jid)) = (self.client.clone(), Self::jid_of(&community))
         else {
             self.emit(Event::CommunitySubgroupsLinked {
+                request,
                 community,
                 linked: 0,
                 failed: 0,
@@ -2626,6 +2642,7 @@ impl Worker {
         let jids: Vec<Jid> = subgroups.iter().filter_map(|id| Self::jid_of(id)).collect();
         if jids.is_empty() {
             self.emit(Event::CommunitySubgroupsLinked {
+                request,
                 community,
                 linked: 0,
                 failed: 0,
@@ -2646,6 +2663,7 @@ impl Worker {
             };
             let _ = commands.send(Command::LinkCommunitySubgroupsResult {
                 session,
+                request,
                 community,
                 linked,
                 failed,
@@ -2656,6 +2674,7 @@ impl Worker {
 
     fn create_community_subgroup(
         &mut self,
+        request: u64,
         community: ChatId,
         name: String,
         participants: Vec<ChatId>,
@@ -2663,6 +2682,7 @@ impl Worker {
         let (Some(client), Some(community_jid)) = (self.client.clone(), Self::jid_of(&community))
         else {
             self.emit(Event::CommunitySubgroupCreated {
+                request,
                 community,
                 subgroup: None,
                 error: Some("Not connected to WhatsApp.".to_owned()),
@@ -2692,6 +2712,7 @@ impl Worker {
             };
             let _ = commands.send(Command::CreateCommunitySubgroupResult {
                 session,
+                request,
                 community,
                 subgroup,
                 error,
@@ -2701,6 +2722,7 @@ impl Worker {
 
     fn unlink_community_subgroup(
         &mut self,
+        request: u64,
         community: ChatId,
         subgroup: ChatId,
         remove_orphan_members: bool,
@@ -2711,6 +2733,7 @@ impl Worker {
             Self::jid_of(&subgroup),
         ) else {
             self.emit(Event::CommunitySubgroupUnlinked {
+                request,
                 community,
                 subgroup,
                 error: Some("Not connected to WhatsApp.".to_owned()),
@@ -2731,6 +2754,7 @@ impl Worker {
             };
             let _ = commands.send(Command::UnlinkCommunitySubgroupResult {
                 session,
+                request,
                 community,
                 subgroup,
                 error,
@@ -2738,10 +2762,11 @@ impl Worker {
         });
     }
 
-    fn deactivate_community(&mut self, community: ChatId) {
+    fn deactivate_community(&mut self, request: u64, community: ChatId) {
         let (Some(client), Some(community_jid)) = (self.client.clone(), Self::jid_of(&community))
         else {
             self.emit(Event::CommunityDeactivated {
+                request,
                 community,
                 error: Some("Not connected to WhatsApp.".to_owned()),
             });
@@ -2758,6 +2783,7 @@ impl Worker {
                 .map(|error| error.to_string());
             let _ = commands.send(Command::DeactivateCommunityResult {
                 session,
+                request,
                 community,
                 error,
             });
@@ -9779,12 +9805,14 @@ impl Worker {
                 }
             }
             Command::CreateCommunity {
+                request,
                 name,
                 description,
                 create_general_chat,
-            } => self.create_community(name, description, create_general_chat),
+            } => self.create_community(request, name, description, create_general_chat),
             Command::CreateCommunityResult {
                 session,
+                request,
                 community,
                 error,
             } => {
@@ -9794,14 +9822,20 @@ impl Worker {
                 if community.is_some() {
                     self.refresh_communities();
                 }
-                self.emit(Event::CommunityCreated { community, error });
+                self.emit(Event::CommunityCreated {
+                    request,
+                    community,
+                    error,
+                });
             }
             Command::LinkCommunitySubgroups {
+                request,
                 community,
                 subgroups,
-            } => self.link_community_subgroups(community, subgroups),
+            } => self.link_community_subgroups(request, community, subgroups),
             Command::LinkCommunitySubgroupsResult {
                 session,
+                request,
                 community,
                 linked,
                 failed,
@@ -9814,6 +9848,7 @@ impl Worker {
                     self.refresh_communities();
                 }
                 self.emit(Event::CommunitySubgroupsLinked {
+                    request,
                     community,
                     linked,
                     failed,
@@ -9821,12 +9856,14 @@ impl Worker {
                 });
             }
             Command::CreateCommunitySubgroup {
+                request,
                 community,
                 name,
                 participants,
-            } => self.create_community_subgroup(community, name, participants),
+            } => self.create_community_subgroup(request, community, name, participants),
             Command::CreateCommunitySubgroupResult {
                 session,
+                request,
                 community,
                 subgroup,
                 error,
@@ -9845,18 +9882,23 @@ impl Worker {
                     self.refresh_communities();
                 }
                 self.emit(Event::CommunitySubgroupCreated {
+                    request,
                     community,
                     subgroup,
                     error,
                 });
             }
             Command::UnlinkCommunitySubgroup {
+                request,
                 community,
                 subgroup,
                 remove_orphan_members,
-            } => self.unlink_community_subgroup(community, subgroup, remove_orphan_members),
+            } => {
+                self.unlink_community_subgroup(request, community, subgroup, remove_orphan_members)
+            }
             Command::UnlinkCommunitySubgroupResult {
                 session,
+                request,
                 community,
                 subgroup,
                 error,
@@ -9865,6 +9907,10 @@ impl Worker {
                     return;
                 }
                 if error.is_none() {
+                    *self
+                        .group_info_generation
+                        .entry(subgroup.clone())
+                        .or_default() += 1;
                     let _ = self
                         .archive
                         .set_group_community_meta(&subgroup, None, false, false);
@@ -9872,14 +9918,18 @@ impl Worker {
                     self.refresh_communities();
                 }
                 self.emit(Event::CommunitySubgroupUnlinked {
+                    request,
                     community,
                     subgroup,
                     error,
                 });
             }
-            Command::DeactivateCommunity(community) => self.deactivate_community(community),
+            Command::DeactivateCommunity { request, community } => {
+                self.deactivate_community(request, community)
+            }
             Command::DeactivateCommunityResult {
                 session,
+                request,
                 community,
                 error,
             } => {
@@ -9889,7 +9939,11 @@ impl Worker {
                 if error.is_none() {
                     self.refresh_communities();
                 }
-                self.emit(Event::CommunityDeactivated { community, error });
+                self.emit(Event::CommunityDeactivated {
+                    request,
+                    community,
+                    error,
+                });
             }
             Command::LoadCommunityMembers(community) => self.load_community_members(community),
             Command::CommunityMembersResult {
@@ -9904,10 +9958,11 @@ impl Worker {
                     let mut by_id: std::collections::HashMap<ChatId, bool> =
                         std::collections::HashMap::new();
                     for row in rows {
-                        if let (Some(lid), Some(pn)) =
-                            (row.lid.as_deref(), row.phone_number.as_deref())
-                        {
-                            self.learn_lid(lid, pn);
+                        if let (Some(lid), Some(pn)) = (
+                            row.lid.as_deref().and_then(Self::jid_of),
+                            row.phone_number.as_deref().and_then(Self::jid_of),
+                        ) {
+                            self.learn_pair(&lid, &pn);
                         }
                         let raw = row.phone_number.unwrap_or(row.jid);
                         let canonical = self.canonical_id(&raw);

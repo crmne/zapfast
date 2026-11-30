@@ -1206,6 +1206,7 @@ pub enum Command {
     },
     /// Creates a new WhatsApp Community.
     CreateCommunity {
+        request: u64,
         name: String,
         description: String,
         create_general_chat: bool,
@@ -1213,17 +1214,20 @@ pub enum Command {
     /// Internal result of creating a community.
     CreateCommunityResult {
         session: u64,
+        request: u64,
         community: Option<ChatId>,
         error: Option<String>,
     },
     /// Links existing groups into a community.
     LinkCommunitySubgroups {
+        request: u64,
         community: ChatId,
         subgroups: Vec<ChatId>,
     },
     /// Internal result of linking subgroups into a community.
     LinkCommunitySubgroupsResult {
         session: u64,
+        request: u64,
         community: ChatId,
         linked: usize,
         failed: usize,
@@ -1231,6 +1235,7 @@ pub enum Command {
     },
     /// Creates a new subgroup inside a community.
     CreateCommunitySubgroup {
+        request: u64,
         community: ChatId,
         name: String,
         participants: Vec<ChatId>,
@@ -1238,12 +1243,14 @@ pub enum Command {
     /// Internal result of creating a subgroup inside a community.
     CreateCommunitySubgroupResult {
         session: u64,
+        request: u64,
         community: ChatId,
         subgroup: Option<ChatId>,
         error: Option<String>,
     },
     /// Unlinks a subgroup from its community.
     UnlinkCommunitySubgroup {
+        request: u64,
         community: ChatId,
         subgroup: ChatId,
         remove_orphan_members: bool,
@@ -1251,15 +1258,20 @@ pub enum Command {
     /// Internal result of unlinking a subgroup.
     UnlinkCommunitySubgroupResult {
         session: u64,
+        request: u64,
         community: ChatId,
         subgroup: ChatId,
         error: Option<String>,
     },
     /// Deactivates a community.
-    DeactivateCommunity(ChatId),
+    DeactivateCommunity {
+        request: u64,
+        community: ChatId,
+    },
     /// Internal result of deactivating a community.
     DeactivateCommunityResult {
         session: u64,
+        request: u64,
         community: ChatId,
         error: Option<String>,
     },
@@ -1398,11 +1410,13 @@ pub enum Event {
     },
     /// Outcome of creating a new community.
     CommunityCreated {
+        request: u64,
         community: Option<ChatId>,
         error: Option<String>,
     },
     /// Outcome of linking existing groups to a community.
     CommunitySubgroupsLinked {
+        request: u64,
         community: ChatId,
         linked: usize,
         failed: usize,
@@ -1410,18 +1424,21 @@ pub enum Event {
     },
     /// Outcome of creating a new subgroup inside a community.
     CommunitySubgroupCreated {
+        request: u64,
         community: ChatId,
         subgroup: Option<ChatId>,
         error: Option<String>,
     },
     /// Outcome of unlinking a subgroup from a community.
     CommunitySubgroupUnlinked {
+        request: u64,
         community: ChatId,
         subgroup: ChatId,
         error: Option<String>,
     },
     /// Outcome of deactivating a community.
     CommunityDeactivated {
+        request: u64,
         community: ChatId,
         error: Option<String>,
     },

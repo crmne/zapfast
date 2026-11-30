@@ -18,9 +18,11 @@ pub enum Stop {
     ReviewEdit,
     ReviewClose,
     PhoneLink(u32),
-    /// The chat header's Search, then the search pane's controls in reading
-    /// order. The arrows walk its results from the field.
+    /// The chat header's Search, then the community switcher (when present),
+    /// then the search pane's controls in reading order. The arrows walk its
+    /// results from the field.
     ChatSearch,
+    CommunitySwitcher,
     ChatSearchClose,
     ChatSearchDate,
     ChatSearchField,

@@ -993,15 +993,29 @@ the button under **Calls** brings the full list back.
 ## Communities
 
 Open **Communities** from the left rail (`Ctrl+Shift+3`, or `Cmd+Shift+3` on
-macOS) to browse the WhatsApp Communities you participate in, along with their
-**Announcements** group and linked subgroups. ZapFast syncs participating
-communities and their subgroups from WhatsApp on connect and caches them locally
-in the account archive; use the refresh button in the Communities header to
-update them on demand.
+macOS) to browse and manage the WhatsApp Communities you participate in, along
+with their **Announcements** group and linked subgroups. ZapFast syncs
+participating communities and their subgroups from WhatsApp on connect and
+caches them locally in the account archive; use the refresh button in the
+Communities header to update them on demand.
 
 - Select **Announcements** or any joined subgroup to open its conversation
   beside the Communities list, or click **Join** on a subgroup you have not
   joined yet.
+- Communities are sorted with **pinned** communities at the top (in your own
+  manual order) followed by unpinned communities ordered by most recent chat
+  activity. Right-click a community card to **Pin** or **Unpin**, **Move up** /
+  **Move down** among pinned communities, or **Collapse** / **Expand** its
+  subgroup list (the chevron on the card header toggles collapse too, and
+  searching temporarily expands matching collapsed cards).
+- Use the **+** button in the Communities header to create a **New community**
+  (with optional description and General group). From a community overview, use
+  **Add existing groups** to link standalone groups you administer, **New
+  group** to create a group directly inside the community, or **Members** to
+  search and open direct chats with members across linked groups.
+- Community admins can right-click a subgroup to **Remove from community**
+  (with an option to remove members who only belonged to that group) or use
+  **Deactivate community** from the overview pane.
 - From any group or Announcements chat belonging to a community, use the
   **Community** switcher button in the conversation header (or the **Community**
   card in **Group info** / **Community info**) to jump between Announcements and
