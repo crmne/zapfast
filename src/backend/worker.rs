@@ -3778,6 +3778,25 @@ impl Worker {
         self.canonical(jid)
     }
 
+    /// A direct chat addressed by a privacy id with no sender or recipient
+    /// beside it is filed under that id unless the mapping is known. The
+    /// library may know it when we do not, so ask it before filing, or the
+    /// chat is split in two and the half under the privacy id can only be
+    /// called "Unknown" (#1257).
+    async fn resolve_lid_chat(&mut self, chat: &Jid) {
+        if !chat.is_lid() || self.lid_to_pn.contains_key(chat.user_base()) {
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        match client.get_lid_pn_entry(chat).await {
+            Ok(Some(entry)) => self.learn_lid(&entry.lid, &entry.phone_number),
+            Ok(None) => log::debug!("privacy mapping not yet available for a message's chat"),
+            Err(_) => log::warn!("could not resolve privacy mapping"),
+        }
+    }
+
     fn jid_of(id: &str) -> Option<Jid> {
         id.parse().ok()
     }
@@ -4397,10 +4416,12 @@ impl Worker {
             }
             E::Messages(batch) => {
                 for inbound in batch.messages.iter() {
+                    self.resolve_lid_chat(&inbound.info.source.chat).await;
                     self.ingest(&inbound.message, &inbound.info);
                 }
             }
             E::UndecryptableMessage(undecryptable) => {
+                self.resolve_lid_chat(&undecryptable.info.source.chat).await;
                 self.ingest_undecryptable(
                     &undecryptable.info,
                     undecryptable.unavailable_type,
@@ -26619,6 +26640,65 @@ mod chat_removal_tests {
             worker.lid_to_pn.get("100000000001").map(String::as_str),
             Some("4915700000001")
         );
+    }
+
+    /// A disappearing-messages change from a chat addressed only by its
+    /// privacy id, whose mapping the library knows and we did not, lands in
+    /// the chat with the phone number, not in a second "Unknown" one (#1257).
+    #[tokio::test]
+    async fn a_message_from_a_privacy_id_the_library_maps_joins_the_phone_chat() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = whatsapp_rust::store::SqliteStore::open(
+            &directory.path().join("fixture.db").to_string_lossy(),
+        )
+        .await
+        .unwrap();
+        // Build only: never run or spawn this bot, so the fixture stays offline.
+        let bot = Bot::builder().with_backend(store).build().await.unwrap();
+        let client = bot.client();
+        client
+            .add_lid_pn_mapping(
+                "100000000001",
+                "4915700000001",
+                whatsapp_rust::wacore::types::lid_pn::LearningSource::Usync,
+            )
+            .await
+            .unwrap();
+        let (mut worker, _, _, _) = receipt_tests::worker();
+        worker.apply_history(history(CHAT, &[100]), true);
+        worker.client = Some(client);
+        let lid: Jid = "100000000001@lid".parse().unwrap();
+        let mut protocol = wa::message::ProtocolMessage::default();
+        protocol.r#type = Some(wa::message::protocol_message::Type::EPHEMERAL_SETTING);
+        protocol.ephemeral_expiration = Some(0);
+        protocol.ephemeral_setting_timestamp = Some(300);
+        let mut message = wa::Message::default();
+        message.protocol_message = protocol.into();
+        let info = MessageInfo {
+            id: "TIMER1".into(),
+            source: MessageSource {
+                chat: lid.clone(),
+                sender: lid,
+                ..Default::default()
+            },
+            timestamp: whatsapp_rust::wacore::time::from_secs(300).unwrap(),
+            ..Default::default()
+        };
+        let inbound = wa_events::InboundMessage::builder()
+            .message(Arc::new(message))
+            .info(Arc::new(info))
+            .build();
+        worker
+            .handle_wa_event(Arc::new(wa_events::Event::Messages(
+                wa_events::MessageBatch::builder()
+                    .messages(vec![inbound].into())
+                    .origin(wa_events::BatchOrigin::Live)
+                    .build(),
+            )))
+            .await;
+        assert!(worker.archive.chat("100000000001@lid").unwrap().is_none());
+        let notice = format!("{}TIMER1", crate::model::TIMER_NOTICE_PREFIX);
+        assert!(worker.archive.message(CHAT, &notice).unwrap().is_some());
     }
 
     #[tokio::test]
