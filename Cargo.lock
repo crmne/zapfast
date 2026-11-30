@@ -2317,7 +2317,7 @@ checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 [[package]]
 name = "fastframe-audio"
 version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=6be71b230d6c7d94bca595d6831c69c8f0edbddd#6be71b230d6c7d94bca595d6831c69c8f0edbddd"
+source = "git+https://github.com/crmne/fastframe?rev=eef40140a09bd362f63dccdb658604dcc3f4216a#eef40140a09bd362f63dccdb658604dcc3f4216a"
 dependencies = [
  "cpal",
  "libc",
@@ -2329,7 +2329,7 @@ dependencies = [
 [[package]]
 name = "fastframe-autostart"
 version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=6be71b230d6c7d94bca595d6831c69c8f0edbddd#6be71b230d6c7d94bca595d6831c69c8f0edbddd"
+source = "git+https://github.com/crmne/fastframe?rev=eef40140a09bd362f63dccdb658604dcc3f4216a#eef40140a09bd362f63dccdb658604dcc3f4216a"
 dependencies = [
  "fastframe-file",
  "log",
@@ -2343,7 +2343,7 @@ dependencies = [
 [[package]]
 name = "fastframe-desktop"
 version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=6be71b230d6c7d94bca595d6831c69c8f0edbddd#6be71b230d6c7d94bca595d6831c69c8f0edbddd"
+source = "git+https://github.com/crmne/fastframe?rev=eef40140a09bd362f63dccdb658604dcc3f4216a#eef40140a09bd362f63dccdb658604dcc3f4216a"
 dependencies = [
  "log",
  "mac-usernotifications",
@@ -2353,7 +2353,7 @@ dependencies = [
 [[package]]
 name = "fastframe-dirs"
 version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=6be71b230d6c7d94bca595d6831c69c8f0edbddd#6be71b230d6c7d94bca595d6831c69c8f0edbddd"
+source = "git+https://github.com/crmne/fastframe?rev=eef40140a09bd362f63dccdb658604dcc3f4216a#eef40140a09bd362f63dccdb658604dcc3f4216a"
 dependencies = [
  "directories",
 ]
@@ -2361,7 +2361,7 @@ dependencies = [
 [[package]]
 name = "fastframe-dock"
 version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=6be71b230d6c7d94bca595d6831c69c8f0edbddd#6be71b230d6c7d94bca595d6831c69c8f0edbddd"
+source = "git+https://github.com/crmne/fastframe?rev=eef40140a09bd362f63dccdb658604dcc3f4216a#eef40140a09bd362f63dccdb658604dcc3f4216a"
 dependencies = [
  "log",
  "objc2 0.6.5",
@@ -2375,7 +2375,7 @@ dependencies = [
 [[package]]
 name = "fastframe-emoji"
 version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=6be71b230d6c7d94bca595d6831c69c8f0edbddd#6be71b230d6c7d94bca595d6831c69c8f0edbddd"
+source = "git+https://github.com/crmne/fastframe?rev=eef40140a09bd362f63dccdb658604dcc3f4216a#eef40140a09bd362f63dccdb658604dcc3f4216a"
 dependencies = [
  "egui",
  "fastframe-fonts",
@@ -2394,7 +2394,7 @@ dependencies = [
 [[package]]
 name = "fastframe-file"
 version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=6be71b230d6c7d94bca595d6831c69c8f0edbddd#6be71b230d6c7d94bca595d6831c69c8f0edbddd"
+source = "git+https://github.com/crmne/fastframe?rev=eef40140a09bd362f63dccdb658604dcc3f4216a#eef40140a09bd362f63dccdb658604dcc3f4216a"
 dependencies = [
  "log",
  "windows-sys 0.61.2",
@@ -2403,7 +2403,7 @@ dependencies = [
 [[package]]
 name = "fastframe-fonts"
 version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=6be71b230d6c7d94bca595d6831c69c8f0edbddd#6be71b230d6c7d94bca595d6831c69c8f0edbddd"
+source = "git+https://github.com/crmne/fastframe?rev=eef40140a09bd362f63dccdb658604dcc3f4216a#eef40140a09bd362f63dccdb658604dcc3f4216a"
 dependencies = [
  "directories",
  "egui",
@@ -2416,7 +2416,7 @@ dependencies = [
 [[package]]
 name = "fastframe-i18n"
 version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=6be71b230d6c7d94bca595d6831c69c8f0edbddd#6be71b230d6c7d94bca595d6831c69c8f0edbddd"
+source = "git+https://github.com/crmne/fastframe?rev=eef40140a09bd362f63dccdb658604dcc3f4216a#eef40140a09bd362f63dccdb658604dcc3f4216a"
 dependencies = [
  "include-po",
  "polib",
@@ -2427,7 +2427,7 @@ dependencies = [
 [[package]]
 name = "fastframe-icons"
 version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=6be71b230d6c7d94bca595d6831c69c8f0edbddd#6be71b230d6c7d94bca595d6831c69c8f0edbddd"
+source = "git+https://github.com/crmne/fastframe?rev=eef40140a09bd362f63dccdb658604dcc3f4216a#eef40140a09bd362f63dccdb658604dcc3f4216a"
 dependencies = [
  "egui",
 ]
@@ -2435,7 +2435,7 @@ dependencies = [
 [[package]]
 name = "fastframe-instance"
 version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=6be71b230d6c7d94bca595d6831c69c8f0edbddd#6be71b230d6c7d94bca595d6831c69c8f0edbddd"
+source = "git+https://github.com/crmne/fastframe?rev=eef40140a09bd362f63dccdb658604dcc3f4216a#eef40140a09bd362f63dccdb658604dcc3f4216a"
 dependencies = [
  "directories",
  "getrandom 0.4.3",
@@ -2445,7 +2445,7 @@ dependencies = [
 [[package]]
 name = "fastframe-log"
 version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=6be71b230d6c7d94bca595d6831c69c8f0edbddd#6be71b230d6c7d94bca595d6831c69c8f0edbddd"
+source = "git+https://github.com/crmne/fastframe?rev=eef40140a09bd362f63dccdb658604dcc3f4216a#eef40140a09bd362f63dccdb658604dcc3f4216a"
 dependencies = [
  "env_logger",
  "jiff 0.2.38",
@@ -2455,7 +2455,7 @@ dependencies = [
 [[package]]
 name = "fastframe-notifications"
 version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=6be71b230d6c7d94bca595d6831c69c8f0edbddd#6be71b230d6c7d94bca595d6831c69c8f0edbddd"
+source = "git+https://github.com/crmne/fastframe?rev=eef40140a09bd362f63dccdb658604dcc3f4216a#eef40140a09bd362f63dccdb658604dcc3f4216a"
 dependencies = [
  "block2 0.6.2",
  "directories",
@@ -2478,7 +2478,7 @@ dependencies = [
 [[package]]
 name = "fastframe-power"
 version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=6be71b230d6c7d94bca595d6831c69c8f0edbddd#6be71b230d6c7d94bca595d6831c69c8f0edbddd"
+source = "git+https://github.com/crmne/fastframe?rev=eef40140a09bd362f63dccdb658604dcc3f4216a#eef40140a09bd362f63dccdb658604dcc3f4216a"
 dependencies = [
  "log",
  "objc2 0.6.5",
@@ -2490,7 +2490,7 @@ dependencies = [
 [[package]]
 name = "fastframe-scroll"
 version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=6be71b230d6c7d94bca595d6831c69c8f0edbddd#6be71b230d6c7d94bca595d6831c69c8f0edbddd"
+source = "git+https://github.com/crmne/fastframe?rev=eef40140a09bd362f63dccdb658604dcc3f4216a#eef40140a09bd362f63dccdb658604dcc3f4216a"
 dependencies = [
  "egui",
  "windows-sys 0.61.2",
@@ -2499,7 +2499,7 @@ dependencies = [
 [[package]]
 name = "fastframe-shell"
 version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=6be71b230d6c7d94bca595d6831c69c8f0edbddd#6be71b230d6c7d94bca595d6831c69c8f0edbddd"
+source = "git+https://github.com/crmne/fastframe?rev=eef40140a09bd362f63dccdb658604dcc3f4216a#eef40140a09bd362f63dccdb658604dcc3f4216a"
 dependencies = [
  "eframe",
  "egui",
@@ -2515,7 +2515,7 @@ dependencies = [
 [[package]]
 name = "fastframe-text"
 version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=6be71b230d6c7d94bca595d6831c69c8f0edbddd#6be71b230d6c7d94bca595d6831c69c8f0edbddd"
+source = "git+https://github.com/crmne/fastframe?rev=eef40140a09bd362f63dccdb658604dcc3f4216a#eef40140a09bd362f63dccdb658604dcc3f4216a"
 dependencies = [
  "egui",
  "zbus",
@@ -2524,7 +2524,7 @@ dependencies = [
 [[package]]
 name = "fastframe-theme"
 version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=6be71b230d6c7d94bca595d6831c69c8f0edbddd#6be71b230d6c7d94bca595d6831c69c8f0edbddd"
+source = "git+https://github.com/crmne/fastframe?rev=eef40140a09bd362f63dccdb658604dcc3f4216a#eef40140a09bd362f63dccdb658604dcc3f4216a"
 dependencies = [
  "directories",
  "egui",
@@ -2537,7 +2537,7 @@ dependencies = [
 [[package]]
 name = "fastframe-titlebar"
 version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=6be71b230d6c7d94bca595d6831c69c8f0edbddd#6be71b230d6c7d94bca595d6831c69c8f0edbddd"
+source = "git+https://github.com/crmne/fastframe?rev=eef40140a09bd362f63dccdb658604dcc3f4216a#eef40140a09bd362f63dccdb658604dcc3f4216a"
 dependencies = [
  "block2 0.6.2",
  "directories",
@@ -2554,7 +2554,7 @@ dependencies = [
 [[package]]
 name = "fastframe-tray"
 version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=6be71b230d6c7d94bca595d6831c69c8f0edbddd#6be71b230d6c7d94bca595d6831c69c8f0edbddd"
+source = "git+https://github.com/crmne/fastframe?rev=eef40140a09bd362f63dccdb658604dcc3f4216a#eef40140a09bd362f63dccdb658604dcc3f4216a"
 dependencies = [
  "ksni",
  "log",
@@ -2568,7 +2568,7 @@ dependencies = [
 [[package]]
 name = "fastframe-update"
 version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=6be71b230d6c7d94bca595d6831c69c8f0edbddd#6be71b230d6c7d94bca595d6831c69c8f0edbddd"
+source = "git+https://github.com/crmne/fastframe?rev=eef40140a09bd362f63dccdb658604dcc3f4216a#eef40140a09bd362f63dccdb658604dcc3f4216a"
 dependencies = [
  "anyhow",
  "fastframe-dirs",

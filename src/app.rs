@@ -980,8 +980,12 @@ pub struct App {
     reopen: bool,
     /// Requests received from later launches.
     control_commands: Option<std::sync::Arc<std::sync::Mutex<Vec<ControlCommand>>>>,
-    /// Chats and messages from clicked notifications.
-    notification_opens: std::sync::Arc<std::sync::Mutex<Vec<crate::notify::NotificationTarget>>>,
+    /// Chats and messages from clicked notifications, with their tokens.
+    notification_opens: std::sync::Arc<std::sync::Mutex<Vec<crate::notify::Click>>>,
+    /// The activation token of the latest clicked notification, kept for the
+    /// window made to answer it (`take_window_activation`). A `Cell`, since
+    /// the shell lends the app out only by reference before that window.
+    window_activation: std::cell::Cell<Option<crate::notify::ActivationToken>>,
     notifications: crate::notify::Notifications,
     /// Unread count on the taskbar icon, where the desktop reads it. `None`
     /// for demo and test runs, which must not touch the real taskbar.
@@ -1820,6 +1824,7 @@ impl App {
             reopen: false,
             control_commands: None,
             notification_opens: Default::default(),
+            window_activation: Default::default(),
             notifications: Default::default(),
             badge: None,
             app_lock,
@@ -2514,15 +2519,19 @@ impl App {
 
     /// Opens the messages announced by clicked notifications, creating a
     /// window when needed. The click carries the message, so the reader lands
-    /// on what the notification showed, not on the end of the chat.
+    /// on what the notification showed, not on the end of the chat, and the
+    /// activation token for the window that comes up (the latest click's).
     fn handle_notification_opens(&mut self) {
-        let opened: Vec<crate::notify::NotificationTarget> = std::mem::take(
+        let opened: Vec<crate::notify::Click> = std::mem::take(
             &mut *self
                 .notification_opens
                 .lock()
                 .unwrap_or_else(|p| p.into_inner()),
         );
-        for target in opened {
+        for crate::notify::Click { target, activation } in opened {
+            if activation.is_some() {
+                self.window_activation.set(activation);
+            }
             // Behind the app lock nothing changes yet: the message, with its
             // account, opens once unlocked.
             if self.app_lock.is_locked() {
@@ -2543,6 +2552,12 @@ impl App {
             }
             self.actions.push(Action::ShowWindow);
         }
+    }
+
+    /// The activation token for the window about to be made, once: the
+    /// token of the notification click that asked for it, if any.
+    pub fn take_window_activation(&self) -> Option<crate::notify::ActivationToken> {
+        self.window_activation.take()
     }
 
     fn clear_chat_notifications(&mut self, chat: &str) {
@@ -10104,12 +10119,17 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Action::ShowWindow => {
+                // A clicked notification's token goes to the window made for
+                // it (`take_window_activation`). An open window cannot use
+                // one (winit cannot activate an existing window with a
+                // token), so it is dropped where no window is made.
                 if self.window_hidden {
                     // The headless loop in `main` will create the window.
                     self.wants_show = true;
                 } else if self.wayland && self.raise_on_compositor() {
                     // The compositor (niri) focused the existing window and
                     // switched to its workspace, so nothing is reopened.
+                    self.window_activation.take();
                 } else if self.wayland {
                     // Wayland drops a programmatic focus or unminimize
                     // request, so a minimized or covered window cannot come
@@ -10119,6 +10139,7 @@ impl App {
                     self.reopen = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 } else {
+                    self.window_activation.take();
                     // Focus alone leaves a minimized window where it is on
                     // Windows, so restore it first.
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -15417,14 +15438,14 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _commands) = two_accounts(directory.path());
         app.app_lock = crate::app_lock::AppLock::new(true);
-        app.notification_opens
-            .lock()
-            .unwrap()
-            .push(crate::notify::NotificationTarget {
+        app.notification_opens.lock().unwrap().push(
+            crate::notify::NotificationTarget {
                 account: AccountId::parse("2").unwrap(),
                 chat: "15550003333@s.whatsapp.net".into(),
                 message: Some("m1".into()),
-            });
+            }
+            .into(),
+        );
         app.handle_notification_opens();
         assert_eq!(
             app.account().id,
@@ -18523,6 +18544,63 @@ mod tests {
         assert_ne!(app.closed(), Closed::Reopen);
     }
 
+    /// A clicked notification's activation token goes to the window made to
+    /// answer the click, once: a hidden window shown again and a Wayland
+    /// reopen each take it, and a window only focused drops it (#1072).
+    #[test]
+    fn a_clicked_notifications_token_activates_the_window_made_for_it_once() {
+        let ctx = egui::Context::default();
+        let click = |app: &mut App, token: &str| {
+            app.notification_opens
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(crate::notify::Click {
+                    target: crate::notify::NotificationTarget {
+                        account: crate::model::AccountId::first(),
+                        chat: "1@s.whatsapp.net".into(),
+                        message: Some("m1".into()),
+                    },
+                    activation: Some(crate::notify::ActivationToken::new(token.into())),
+                });
+            app.handle_notification_opens();
+            app.apply_actions(&ctx);
+        };
+        let token = |text: &str| Some(crate::notify::ActivationToken::new(text.into()));
+
+        // Closed to the tray: the shell makes a new window, which takes it.
+        let mut app = app();
+        app.window_hidden = true;
+        click(&mut app, "first");
+        assert!(app.wants_show);
+        assert_eq!(app.take_window_activation(), token("first"));
+        assert_eq!(app.take_window_activation(), None, "used once");
+
+        // Two clicks before a window: the latest token is the live one.
+        click(&mut app, "first");
+        click(&mut app, "second");
+        assert_eq!(app.take_window_activation(), token("second"));
+
+        // Wayland reopens the window, and the new one takes it.
+        let mut app = self::app();
+        app.window_hidden = false;
+        app.wayland = true;
+        click(&mut app, "reopen");
+        assert!(app.reopen);
+        assert_eq!(app.take_window_activation(), token("reopen"));
+
+        // A window only focused (or raised by niri) makes no new window, so
+        // a later one, made for something else, does not replay the token.
+        for wayland in [false, true] {
+            let mut app = self::app();
+            app.window_hidden = false;
+            app.wayland = wayland;
+            app.test_raised = wayland;
+            click(&mut app, "focus");
+            assert!(!app.reopen);
+            assert_eq!(app.take_window_activation(), None);
+        }
+    }
+
     /// The title bar choice is saved and, because decorations are fixed when
     /// a window is made, replaces the window on Windows and Linux. macOS has
     /// no such choice: its traffic lights stay.
@@ -20787,11 +20865,14 @@ mod tests {
         app.notification_opens
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .push(crate::notify::NotificationTarget {
-                account: crate::model::AccountId::first(),
-                chat: chat.into(),
-                message: Some("secret".into()),
-            });
+            .push(
+                crate::notify::NotificationTarget {
+                    account: crate::model::AccountId::first(),
+                    chat: chat.into(),
+                    message: Some("secret".into()),
+                }
+                .into(),
+            );
 
         app.handle_notification_opens();
         app.apply_actions(&ctx);
@@ -20813,11 +20894,14 @@ mod tests {
         app.notification_opens
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .push(crate::notify::NotificationTarget {
-                account: crate::model::AccountId::first(),
-                chat: chat.into(),
-                message: Some("second".into()),
-            });
+            .push(
+                crate::notify::NotificationTarget {
+                    account: crate::model::AccountId::first(),
+                    chat: chat.into(),
+                    message: Some("second".into()),
+                }
+                .into(),
+            );
 
         app.handle_notification_opens();
         app.apply_actions(&ctx);
@@ -27289,14 +27373,14 @@ mod app_lock_tests {
         assert_eq!(app.page, Page::Chats);
         assert_eq!(app.dialog, None);
 
-        app.notification_opens
-            .lock()
-            .unwrap()
-            .push(crate::notify::NotificationTarget {
+        app.notification_opens.lock().unwrap().push(
+            crate::notify::NotificationTarget {
                 account: crate::model::AccountId::first(),
                 chat: CHAT.into(),
                 message: Some("m1".into()),
-            });
+            }
+            .into(),
+        );
         app.handle_notification_opens();
         app.apply_actions(&ctx);
         assert_eq!(app.open_chat, None, "not while locked");

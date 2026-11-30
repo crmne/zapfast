@@ -472,6 +472,17 @@ fn run() -> eframe::Result<()> {
                         }),
                 )
             });
+            // A window made for a clicked notification activates itself with
+            // the token the click brought, which ends GNOME's busy cursor
+            // (#1072). Taken everywhere, so a token never waits for a later
+            // window; only Linux has any.
+            let activation = lease.peek(app::App::take_window_activation);
+            #[cfg(target_os = "linux")]
+            if let Some(token) = activation {
+                zapfast::notify::hand_to_next_window(token);
+            }
+            #[cfg(not(target_os = "linux"))]
+            drop(activation);
             eframe::run_native(
                 "ZapFast",
                 native_options(demo_persistence.clone(), geometry, transparent),
