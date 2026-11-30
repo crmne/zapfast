@@ -3733,6 +3733,8 @@ impl Worker {
             self.prune_status_media();
             self.emit_statuses();
         }
+        // A recipient captured by privacy id may already be blocked by number.
+        self.stop_status_for_blocked();
         match self.archive.removed_message_ids(&chat) {
             Ok(ids) => {
                 for id in ids {

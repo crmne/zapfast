@@ -798,11 +798,11 @@ impl Worker {
     /// A contact blocked while their Status was being prepared must not get it:
     /// the publication stops before it is sent, and the draft is kept.
     pub(super) fn stop_status_for_blocked(&mut self) {
-        let blocked = self
-            .status_posts
-            .publishing_to
-            .iter()
-            .any(|id| self.blocklist.contains(id));
+        // Each recipient as it is known now: one captured by privacy id may
+        // since have been learned, and blocked, under their number.
+        let blocked = self.status_posts.publishing_to.iter().any(|id| {
+            self.blocklist.contains(id) || self.blocklist.contains(&self.canonical_str(id))
+        });
         if !blocked {
             return;
         }
@@ -2722,6 +2722,24 @@ mod tests {
         assert!(worker.status_posts.publication.is_some());
         let generation = worker.blocklist.generation;
         worker.blocked_set(generation, AUTHOR.into(), true, Ok(()));
+        assert!(worker.status_posts.publication.is_none());
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::StatusPublished(Err(_))))
+        );
+    }
+
+    #[tokio::test]
+    async fn learning_a_blocked_number_for_a_recipient_stops_the_status() {
+        let (mut worker, events, _commands, _runtime) = super::super::receipt_tests::worker();
+        // Blocked by number; the audience names the same person by privacy id.
+        worker.blocklist.ids = Some(["15550002222@s.whatsapp.net".to_owned()].into());
+        let task = tokio::spawn(std::future::pending::<()>());
+        worker.status_posts.publication = Some((7, task.abort_handle()));
+        worker.status_posts.publishing_to = ["9001@lid".to_owned()].into();
+        worker.learn_lid("9001", "15550002222");
         assert!(worker.status_posts.publication.is_none());
         assert!(task.await.unwrap_err().is_cancelled());
         assert!(
