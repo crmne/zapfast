@@ -370,7 +370,7 @@ demo = []
 lto = "thin"
 codegen-units = 1
 strip = true
-# Malformed PDFs are handled on a worker whose panic guards need unwinding.
+# Malformed PDFs and media are handled on workers whose panic guards need unwinding.
 # The entry point installs a hook that aborts on any other thread's panic.
 panic = "unwind"
 

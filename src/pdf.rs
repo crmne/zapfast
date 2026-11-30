@@ -18,6 +18,10 @@ use hayro::hayro_interpret::{
     BlendMode, ClipPath, Context, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache,
     InterpreterSettings, SoftMask, TransformExt, interpret_page,
 };
+use hayro::hayro_syntax::object::dict::Dict;
+use hayro::hayro_syntax::object::dict::keys::{PREV, XREF_STM};
+use hayro::hayro_syntax::object::{Object, ObjectIdentifier};
+use hayro::hayro_syntax::reader::{Reader, ReaderContext, ReaderExt};
 use hayro::hayro_syntax::{Filter, Pdf};
 use hayro::kurbo::{Point, Rect as KurboRect};
 use hayro::vello_cpu::color::palette::css::WHITE;
@@ -39,6 +43,8 @@ const MAX_PAGE_POINTS: f32 = 100_000.0;
 const MAX_GLYPHS_PER_PAGE: usize = 4_000;
 const MAX_GLYPHS_TOTAL: usize = 20_000;
 const TEXT_BATCH: usize = 8;
+/// Hayro follows at most this many chained xref sections before giving up.
+const MAX_XREF_CHAIN_DEPTH: usize = 256;
 const UNITS_PER_EM: f64 = 1000.0;
 const GLYPH_TOP_UNITS: f64 = 820.0;
 const GLYPH_BOTTOM_UNITS: f64 = -180.0;
@@ -479,11 +485,14 @@ fn load(path: &Path, cancelled: &AtomicBool) -> Result<Pdf, &'static str> {
     if stopped(cancelled) {
         return Err("This PDF is no longer available.");
     }
+    // `Pdf::new` decodes the cross-reference stream before it exposes any
+    // object bounds, so count that inflation before construction.
+    cross_reference_streams_within_bounds(&bytes, MAX_DECODED_STREAM_BYTES, cancelled)?;
     let pdf = Pdf::new(bytes).map_err(|_| "This file is not a readable PDF.")?;
     if pdf.len() > MAX_OBJECTS {
         return Err("This PDF is too complex to preview.");
     }
-    streams_within_bounds(&pdf)?;
+    streams_within_bounds(&pdf, cancelled)?;
     Ok(pdf)
 }
 
@@ -514,8 +523,118 @@ fn flate_size(data: &[u8], limit: u64) -> Result<u64, FlateError> {
     }
 }
 
-fn streams_within_bounds(pdf: &Pdf) -> Result<(), &'static str> {
+fn last_xref_offset(data: &[u8]) -> Option<usize> {
+    let needle = b"startxref";
+    let position = data
+        .windows(needle.len())
+        .rposition(|window| window == &needle[..])?;
+    let mut reader = Reader::new(data);
+    reader.jump(position);
+    reader.forward_tag(needle)?;
+    reader.skip_white_spaces_and_comments();
+    usize::try_from(reader.read_without_context::<i32>()?).ok()
+}
+
+fn xref_predecessors(dict: &Dict<'_>) -> Vec<usize> {
+    let mut offsets = Vec::new();
+    for key in [PREV, XREF_STM] {
+        if let Some(offset) = dict
+            .get::<i32>(key)
+            .and_then(|value| usize::try_from(value).ok())
+        {
+            offsets.push(offset);
+        }
+    }
+    offsets
+}
+
+/// Reads a classic xref table's trailer without decoding anything, only to
+/// reach the sections Hayro will follow before the object budget exists.
+fn xref_table_trailer<'a>(
+    data: &'a [u8],
+    offset: usize,
+    context: &ReaderContext<'a>,
+) -> Option<Dict<'a>> {
+    let mut reader = Reader::new(data);
+    reader.jump(offset);
+    reader.skip_white_spaces();
+    reader.forward_tag(b"xref")?;
+    loop {
+        reader.skip_white_spaces();
+        let Some(_start) = reader.read_without_context::<u32>() else {
+            break;
+        };
+        reader.skip_white_spaces();
+        let count = reader.read_without_context::<u32>()?;
+        reader.skip_white_spaces();
+        let bytes = 20usize.checked_mul(count as usize)?;
+        reader.jump(reader.offset().checked_add(bytes)?);
+    }
+    reader.skip_white_spaces();
+    reader.forward_tag(b"trailer")?;
+    reader.skip_white_spaces();
+    reader.read_with_context::<Dict<'_>>(context)
+}
+
+/// `Pdf::new` follows the xref chain and decodes an xref stream before it
+/// exposes the document's objects. Count those streams first, following the
+/// same `/Prev` and `/XRefStm` links, so a small compressed bomb cannot allocate
+/// before the preview's bounds apply.
+fn cross_reference_streams_within_bounds(
+    data: &[u8],
+    limit: u64,
+    cancelled: &AtomicBool,
+) -> Result<(), &'static str> {
+    let Some(start) = last_xref_offset(data) else {
+        return Ok(());
+    };
+    let context = ReaderContext::dummy();
+    let mut visited = Vec::new();
+    let mut pending = vec![start];
+    while let Some(offset) = pending.pop() {
+        if stopped(cancelled) {
+            return Err("This PDF is no longer available.");
+        }
+        if offset >= data.len()
+            || visited.contains(&offset)
+            || visited.len() >= MAX_XREF_CHAIN_DEPTH
+        {
+            continue;
+        }
+        visited.push(offset);
+        let mut reader = Reader::new(data);
+        reader.jump(offset);
+        reader.skip_white_spaces_and_comments();
+        let mut header = reader.clone();
+        if header.read_without_context::<ObjectIdentifier>().is_some() {
+            header.skip_white_spaces_and_comments();
+            let Some(Object::Stream(stream)) = header.read_with_context::<Object<'_>>(&context)
+            else {
+                continue;
+            };
+            let filters = stream.filters();
+            if filters.len() == 1
+                && filters[0] == Filter::FlateDecode
+                && matches!(
+                    flate_size(stream.raw_data().as_ref(), limit),
+                    Err(FlateError::TooLarge)
+                )
+            {
+                return Err("This PDF has a stream that expands too far.");
+            }
+            pending.extend(xref_predecessors(stream.dict()));
+        } else if let Some(trailer) = xref_table_trailer(data, offset, &context) {
+            pending.extend(xref_predecessors(&trailer));
+        }
+    }
+    Ok(())
+}
+
+fn streams_within_bounds(pdf: &Pdf, cancelled: &AtomicBool) -> Result<(), &'static str> {
     for object in pdf.objects() {
+        if stopped(cancelled) {
+            return Err("This PDF is no longer available.");
+        }
         let Some(stream) = object.into_stream() else {
             continue;
         };
@@ -813,7 +932,7 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
         self.dropped_fill = None;
         let glyphs = glyph_run.glyphs();
         for (index, glyph) in glyphs.iter().enumerate() {
-            let text = match glyph.as_unicode() {
+            let mut text = match glyph.as_unicode() {
                 Some(BfString::Char(c)) => c.to_string(),
                 Some(BfString::String(text)) => text,
                 None => continue,
@@ -967,6 +1086,11 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
                         });
                         self.last_extent = Some(gap);
                         self.order += 1;
+                    } else if needs_space {
+                        // The last slot belongs to the painted glyph. Keep the
+                        // boundary in its text so Find and Copy still see a
+                        // separator, without giving it a painted rect.
+                        text.insert(0, ' ');
                     }
                 }
             }
@@ -1157,6 +1281,31 @@ mod tests {
         std::io::Write::write_all(&mut encoder, b"tiny").unwrap();
         let encoded = encoder.finish().unwrap();
         assert!(matches!(flate_size(&encoded, 64), Ok(4)));
+    }
+
+    #[test]
+    fn cross_reference_stream_decode_is_bounded_before_pdf_new() {
+        use std::io::Write;
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        encoder.write_all(&vec![b'x'; 4_096]).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let mut bytes = b"%PDF-1.5\n".to_vec();
+        let offset = bytes.len();
+        bytes.extend_from_slice(
+            format!(
+                "1 0 obj\n<< /Type /XRef /Size 2 /W [1 2 1] /Filter /FlateDecode /Length {} >>\nstream\n",
+                compressed.len()
+            )
+            .as_bytes(),
+        );
+        bytes.extend_from_slice(&compressed);
+        bytes.extend_from_slice(b"\nendstream\nendobj\n");
+        bytes.extend_from_slice(format!("startxref\n{offset}\n%%EOF\n").as_bytes());
+        let cancelled = AtomicBool::new(false);
+        assert!(
+            cross_reference_streams_within_bounds(&bytes, 64, &cancelled).is_err(),
+            "the xref bomb must be refused before `Pdf::new` decodes it"
+        );
     }
 
     #[test]
@@ -1536,13 +1685,20 @@ mod tests {
 
     #[test]
     fn a_different_middle_glyph_is_not_taken_for_a_paired_stroke() {
-        // Both runs have the same first and last eight glyphs. A sampled
-        // marker treats the independent stroke as the fill's paired stroke
-        // and loses it; the full-run marker must not.
-        let pdf = text_runs_pdf(
-            "BT /F1 12 Tf 2 Tr 20 260 Td (ABCDEFGHIJKLMNOPQ) Tj ET\n\
-             BT /F1 12 Tf 1 Tr 20 260 Td (ABCDEFGHXJKLMNOPQ) Tj ET\n",
-        );
+        // A fill-only first run leaves its marker at the cap. Courier keeps
+        // every sampled glyph and position identical while the middle glyph
+        // differs, so a marker that samples only the ends would consume the
+        // independent stroke and lose it. The full-run marker must not.
+        let content = b"BT /F1 12 Tf 0 Tr 20 260 Td (ABCDEFGHIJKLMNOPQ) Tj ET\n\
+              BT /F1 12 Tf 1 Tr 20 260 Td (ABCDEFGHXJKLMNOPQ) Tj ET\n";
+        let bodies = [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+            stream(content),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>".to_vec(),
+        ];
+        let pdf = Pdf::new(serialize_pdf(&bodies)).unwrap();
         let (glyphs, truncated) = extract_page(&pdf.pages()[0], 0, 17);
         assert_eq!(glyphs.len(), 17);
         assert!(truncated, "the second run at the cap was silently dropped");
@@ -1573,6 +1729,13 @@ mod tests {
             glyphs.iter().all(|glyph| !glyph.inferred_space),
             "no synthetic space was added without a slot for its glyph"
         );
+        let joined: String = glyphs.iter().map(|glyph| glyph.text.as_str()).collect();
+        assert_eq!(joined, "A B", "the boundary must stay on the second glyph");
+        let text = vec![glyphs];
+        assert_find_and_copy(&text, "A B", "A B");
+        let mut state = PreviewState::new(PathBuf::new(), "AB".into());
+        state.set_text(text);
+        assert_eq!(state.match_count(), 0, "the words must not run together");
     }
 
     #[test]

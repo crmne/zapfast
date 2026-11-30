@@ -2,7 +2,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use zapfast::{app, backend, paths, settings, single_instance};
+use zapfast::{animation, app, backend, paths, settings, single_instance, video};
 
 use clap::Parser;
 
@@ -200,10 +200,10 @@ fn main() -> eframe::Result<()> {
     result
 }
 
-/// Release builds unwind so the PDF worker's panic guards can keep a malformed
-/// document inside its bubble. Every other panic must still end the process:
-/// a panic in the backend or an audio thread would otherwise leave the window
-/// showing controls whose worker is gone.
+/// Panics unwind so the PDF worker and the animation and video decoders can
+/// turn a malformed input into a failed result. Every other panic must still
+/// end the process: a panic in the backend or an audio thread would otherwise
+/// leave the window showing controls whose worker is gone.
 fn install_panic_policy() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -215,7 +215,12 @@ fn install_panic_policy() {
 }
 
 fn panic_policy_aborts(thread: Option<&str>) -> bool {
-    thread != Some(zapfast::pdf::WORKER_THREAD_NAME)
+    let Some(thread) = thread else {
+        return true;
+    };
+    thread != zapfast::pdf::WORKER_THREAD_NAME
+        && thread != animation::DECODE_THREAD_NAME
+        && thread != video::DECODE_THREAD_NAME
 }
 
 #[cfg(test)]
@@ -223,8 +228,10 @@ mod panic_policy_tests {
     use super::*;
 
     #[test]
-    fn only_the_pdf_worker_may_unwind() {
+    fn only_guarded_workers_may_unwind() {
         assert!(!panic_policy_aborts(Some(zapfast::pdf::WORKER_THREAD_NAME)));
+        assert!(!panic_policy_aborts(Some(animation::DECODE_THREAD_NAME)));
+        assert!(!panic_policy_aborts(Some(video::DECODE_THREAD_NAME)));
         assert!(panic_policy_aborts(Some("voice-record")));
         assert!(panic_policy_aborts(Some("backend")));
         assert!(panic_policy_aborts(None));

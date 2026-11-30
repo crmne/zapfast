@@ -686,6 +686,8 @@ pub struct App {
     pub image_preview: Option<PreviewState>,
     /// Downloaded PDF currently shown in the native document viewer.
     pub pdf_preview: Option<crate::pdf_preview::PreviewState>,
+    /// Demo/test: document points to select once the preview's text is indexed.
+    pub(crate) demo_pdf_selection: Option<(egui::Pos2, egui::Pos2)>,
     /// The motion photo whose clip plays over it: its chat and message.
     pub motion_playing: Option<(ChatId, String)>,
     /// Sticker currently shown large.
@@ -1690,6 +1692,7 @@ impl App {
             pauses_media: false,
             image_preview: None,
             pdf_preview: None,
+            demo_pdf_selection: None,
             motion_playing: None,
             sticker_view: None,
             viewer_media: Vec::new(),
@@ -11714,6 +11717,32 @@ impl App {
             // the view draws, rather than from inside the PDF modal.
             if let Some(preview) = &mut self.pdf_preview {
                 preview.poll(ctx);
+            }
+            #[cfg(any(test, feature = "demo"))]
+            if self
+                .pdf_preview
+                .as_ref()
+                .is_some_and(|preview| preview.index_complete())
+            {
+                let size = self
+                    .pdf_preview
+                    .as_ref()
+                    .map(|preview| preview.page_dimensions(0))
+                    .unwrap_or(egui::Vec2::ZERO);
+                if size.x > 0.0
+                    && size.y > 0.0
+                    && let Some((first, last)) = self.demo_pdf_selection.take()
+                {
+                    if let Some(preview) = self.pdf_preview.as_mut() {
+                        let geometry = [crate::pdf_preview::PageGeometry {
+                            page: 0,
+                            rect: egui::Rect::from_min_size(egui::Pos2::ZERO, size),
+                            size,
+                        }];
+                        preview.select(first, &geometry, false);
+                        preview.select(last, &geometry, true);
+                    }
+                }
             }
         }
         crate::ui::show(self, ui);

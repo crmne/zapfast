@@ -2134,6 +2134,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 });
             }
             "pdf-preview" => {
+                app.demo_pdf_selection = None;
                 let mut preview = crate::pdf_preview::PreviewState::new(
                     sample_pdf_path(app),
                     app.open_chat
@@ -2152,21 +2153,13 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 }
             }
             "pdf-selection" => {
-                if let Some(preview) = app.pdf_preview.as_mut() {
+                if app.pdf_preview.is_some() {
                     let text = crate::pdf::demo_text();
-                    let first = text[0][0].rect.center();
-                    let last = text[0][6].rect.center();
-                    let geometry = [crate::pdf_preview::PageGeometry {
-                        page: 0,
-                        rect: egui::Rect::from_min_size(
-                            egui::pos2(0.0, 0.0),
-                            egui::vec2(200.0, 300.0),
-                        ),
-                        size: egui::vec2(200.0, 300.0),
-                    }];
-                    preview.set_text(text);
-                    preview.select(first, &geometry, false);
-                    preview.select(last, &geometry, true);
+                    // The worker indexes this same document. Seed the document
+                    // points now, but select only after its final text batch,
+                    // so a replaced glyph cannot clear the demo selection.
+                    app.demo_pdf_selection =
+                        Some((text[0][0].rect.center(), text[0][6].rect.center()));
                 }
             }
             "media-album" => media_album_sample(app, true),
@@ -13318,6 +13311,32 @@ mod tests {
             );
         }
         assert_eq!(app.pdf_preview.as_ref().unwrap().page(), 1);
+    }
+
+    #[test]
+    fn a_seeded_pdf_selection_survives_the_worker_text_batches() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("pdf-preview,pdf-selection"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !app.pdf_preview.as_ref().unwrap().index_complete() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "PDF indexing did not finish"
+            );
+            render(&mut app, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        render(&mut app, &ctx);
+        assert!(
+            app.pdf_preview
+                .as_ref()
+                .unwrap()
+                .selection_text()
+                .is_some_and(|text| !text.is_empty()),
+            "the final text batch cleared the seeded selection"
+        );
     }
 
     #[test]

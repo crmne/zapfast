@@ -26,6 +26,8 @@ const MAX_SIDE: u32 = 720;
 const EXPANDED_SIDE: u32 = 1920;
 /// Frames decoded ahead of the clock.
 const AHEAD: usize = 4;
+/// The decoder thread whose panics are handled by its own `catch_unwind`.
+pub const DECODE_THREAD_NAME: &str = "video-decode";
 /// How far the clock may drift from the sound before it follows it.
 const DRIFT: Duration = Duration::from_millis(60);
 /// How far ahead of the clock a decoder at another size starts, so its
@@ -1076,7 +1078,7 @@ fn spawn_decoder(path: &Path, from: Duration, side: u32, waker: Waker) -> Receiv
     let (sender, receiver) = std::sync::mpsc::sync_channel(AHEAD);
     let path = path.to_owned();
     let spawned = std::thread::Builder::new()
-        .name("video-decode".into())
+        .name(DECODE_THREAD_NAME.into())
         .spawn(move || {
             // A decoder panic reports the video as unsupported.
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
