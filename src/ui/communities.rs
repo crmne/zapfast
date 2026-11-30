@@ -251,7 +251,7 @@ fn community_card(
             theme::reveal_focus(&header_resp);
             header_resp.widget_info(|| {
                 egui::WidgetInfo::selected(
-                    egui::WidgetType::Button,
+                    egui::Role::Button,
                     ui.is_enabled(),
                     selected,
                     format!("{} ({} groups)", community.name, visible_count),
@@ -362,7 +362,7 @@ fn community_card(
                 let view_label = format!("View all ({visible_count})");
                 view_resp.widget_info(|| {
                     egui::WidgetInfo::labeled(
-                        egui::WidgetType::Button,
+                        egui::Role::Button,
                         ui.is_enabled(),
                         format!("{view_label} in {}", community.name),
                     )
@@ -407,6 +407,11 @@ fn community_card(
         });
 }
 
+fn last_message_preview(app: &App, last: &crate::model::LastMessage) -> String {
+    let text = crate::markup::plain(&app.resolve_mention_tokens(&last.full_in(app.locale)), &[]);
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn subgroup_compact_row(
     app: &mut App,
     ui: &mut egui::Ui,
@@ -434,12 +439,7 @@ fn subgroup_compact_row(
         sg.name.as_str()
     };
     resp.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            ui.is_enabled(),
-            active,
-            title_text,
-        )
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, title_text)
     });
     if ui.is_rect_visible(rect) {
         if active {
@@ -522,10 +522,7 @@ fn subgroup_compact_row(
 
         let preview_text = if let Some(chat_ref) = &chat {
             if let Some(last) = &chat_ref.last {
-                crate::markup::plain(
-                    &app.resolve_mention_tokens(&last.summary_in(app.locale)),
-                    &[],
-                )
+                last_message_preview(app, last)
             } else {
                 String::new()
             }
@@ -816,7 +813,7 @@ fn unjoined_subgroup_row(
             theme::reveal_focus(&button);
             button.widget_info(|| {
                 egui::WidgetInfo::labeled(
-                    egui::WidgetType::Button,
+                    egui::Role::Button,
                     !joining,
                     if joining {
                         format!("Joining {}", sg.name)
@@ -898,7 +895,7 @@ pub fn switcher_popup(
                 };
                 resp.widget_info(|| {
                     egui::WidgetInfo::selected(
-                        egui::WidgetType::SelectableLabel,
+                        egui::Role::Button,
                         ui.is_enabled(),
                         is_active,
                         title_text,
@@ -986,12 +983,7 @@ pub fn switcher_popup(
                     let sub = if let Some(c) = chat {
                         c.last
                             .as_ref()
-                            .map(|last| {
-                                crate::markup::plain(
-                                    &app.resolve_mention_tokens(&last.summary_in(app.locale)),
-                                    &[],
-                                )
-                            })
+                            .map(|last| last_message_preview(app, last))
                             .unwrap_or_default()
                     } else {
                         sg.participant_count
