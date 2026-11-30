@@ -16158,7 +16158,9 @@ mod tests {
 
     /// #1206: an X11 window manager ignored the maximize asked for before the
     /// window was mapped. The window asks again once on screen, and the
-    /// remembered state survives until the window shows it.
+    /// remembered state survives until the window shows it. macOS keeps the
+    /// builder's request, and egui reports no maximized state there to fold in.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_window_that_should_open_maximized_asks_again_once_shown() {
         let mut app = app();
