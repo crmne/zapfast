@@ -252,16 +252,16 @@ fastframe-update = { git = "https://github.com/crmne/fastframe", rev = "2695806e
 # panicking (crmne/spotifast#1067), and a Wayland touchpad scrolls as far as
 # GTK 4 does (emilk/egui#8985). Every egui crate comes from the same revision
 # so they share one emath and epaint. Drop this once egui releases them all.
-ecolor = { git = "https://github.com/crmne/egui", rev = "62561cc7cda5c6e81142de95b89be02149fc74fa" }
-eframe = { git = "https://github.com/crmne/egui", rev = "62561cc7cda5c6e81142de95b89be02149fc74fa" }
-egui = { git = "https://github.com/crmne/egui", rev = "62561cc7cda5c6e81142de95b89be02149fc74fa" }
-egui-wgpu = { git = "https://github.com/crmne/egui", rev = "62561cc7cda5c6e81142de95b89be02149fc74fa" }
-egui-winit = { git = "https://github.com/crmne/egui", rev = "62561cc7cda5c6e81142de95b89be02149fc74fa" }
-egui_extras = { git = "https://github.com/crmne/egui", rev = "62561cc7cda5c6e81142de95b89be02149fc74fa" }
-egui_glow = { git = "https://github.com/crmne/egui", rev = "62561cc7cda5c6e81142de95b89be02149fc74fa" }
-emath = { git = "https://github.com/crmne/egui", rev = "62561cc7cda5c6e81142de95b89be02149fc74fa" }
-epaint = { git = "https://github.com/crmne/egui", rev = "62561cc7cda5c6e81142de95b89be02149fc74fa" }
-epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "62561cc7cda5c6e81142de95b89be02149fc74fa" }
+ecolor = { git = "https://github.com/crmne/egui", rev = "a22fbd80c536088db084aa607d2ddce85d495270" }
+eframe = { git = "https://github.com/crmne/egui", rev = "a22fbd80c536088db084aa607d2ddce85d495270" }
+egui = { git = "https://github.com/crmne/egui", rev = "a22fbd80c536088db084aa607d2ddce85d495270" }
+egui-wgpu = { git = "https://github.com/crmne/egui", rev = "a22fbd80c536088db084aa607d2ddce85d495270" }
+egui-winit = { git = "https://github.com/crmne/egui", rev = "a22fbd80c536088db084aa607d2ddce85d495270" }
+egui_extras = { git = "https://github.com/crmne/egui", rev = "a22fbd80c536088db084aa607d2ddce85d495270" }
+egui_glow = { git = "https://github.com/crmne/egui", rev = "a22fbd80c536088db084aa607d2ddce85d495270" }
+emath = { git = "https://github.com/crmne/egui", rev = "a22fbd80c536088db084aa607d2ddce85d495270" }
+epaint = { git = "https://github.com/crmne/egui", rev = "a22fbd80c536088db084aa607d2ddce85d495270" }
+epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "a22fbd80c536088db084aa607d2ddce85d495270" }
 # crmne/winit apps-0.30, shared with the same apps: winit 0.30.13 plus Wayland
 # `Occluded` for the xdg-shell suspended state with commits on the app's behalf
 # while it isn't presenting (rust-windowing/winit#4709, #4710), macOS Quit
