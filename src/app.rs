@@ -2982,6 +2982,44 @@ impl App {
         chat.is_parent_group || self.communities.iter().any(|c| c.id == chat.id)
     }
 
+    /// Whether the current user can manage `community_id` (add/unlink groups or deactivate).
+    pub fn can_manage_community(&self, community_id: &str) -> bool {
+        if self
+            .chat(community_id)
+            .is_some_and(crate::model::Chat::can_manage_group)
+        {
+            return true;
+        }
+        self.community(community_id)
+            .and_then(crate::model::CommunityInfo::announcements)
+            .and_then(|announce| self.chat(&announce.id))
+            .is_some_and(crate::model::Chat::can_manage_group)
+    }
+
+    /// Regular groups eligible to be linked into a community (not locked, not left,
+    /// not a community parent, and not already linked to any community).
+    /// Groups where the user is an admin appear first.
+    pub fn linkable_groups_for_community(&self) -> Vec<&Chat> {
+        let mut groups: Vec<&Chat> = self
+            .chats
+            .iter()
+            .filter(|chat| {
+                chat.is_group()
+                    && !chat.left
+                    && !chat.locked
+                    && !self.is_community_parent(chat)
+                    && chat.parent_group_jid.is_none()
+                    && self.community_of_chat(chat).is_none()
+            })
+            .collect();
+        groups.sort_by(|a, b| {
+            b.can_manage_group()
+                .cmp(&a.can_manage_group())
+                .then_with(|| b.last_activity.cmp(&a.last_activity))
+        });
+        groups
+    }
+
     /// Total unread chats inside a community (Announcements + joined subgroups).
     pub fn community_unread(&self, community: &crate::model::CommunityInfo) -> usize {
         community
@@ -3929,6 +3967,141 @@ impl App {
                     } else {
                         self.toast("Joined community group.");
                         self.actions.push(Action::OpenChat(subgroup));
+                    }
+                }
+            }
+            Event::CommunityCreated { community, error } => {
+                self.community_ui.busy = false;
+                if let Some(id) = community {
+                    self.selected_community = Some(id);
+                    if live {
+                        if matches!(self.dialog, Some(Dialog::CreateCommunity)) {
+                            self.dialog = None;
+                        }
+                        self.community_ui.reset_forms();
+                        if let Some(warning) = error {
+                            self.toast_error(warning);
+                        } else {
+                            self.toast("Community created.");
+                        }
+                    }
+                } else if let Some(error) = error {
+                    self.community_ui.error = Some(error.clone());
+                    if live {
+                        self.toast_error(error);
+                    }
+                }
+            }
+            Event::CommunitySubgroupsLinked {
+                community: _,
+                linked,
+                failed,
+                error,
+            } => {
+                self.community_ui.busy = false;
+                if let Some(error) = error {
+                    self.community_ui.error = Some(error.clone());
+                    if live {
+                        self.toast_error(error);
+                    }
+                } else if linked > 0 {
+                    if live {
+                        if matches!(self.dialog, Some(Dialog::LinkCommunityGroups(_))) {
+                            self.dialog = None;
+                        }
+                        self.community_ui.reset_forms();
+                        if failed > 0 {
+                            self.toast(format!(
+                                "Added {linked} group(s) ({failed} could not be linked)."
+                            ));
+                        } else {
+                            self.toast(format!("Added {linked} group(s) to community."));
+                        }
+                    }
+                } else {
+                    let message =
+                        "Could not link the selected groups to this community.".to_owned();
+                    self.community_ui.error = Some(message.clone());
+                    if live {
+                        self.toast_error(message);
+                    }
+                }
+            }
+            Event::CommunitySubgroupCreated {
+                community: _,
+                subgroup,
+                error,
+            } => {
+                self.community_ui.busy = false;
+                if let Some(subgroup_id) = subgroup {
+                    if live {
+                        if matches!(self.dialog, Some(Dialog::CreateCommunitySubgroup(_))) {
+                            self.dialog = None;
+                        }
+                        self.community_ui.reset_forms();
+                        self.toast("Created community group.");
+                        self.actions.push(Action::OpenChat(subgroup_id));
+                    }
+                } else if let Some(error) = error {
+                    self.community_ui.error = Some(error.clone());
+                    if live {
+                        self.toast_error(error);
+                    }
+                }
+            }
+            Event::CommunitySubgroupUnlinked {
+                community: _,
+                subgroup: _,
+                error,
+            } => {
+                self.community_ui.busy = false;
+                if let Some(error) = error {
+                    self.community_ui.error = Some(error.clone());
+                    if live {
+                        self.toast_error(error);
+                    }
+                } else if live {
+                    if matches!(
+                        self.dialog,
+                        Some(Dialog::ConfirmUnlinkCommunitySubgroup { .. })
+                    ) {
+                        self.dialog = None;
+                    }
+                    self.community_ui.reset_forms();
+                    self.toast("Removed group from community.");
+                }
+            }
+            Event::CommunityDeactivated { community, error } => {
+                self.community_ui.busy = false;
+                if let Some(error) = error {
+                    self.community_ui.error = Some(error.clone());
+                    if live {
+                        self.toast_error(error);
+                    }
+                } else {
+                    if self.selected_community.as_deref() == Some(community.as_str()) {
+                        self.selected_community = None;
+                    }
+                    if live {
+                        if matches!(self.dialog, Some(Dialog::ConfirmDeactivateCommunity(_))) {
+                            self.dialog = None;
+                        }
+                        self.community_ui.reset_forms();
+                        self.toast("Community deactivated.");
+                    }
+                }
+            }
+            Event::CommunityMembersLoaded { community, members } => {
+                if self.community_ui.members_chat.as_deref() == Some(community.as_str()) {
+                    self.community_ui.members_loading = false;
+                    match members {
+                        Ok(list) => {
+                            self.community_ui.members = list;
+                            self.community_ui.members_error = None;
+                        }
+                        Err(error) => {
+                            self.community_ui.members_error = Some(error);
+                        }
                     }
                 }
             }
@@ -5309,6 +5482,7 @@ impl App {
                 self.selected_community = None;
                 self.communities_loading = false;
                 self.joining_subgroups.clear();
+                self.community_ui.clear_all();
                 self.open_chat = None;
                 // Every recorded place named a chat of the account that just
                 // went away, but only when that account is the one on screen.
@@ -9290,6 +9464,37 @@ impl App {
                     self.new_chat_search.clear();
                     self.new_group = Some(crate::new_group::Draft::adding(chat.clone(), existing));
                 }
+                match &dialog {
+                    Dialog::CreateCommunity
+                    | Dialog::LinkCommunityGroups(_)
+                    | Dialog::CreateCommunitySubgroup(_)
+                    | Dialog::ConfirmUnlinkCommunitySubgroup { .. }
+                    | Dialog::ConfirmDeactivateCommunity(_) => {
+                        self.community_ui.reset_forms();
+                    }
+                    Dialog::CommunityMembers(community) => {
+                        let same =
+                            self.community_ui.members_chat.as_deref() == Some(community.as_str());
+                        self.community_ui.members_search.clear();
+                        self.community_ui.members_error = None;
+                        if !same {
+                            self.community_ui.members.clear();
+                            self.community_ui.members_chat = Some(community.clone());
+                        }
+                        if self.is_connected() {
+                            self.community_ui.members_loading = true;
+                            self.backend
+                                .send(Command::LoadCommunityMembers(community.clone()));
+                        } else {
+                            self.community_ui.members_loading = false;
+                            if self.community_ui.members.is_empty() {
+                                self.community_ui.members_error =
+                                    Some("Not connected to WhatsApp.".to_owned());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
                 self.emoji_start = None;
                 self.mention_start = None;
                 if matches!(&dialog, Dialog::CreatePoll(_)) && !self.poll_creating {
@@ -9333,6 +9538,18 @@ impl App {
                 }
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();
+                if matches!(
+                    self.dialog,
+                    Some(
+                        Dialog::CreateCommunity
+                            | Dialog::LinkCommunityGroups(_)
+                            | Dialog::CreateCommunitySubgroup(_)
+                            | Dialog::ConfirmUnlinkCommunitySubgroup { .. }
+                            | Dialog::ConfirmDeactivateCommunity(_)
+                    )
+                ) {
+                    self.community_ui.reset_forms();
+                }
                 self.dialog = if matches!(
                     self.dialog,
                     Some(Dialog::ConfirmBlock {
@@ -9518,6 +9735,100 @@ impl App {
                         community,
                         subgroup,
                     });
+                }
+            }
+            Action::CreateCommunity {
+                name,
+                description,
+                create_general_chat,
+            } => {
+                let name = name.trim().to_owned();
+                if name.is_empty() {
+                    self.community_ui.error = Some("Enter a community name.".to_owned());
+                } else if !self.is_connected() {
+                    self.community_ui.error = Some("Not connected to WhatsApp.".to_owned());
+                } else if !self.community_ui.busy {
+                    self.community_ui.busy = true;
+                    self.community_ui.error = None;
+                    self.backend.send(Command::CreateCommunity {
+                        name,
+                        description: description.trim().to_owned(),
+                        create_general_chat,
+                    });
+                }
+            }
+            Action::LinkCommunitySubgroups {
+                community,
+                subgroups,
+            } => {
+                if subgroups.is_empty() {
+                    self.community_ui.error = Some("Select at least one group to add.".to_owned());
+                } else if !self.is_connected() {
+                    self.community_ui.error = Some("Not connected to WhatsApp.".to_owned());
+                } else if !self.community_ui.busy {
+                    self.community_ui.busy = true;
+                    self.community_ui.error = None;
+                    self.backend.send(Command::LinkCommunitySubgroups {
+                        community,
+                        subgroups,
+                    });
+                }
+            }
+            Action::CreateCommunitySubgroup {
+                community,
+                name,
+                participants,
+            } => {
+                let name = name.trim().to_owned();
+                if name.is_empty() {
+                    self.community_ui.error = Some("Enter a group name.".to_owned());
+                } else if !self.is_connected() {
+                    self.community_ui.error = Some("Not connected to WhatsApp.".to_owned());
+                } else if !self.community_ui.busy {
+                    self.community_ui.busy = true;
+                    self.community_ui.error = None;
+                    self.backend.send(Command::CreateCommunitySubgroup {
+                        community,
+                        name,
+                        participants,
+                    });
+                }
+            }
+            Action::UnlinkCommunitySubgroup {
+                community,
+                subgroup,
+                remove_orphan_members,
+            } => {
+                if !self.is_connected() {
+                    self.community_ui.error = Some("Not connected to WhatsApp.".to_owned());
+                } else if !self.community_ui.busy {
+                    self.community_ui.busy = true;
+                    self.community_ui.error = None;
+                    self.backend.send(Command::UnlinkCommunitySubgroup {
+                        community,
+                        subgroup,
+                        remove_orphan_members,
+                    });
+                }
+            }
+            Action::DeactivateCommunity(community) => {
+                if !self.is_connected() {
+                    self.community_ui.error = Some("Not connected to WhatsApp.".to_owned());
+                } else if !self.community_ui.busy {
+                    self.community_ui.busy = true;
+                    self.community_ui.error = None;
+                    self.backend.send(Command::DeactivateCommunity(community));
+                }
+            }
+            Action::LoadCommunityMembers(community) => {
+                self.community_ui.members_chat = Some(community.clone());
+                self.community_ui.members_error = None;
+                if self.is_connected() {
+                    self.community_ui.members_loading = true;
+                    self.backend.send(Command::LoadCommunityMembers(community));
+                } else {
+                    self.community_ui.members_loading = false;
+                    self.community_ui.members_error = Some("Not connected to WhatsApp.".to_owned());
                 }
             }
             Action::SetChatLabels { chat, labels } => {

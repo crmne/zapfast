@@ -2556,6 +2556,253 @@ impl Worker {
         });
     }
 
+    fn create_community(&mut self, name: String, description: String, create_general_chat: bool) {
+        let Some(client) = self.client.clone() else {
+            self.emit(Event::CommunityCreated {
+                community: None,
+                error: Some("Not connected to WhatsApp.".to_owned()),
+            });
+            return;
+        };
+        let mut options = match whatsapp_rust::CreateCommunityOptions::new(name) {
+            Ok(options) => options,
+            Err(error) => {
+                self.emit(Event::CommunityCreated {
+                    community: None,
+                    error: Some(error.to_string()),
+                });
+                return;
+            }
+        };
+        options.create_general_chat = create_general_chat;
+        if !description.is_empty() {
+            match whatsapp_rust::GroupDescription::new(description) {
+                Ok(desc) => options = options.with_description(desc),
+                Err(error) => {
+                    self.emit(Event::CommunityCreated {
+                        community: None,
+                        error: Some(error.to_string()),
+                    });
+                    return;
+                }
+            }
+        }
+        let commands = self.commands.clone();
+        let session = self.account_session;
+        tokio::spawn(async move {
+            let (community, error) = match client.community().create(options).await {
+                Ok(created) => (Some(created.metadata.id.to_string()), None),
+                Err(whatsapp_rust::CommunityError::ConfigurationFailed {
+                    created_jid,
+                    source,
+                    ..
+                }) => (
+                    Some(created_jid.to_string()),
+                    Some(format!(
+                        "Community created, but description could not be saved: {source}"
+                    )),
+                ),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            let _ = commands.send(Command::CreateCommunityResult {
+                session,
+                community,
+                error,
+            });
+        });
+    }
+
+    fn link_community_subgroups(&mut self, community: ChatId, subgroups: Vec<ChatId>) {
+        let (Some(client), Some(community_jid)) = (self.client.clone(), Self::jid_of(&community))
+        else {
+            self.emit(Event::CommunitySubgroupsLinked {
+                community,
+                linked: 0,
+                failed: 0,
+                error: Some("Not connected to WhatsApp.".to_owned()),
+            });
+            return;
+        };
+        let jids: Vec<Jid> = subgroups.iter().filter_map(|id| Self::jid_of(id)).collect();
+        if jids.is_empty() {
+            self.emit(Event::CommunitySubgroupsLinked {
+                community,
+                linked: 0,
+                failed: 0,
+                error: Some("Select at least one valid group.".to_owned()),
+            });
+            return;
+        }
+        let commands = self.commands.clone();
+        let session = self.account_session;
+        tokio::spawn(async move {
+            let (linked, failed, error) = match client
+                .community()
+                .link_subgroups(&community_jid, &jids)
+                .await
+            {
+                Ok(res) => (res.linked_jids.len(), res.failed_groups.len(), None),
+                Err(error) => (0, jids.len(), Some(error.to_string())),
+            };
+            let _ = commands.send(Command::LinkCommunitySubgroupsResult {
+                session,
+                community,
+                linked,
+                failed,
+                error,
+            });
+        });
+    }
+
+    fn create_community_subgroup(
+        &mut self,
+        community: ChatId,
+        name: String,
+        participants: Vec<ChatId>,
+    ) {
+        let (Some(client), Some(community_jid)) = (self.client.clone(), Self::jid_of(&community))
+        else {
+            self.emit(Event::CommunitySubgroupCreated {
+                community,
+                subgroup: None,
+                error: Some("Not connected to WhatsApp.".to_owned()),
+            });
+            return;
+        };
+        let mut jids: Vec<Jid> = Vec::new();
+        for member in participants {
+            let canonical = self.canonical_id(&member);
+            if !self.is_me(&canonical)
+                && let Some(jid) = Self::jid_of(&canonical)
+                && !jids.contains(&jid)
+            {
+                jids.push(jid);
+            }
+        }
+        let commands = self.commands.clone();
+        let session = self.account_session;
+        tokio::spawn(async move {
+            let (subgroup, error) = match client
+                .community()
+                .create_subgroup(name, &jids, &community_jid)
+                .await
+            {
+                Ok(created) => (Some(created.metadata.id.to_string()), None),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            let _ = commands.send(Command::CreateCommunitySubgroupResult {
+                session,
+                community,
+                subgroup,
+                error,
+            });
+        });
+    }
+
+    fn unlink_community_subgroup(
+        &mut self,
+        community: ChatId,
+        subgroup: ChatId,
+        remove_orphan_members: bool,
+    ) {
+        let (Some(client), Some(community_jid), Some(subgroup_jid)) = (
+            self.client.clone(),
+            Self::jid_of(&community),
+            Self::jid_of(&subgroup),
+        ) else {
+            self.emit(Event::CommunitySubgroupUnlinked {
+                community,
+                subgroup,
+                error: Some("Not connected to WhatsApp.".to_owned()),
+            });
+            return;
+        };
+        let commands = self.commands.clone();
+        let session = self.account_session;
+        tokio::spawn(async move {
+            let error = match client
+                .community()
+                .unlink_subgroups(&community_jid, &[subgroup_jid], remove_orphan_members)
+                .await
+            {
+                Ok(res) if !res.unlinked_jids.is_empty() => None,
+                Ok(_) => Some("Could not remove the group from this community.".to_owned()),
+                Err(error) => Some(error.to_string()),
+            };
+            let _ = commands.send(Command::UnlinkCommunitySubgroupResult {
+                session,
+                community,
+                subgroup,
+                error,
+            });
+        });
+    }
+
+    fn deactivate_community(&mut self, community: ChatId) {
+        let (Some(client), Some(community_jid)) = (self.client.clone(), Self::jid_of(&community))
+        else {
+            self.emit(Event::CommunityDeactivated {
+                community,
+                error: Some("Not connected to WhatsApp.".to_owned()),
+            });
+            return;
+        };
+        let commands = self.commands.clone();
+        let session = self.account_session;
+        tokio::spawn(async move {
+            let error = client
+                .community()
+                .deactivate(&community_jid)
+                .await
+                .err()
+                .map(|error| error.to_string());
+            let _ = commands.send(Command::DeactivateCommunityResult {
+                session,
+                community,
+                error,
+            });
+        });
+    }
+
+    fn load_community_members(&mut self, community: ChatId) {
+        let (Some(client), Some(community_jid)) = (self.client.clone(), Self::jid_of(&community))
+        else {
+            self.emit(Event::CommunityMembersLoaded {
+                community,
+                members: Err("Not connected to WhatsApp.".to_owned()),
+            });
+            return;
+        };
+        let commands = self.commands.clone();
+        let session = self.account_session;
+        tokio::spawn(async move {
+            let result = client
+                .community()
+                .get_linked_groups_participants(&community_jid)
+                .await
+                .map(|participants| {
+                    participants
+                        .into_iter()
+                        .map(|participant| {
+                            let is_admin = participant.is_admin();
+                            crate::backend::RawCommunityMember {
+                                jid: participant.jid.to_string(),
+                                phone_number: participant.phone_number.map(|pn| pn.to_string()),
+                                lid: participant.lid.map(|lid| lid.to_string()),
+                                is_admin,
+                            }
+                        })
+                        .collect()
+                })
+                .map_err(|error| error.to_string());
+            let _ = commands.send(Command::CommunityMembersResult {
+                session,
+                community,
+                result,
+            });
+        });
+    }
+
     /// Every label in creation order, so the UI can draw tabs and menus.
     fn emit_labels(&self) {
         match self.archive.labels() {
@@ -9530,6 +9777,153 @@ impl Worker {
                         });
                     }
                 }
+            }
+            Command::CreateCommunity {
+                name,
+                description,
+                create_general_chat,
+            } => self.create_community(name, description, create_general_chat),
+            Command::CreateCommunityResult {
+                session,
+                community,
+                error,
+            } => {
+                if session != self.account_session {
+                    return;
+                }
+                if community.is_some() {
+                    self.refresh_communities();
+                }
+                self.emit(Event::CommunityCreated { community, error });
+            }
+            Command::LinkCommunitySubgroups {
+                community,
+                subgroups,
+            } => self.link_community_subgroups(community, subgroups),
+            Command::LinkCommunitySubgroupsResult {
+                session,
+                community,
+                linked,
+                failed,
+                error,
+            } => {
+                if session != self.account_session {
+                    return;
+                }
+                if linked > 0 {
+                    self.refresh_communities();
+                }
+                self.emit(Event::CommunitySubgroupsLinked {
+                    community,
+                    linked,
+                    failed,
+                    error,
+                });
+            }
+            Command::CreateCommunitySubgroup {
+                community,
+                name,
+                participants,
+            } => self.create_community_subgroup(community, name, participants),
+            Command::CreateCommunitySubgroupResult {
+                session,
+                community,
+                subgroup,
+                error,
+            } => {
+                if session != self.account_session {
+                    return;
+                }
+                if let Some(id) = &subgroup {
+                    let _ = self.archive.ensure_chat(id, id);
+                    let _ =
+                        self.archive
+                            .set_group_community_meta(id, Some(&community), false, false);
+                    self.group_info_requested.remove(id);
+                    self.query_group_info(id);
+                    self.emit_chats();
+                    self.refresh_communities();
+                }
+                self.emit(Event::CommunitySubgroupCreated {
+                    community,
+                    subgroup,
+                    error,
+                });
+            }
+            Command::UnlinkCommunitySubgroup {
+                community,
+                subgroup,
+                remove_orphan_members,
+            } => self.unlink_community_subgroup(community, subgroup, remove_orphan_members),
+            Command::UnlinkCommunitySubgroupResult {
+                session,
+                community,
+                subgroup,
+                error,
+            } => {
+                if session != self.account_session {
+                    return;
+                }
+                if error.is_none() {
+                    let _ = self
+                        .archive
+                        .set_group_community_meta(&subgroup, None, false, false);
+                    self.emit_chats();
+                    self.refresh_communities();
+                }
+                self.emit(Event::CommunitySubgroupUnlinked {
+                    community,
+                    subgroup,
+                    error,
+                });
+            }
+            Command::DeactivateCommunity(community) => self.deactivate_community(community),
+            Command::DeactivateCommunityResult {
+                session,
+                community,
+                error,
+            } => {
+                if session != self.account_session {
+                    return;
+                }
+                if error.is_none() {
+                    self.refresh_communities();
+                }
+                self.emit(Event::CommunityDeactivated { community, error });
+            }
+            Command::LoadCommunityMembers(community) => self.load_community_members(community),
+            Command::CommunityMembersResult {
+                session,
+                community,
+                result,
+            } => {
+                if session != self.account_session {
+                    return;
+                }
+                let members = result.map(|rows| {
+                    let mut by_id: std::collections::HashMap<ChatId, bool> =
+                        std::collections::HashMap::new();
+                    for row in rows {
+                        if let (Some(lid), Some(pn)) =
+                            (row.lid.as_deref(), row.phone_number.as_deref())
+                        {
+                            self.learn_lid(lid, pn);
+                        }
+                        let raw = row.phone_number.unwrap_or(row.jid);
+                        let canonical = self.canonical_id(&raw);
+                        by_id
+                            .entry(canonical)
+                            .and_modify(|admin| *admin |= row.is_admin)
+                            .or_insert(row.is_admin);
+                    }
+                    let mut list: Vec<crate::model::CommunityMember> = by_id
+                        .into_iter()
+                        .map(|(id, is_admin)| crate::model::CommunityMember { id, is_admin })
+                        .collect();
+                    list.sort_by(|a, b| b.is_admin.cmp(&a.is_admin).then_with(|| a.id.cmp(&b.id)));
+                    list
+                });
+                self.emit(Event::CommunityMembersLoaded { community, members });
             }
             Command::GroupInfo {
                 chat,
