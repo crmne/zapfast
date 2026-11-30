@@ -371,7 +371,10 @@ pub fn moment_stamp(locale: Locale, unix_seconds: i64) -> String {
         0 => time,
         1 => crate::i18n::gettext(locale, "Yesterday at {time}").replace("{time}", &time),
         2..=6 => crate::i18n::gettext(locale, "{weekday} at {time}")
-            .replace("{weekday}", &weekday_name(locale, when.date().weekday()))
+            .replace(
+                "{weekday}",
+                &weekday_in_phrase(locale, when.date().weekday()),
+            )
             .replace("{time}", &time),
         _ => crate::i18n::gettext(locale, "{date} at {time}")
             .replace("{date}", &short_date(locale, when.date()))
@@ -446,7 +449,7 @@ fn last_seen_relative_to(locale: Locale, today: Date, when: &ZonedDateTime) -> S
         ..=0 => gettext(locale, "last seen today at {time}").replace("{time}", &time),
         1 => gettext(locale, "last seen yesterday at {time}").replace("{time}", &time),
         2..=6 => {
-            let weekday = weekday_name(locale, date.weekday());
+            let weekday = weekday_in_phrase(locale, date.weekday());
             // Mid-sentence, only English and German keep the capital.
             let weekday = match locale {
                 Locale::English | Locale::German => weekday,
@@ -521,6 +524,27 @@ fn weekday_name(locale: Locale, weekday: jiff::civil::Weekday) -> String {
         jiff::civil::Weekday::Sunday => gettext(locale, "Sunday"),
     }
     .into_owned()
+}
+
+/// A weekday inside a time phrase, "last seen Wednesday at 14:00". A language
+/// that declines its names (Czech "ve středu") keeps the form in a message of
+/// its own, preposition included; a catalog without it keeps [`weekday_name`].
+fn weekday_in_phrase(locale: Locale, weekday: jiff::civil::Weekday) -> String {
+    use crate::i18n::pgettext;
+    let phrased = match weekday {
+        jiff::civil::Weekday::Monday => pgettext(locale, "weekday in a phrase", "Monday"),
+        jiff::civil::Weekday::Tuesday => pgettext(locale, "weekday in a phrase", "Tuesday"),
+        jiff::civil::Weekday::Wednesday => pgettext(locale, "weekday in a phrase", "Wednesday"),
+        jiff::civil::Weekday::Thursday => pgettext(locale, "weekday in a phrase", "Thursday"),
+        jiff::civil::Weekday::Friday => pgettext(locale, "weekday in a phrase", "Friday"),
+        jiff::civil::Weekday::Saturday => pgettext(locale, "weekday in a phrase", "Saturday"),
+        jiff::civil::Weekday::Sunday => pgettext(locale, "weekday in a phrase", "Sunday"),
+    };
+    if phrased.as_ref() == weekday_name(Locale::English, weekday) {
+        weekday_name(locale, weekday)
+    } else {
+        phrased.into_owned()
+    }
 }
 
 fn month_name(locale: Locale, month: i8) -> String {
@@ -1561,6 +1585,30 @@ mod tests {
             .map(|month| short_date(Locale::Czech, jiff::civil::date(2024, month, 5)))
             .collect();
         assert_eq!(shorts.len(), 12);
+    }
+
+    /// Czech puts a weekday in the accusative after its preposition in a
+    /// time phrase, "naposledy ve středu", while headings keep "středa".
+    #[test]
+    fn czech_weekdays_take_their_case_in_a_phrase() {
+        use jiff::civil::Weekday;
+        assert_eq!(
+            weekday_in_phrase(Locale::Czech, Weekday::Wednesday),
+            "ve středu"
+        );
+        assert_eq!(
+            weekday_in_phrase(Locale::Czech, Weekday::Sunday),
+            "v neděli"
+        );
+        assert_eq!(weekday_name(Locale::Czech, Weekday::Wednesday), "středa");
+        assert_eq!(
+            weekday_in_phrase(Locale::English, Weekday::Wednesday),
+            "Wednesday"
+        );
+        assert_eq!(
+            weekday_in_phrase(Locale::Polish, Weekday::Wednesday),
+            weekday_name(Locale::Polish, Weekday::Wednesday)
+        );
     }
 
     #[test]

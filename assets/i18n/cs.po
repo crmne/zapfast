@@ -4112,3 +4112,31 @@ msgstr[2] "{} společných skupin"
 
 msgid "AI assistant"
 msgstr "AI asistent"
+
+msgctxt "weekday in a phrase"
+msgid "Monday"
+msgstr "v pondělí"
+
+msgctxt "weekday in a phrase"
+msgid "Tuesday"
+msgstr "v úterý"
+
+msgctxt "weekday in a phrase"
+msgid "Wednesday"
+msgstr "ve středu"
+
+msgctxt "weekday in a phrase"
+msgid "Thursday"
+msgstr "ve čtvrtek"
+
+msgctxt "weekday in a phrase"
+msgid "Friday"
+msgstr "v pátek"
+
+msgctxt "weekday in a phrase"
+msgid "Saturday"
+msgstr "v sobotu"
+
+msgctxt "weekday in a phrase"
+msgid "Sunday"
+msgstr "v neděli"
