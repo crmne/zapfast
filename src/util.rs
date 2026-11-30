@@ -602,10 +602,15 @@ fn day_in_date(locale: Locale, date: Date) -> String {
 
 /// A date as "23 Sep 2026".
 pub fn short_date(locale: Locale, date: Date) -> String {
-    let month: String = month_in_date(locale, date.month())
-        .chars()
-        .take(3)
-        .collect();
+    let month: String = match (locale, date.month()) {
+        // "června" and "července" would both shorten to "čer".
+        (Locale::Czech, 6) => "čvn".into(),
+        (Locale::Czech, 7) => "čvc".into(),
+        _ => month_in_date(locale, date.month())
+            .chars()
+            .take(3)
+            .collect(),
+    };
     format!("{} {month} {}", day_in_date(locale, date), date.year())
 }
 
@@ -1544,6 +1549,18 @@ mod tests {
         assert_eq!(month_heading(Locale::Czech, date), "listopad 2026");
         assert!(long_date(Locale::Czech, date).ends_with(" 26. listopadu 2026"));
         assert_eq!(short_date(Locale::Czech, date), "26. lis 2026");
+        assert_eq!(
+            short_date(Locale::Czech, jiff::civil::date(2024, 6, 5)),
+            "5. čvn 2024"
+        );
+        assert_eq!(
+            short_date(Locale::Czech, jiff::civil::date(2024, 7, 5)),
+            "5. čvc 2024"
+        );
+        let shorts: std::collections::HashSet<_> = (1..=12)
+            .map(|month| short_date(Locale::Czech, jiff::civil::date(2024, month, 5)))
+            .collect();
+        assert_eq!(shorts.len(), 12);
     }
 
     #[test]
