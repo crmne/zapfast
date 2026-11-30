@@ -2158,14 +2158,14 @@ fn new_contact(app: &mut App, ui: &mut egui::Ui) {
             // Enter saves a named contact or opens an unnamed chat.
             if ready && (save || (submitted && named)) {
                 app.actions.push(Action::NewContact {
-                    phone: digits.clone(),
+                    phone: app.new_contact_phone.clone(),
                     first: app.new_contact_name.trim().to_owned(),
                     last: app.new_contact_last.trim().to_owned(),
                     to_phone,
                 });
             } else if ready && (message || submitted) {
                 app.actions.push(Action::NewContact {
-                    phone: digits.clone(),
+                    phone: app.new_contact_phone.clone(),
                     first: String::new(),
                     last: String::new(),
                     to_phone: None,

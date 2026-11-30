@@ -33,6 +33,7 @@ pub fn international_phone_with_default(
     default_country_code: Option<&str>,
 ) -> Option<String> {
     let explicit_prefix = input.trim().starts_with('+') || input.trim().starts_with("00");
+    let plus = input.trim().starts_with('+');
     if default_country_code.is_none() || explicit_prefix {
         if let Some(digits) = international_phone(input) {
             return Some(digits);
@@ -60,6 +61,9 @@ pub fn international_phone_with_default(
         && !rest.is_empty()
     {
         return international_phone(rest);
+    }
+    if plus {
+        return None;
     }
     let default = default_country_code?;
     // Use libphonenumber's metadata for the account's region so trunk
