@@ -8776,6 +8776,7 @@ impl Worker {
                 });
             }
             Command::PictureInspected { target, result } => {
+                let result = result.map_err(|error| sticker_failure(self.locale, &error));
                 self.emit(Event::PictureInspected { target, result });
             }
             Command::ApplyPictureEdit {
@@ -8795,6 +8796,7 @@ impl Worker {
                 });
             }
             Command::PictureEdited { target, result } => {
+                let result = result.map_err(|error| sticker_failure(self.locale, &error));
                 self.emit(Event::PictureEdited { target, result });
             }
             Command::PickStickerArchive => {
@@ -18664,6 +18666,38 @@ mod tests {
                     .into_owned()
             ]
         );
+    }
+
+    /// What the picture editor reports of a picture, read or written, is
+    /// said in the worker's language before it reaches the window, where it
+    /// is shown as it comes: through the words a sticker's failure goes
+    /// through, and anything else passed on as it was.
+    #[test]
+    fn a_picture_edit_s_failure_is_said_in_the_workers_language() {
+        // A checkout may hold the file's lines ended with CRLF.
+        let source = include_str!("worker.rs").replace("\r\n", "\n");
+        for arm in [
+            "Command::PictureInspected { target, result } => {",
+            "Command::PictureEdited { target, result } => {",
+        ] {
+            let said = source
+                .split(arm)
+                .nth(1)
+                .and_then(|rest| rest.split("\n            }\n").next())
+                .unwrap_or_default();
+            assert!(
+                said.contains("sticker_failure(self.locale, &error)"),
+                "{arm} does not say the failure in the worker's language: {said}"
+            );
+        }
+        let locale = crate::i18n::Locale::Dutch;
+        let written = "This picture could not be read: not an image";
+        assert_eq!(
+            sticker_failure(locale, written),
+            crate::i18n::gettext(locale, "This picture could not be read: {error}")
+                .replace("{error}", "not an image")
+        );
+        assert_eq!(sticker_failure(locale, "not an image"), "not an image");
     }
 
     /// Every toast the worker writes itself is asked for in its language
