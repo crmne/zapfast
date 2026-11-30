@@ -150,6 +150,10 @@
                 libx11
               ]
             );
+            # reqwest 0.13's verifier loads the system's CA certificates when a
+            # client is built, and the build sandbox has none, so the updater's
+            # test needs cacert's (its setup hook sets SSL_CERT_FILE).
+            nativeCheckInputs = [ pkgs.cacert ];
             ZAPFAST_TEST_RTL_FONT = "${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSans.ttf";
 
             # Newer nixpkgs' cargoSetupHook (NixOS/nixpkgs#537108) sets
