@@ -84,6 +84,9 @@ pub struct Account {
     pub storage_token: u64,
     /// Whether the media cache is being emptied.
     pub storage_clearing: bool,
+    /// A clear asked for while a photo edit was still being written: it waits
+    /// for the edit, so it neither deletes the output nor lets it be adopted gone.
+    pub(crate) clear_waiting: bool,
     pub chat_export: Option<(u64, crate::archive::chat_export::Counts)>,
     pub(crate) chat_export_sequence: u64,
     pub(crate) chat_export_allowed_sent: Option<bool>,
@@ -252,6 +255,7 @@ impl Account {
             storage_stats: None,
             storage_token: 0,
             storage_clearing: false,
+            clear_waiting: false,
             chat_export: None,
             chat_export_sequence: 0,
             chat_export_allowed_sent: None,

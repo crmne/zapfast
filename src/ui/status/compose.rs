@@ -439,7 +439,15 @@ fn footer(app: &mut App, ui: &mut egui::Ui, draft: &crate::status::Draft, full: 
             vec2(full.width().min(740.0), 32.0),
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-            ui.label(RichText::new(error).color(palette.text));
+            // Over a text draft's colour, the same ink as its text.
+            let color = if draft.media.is_some() {
+                palette.text
+            } else if argb(BACKGROUNDS[draft.background % BACKGROUNDS.len()]).intensity() > 0.5 {
+                Color32::BLACK
+            } else {
+                Color32::WHITE
+            };
+            ui.label(RichText::new(error).color(color));
         });
     }
 }

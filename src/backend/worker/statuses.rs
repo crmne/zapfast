@@ -34,6 +34,10 @@ pub(super) struct Posts {
     /// Deletions the archive failed to take, written again until it does
     /// or they lapse, so a restart cannot bring the update back.
     unsaved: Vec<(String, String, i64)>,
+    /// Expired rows the archive refused to drop, retried on the tick.
+    expiry_unsaved: bool,
+    /// Who the running publication goes to, so a block made meanwhile stops it.
+    publishing_to: HashSet<String>,
 }
 
 impl Drop for Posts {
@@ -99,9 +103,38 @@ impl Posts {
             let mut seen = HashSet::new();
             views.retain(|view| seen.insert(view.contact.clone()));
         }
-        let mut seen = HashSet::new();
-        self.entries
-            .retain(|entry| seen.insert((entry.item.sender.clone(), entry.item.id.clone())));
+        // Two copies of one update: the one with its media on disk stays,
+        // with the folder that holds it.
+        let downloaded = |entry: &Entry| {
+            entry
+                .item
+                .content
+                .media()
+                .is_some_and(|media| media.path.is_some())
+        };
+        let mut first: HashMap<(String, String), usize> = HashMap::new();
+        let mut duplicate = Vec::with_capacity(self.entries.len());
+        let mut swaps = Vec::new();
+        for (index, entry) in self.entries.iter().enumerate() {
+            let key = (entry.item.sender.clone(), entry.item.id.clone());
+            match first.get(&key) {
+                Some(&kept) => {
+                    if !downloaded(&self.entries[kept]) && downloaded(entry) {
+                        swaps.push((kept, index));
+                    }
+                    duplicate.push(true);
+                }
+                None => {
+                    first.insert(key, index);
+                    duplicate.push(false);
+                }
+            }
+        }
+        for (kept, index) in swaps {
+            self.entries.swap(kept, index);
+        }
+        let mut duplicate = duplicate.into_iter();
+        self.entries.retain(|_| !duplicate.next().unwrap_or(false));
         self.seen = std::mem::take(&mut self.seen)
             .into_iter()
             .map(|(sender, id)| {
@@ -125,13 +158,14 @@ impl Posts {
             let expires = self.revoked.entry((sender, id)).or_default();
             *expires = (*expires).max(until);
         }
-        self.bound_revoked(to, None);
         // An update and its deletion filed under the two ids of one author
-        // meet only now: the deletion wins, as it would have on arrival.
+        // meet only now: the deletion wins, as it would have on arrival, and
+        // before the bound can let that deletion go.
         let revoked = &self.revoked;
         self.entries.retain(|entry| {
             !revoked.contains_key(&(entry.item.sender.clone(), entry.item.id.clone()))
         });
+        self.bound_revoked(to, None);
         true
     }
 
@@ -212,6 +246,7 @@ impl Posts {
         if let Some((_, task)) = self.publication.take() {
             task.abort();
         }
+        self.publishing_to.clear();
         self.restored = false;
         self.importing = false;
         self.seen.clear();
@@ -319,6 +354,8 @@ impl Worker {
             theirs(a)
                 .cmp(&theirs(b))
                 .then_with(|| b.item.timestamp.cmp(&a.item.timestamp))
+                // The archive's own order (`save_statuses`), so a restart keeps the same ones.
+                .then_with(|| a.item.sender.cmp(&b.item.sender))
                 .then_with(|| a.item.id.cmp(&b.item.id))
         });
         let trimmed = self.status_posts.entries.len() > LIMIT;
@@ -664,7 +701,15 @@ impl Worker {
         {
             return Err("Invalid status audience".into());
         }
-        let mut lists = self.remembered_status_audiences()?;
+        // A readable archive whose saved value is not (too large, or not
+        // ours) is repaired by this explicit choice; an unreadable one is not.
+        let mut lists = match self.remembered_status_audiences() {
+            Ok(lists) => lists,
+            Err(_) if self.archive.meta("status_audiences").is_ok() => {
+                crate::status::AudienceLists::default()
+            }
+            Err(error) => return Err(error),
+        };
         lists.choose(audience);
         let json =
             serde_json::to_string(&lists).map_err(|_| "Could not prepare the status audience")?;
@@ -725,6 +770,10 @@ impl Worker {
         };
         self.status_posts.sequence = self.status_posts.sequence.wrapping_add(1);
         let token = self.status_posts.sequence;
+        self.status_posts.publishing_to = recipients
+            .iter()
+            .map(|jid| self.canonical_str(&jid.to_string()))
+            .collect();
         let root = self.dirs.media_cache_dir().join("status");
         let events = self.wa_sender.clone();
         let task = tokio::spawn(async move {
@@ -744,6 +793,26 @@ impl Worker {
             });
         });
         self.status_posts.publication = Some((token, task.abort_handle()));
+    }
+
+    /// A contact blocked while their Status was being prepared must not get it:
+    /// the publication stops before it is sent, and the draft is kept.
+    pub(super) fn stop_status_for_blocked(&mut self) {
+        let blocked = self
+            .status_posts
+            .publishing_to
+            .iter()
+            .any(|id| self.blocklist.contains(id));
+        if !blocked {
+            return;
+        }
+        if let Some((_, task)) = self.status_posts.publication.take() {
+            task.abort();
+        }
+        self.status_posts.publishing_to.clear();
+        self.emit(Event::StatusPublished(Err(
+            "A contact in this audience was blocked. Your draft has been kept".into(),
+        )));
     }
 
     fn status_recipients(&self, audience: &crate::status::Audience) -> Vec<Jid> {
@@ -813,6 +882,7 @@ impl Worker {
             return;
         }
         self.status_posts.publication = None;
+        self.status_posts.publishing_to.clear();
         match result {
             Err(error) => self.emit(Event::StatusPublished(Err(error))),
             Ok((sent, file)) => {
@@ -1447,7 +1517,9 @@ impl Worker {
         false
     }
 
-    pub(super) fn expire_statuses(&mut self) {
+    /// The worker's tick: writes what the archive refused before, then expires.
+    /// Only here, never per delivery, so a failing archive costs one try each tick.
+    pub(super) fn tick_statuses(&mut self) {
         let now = crate::util::now();
         let unsaved = std::mem::take(&mut self.status_posts.unsaved);
         for (sender, id, expires) in unsaved {
@@ -1455,6 +1527,14 @@ impl Worker {
                 self.status_posts.unsaved.push((sender, id, expires));
             }
         }
+        if self.status_posts.expiry_unsaved {
+            self.status_posts.expiry_unsaved = self.archive.save_statuses(&[], now).is_err();
+        }
+        self.expire_statuses();
+    }
+
+    pub(super) fn expire_statuses(&mut self) {
+        let now = crate::util::now();
         let before = self.status_posts.entries.len();
         self.status_posts
             .entries
@@ -1479,7 +1559,8 @@ impl Worker {
                 .any(|entry| entry.item.id == *id)
         });
         if self.status_posts.entries.len() != before {
-            if self.archive.save_statuses(&[], now).is_err() {
+            self.status_posts.expiry_unsaved = self.archive.save_statuses(&[], now).is_err();
+            if self.status_posts.expiry_unsaved {
                 log::warn!("could not expire saved status updates");
             }
             self.emit_statuses();
@@ -1524,7 +1605,14 @@ impl Worker {
             return;
         }
         let key = (sender.clone(), info.id.to_string());
+        let now = crate::util::now();
         if self.status_posts.revoked.contains_key(&key)
+            // A deletion still waiting for the archive counts as one.
+            || self
+                .status_posts
+                .unsaved
+                .iter()
+                .any(|(from, id, until)| *from == key.0 && *id == key.1 && *until > now)
             // Memory keeps the newest deletions only; the archive may still
             // hold one it let go.
             || self
@@ -1694,14 +1782,11 @@ fn receipts_hidden(client: &Client) -> bool {
 }
 
 /// A reaction is one short emoji, never words smuggled in as a reaction.
+/// One emoji WhatsApp knows (keycaps, joined and skin-toned ones included),
+/// with or without its presentation selector; never punctuation or text.
 fn reaction_emoji(text: &str) -> bool {
-    use unicode_segmentation::UnicodeSegmentation;
-    !text.is_empty()
-        && text.len() <= 32
-        && text.graphemes(true).count() <= 4
-        && !text
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_ascii_alphanumeric())
+    text.len() <= 32
+        && (emojis::get(text).is_some() || emojis::get(&text.replace('\u{fe0f}', "")).is_some())
 }
 
 fn status_backdrop(raw: &wa::Message) -> Option<Vec<u8>> {
@@ -2294,14 +2379,23 @@ mod tests {
     }
 
     #[test]
-    fn reactions_are_short_emoji_only() {
+    fn reactions_are_one_emoji_only() {
         assert!(reaction_emoji("\u{1f44d}"));
         assert!(reaction_emoji(
             "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}"
         ));
+        assert!(reaction_emoji("1\u{fe0f}\u{20e3}"), "a digit keycap");
+        assert!(reaction_emoji("\u{2764}\u{fe0f}"));
+        assert!(
+            reaction_emoji("\u{2764}"),
+            "without its presentation selector"
+        );
+        assert!(reaction_emoji("\u{1f44d}\u{1f3fd}"), "with a skin tone");
         for text in [
             "",
             "ok",
+            "!!!!",
+            "\u{1f44d}\u{1f44d}",
             "\u{1f44d} hi",
             "\u{1f44d}\u{1f44d}\u{1f44d}\u{1f44d}\u{1f44d}",
         ] {
@@ -2343,7 +2437,7 @@ mod tests {
         std::fs::write(&path, b"synthetic fixture").unwrap();
         worker.status_posts.entries[0].file = Some(dir);
         worker.status_posts.entries[0].item.timestamp = now - LIFETIME;
-        worker.expire_statuses();
+        worker.tick_statuses();
         assert!(!path.exists());
         assert!(worker.status_posts.entries.is_empty());
         worker.status_media_ready(AUTHOR, "one", 1, Err("late result".into()));
@@ -2488,16 +2582,214 @@ mod tests {
         assert!(worker.status_posts.entries.is_empty());
         assert!(!worker.archive.status_revoked(AUTHOR, "one", now).unwrap());
         worker.ingest(&revoke("one"), &info(AUTHOR, "delete-one-again", now));
-        worker.expire_statuses();
+        worker.tick_statuses();
         assert_eq!(
             worker.status_posts.unsaved.len(),
             1,
             "kept, once, while the archive refuses"
         );
         worker.archive.execute_for_tests("DROP TRIGGER refuse");
-        worker.expire_statuses();
+        worker.tick_statuses();
         assert!(worker.archive.status_revoked(AUTHOR, "one", now).unwrap());
         assert!(worker.status_posts.unsaved.is_empty());
+    }
+
+    fn photo() -> Arc<wa::Message> {
+        let mut raw = wa::Message::default();
+        raw.image_message = MessageField::some(wa::message::ImageMessage::default());
+        Arc::new(raw)
+    }
+
+    #[test]
+    fn merging_two_copies_keeps_the_one_already_downloaded() {
+        let (mut worker, _events, _commands, _runtime) = super::super::receipt_tests::worker();
+        let now = crate::util::now();
+        worker.ingest(&photo(), &info(AUTHOR, "photo", now));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("status.jpg");
+        std::fs::write(&path, b"synthetic photo").unwrap();
+        let entry = &mut worker.status_posts.entries[0];
+        entry.item.content.media_mut().unwrap().path = Some(path.clone());
+        entry.file = Some(dir);
+        // The same update under the privacy id, arriving later, not downloaded.
+        worker.ingest(&photo(), &info("9001@lid", "photo", now));
+        worker.learn_lid("9001", "15550002222");
+        assert_eq!(worker.status_posts.entries.len(), 1);
+        let entry = &worker.status_posts.entries[0];
+        assert_eq!(
+            entry.item.content.media().unwrap().path.as_ref(),
+            Some(&path)
+        );
+        assert!(
+            entry.file.is_some() && path.is_file(),
+            "its folder stays with it"
+        );
+    }
+
+    #[test]
+    fn a_deletion_moved_into_a_full_authors_bound_still_removes_its_update() {
+        let (mut worker, _events, _commands, _runtime) = super::super::receipt_tests::worker();
+        let now = crate::util::now();
+        worker.ingest(&text(), &info(AUTHOR, "kept", now));
+        for index in 0..crate::status::REVOKE_PER_SENDER {
+            worker.status_posts.revoke(
+                AUTHOR.into(),
+                format!("gone{index}"),
+                now + LIFETIME + index as i64,
+            );
+        }
+        // Lapses soonest, so the bound lets it go once the two ids are one.
+        worker
+            .status_posts
+            .revoke("9001@lid".into(), "kept".into(), now + 10);
+        worker.learn_lid("9001", "15550002222");
+        assert!(worker.status_posts.entries.is_empty());
+    }
+
+    #[test]
+    fn the_last_slot_goes_to_the_update_the_archive_keeps_too() {
+        let (mut worker, _events, _commands, _runtime) = super::super::receipt_tests::worker();
+        let now = crate::util::now();
+        // Filled in one write, as history is, then the tie arrives on its own.
+        worker.status_posts.importing = true;
+        for index in 0..crate::status::LIMIT - 1 {
+            worker.ingest(&text(), &info(OTHER, &format!("newer{index}"), now));
+        }
+        worker.ingest(&text(), &info(AUTHOR, "z", now - 10));
+        worker.status_posts.importing = false;
+        let records: Vec<_> = worker
+            .status_posts
+            .entries
+            .iter()
+            .filter_map(|entry| worker.saved_status_record(entry))
+            .collect();
+        worker.archive.save_statuses(&records, now).unwrap();
+        worker.ingest(&text(), &info(OTHER, "a", now - 10));
+        let kept = |worker: &Worker| {
+            worker
+                .status_posts
+                .entries
+                .iter()
+                .filter(|entry| entry.item.timestamp == now - 10)
+                .map(|entry| (entry.item.sender.clone(), entry.item.id.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kept(&worker), [(AUTHOR.to_owned(), "z".to_owned())]);
+        worker.status_posts = Posts::default();
+        worker.restore_statuses();
+        assert_eq!(kept(&worker), [(AUTHOR.to_owned(), "z".to_owned())]);
+    }
+
+    #[test]
+    fn a_new_choice_repairs_an_unreadable_saved_audience() {
+        let (mut worker, _events, _commands, _runtime) = super::super::receipt_tests::worker();
+        worker.privacy_ready = true;
+        worker
+            .archive
+            .set_meta("status_audiences", "not json")
+            .unwrap();
+        assert!(worker.remembered_status_audiences().is_err());
+        worker
+            .save_status_audience(crate::status::Audience {
+                mode: crate::status::AudienceMode::Only,
+                selected: [AUTHOR.to_owned()].into(),
+            })
+            .unwrap();
+        assert!(
+            worker
+                .remembered_status_audiences()
+                .unwrap()
+                .only
+                .contains(AUTHOR)
+        );
+    }
+
+    #[tokio::test]
+    async fn blocking_a_recipient_while_publishing_stops_the_status() {
+        let (mut worker, events, _commands, _runtime) = super::super::receipt_tests::worker();
+        worker.blocklist.ids = Some(Default::default());
+        let task = tokio::spawn(std::future::pending::<()>());
+        worker.status_posts.publication = Some((7, task.abort_handle()));
+        worker.status_posts.publishing_to = [AUTHOR.to_owned(), OTHER.to_owned()].into();
+        // Someone outside the audience changes nothing.
+        let generation = worker.blocklist.generation;
+        worker.blocked_set(
+            generation,
+            "15550004444@s.whatsapp.net".into(),
+            true,
+            Ok(()),
+        );
+        assert!(worker.status_posts.publication.is_some());
+        let generation = worker.blocklist.generation;
+        worker.blocked_set(generation, AUTHOR.into(), true, Ok(()));
+        assert!(worker.status_posts.publication.is_none());
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::StatusPublished(Err(_))))
+        );
+    }
+
+    #[test]
+    fn an_expiry_the_archive_refused_is_retried_on_the_tick() {
+        let (mut worker, _events, _commands, _runtime) = super::super::receipt_tests::worker();
+        let now = crate::util::now();
+        worker.ingest(&text(), &info(AUTHOR, "old", now - LIFETIME + 1));
+        worker.archive.execute_for_tests(&format!(
+            "UPDATE status_updates SET posted_at={}",
+            now - LIFETIME - 1
+        ));
+        worker.archive.execute_for_tests(
+            "CREATE TRIGGER refuse BEFORE DELETE ON status_updates BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        );
+        for entry in &mut worker.status_posts.entries {
+            entry.item.timestamp = now - LIFETIME - 1;
+        }
+        worker.tick_statuses();
+        assert!(worker.status_posts.entries.is_empty());
+        assert!(worker.status_posts.expiry_unsaved);
+        worker.archive.execute_for_tests("DROP TRIGGER refuse");
+        worker.tick_statuses();
+        assert!(!worker.status_posts.expiry_unsaved);
+        worker.status_posts = Posts::default();
+        worker.restore_statuses();
+        assert!(worker.status_posts.entries.is_empty());
+    }
+
+    #[test]
+    fn deliveries_leave_refused_deletions_to_the_tick() {
+        let (mut worker, _events, _commands, _runtime) = super::super::receipt_tests::worker();
+        let now = crate::util::now();
+        worker.archive.execute_for_tests(
+            "CREATE TRIGGER refuse BEFORE INSERT ON status_revocations BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        );
+        worker.ingest(&revoke("gone"), &info(AUTHOR, "delete-gone", now));
+        assert_eq!(worker.status_posts.unsaved.len(), 1);
+        worker.archive.execute_for_tests("DROP TRIGGER refuse");
+        worker.ingest(&text(), &info(OTHER, "fresh", now));
+        assert_eq!(
+            worker.status_posts.unsaved.len(),
+            1,
+            "a delivery does not write the queue again"
+        );
+        worker.tick_statuses();
+        assert!(worker.status_posts.unsaved.is_empty());
+        assert!(worker.archive.status_revoked(AUTHOR, "gone", now).unwrap());
+    }
+
+    #[test]
+    fn a_deletion_waiting_for_the_archive_keeps_a_late_copy_out() {
+        let (mut worker, _events, _commands, _runtime) = super::super::receipt_tests::worker();
+        let now = crate::util::now();
+        worker
+            .status_posts
+            .unsaved
+            .push((AUTHOR.into(), "gone".into(), now + LIFETIME));
+        worker.ingest(&text(), &info(AUTHOR, "gone", now));
+        assert!(worker.status_posts.entries.is_empty());
+        worker.ingest(&text(), &info(AUTHOR, "other", now));
+        assert_eq!(worker.status_posts.entries.len(), 1);
     }
 
     #[test]
@@ -2586,7 +2878,7 @@ mod tests {
             "the flood's own soonest goes first"
         );
         worker.archive.execute_for_tests("DROP TRIGGER refuse");
-        worker.expire_statuses();
+        worker.tick_statuses();
         assert!(
             worker.archive.status_revoked(OTHER, "theirs", now).unwrap(),
             "the other author's deletion survives the flood and is written"

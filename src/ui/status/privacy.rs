@@ -37,7 +37,12 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
             if picking {
                 contacts(app, &mut child, &palette);
             } else {
-                choices(app, &mut child, &palette, false);
+                // A short window leaves the three choices less room than they
+                // take: they scroll rather than fall outside the clip.
+                egui::ScrollArea::vertical()
+                    .id_salt("status-audience-choices")
+                    .auto_shrink([false, false])
+                    .show(&mut child, |ui| choices(app, ui, &palette, false));
             }
         });
     // A click beside it leaves the contact step, and the modal too unless

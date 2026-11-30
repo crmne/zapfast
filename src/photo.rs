@@ -162,6 +162,8 @@ pub struct Editor {
     pub revision: u64,
     pub requested: Option<u64>,
     pub preview_revision: Option<u64>,
+    /// The preview of `preview_revision` failed; it is asked again only on a retry.
+    pub preview_failed: bool,
     pub preview: Option<Arc<ColorImage>>,
     pub dimensions: Option<[u32; 2]>,
     pub applying: bool,
@@ -189,6 +191,7 @@ impl Editor {
             revision: 0,
             requested: None,
             preview_revision: None,
+            preview_failed: false,
             preview: None,
             dimensions: None,
             applying: false,

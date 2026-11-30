@@ -1,6 +1,7 @@
 //! One canvas for markup, effects and typography; pixels are prepared off the UI thread.
 use super::*;
 use crate::photo::{Editor, Effect, Mark, Tool};
+use std::sync::Arc;
 
 pub(super) fn font_menu(ui: &mut egui::Ui, font: &mut usize, locale: crate::i18n::Locale) {
     let response = theme::icon_button(
@@ -178,13 +179,20 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui) {
             );
             if let Some(image) = &editor.preview {
                 let key = egui::Id::unique("status-photo-preview-texture");
-                let cached = ui.ctx().data(|data| {
-                    data.get_temp::<(crate::model::AccountId, u64, u64, egui::TextureHandle)>(key)
-                });
-                let revision = editor.preview_revision.unwrap_or_default();
+                // Keyed by the preview itself, held here, so an editor opened
+                // again on the same photo never shows an earlier session's.
+                type Cached = (
+                    crate::model::AccountId,
+                    u64,
+                    Arc<egui::ColorImage>,
+                    egui::TextureHandle,
+                );
+                let cached = ui.ctx().data(|data| data.get_temp::<Cached>(key));
                 let texture = match cached {
-                    Some((owner, target, version, texture))
-                        if owner == account && target == editor.target && version == revision =>
+                    Some((owner, target, shown, texture))
+                        if owner == account
+                            && target == editor.target
+                            && Arc::ptr_eq(&shown, image) =>
                     {
                         texture
                     }
@@ -195,9 +203,14 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui) {
                             egui::TextureOptions::LINEAR,
                         );
                         ui.ctx().data_mut(|data| {
-                            data.insert_temp(
+                            data.insert_temp::<Cached>(
                                 key,
-                                (account.clone(), editor.target, revision, texture.clone()),
+                                (
+                                    account.clone(),
+                                    editor.target,
+                                    image.clone(),
+                                    texture.clone(),
+                                ),
                             )
                         });
                         texture
@@ -246,8 +259,19 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui) {
                         egui::Spinner::new(),
                     );
                 }
-            } else {
+            } else if !editor.preview_failed {
                 ui.put(canvas, egui::Spinner::new());
+            }
+            if editor.preview_failed && !editor.applying {
+                let retry = Rect::from_center_size(canvas.center(), vec2(160.0, 32.0));
+                if ui
+                    .put(retry, egui::Button::new(gettext(locale, "Try again")))
+                    .clicked()
+                {
+                    // The editor's own state: the request below goes out again once.
+                    editor.preview_failed = false;
+                    editor.preview_revision = None;
+                }
             }
             let footer = Rect::from_min_max(pos2(full.left(), full.bottom() - 48.0), full.max);
             ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
@@ -302,6 +326,14 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui) {
     if close && let Some(draft) = app.status_draft.as_mut() {
         draft.editor = None;
         draft.error = None;
+        ui.ctx().data_mut(|data| {
+            data.remove::<(
+                crate::model::AccountId,
+                u64,
+                Arc<egui::ColorImage>,
+                egui::TextureHandle,
+            )>(egui::Id::unique("status-photo-preview-texture"))
+        });
     }
     app.actions.extend(actions);
 }

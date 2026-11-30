@@ -2949,6 +2949,34 @@ impl App {
     /// they were cropped from and the one being cropped, and the account's
     /// Status draft with its earlier versions. Clearing the media cache keeps
     /// them, since an edited photo lives there until it is sent.
+    /// Whether a photo edit for this account is still being written to the cache.
+    fn edits_in_flight(&self, account: &AccountId) -> bool {
+        if *account == self.account().id {
+            return self.status_picture_busy() || !self.picture_applying.is_empty();
+        }
+        self.accounts
+            .iter()
+            .find(|known| &known.id == account)
+            .and_then(|known| known.status_draft.as_ref())
+            .and_then(|draft| draft.editor.as_ref())
+            .is_some_and(|editor| editor.applying)
+    }
+
+    /// Sends the clear that waited for the account's edits, once they are in.
+    fn send_waiting_clear(&mut self) {
+        let id = self.account().id.clone();
+        if !self.account().clear_waiting || self.edits_in_flight(&id) {
+            return;
+        }
+        let keep = self.draft_files(&id);
+        let account = self.account_mut();
+        account.clear_waiting = false;
+        let token = account.storage_token;
+        account
+            .backend
+            .send(Command::ClearMediaCache { token, keep });
+    }
+
     fn draft_files(&self, account: &AccountId) -> Vec<PathBuf> {
         let source = |source: &crate::model::PictureSource| match source {
             crate::model::PictureSource::File(path) => Some(path.clone()),
@@ -3817,6 +3845,7 @@ impl App {
                 self.apply_backend_event(event, live);
                 self.events_hidden = false;
             }
+            self.send_waiting_clear();
             let queued: Vec<_> = self.actions.drain(pending_before..).collect();
             deferred.extend(queued.into_iter().map(|action| (origin.clone(), action)));
             self.active = real_active;
@@ -3847,9 +3876,10 @@ impl App {
                     for item in &mut self.statuses {
                         item.content.forget_files_in(&dir);
                     }
+                    // Only a story's own media was in the cache; a chat's clip
+                    // and the draft's preview keep playing.
                     if live && self.page == Page::Status {
-                        self.video.stop();
-                        self.player.stop();
+                        self.stop_status_media(|key| !key.starts_with("status:compose:"));
                         self.status_playback = None;
                     }
                     if live {
@@ -4072,7 +4102,10 @@ impl App {
                 {
                     editor.requested = None;
                     if revision == editor.revision {
+                        // A failure is not asked again by itself, or it would
+                        // be asked every frame: the editor offers a retry.
                         editor.preview_revision = Some(revision);
+                        editor.preview_failed = result.is_err();
                         match result {
                             Ok(preview) => {
                                 editor.preview = Some(preview.image);
@@ -4131,13 +4164,12 @@ impl App {
                     draft.editor = None;
                     draft.error = None;
                 }
+                // The same path as pressing play on it: a chat's voice
+                // message stops first.
                 if !self.events_hidden
-                    && !self.app_lock.is_locked()
                     && let Some(path) = preview
                 {
-                    self.video.set_expanded(true);
-                    self.video.toggle(&format!("status:compose:{token}"), &path);
-                    self.video_chat = None;
+                    self.play_video(format!("status:compose:{token}"), path);
                 }
             }
             Event::StatusPublished(result) => match result {
@@ -10708,14 +10740,18 @@ impl App {
             }
             Action::RemoveAccount(id) => self.remove_account(id),
             Action::ClearMediaCache(id) => {
+                let editing = self.edits_in_flight(&id);
                 let keep = self.draft_files(&id);
                 if let Some(account) = self.accounts.iter_mut().find(|known| known.id == id) {
                     account.storage_token += 1;
                     account.storage_clearing = true;
-                    let token = account.storage_token;
-                    account
-                        .backend
-                        .send(Command::ClearMediaCache { token, keep });
+                    account.clear_waiting = editing;
+                    if !editing {
+                        let token = account.storage_token;
+                        account
+                            .backend
+                            .send(Command::ClearMediaCache { token, keep });
+                    }
                 }
             }
             Action::SetAccountNotifications(id, on) => {
@@ -29070,6 +29106,114 @@ mod status_tests {
         for file in [&edited, &undo, &original, &parked, &uncropped] {
             assert!(keep.contains(file), "{file:?} is kept");
         }
+    }
+
+    #[test]
+    fn a_cache_cleared_on_status_leaves_a_chat_voice_message_playing() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        app.page = Page::Status;
+        let cleared = || Event::StorageStats {
+            stats: None,
+            token: 0,
+            cleared: true,
+        };
+        app.player.hold_paused("chat-voice");
+        app.apply_backend_event(cleared(), true);
+        assert_eq!(app.player.current(), Some("chat-voice"));
+        app.player
+            .hold_paused("status:15550002222@s.whatsapp.net:post");
+        app.apply_backend_event(cleared(), true);
+        assert!(app.player.current().is_none(), "a story's own media stops");
+    }
+
+    #[test]
+    fn a_picked_draft_video_stops_a_chat_voice_message() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        app.page = Page::Status;
+        let draft = crate::status::Draft::default();
+        let token = draft.token;
+        app.status_draft = Some(draft);
+        app.player.hold_paused("chat-voice");
+        app.voice_chat = Some("15550001111@s.whatsapp.net".into());
+        app.apply_backend_event(
+            Event::StatusPicked {
+                token,
+                path: Some(root.path().join("clip.mp4")),
+            },
+            true,
+        );
+        assert_eq!(
+            app.video.message(),
+            Some(format!("status:compose:{token}").as_str())
+        );
+        assert!(app.player.current().is_none());
+        assert!(app.voice_chat.is_none());
+    }
+
+    #[test]
+    fn a_cache_clear_waits_for_a_photo_edit_being_written() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let mut editor = crate::photo::Editor::new(3, crate::photo::Tool::Pen);
+        editor.applying = true;
+        app.status_draft = Some(crate::status::Draft {
+            media: Some(root.path().join("photo.jpg")),
+            editor: Some(Box::new(editor)),
+            ..Default::default()
+        });
+        app.backend.record_demo_commands();
+        let id = app.account().id.clone();
+        app.apply(Action::ClearMediaCache(id), &egui::Context::default());
+        assert!(app.backend.take_demo_commands().is_empty());
+        assert!(app.storage_clearing);
+        app.send_waiting_clear();
+        assert!(app.backend.take_demo_commands().is_empty(), "still editing");
+        // The edit landed: its output is the draft's photo, which the clear keeps.
+        let edited = root.path().join("edited.jpg");
+        let draft = app.status_draft.as_mut().unwrap();
+        draft.editor = None;
+        draft.media = Some(edited.clone());
+        app.send_waiting_clear();
+        let commands = app.backend.take_demo_commands();
+        let [Command::ClearMediaCache { token, keep }] = commands.as_slice() else {
+            panic!("one clear: {commands:?}");
+        };
+        assert_eq!(*token, app.storage_token);
+        assert!(keep.contains(&edited));
+        app.send_waiting_clear();
+        assert!(app.backend.take_demo_commands().is_empty(), "sent once");
+    }
+
+    #[test]
+    fn a_failed_photo_preview_waits_for_a_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let mut editor = crate::photo::Editor::new(3, crate::photo::Tool::Pen);
+        editor.requested = Some(0);
+        app.status_draft = Some(crate::status::Draft {
+            media: Some(root.path().join("photo.jpg")),
+            editor: Some(Box::new(editor)),
+            ..Default::default()
+        });
+        app.apply_backend_event(
+            Event::StatusPhotoPreview {
+                target: 3,
+                revision: 0,
+                result: Err("Could not read this photo".into()),
+            },
+            true,
+        );
+        let draft = app.status_draft.as_ref().unwrap();
+        let editor = draft.editor.as_ref().unwrap();
+        assert!(editor.preview_failed, "the editor offers a retry");
+        assert_eq!(
+            editor.preview_revision,
+            Some(0),
+            "not asked again every frame"
+        );
+        assert!(draft.error.is_some());
     }
 
     #[test]

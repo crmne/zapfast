@@ -1225,7 +1225,7 @@ pub async fn run(
                 worker.emit_chats();
             }
             _ = tick.tick() => {
-                worker.expire_statuses();
+                worker.tick_statuses();
                 worker.watch_link();
                 worker.reveal_unconfirmed_after_grace();
                 worker.settle_presence();

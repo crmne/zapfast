@@ -13561,6 +13561,61 @@ mod tests {
     }
 
     #[test]
+    fn every_audience_choice_is_reachable_in_a_short_window() {
+        use crate::status::{Audience, AudienceMode};
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("status-privacy"));
+        app.status_audience = Some(Audience {
+            mode: AudienceMode::Contacts,
+            selected: Default::default(),
+        });
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 400.0));
+        for _ in 0..3 {
+            frame_sized(&mut app, &ctx, 400.0, Vec::new());
+        }
+        let panel = ctx
+            .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique("status-audience-panel")))
+            .unwrap();
+        assert_eq!(panel.height(), 300.0, "the modal's shortest");
+        let last = |app: &mut App| {
+            accessible_nodes_in(app, &ctx, screen, Vec::new())
+                .into_iter()
+                .find(|(label, role, _)| {
+                    label.starts_with("Only share with")
+                        && *role == egui::accesskit::Role::RadioButton
+                })
+                .map(|(_, _, at)| at)
+        };
+        let before = last(&mut app);
+        for _ in 0..6 {
+            frame_sized(
+                &mut app,
+                &ctx,
+                400.0,
+                vec![
+                    egui::Event::PointerMoved(panel.center()),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -80.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ],
+            );
+        }
+        let after = last(&mut app).expect("the last choice is drawn");
+        assert!(
+            before.is_none_or(|before| after.y < before.y),
+            "the choices scroll"
+        );
+        assert!(panel.contains(after), "{after:?} inside {panel:?}");
+    }
+
+    #[test]
     fn status_audience_picker_stages_searches_confirms_and_cancels_in_one_modal() {
         use crate::status::{Audience, AudienceMode};
         use egui::accesskit::Role;

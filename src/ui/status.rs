@@ -485,9 +485,17 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
                 for (sender, id, name, at, total, unseen) in
                     rows.iter().filter(|row| (row.5 == 0) == viewed)
                 {
-                    let (rect, response) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::click());
-                    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    // Keyed by who it is, not where: a row that moves while
+                    // pressed (an update expiring) never hands the click on.
+                    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 64.0));
+                    let response = ui
+                        .interact(
+                            rect,
+                            ui.scope_id()
+                                .with(("status-row", &app.account().id, sender.as_str())),
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
                     if !ui.is_rect_visible(rect) {
                         continue;
                     }
@@ -617,7 +625,11 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, item: &Item) {
             header_room(ui);
             let full = ui.available_rect_before_wrap();
             if let Some(bytes) = &item.backdrop {
-                let uri = format!("bytes://status-backdrop-{}-{}.png", account, item.id);
+                // Two contacts can use the same id: the sender keeps them apart.
+                let uri = format!(
+                    "bytes://status-backdrop-{}-{}-{}.png",
+                    account, item.sender, item.id
+                );
                 crate::image_cache::include(ui.ctx(), &uri, bytes);
                 egui::Image::new(uri)
                     .maintain_aspect_ratio(false)
