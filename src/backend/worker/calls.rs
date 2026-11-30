@@ -1107,6 +1107,41 @@ impl Worker {
         self.emit_chat(&entry.chat);
     }
 
+    /// Removes the call entries earlier versions filed under our own chat,
+    /// where a call log record that listed us beside the person called put
+    /// them (#919). Nobody calls themselves, so none of them belongs there;
+    /// the phone's own call-log messages are left alone.
+    pub(super) fn drop_own_chat_calls(&mut self) {
+        let Some(me) = self.me_pn.clone().or_else(|| self.me_lid.clone()) else {
+            return;
+        };
+        let chat = self.canonical_str(&me);
+        let ids = match self.archive.local_call_entries(&chat) {
+            Ok(ids) => ids,
+            Err(error) => {
+                log::warn!("[CALL] our own chat's call entries could not be read: {error}");
+                return;
+            }
+        };
+        if ids.is_empty() {
+            return;
+        }
+        log::info!(
+            "[CALL] removing {} call entries from our own chat",
+            ids.len()
+        );
+        for id in ids {
+            match self.archive.delete_message(&chat, &id) {
+                Ok(_) => self.emit(Event::MessageDeleted {
+                    chat: chat.clone(),
+                    id,
+                }),
+                Err(error) => log::warn!("[CALL] a call entry in our own chat stays: {error}"),
+            }
+        }
+        self.emit_chat(&chat);
+    }
+
     /// Removes ZapFast's own entries for a call once the phone's own message
     /// for it is filed, so the chat shows the call once.
     pub(super) fn retire_local_call_twins(&mut self, message: &Message) {
@@ -2014,6 +2049,55 @@ mod tests {
         assert_eq!(filed.len(), 1, "{filed:?}");
         assert_eq!(filed[0].chat, peer);
         assert!(filed[0].from_me);
+    }
+
+    /// Call entries an earlier version filed under our own chat are removed
+    /// when we connect; the phone's own call messages there, and entries in
+    /// other chats, stay (#919).
+    #[tokio::test]
+    async fn call_entries_filed_under_our_own_chat_are_removed() {
+        use crate::model::{CallStatus, Content, Delivery, Message};
+        let me = "4917000000001@s.whatsapp.net";
+        let peer = "4917000000002@s.whatsapp.net";
+        let call = |chat: &str, id: &str| Message {
+            id: id.to_owned(),
+            chat: chat.to_owned(),
+            sender: me.to_owned(),
+            sender_name: None,
+            from_me: true,
+            timestamp: 1_700_000_000,
+            history_order: None,
+            content: Content::Call {
+                video: false,
+                status: CallStatus::Answered,
+                duration: 7,
+                group: false,
+                participants: None,
+            },
+            status: Delivery::None,
+            delivered_at: None,
+            read_at: None,
+            quoted: None,
+            reactions: Vec::new(),
+            edited: false,
+            mentions: Vec::new(),
+            forwarded: false,
+            thumbnail: None,
+        };
+        let (mut worker, _events, _inbox, _wa) = super::super::receipt_tests::worker();
+        worker.me_pn = Some(me.to_owned());
+        let local = format!("{}OWN1", crate::model::CALL_ENTRY_PREFIX);
+        for (chat, id) in [(me, local.as_str()), (me, "PHONE1"), (peer, local.as_str())] {
+            worker.ensure_chat(chat, None);
+            worker
+                .archive
+                .insert_message(&call(chat, id), None)
+                .unwrap();
+        }
+        worker.drop_own_chat_calls();
+        assert!(worker.archive.message(me, &local).unwrap().is_none());
+        assert!(worker.archive.message(me, "PHONE1").unwrap().is_some());
+        assert!(worker.archive.message(peer, &local).unwrap().is_some());
     }
 
     /// A group call this device handled is filed with how many people were on it. One answered

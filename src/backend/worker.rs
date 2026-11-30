@@ -4285,6 +4285,7 @@ impl Worker {
                     None => (None, None, None),
                 };
                 self.remember_identity(pn, lid, name);
+                self.drop_own_chat_calls();
                 self.set_status(LinkStatus::Connected);
                 self.fetch_blocklist();
                 self.retry_message_removals();
