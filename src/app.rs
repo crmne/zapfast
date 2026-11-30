@@ -3009,6 +3009,26 @@ impl App {
         self.labels.iter().find(|label| label.id == id)
     }
 
+    /// Rebuilds the O(1) subgroup-to-community lookup table after `self.communities` changes.
+    pub fn rebuild_community_subgroup_index(&mut self) {
+        let account = self.account_mut();
+        account.community_subgroup_index.clear();
+        for (idx, community) in account.communities.iter().enumerate() {
+            for sg in &community.subgroups {
+                account
+                    .community_subgroup_index
+                    .insert(sg.id.clone(), (idx, sg.is_default_sub_group));
+            }
+        }
+    }
+
+    /// Completes an in-flight community mutation request and returns whether the currently
+    /// open dialog still belongs to that request.
+    fn finish_community_request(&mut self, request: u64) -> bool {
+        let current = self.dialog.clone();
+        self.community_ui.finish_request(request, current.as_ref())
+    }
+
     /// The WhatsApp Community with this id, when known.
     pub fn community(&self, id: &str) -> Option<&crate::model::CommunityInfo> {
         self.communities.iter().find(|c| c.id == id)
@@ -3024,6 +3044,12 @@ impl App {
         {
             return Some(community);
         }
+        if let Some(&(idx, _)) = self.community_subgroup_index.get(&chat.id) {
+            return self.communities.get(idx);
+        }
+        if !self.community_subgroup_index.is_empty() {
+            return None;
+        }
         self.communities
             .iter()
             .find(|c| c.subgroups.iter().any(|sg| sg.id == chat.id))
@@ -3037,6 +3063,12 @@ impl App {
         if chat.is_default_sub_group {
             return true;
         }
+        if let Some(&(_, is_default)) = self.community_subgroup_index.get(&chat.id) {
+            return is_default;
+        }
+        if !self.community_subgroup_index.is_empty() {
+            return false;
+        }
         self.communities.iter().any(|c| {
             c.subgroups
                 .iter()
@@ -3046,16 +3078,24 @@ impl App {
 
     /// Whether `chat` is a WhatsApp Community parent shell (hidden from regular Chats).
     pub fn is_community_parent(&self, chat: &Chat) -> bool {
+        if !chat.is_group() {
+            return false;
+        }
         chat.is_parent_group || self.communities.iter().any(|c| c.id == chat.id)
     }
 
-    /// Whether `community_id` is pinned in the Communities tab for the active account.
-    pub fn is_community_pinned(&self, community_id: &str) -> bool {
+    /// Position of `community_id` in the manual pinned list for the active account, if pinned.
+    pub fn pinned_community_index(&self, community_id: &str) -> Option<usize> {
         self.account()
             .settings
             .pinned_communities
             .iter()
-            .any(|id| id == community_id)
+            .position(|id| id == community_id)
+    }
+
+    /// Whether `community_id` is pinned in the Communities tab for the active account.
+    pub fn is_community_pinned(&self, community_id: &str) -> bool {
+        self.pinned_community_index(community_id).is_some()
     }
 
     /// Whether `community_id` is collapsed in the Communities tab for the active account.
@@ -4042,6 +4082,7 @@ impl App {
             }
             Event::Communities(communities) => {
                 self.communities = communities;
+                self.rebuild_community_subgroup_index();
                 self.communities_loading = false;
                 if let Some(selected) = &self.selected_community
                     && !self.communities.iter().any(|c| c.id == *selected)
@@ -4083,15 +4124,19 @@ impl App {
                     }
                 }
             }
-            Event::CommunityCreated { community, error } => {
-                self.community_ui.busy = false;
+            Event::CommunityCreated {
+                request,
+                community,
+                error,
+            } => {
+                let owns_dialog = self.finish_community_request(request);
                 if let Some(id) = community {
                     self.selected_community = Some(id);
                     if live {
-                        if matches!(self.dialog, Some(Dialog::CreateCommunity)) {
+                        if owns_dialog {
                             self.dialog = None;
+                            self.community_ui.reset_forms();
                         }
-                        self.community_ui.reset_forms();
                         if let Some(warning) = error {
                             self.toast_error(warning);
                         } else {
@@ -4099,30 +4144,35 @@ impl App {
                         }
                     }
                 } else if let Some(error) = error {
-                    self.community_ui.error = Some(error.clone());
+                    if owns_dialog {
+                        self.community_ui.error = Some(error.clone());
+                    }
                     if live {
                         self.toast_error(error);
                     }
                 }
             }
             Event::CommunitySubgroupsLinked {
+                request,
                 community: _,
                 linked,
                 failed,
                 error,
             } => {
-                self.community_ui.busy = false;
+                let owns_dialog = self.finish_community_request(request);
                 if let Some(error) = error {
-                    self.community_ui.error = Some(error.clone());
+                    if owns_dialog {
+                        self.community_ui.error = Some(error.clone());
+                    }
                     if live {
                         self.toast_error(error);
                     }
                 } else if linked > 0 {
                     if live {
-                        if matches!(self.dialog, Some(Dialog::LinkCommunityGroups(_))) {
+                        if owns_dialog {
                             self.dialog = None;
+                            self.community_ui.reset_forms();
                         }
-                        self.community_ui.reset_forms();
                         if failed > 0 {
                             self.toast(format!(
                                 "Added {linked} group(s) ({failed} could not be linked)."
@@ -4134,60 +4184,71 @@ impl App {
                 } else {
                     let message =
                         "Could not link the selected groups to this community.".to_owned();
-                    self.community_ui.error = Some(message.clone());
+                    if owns_dialog {
+                        self.community_ui.error = Some(message.clone());
+                    }
                     if live {
                         self.toast_error(message);
                     }
                 }
             }
             Event::CommunitySubgroupCreated {
+                request,
                 community: _,
                 subgroup,
                 error,
             } => {
-                self.community_ui.busy = false;
+                let owns_dialog = self.finish_community_request(request);
                 if let Some(subgroup_id) = subgroup {
                     if live {
-                        if matches!(self.dialog, Some(Dialog::CreateCommunitySubgroup(_))) {
+                        if owns_dialog {
                             self.dialog = None;
+                            self.community_ui.reset_forms();
                         }
-                        self.community_ui.reset_forms();
                         self.toast("Created community group.");
                         self.actions.push(Action::OpenChat(subgroup_id));
                     }
                 } else if let Some(error) = error {
-                    self.community_ui.error = Some(error.clone());
+                    if owns_dialog {
+                        self.community_ui.error = Some(error.clone());
+                    }
                     if live {
                         self.toast_error(error);
                     }
                 }
             }
             Event::CommunitySubgroupUnlinked {
+                request,
                 community: _,
                 subgroup: _,
                 error,
             } => {
-                self.community_ui.busy = false;
+                let owns_dialog = self.finish_community_request(request);
                 if let Some(error) = error {
-                    self.community_ui.error = Some(error.clone());
+                    if owns_dialog {
+                        self.community_ui.error = Some(error.clone());
+                    }
                     if live {
                         self.toast_error(error);
                     }
                 } else if live {
-                    if matches!(
-                        self.dialog,
-                        Some(Dialog::ConfirmUnlinkCommunitySubgroup { .. })
-                    ) {
+                    if owns_dialog {
                         self.dialog = None;
+                        self.community_ui.reset_forms();
                     }
-                    self.community_ui.reset_forms();
                     self.toast("Removed group from community.");
                 }
             }
-            Event::CommunityDeactivated { community, error } => {
-                self.community_ui.busy = false;
+            Event::CommunityDeactivated {
+                request,
+                community,
+                error,
+            } => {
+                let owns_dialog = self.finish_community_request(request);
                 if let Some(error) = error {
-                    self.community_ui.error = Some(error.clone());
+                    if owns_dialog {
+                        self.community_ui.error = Some(error.clone());
+                    }
                     if live {
                         self.toast_error(error);
                     }
@@ -4196,10 +4257,10 @@ impl App {
                         self.selected_community = None;
                     }
                     if live {
-                        if matches!(self.dialog, Some(Dialog::ConfirmDeactivateCommunity(_))) {
+                        if owns_dialog {
                             self.dialog = None;
+                            self.community_ui.reset_forms();
                         }
-                        self.community_ui.reset_forms();
                         self.toast("Community deactivated.");
                     }
                 }
@@ -5605,12 +5666,14 @@ impl App {
                 self.group_saving.clear();
                 self.timer_saving.clear();
                 self.communities.clear();
+                self.community_subgroup_index.clear();
                 self.selected_community = None;
                 self.communities_loading = false;
                 self.joining_subgroups.clear();
                 self.community_ui.clear_all();
                 self.account_mut().settings.pinned_communities.clear();
                 self.account_mut().settings.collapsed_communities.clear();
+                self.account_mut().mark_settings_dirty();
                 self.open_chat = None;
                 // Every recorded place named a chat of the account that just
                 // went away, but only when that account is the one on screen.
@@ -9941,9 +10004,10 @@ impl App {
                 } else if !self.is_connected() {
                     self.community_ui.error = Some("Not connected to WhatsApp.".to_owned());
                 } else if !self.community_ui.busy {
-                    self.community_ui.busy = true;
-                    self.community_ui.error = None;
+                    let dialog = self.dialog.clone();
+                    let request = self.community_ui.start_request(dialog);
                     self.backend.send(Command::CreateCommunity {
+                        request,
                         name,
                         description: description.trim().to_owned(),
                         create_general_chat,
@@ -9959,9 +10023,10 @@ impl App {
                 } else if !self.is_connected() {
                     self.community_ui.error = Some("Not connected to WhatsApp.".to_owned());
                 } else if !self.community_ui.busy {
-                    self.community_ui.busy = true;
-                    self.community_ui.error = None;
+                    let dialog = self.dialog.clone();
+                    let request = self.community_ui.start_request(dialog);
                     self.backend.send(Command::LinkCommunitySubgroups {
+                        request,
                         community,
                         subgroups,
                     });
@@ -9978,9 +10043,10 @@ impl App {
                 } else if !self.is_connected() {
                     self.community_ui.error = Some("Not connected to WhatsApp.".to_owned());
                 } else if !self.community_ui.busy {
-                    self.community_ui.busy = true;
-                    self.community_ui.error = None;
+                    let dialog = self.dialog.clone();
+                    let request = self.community_ui.start_request(dialog);
                     self.backend.send(Command::CreateCommunitySubgroup {
+                        request,
                         community,
                         name,
                         participants,
@@ -9995,9 +10061,10 @@ impl App {
                 if !self.is_connected() {
                     self.community_ui.error = Some("Not connected to WhatsApp.".to_owned());
                 } else if !self.community_ui.busy {
-                    self.community_ui.busy = true;
-                    self.community_ui.error = None;
+                    let dialog = self.dialog.clone();
+                    let request = self.community_ui.start_request(dialog);
                     self.backend.send(Command::UnlinkCommunitySubgroup {
+                        request,
                         community,
                         subgroup,
                         remove_orphan_members,
@@ -10008,9 +10075,10 @@ impl App {
                 if !self.is_connected() {
                     self.community_ui.error = Some("Not connected to WhatsApp.".to_owned());
                 } else if !self.community_ui.busy {
-                    self.community_ui.busy = true;
-                    self.community_ui.error = None;
-                    self.backend.send(Command::DeactivateCommunity(community));
+                    let dialog = self.dialog.clone();
+                    let request = self.community_ui.start_request(dialog);
+                    self.backend
+                        .send(Command::DeactivateCommunity { request, community });
                 }
             }
             Action::LoadCommunityMembers(community) => {
@@ -10031,7 +10099,7 @@ impl App {
                 } else {
                     pinned.push(community);
                 }
-                self.apply(Action::SettingsChanged, ctx);
+                self.account_mut().mark_settings_dirty();
             }
             Action::ToggleCollapseCommunity(community) => {
                 let collapsed = &mut self.account_mut().settings.collapsed_communities;
@@ -10040,7 +10108,23 @@ impl App {
                 } else {
                     collapsed.push(community);
                 }
-                self.apply(Action::SettingsChanged, ctx);
+                self.account_mut().mark_settings_dirty();
+            }
+            Action::MovePinnedCommunity { community, up } => {
+                let known: HashSet<ChatId> =
+                    self.communities.iter().map(|c| c.id.clone()).collect();
+                let pinned = &mut self.account_mut().settings.pinned_communities;
+                if let Some(pos) = pinned.iter().position(|id| id == &community) {
+                    let target = if up {
+                        (0..pos).rev().find(|&i| known.contains(&pinned[i]))
+                    } else {
+                        ((pos + 1)..pinned.len()).find(|&i| known.contains(&pinned[i]))
+                    };
+                    if let Some(next) = target {
+                        pinned.swap(pos, next);
+                        self.account_mut().mark_settings_dirty();
+                    }
+                }
             }
             Action::SetChatLabels { chat, labels } => {
                 self.backend.send(Command::SetChatLabels { chat, labels });

@@ -645,8 +645,13 @@ impl Archive {
     /// Creates a chat or replaces a phone-number title with a better name.
     pub fn upsert_chat(&self, chat: &Chat) -> Result<()> {
         self.connection.execute(
-            "INSERT INTO chats (id, name, kind, last_activity, unread, archived, pinned, muted_until, pinned_at, group_subject_known, is_parent_group)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, EXISTS(SELECT 1 FROM communities WHERE id = ?1))
+            "INSERT INTO chats (id, name, kind, last_activity, unread, archived, pinned, muted_until, pinned_at, group_subject_known, is_parent_group, parent_group_jid, is_default_sub_group)
+             VALUES (
+                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+                 EXISTS(SELECT 1 FROM communities WHERE id = ?1),
+                 (SELECT community_id FROM community_subgroups WHERE subgroup_id = ?1 LIMIT 1),
+                 COALESCE((SELECT MAX(is_default_sub_group) FROM community_subgroups WHERE subgroup_id = ?1), 0)
+             )
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 group_subject_known = excluded.group_subject_known,
@@ -655,7 +660,9 @@ impl Archive {
                 pinned = CASE WHEN pin_updated_at IS NULL THEN excluded.pinned ELSE pinned END,
                 pinned_at = CASE WHEN pin_updated_at IS NULL THEN excluded.pinned_at ELSE pinned_at END,
                 muted_until = CASE WHEN mute_updated_at IS NULL THEN excluded.muted_until ELSE muted_until END,
-                is_parent_group = MAX(is_parent_group, excluded.is_parent_group)",
+                is_parent_group = MAX(is_parent_group, excluded.is_parent_group),
+                parent_group_jid = COALESCE(parent_group_jid, excluded.parent_group_jid),
+                is_default_sub_group = MAX(is_default_sub_group, excluded.is_default_sub_group)",
             params![
                 chat.id,
                 chat.name,

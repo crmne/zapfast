@@ -3444,6 +3444,11 @@ pub enum Action {
     TogglePinCommunity(ChatId),
     /// Collapses or expands a community card in the Communities tab.
     ToggleCollapseCommunity(ChatId),
+    /// Reorders a pinned community up or down in the Communities tab.
+    MovePinnedCommunity {
+        community: ChatId,
+        up: bool,
+    },
     /// Replaces the labels worn by one chat.
     SetChatLabels {
         chat: ChatId,

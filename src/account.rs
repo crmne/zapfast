@@ -154,6 +154,8 @@ pub struct Account {
     pub new_call_search: String,
     /// Participating WhatsApp Communities and their linked subgroups.
     pub communities: Vec<crate::model::CommunityInfo>,
+    /// O(1) index mapping subgroup JID -> `(index in communities, is_default_sub_group)`.
+    pub community_subgroup_index: HashMap<ChatId, (usize, bool)>,
     /// Whether a community refresh is currently in flight.
     pub communities_loading: bool,
     /// The community currently selected in the Communities tab.
@@ -179,6 +181,9 @@ pub struct CommunityUiState {
     pub subgroup_selected: HashSet<ChatId>,
     pub unlink_remove_orphans: bool,
     pub busy: bool,
+    pub request_seq: u64,
+    pub pending_request: Option<u64>,
+    pub pending_dialog: Option<crate::model::Dialog>,
     pub error: Option<String>,
     pub members_chat: Option<ChatId>,
     pub members_loading: bool,
@@ -200,6 +205,9 @@ impl Default for CommunityUiState {
             subgroup_selected: HashSet::new(),
             unlink_remove_orphans: false,
             busy: false,
+            request_seq: 0,
+            pending_request: None,
+            pending_dialog: None,
             error: None,
             members_chat: None,
             members_loading: false,
@@ -211,7 +219,39 @@ impl Default for CommunityUiState {
 }
 
 impl CommunityUiState {
-    /// Resets transient form inputs and in-flight errors when opening or closing modals.
+    /// Allocates a monotonically increasing request ID for an in-flight community mutation.
+    pub fn start_request(&mut self, dialog: Option<crate::model::Dialog>) -> u64 {
+        self.request_seq = self.request_seq.wrapping_add(1).max(1);
+        self.busy = true;
+        self.pending_request = Some(self.request_seq);
+        self.pending_dialog = dialog;
+        self.error = None;
+        self.request_seq
+    }
+
+    /// Completes a request and returns whether the currently open `dialog` still
+    /// belongs to that exact request (so it may be closed and reset).
+    pub fn finish_request(
+        &mut self,
+        request: u64,
+        current_dialog: Option<&crate::model::Dialog>,
+    ) -> bool {
+        if self.pending_request != Some(request) {
+            return false;
+        }
+        self.busy = false;
+        self.pending_request = None;
+        let owns_dialog = self
+            .pending_dialog
+            .as_ref()
+            .is_some_and(|expected| current_dialog == Some(expected));
+        self.pending_dialog = None;
+        owns_dialog
+    }
+
+    /// Resets transient form inputs and errors when opening or closing modals.
+    /// Detaches any pending dialog ownership while keeping `busy` and `pending_request`
+    /// intact so an in-flight mutation cannot be duplicated or close a newly opened dialog.
     pub fn reset_forms(&mut self) {
         self.create_name.clear();
         self.create_description.clear();
@@ -222,13 +262,16 @@ impl CommunityUiState {
         self.subgroup_search.clear();
         self.subgroup_selected.clear();
         self.unlink_remove_orphans = false;
-        self.busy = false;
+        self.pending_dialog = None;
         self.error = None;
     }
 
-    /// Clears cached community member modal data on logout or account reset.
+    /// Clears all community modal state and in-flight guards on logout or account reset.
     pub fn clear_all(&mut self) {
         self.reset_forms();
+        self.busy = false;
+        self.pending_request = None;
+        self.pending_dialog = None;
         self.members_chat = None;
         self.members_loading = false;
         self.members_error = None;
@@ -347,6 +390,7 @@ impl Account {
             calls_search: String::new(),
             new_call_search: String::new(),
             communities: Vec::new(),
+            community_subgroup_index: HashMap::new(),
             communities_loading: false,
             selected_community: None,
             communities_search: String::new(),
