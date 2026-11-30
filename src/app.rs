@@ -687,6 +687,7 @@ pub struct App {
     /// Downloaded PDF currently shown in the native document viewer.
     pub pdf_preview: Option<crate::pdf_preview::PreviewState>,
     /// Demo/test: document points to select once the preview's text is indexed.
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) demo_pdf_selection: Option<(egui::Pos2, egui::Pos2)>,
     /// The motion photo whose clip plays over it: its chat and message.
     pub motion_playing: Option<(ChatId, String)>,
@@ -1692,6 +1693,7 @@ impl App {
             pauses_media: false,
             image_preview: None,
             pdf_preview: None,
+            #[cfg(any(test, feature = "demo"))]
             demo_pdf_selection: None,
             motion_playing: None,
             sticker_view: None,
@@ -11732,16 +11734,15 @@ impl App {
                 if size.x > 0.0
                     && size.y > 0.0
                     && let Some((first, last)) = self.demo_pdf_selection.take()
+                    && let Some(preview) = self.pdf_preview.as_mut()
                 {
-                    if let Some(preview) = self.pdf_preview.as_mut() {
-                        let geometry = [crate::pdf_preview::PageGeometry {
-                            page: 0,
-                            rect: egui::Rect::from_min_size(egui::Pos2::ZERO, size),
-                            size,
-                        }];
-                        preview.select(first, &geometry, false);
-                        preview.select(last, &geometry, true);
-                    }
+                    let geometry = [crate::pdf_preview::PageGeometry {
+                        page: 0,
+                        rect: egui::Rect::from_min_size(egui::Pos2::ZERO, size),
+                        size,
+                    }];
+                    preview.select(first, &geometry, false);
+                    preview.select(last, &geometry, true);
                 }
             }
         }
