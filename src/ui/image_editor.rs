@@ -368,7 +368,7 @@ fn show_impl(app: &mut App, ctx: &egui::Context, parent: Option<&mut egui::Ui>) 
             let canvas = ui.interact(
                 picture,
                 ui.make_persistent_id("markup"),
-                Sense::click_and_drag(),
+                Sense::CLICK | Sense::DRAG,
             );
             let point = |pos: Pos2| {
                 (
