@@ -71,20 +71,28 @@ pub fn paint_card_pills(
     let painter = ui.painter();
     let font = theme::medium(10.5);
     let chrome = PAD_LEFT + DOT_RADIUS * 2.0 + DOT_GAP + PAD_RIGHT;
+    let natural_widths: Vec<f32> = labels
+        .iter()
+        .map(|label| {
+            let galley = painter.layout_no_wrap(label.name.clone(), font.clone(), palette.text);
+            chrome + galley.size().x
+        })
+        .collect();
     let mut x = left;
     let mut drawn = 0usize;
 
     for (index, label) in labels.iter().enumerate() {
         let remaining_after = labels.len() - index - 1;
-        let reserve = if remaining_after > 0 {
+        let available = right - x;
+        let remaining_total: f32 =
+            natural_widths[index..].iter().sum::<f32>() + PILL_GAP * remaining_after as f32;
+        let reserve = if remaining_after > 0 && remaining_total > available {
             PILL_GAP + OVERFLOW_RESERVE
         } else {
             0.0
         };
-        let available = right - x;
         let max_pill_width = (available - reserve).max(0.0);
-        let natural = painter.layout_no_wrap(label.name.clone(), font.clone(), palette.text);
-        let natural_pill_width = chrome + natural.size().x;
+        let natural_pill_width = natural_widths[index];
 
         if index > 0 && natural_pill_width > max_pill_width {
             break;

@@ -971,10 +971,15 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
         .id_salt("chat-list")
         .auto_shrink([false, false]);
     let list_id = ui.make_persistent_id(egui::IdSalt::new("chat-list"));
+    let first_row_id = list_id.with("first-row-height");
+    let previous_first_row_height = ui
+        .ctx()
+        .data(|data| data.get_temp::<f32>(first_row_id))
+        .unwrap_or(first_row_height);
     if let Some(offset) = widgets::take_scroll_offset(ui.ctx(), list_id) {
         scroll_area = scroll_area.vertical_scroll_offset(offset.y);
     }
-    if to_top && near_top(ui, "chat-list", first_row_height) {
+    if to_top && near_top(ui, "chat-list", previous_first_row_height) {
         scroll_area = scroll_area.vertical_scroll_offset(0.0);
     }
     let target_row = app
@@ -1062,8 +1067,10 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
         }
     });
     if !copy {
-        ui.ctx()
-            .data_mut(|data| data.insert_temp(shared_offset_id(), output.state.clamped_offset().y));
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(shared_offset_id(), output.state.clamped_offset().y);
+            data.insert_temp(first_row_id, first_row_height);
+        });
     }
     app.scroll_route
         .place(crate::app::ScrollPane::Chats, output.inner_rect);
