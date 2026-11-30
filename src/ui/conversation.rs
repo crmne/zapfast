@@ -4852,6 +4852,81 @@ pub(crate) fn open_reaction_picker_action(chat: &str, message: &str, from_list: 
     }
 }
 
+/// Horizontal travel, in points, that makes a touchpad swipe deliberate.
+const SWIPE_THRESHOLD: f32 = 90.0;
+/// Pause, in seconds on the input clock, after which a swipe has ended.
+const SWIPE_GAP: f64 = 0.2;
+
+/// Which way a two-finger swipe went.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SwipeDirection {
+    Left,
+    Right,
+}
+
+/// One touchpad gesture's progress: the bubble it began over and the travel
+/// so far.
+#[derive(Clone, Copy, Default)]
+struct SwipeState {
+    owner: Option<egui::Id>,
+    dx: f32,
+    dy: f32,
+    last: f64,
+    fired: bool,
+}
+
+/// Feeds the pass's scrolling into the swipe the bubble `bubble` may own and
+/// says when it first becomes deliberate: mostly horizontal and past
+/// [`SWIPE_THRESHOLD`]. A gesture belongs to the bubble under the pointer
+/// when it begins, fires once, and is over after a pause in the input, so the
+/// glide after the fingers lift does not repeat it. Gestures with a modifier
+/// or a pressed button (a selection, a zoom) never start one.
+fn swipe_gesture(ctx: &egui::Context, bubble: egui::Id, over: bool) -> Option<SwipeDirection> {
+    let (delta, now, plain) = ctx.input(|input| {
+        (
+            input.smooth_scroll_delta,
+            input.time,
+            input.modifiers.is_none() && !input.pointer.any_down(),
+        )
+    });
+    let key = egui::Id::unique("message-swipe");
+    let mut state = ctx
+        .data(|data| data.get_temp::<SwipeState>(key))
+        .unwrap_or_default();
+    let moving = delta != egui::Vec2::ZERO;
+    if state.owner.is_some() && !moving && now - state.last >= SWIPE_GAP {
+        state = SwipeState::default();
+    }
+    if moving && state.owner.is_none() && over && plain {
+        state = SwipeState {
+            owner: Some(bubble),
+            last: now,
+            ..SwipeState::default()
+        };
+    }
+    let mut swiped = None;
+    if moving && state.owner == Some(bubble) {
+        if plain {
+            state.dx += delta.x;
+            state.dy += delta.y;
+        }
+        state.last = now;
+        if !state.fired
+            && state.dx.abs() >= SWIPE_THRESHOLD
+            && state.dx.abs() > 2.0 * state.dy.abs()
+        {
+            state.fired = true;
+            swiped = Some(if state.dx > 0.0 {
+                SwipeDirection::Right
+            } else {
+                SwipeDirection::Left
+            });
+        }
+    }
+    ctx.data_mut(|data| data.insert_temp(key, state));
+    swiped
+}
+
 /// Draws the Smile, Reply and Forward controls beside a hovered message; the
 /// Smile opens the existing picker.
 /// These hover controls are for the pointer only. They use `Sense::CLICK`, which
@@ -4947,6 +5022,33 @@ fn reaction_affordance(
             ui.ctx()
                 .data_mut(|data| data.remove::<String>(album_target));
         }
+    }
+    // A two-finger horizontal touchpad swipe over the bubble: right replies,
+    // left forwards, through the same actions as the controls beside it. A
+    // carousel inside the bubble keeps its own horizontal scrolling.
+    let over_bubble = uncovered
+        && pointer.is_some_and(|pos| {
+            shown.contains(pos)
+                && !ui
+                    .ctx()
+                    .data(|data| data.get_temp::<Rect>(bubble.id.with("carousel-viewport")))
+                    .is_some_and(|viewport| viewport.contains(pos))
+        });
+    match swipe_gesture(ui.ctx(), bubble.id, over_bubble) {
+        Some(SwipeDirection::Right) if can_reply => {
+            actions.push(Action::Reply(message.id.clone()));
+        }
+        Some(SwipeDirection::Left) if crate::app::can_select(&message.content) => {
+            // As the Forward control: the album item under the pointer.
+            let target = pointer
+                .and_then(|pos| tiles.iter().find(|(rect, _)| rect.contains(pos)))
+                .map_or_else(|| message.id.clone(), |(_, id)| id.clone());
+            actions.push(Action::ShowDialog(Dialog::Forward {
+                chat: view.chat.id.clone(),
+                messages: vec![target],
+            }));
+        }
+        _ => {}
     }
     if ui.is_rect_visible(rect) && uncovered && revealed {
         floating_circle(ui, &view.palette, rect, response.hovered());
