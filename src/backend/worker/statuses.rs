@@ -1381,16 +1381,30 @@ impl Worker {
         } else {
             unsaved.push((sender.to_owned(), id.to_owned(), expires));
         }
-        // Bounded as memory's deletions are: an archive that keeps refusing
-        // lets the one lapsing soonest go first.
-        if unsaved.len() > crate::status::REVOKE_LIMIT
-            && let Some(oldest) = unsaved
+        // Bounded as memory's deletions are (`Posts::revoke`): the author's
+        // own soonest to lapse go first, so one contact's flood never pushes
+        // out anyone else's, then the soonest overall; never the one just added.
+        let soonest = |unsaved: &[(String, String, i64)], author: Option<&str>| {
+            unsaved
                 .iter()
                 .enumerate()
+                .filter(|(_, (from, known, _))| {
+                    !(from == sender && known == id) && author.is_none_or(|author| from == author)
+                })
                 .min_by_key(|(_, (_, _, until))| *until)
                 .map(|(index, _)| index)
+        };
+        let evict = if unsaved.iter().filter(|(from, _, _)| from == sender).count()
+            > crate::status::REVOKE_PER_SENDER
         {
-            unsaved.swap_remove(oldest);
+            soonest(unsaved, Some(sender))
+        } else if unsaved.len() > crate::status::REVOKE_LIMIT {
+            soonest(unsaved, None)
+        } else {
+            None
+        };
+        if let Some(index) = evict {
+            unsaved.swap_remove(index);
         }
         false
     }
@@ -2449,26 +2463,50 @@ mod tests {
     }
 
     #[test]
-    fn deletions_an_archive_keeps_refusing_stay_bounded() {
+    fn deletions_an_archive_keeps_refusing_stay_bounded_per_author() {
         let (mut worker, _events, _commands, _runtime) = super::super::receipt_tests::worker();
         let now = crate::util::now();
+        // Another author's update is saved, then its deletion is refused.
+        worker.ingest(&text(), &info(OTHER, "theirs", now));
+        worker.restore_statuses();
         worker.archive.execute_for_tests(
             "CREATE TRIGGER refuse BEFORE INSERT ON status_revocations BEGIN SELECT RAISE(ABORT, 'disk full'); END",
         );
+        worker.ingest(&revoke("theirs"), &info(OTHER, "delete-theirs", now));
+        // One contact floods past every bound while the archive refuses.
         for index in 0..=crate::status::REVOKE_LIMIT {
-            worker.save_revocation(AUTHOR, &format!("{index}"), now + index as i64);
+            worker.save_revocation(AUTHOR, &format!("{index}"), now + LIFETIME + index as i64);
         }
-        assert_eq!(
-            worker.status_posts.unsaved.len(),
-            crate::status::REVOKE_LIMIT
-        );
+        let flood = worker
+            .status_posts
+            .unsaved
+            .iter()
+            .filter(|(sender, _, _)| sender == AUTHOR)
+            .count();
+        assert_eq!(flood, crate::status::REVOKE_PER_SENDER);
         assert!(
             !worker
                 .status_posts
                 .unsaved
                 .iter()
                 .any(|(_, id, _)| id == "0"),
-            "the one lapsing soonest goes first"
+            "the flood's own soonest goes first"
+        );
+        worker.archive.execute_for_tests("DROP TRIGGER refuse");
+        worker.expire_statuses();
+        assert!(
+            worker.archive.status_revoked(OTHER, "theirs", now).unwrap(),
+            "the other author's deletion survives the flood and is written"
+        );
+        worker.status_posts = Posts::default();
+        worker.restore_statuses();
+        assert!(
+            !worker
+                .status_posts
+                .entries
+                .iter()
+                .any(|entry| entry.item.id == "theirs"),
+            "a restart does not bring the deleted update back"
         );
     }
 
