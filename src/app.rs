@@ -932,6 +932,8 @@ pub struct App {
     tray_badge: u32,
     /// A new window asks for the focus with its first frame.
     wants_focus: bool,
+    /// A new window that should open maximized and has not shown it yet.
+    pending_maximize: Option<PendingMaximize>,
     /// When the wheel last switched account.
     account_wheeled: Option<Instant>,
     /// When the panel's light or dark style was last read.
@@ -1796,6 +1798,7 @@ impl App {
             dock: None,
             tray_badge: 0,
             wants_focus: false,
+            pending_maximize: None,
             account_wheeled: None,
             tray_colour_checked: None,
             power: fastframe_power::Power::fixed(Default::default()),
@@ -2738,6 +2741,10 @@ impl App {
         // A window is here, so a hidden start's wait for a panel is over.
         self.tray_wait = None;
         self.wants_focus = true;
+        // egui reads macOS's maximized state only at creation, where the
+        // builder's request is enough.
+        self.pending_maximize = (!cfg!(target_os = "macos") && self.settings.window_maximized)
+            .then(|| PendingMaximize::new(Instant::now()));
         // Register transcript copy formatting once per egui context.
         ctx.add_plugin(crate::transcript::CopyAnnotator {
             rows: std::sync::Arc::clone(&self.copy_rows),
@@ -7170,7 +7177,25 @@ impl App {
     /// Remembers the window's size, position and maximized state in the
     /// settings, in logical pixels, so a window saved while zoomed opens at
     /// the same size; see [`fastframe_shell::window::Geometry`].
+    ///
+    /// A new window that should open maximized is asked again once it is on
+    /// screen, and its state is folded in only once it shows it (#1206).
     fn sync_window_state(&mut self, ctx: &egui::Context) {
+        if let Some(pending) = &mut self.pending_maximize {
+            let maximized = ctx.input(|input| input.viewport().maximized);
+            match pending.step(maximized, ctx.cumulative_frame_nr() > 0, Instant::now()) {
+                MaximizeStep::Done => self.pending_maximize = None,
+                MaximizeStep::Ask => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+                    ctx.request_repaint_after(PendingMaximize::RETRY);
+                    return;
+                }
+                MaximizeStep::Wait(wait) => {
+                    ctx.request_repaint_after(wait);
+                    return;
+                }
+            }
+        }
         let mut geometry = self.settings.window_geometry();
         if geometry.remember(ctx) {
             self.settings.set_window_geometry(geometry);
@@ -12504,6 +12529,68 @@ fn is_user_input(event: &egui::Event) -> bool {
     )
 }
 
+/// A new window's remembered maximized state, until the window shows it.
+///
+/// The builder asks for it before the window exists, but eframe keeps a new
+/// window unmapped until its first frame is drawn, and an X11 window manager
+/// such as Muffin ignores a maximize request for a window it has not mapped:
+/// the window opened at its normal size, and folding that in forgot the
+/// maximized state for good (#1206). So the request is repeated once the
+/// window is on screen, and nothing is remembered until it shows maximized or
+/// [`PendingMaximize::SETTLE`] passes, after which a window manager that will
+/// not maximize it (a tiling one) is taken at its word.
+#[derive(Debug)]
+struct PendingMaximize {
+    since: Instant,
+    asked: Option<Instant>,
+}
+
+/// What [`PendingMaximize::step`] wants done this frame.
+#[derive(Debug, PartialEq)]
+enum MaximizeStep {
+    /// The window shows its state, or will not: remember it from now on.
+    Done,
+    /// Ask the window manager to maximize the window.
+    Ask,
+    /// Look again after this long, remembering nothing meanwhile.
+    Wait(Duration),
+}
+
+impl PendingMaximize {
+    /// How long a new window gets to show itself maximized.
+    const SETTLE: Duration = Duration::from_secs(2);
+    /// How often the request is repeated meanwhile, in case the window
+    /// manager had not taken the window in yet.
+    const RETRY: Duration = Duration::from_millis(250);
+
+    fn new(now: Instant) -> Self {
+        Self {
+            since: now,
+            asked: None,
+        }
+    }
+
+    /// One frame: `maximized` as the window reports it, `shown` once its
+    /// first frame was drawn (and eframe made it visible).
+    fn step(&mut self, maximized: Option<bool>, shown: bool, now: Instant) -> MaximizeStep {
+        if maximized != Some(false) || now.saturating_duration_since(self.since) >= Self::SETTLE {
+            return MaximizeStep::Done;
+        }
+        if !shown {
+            return MaximizeStep::Wait(Duration::ZERO);
+        }
+        match self.asked {
+            Some(asked) if now.saturating_duration_since(asked) < Self::RETRY => {
+                MaximizeStep::Wait(Self::RETRY - now.saturating_duration_since(asked))
+            }
+            _ => {
+                self.asked = Some(now);
+                MaximizeStep::Ask
+            }
+        }
+    }
+}
+
 /// Whether the session is Hyprland, when both its instance signature and the
 /// desktop name say so, since either alone can be left over from another
 /// session (the rule `backdrop` uses). On Wayland an attention request is an
@@ -16046,6 +16133,71 @@ mod tests {
         app.settings_dirty = false;
         run(&mut app, rect);
         assert!(!app.settings_dirty, "nothing changed, nothing to save");
+    }
+
+    /// #1206: an X11 window manager ignored the maximize asked for before the
+    /// window was mapped. The window asks again once on screen, and the
+    /// remembered state survives until the window shows it.
+    #[test]
+    fn a_window_that_should_open_maximized_asks_again_once_shown() {
+        let mut app = app();
+        app.settings.window_maximized = true;
+        app.pending_maximize = Some(PendingMaximize::new(Instant::now()));
+        let ctx = egui::Context::default();
+        let run = |app: &mut App, maximized: bool| {
+            let mut input = egui::RawInput::default();
+            let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            let rect =
+                egui::Rect::from_min_size(egui::pos2(504.0, 71.0), egui::vec2(1416.0, 936.0));
+            info.inner_rect = Some(rect);
+            info.outer_rect = Some(rect);
+            info.maximized = Some(maximized);
+            let mut output = ctx.run_ui(input, |ui| app.window_logic(ui.ctx()));
+            output.textures_delta.clear();
+            output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&egui::ViewportCommand::Maximized(true))
+        };
+        assert!(!run(&mut app, false), "not before the window is on screen");
+        assert!(run(&mut app, false), "asked once the window is shown");
+        assert!(
+            app.settings.window_maximized,
+            "the intent is kept meanwhile"
+        );
+        assert!(!run(&mut app, true));
+        assert!(app.pending_maximize.is_none());
+        assert!(app.settings.window_maximized);
+        assert!(
+            !run(&mut app, false),
+            "unmaximizing afterwards is the user's"
+        );
+        assert!(!app.settings.window_maximized);
+    }
+
+    #[test]
+    fn a_pending_maximize_repeats_its_request_and_then_gives_up() {
+        let start = Instant::now();
+        let mut pending = PendingMaximize::new(start);
+        assert_eq!(
+            pending.step(Some(false), false, start),
+            MaximizeStep::Wait(Duration::ZERO)
+        );
+        assert_eq!(pending.step(Some(false), true, start), MaximizeStep::Ask);
+        let soon = start + Duration::from_millis(100);
+        assert_eq!(
+            pending.step(Some(false), true, soon),
+            MaximizeStep::Wait(Duration::from_millis(150))
+        );
+        let later = start + PendingMaximize::RETRY;
+        assert_eq!(pending.step(Some(false), true, later), MaximizeStep::Ask);
+        // A tiling window manager never maximizes it: its word stands.
+        let settled = start + PendingMaximize::SETTLE;
+        assert_eq!(pending.step(Some(false), true, settled), MaximizeStep::Done);
+        // Platforms that do not report the state are left to the builder.
+        assert_eq!(
+            PendingMaximize::new(start).step(None, true, start),
+            MaximizeStep::Done
+        );
     }
 
     /// A short chat asks the phone by itself; only the reader scrolling to
