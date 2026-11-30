@@ -24,6 +24,78 @@ pub fn international_phone(input: &str) -> Option<String> {
     (!bracket && (7..=15).contains(&digits.len()) && !digits.starts_with('0')).then_some(digits)
 }
 
+/// Like [`international_phone`], but may prepend a default country code when
+/// the input is a local number (for example one leading `0`) that the strict
+/// validator would reject. The default code is only used after strict
+/// validation fails, so already-international numbers are unchanged.
+pub fn international_phone_with_default(
+    input: &str,
+    default_country_code: Option<&str>,
+) -> Option<String> {
+    if let Some(digits) = international_phone(input) {
+        return Some(digits);
+    }
+    let input = input.trim();
+    let input = input.strip_prefix('+').unwrap_or(input);
+    let mut digits = String::new();
+    let mut bracket = false;
+    for character in input.chars() {
+        match character {
+            '0'..='9' => digits.push(character),
+            ' ' | '-' => {}
+            '(' if !bracket => bracket = true,
+            ')' if bracket => bracket = false,
+            _ => return None,
+        }
+    }
+    if bracket || digits.is_empty() {
+        return None;
+    }
+    // An international dialling prefix is an already-international number and
+    // does not need a default country code.
+    if let Some(rest) = digits.strip_prefix("00")
+        && !rest.is_empty()
+    {
+        return international_phone(rest);
+    }
+    let default = default_country_code?;
+    // Use libphonenumber's metadata for the account's region so trunk
+    // prefixes are handled correctly for every country (for example, Italian
+    // landlines keep their significant leading zero).
+    let adapted = (|| {
+        let code: u16 = default.parse().ok()?;
+        let region = phonenumber::metadata::DATABASE
+            .region(&code)?
+            .first()?
+            .to_string();
+        let region: phonenumber::country::Id = region.parse().ok()?;
+        let number = phonenumber::parse(Some(region), &digits).ok()?;
+        let mut out = number.country().code().to_string();
+        out.push_str(&number.national().to_string());
+        Some(out)
+    })();
+    let adapted = adapted.unwrap_or_else(|| {
+        // Fall back to the simple rule when the region is unknown.
+        let national = digits.strip_prefix('0').unwrap_or(&digits);
+        format!("{default}{national}")
+    });
+    international_phone(&adapted)
+}
+
+/// Extracts the leading ITU-T country calling code from an already
+/// international digit string, such as an account id.
+pub fn country_code_of(international_digits: &str) -> Option<String> {
+    let digits: String = international_digits
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let len = country_code_len(&digits);
+    (len > 0 && len <= digits.len()).then(|| digits[..len].to_owned())
+}
+
 /// File-loader identifier for a native path. egui requires a slash after
 /// `file://` on Windows or it interprets a drive path as a UNC hostname.
 /// Keep native characters: egui's loader does not percent-decode URLs.
@@ -767,7 +839,7 @@ fn grouped(digits: &str) -> String {
 ///
 /// The codes are prefix-free: only 1 and 7 have one digit, the two-digit
 /// codes are listed here, and every other code has three.
-fn country_code_len(digits: &str) -> usize {
+pub fn country_code_len(digits: &str) -> usize {
     const TWO_DIGITS: [&str; 44] = [
         "20", "27", "30", "31", "32", "33", "34", "36", "39", "40", "41", "43", "44", "45", "46",
         "47", "48", "49", "51", "52", "53", "54", "55", "56", "57", "58", "60", "61", "62", "63",
