@@ -1733,7 +1733,10 @@ mod international_phone_tests {
     #[test]
     fn country_code_of_reads_the_account_country_code() {
         assert_eq!(super::country_code_of("15551234567"), Some("1".to_owned()));
-        assert_eq!(super::country_code_of("5511999999999"), Some("55".to_owned()));
+        assert_eq!(
+            super::country_code_of("5511999999999"),
+            Some("55".to_owned())
+        );
         assert_eq!(
             super::country_code_of("15550001234@s.whatsapp.net"),
             Some("1".to_owned())
