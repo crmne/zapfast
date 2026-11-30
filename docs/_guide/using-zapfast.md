@@ -22,6 +22,12 @@ After five seconds without input, the text cursor stays visible without
 blinking; it starts blinking again when you use the window.
 The emoji picker stays open while you choose emoji and closes when you send
 the text.
+To get the picker out of the way of the conversation, hold Alt and drag it with
+the left mouse button, or hold Ctrl+Shift and drag where your window manager
+keeps Alt+drag for moving windows (Hyprland, for example). The whole picker
+moves, stays open, and cannot be dragged out of the window. ZapFast remembers
+its place until you quit. Without the modifier the picker works as usual, and
+the smiley button in the composer still opens and closes it wherever it is.
 `*bold*`, `_italic_`, `~strike~`, and ```` ```monospace ```` ```` format
 like WhatsApp, and a message of nothing but emoji shows large. Select text in
 the composer and right-click (or press Shift+F10 while it is focused) for
@@ -111,6 +117,15 @@ private-reply recovery, including refusals arriving after deletion.
 
 Double-click beside a message, or on its edge, to reply to it. A double-click
 on its text still selects the word.
+
+On a touchpad, swipe two fingers horizontally over a message: swipe right to
+reply to it, or swipe left to open the forward picker for it. Both use the same
+actions as the message menu, so a message you cannot reply to or forward is
+ignored. A short or mostly vertical movement does nothing, so scrolling is
+unaffected, and a gesture that starts outside a message, under a menu or
+dialog, or over a carousel, does nothing. A mouse wheel does not trigger it.
+Some systems set the swipe direction with their natural-scrolling setting, so
+with that off the two directions may be swapped.
 
 Deleting a message asks which copies to remove. **Delete for everyone**
 revokes it through WhatsApp. In **0.19.0**, **Delete for me** removes only this

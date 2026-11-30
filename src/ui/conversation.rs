@@ -4881,7 +4881,12 @@ struct SwipeState {
 /// when it begins, fires once, and is over after a pause in the input, so the
 /// glide after the fingers lift does not repeat it. Gestures with a modifier
 /// or a pressed button (a selection, a zoom) never start one.
-fn swipe_gesture(ctx: &egui::Context, bubble: egui::Id, over: bool) -> Option<SwipeDirection> {
+fn swipe_gesture(
+    ctx: &egui::Context,
+    bubble: egui::Id,
+    over: bool,
+    excluded: bool,
+) -> Option<SwipeDirection> {
     let (delta, now, plain) = ctx.input(|input| {
         (
             input.smooth_scroll_delta,
@@ -4894,23 +4899,33 @@ fn swipe_gesture(ctx: &egui::Context, bubble: egui::Id, over: bool) -> Option<Sw
         .data(|data| data.get_temp::<SwipeState>(key))
         .unwrap_or_default();
     let moving = delta != egui::Vec2::ZERO;
-    if state.owner.is_some() && !moving && now - state.last >= SWIPE_GAP {
+    // A gesture that has paused for the gap is over, whatever comes next and
+    // whichever bubble asks, so its owner and travel never reach a new swipe.
+    if state.owner.is_some() && now - state.last >= SWIPE_GAP {
         state = SwipeState::default();
     }
-    if moving && state.owner.is_none() && over && plain {
+    if moving && state.owner.is_none() && over && !excluded && plain {
         state = SwipeState {
             owner: Some(bubble),
             last: now,
             ..SwipeState::default()
         };
     }
+    // Any bubble keeps a gesture alive while input arrives, so it does not
+    // lapse when its owner is not drawn this pass.
+    if moving && state.owner.is_some() {
+        state.last = now;
+    }
     let mut swiped = None;
     if moving && state.owner == Some(bubble) {
-        if plain {
+        if excluded {
+            // A menu or dialog came over the pointer: the rest of this
+            // gesture is cancelled, and still belongs to its bubble.
+            state.fired = true;
+        } else if plain {
             state.dx += delta.x;
             state.dy += delta.y;
         }
-        state.last = now;
         if !state.fired
             && state.dx.abs() >= SWIPE_THRESHOLD
             && state.dx.abs() > 2.0 * state.dy.abs()
@@ -5026,15 +5041,20 @@ fn reaction_affordance(
     // A two-finger horizontal touchpad swipe over the bubble: right replies,
     // left forwards, through the same actions as the controls beside it. A
     // carousel inside the bubble keeps its own horizontal scrolling.
-    let over_bubble = uncovered
-        && pointer.is_some_and(|pos| {
-            shown.contains(pos)
-                && !ui
-                    .ctx()
-                    .data(|data| data.get_temp::<Rect>(bubble.id.with("carousel-viewport")))
-                    .is_some_and(|viewport| viewport.contains(pos))
-        });
-    match swipe_gesture(ui.ctx(), bubble.id, over_bubble) {
+    // Covered is judged where the pointer is, not at the bubble's centre: a
+    // menu or the picker can hide part of a wide bubble.
+    let swipe_excluded = pointer
+        .and_then(|pos| ui.ctx().layer_id_at(pos))
+        .is_some_and(|layer| layer != bubble.layer_id)
+        || egui::Popup::is_any_open(ui.ctx());
+    let over_bubble = pointer.is_some_and(|pos| {
+        shown.contains(pos)
+            && !ui
+                .ctx()
+                .data(|data| data.get_temp::<Rect>(bubble.id.with("carousel-viewport")))
+                .is_some_and(|viewport| viewport.contains(pos))
+    });
+    match swipe_gesture(ui.ctx(), bubble.id, over_bubble, swipe_excluded) {
         Some(SwipeDirection::Right) if can_reply => {
             actions.push(Action::Reply(message.id.clone()));
         }
