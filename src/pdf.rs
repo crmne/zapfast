@@ -6,10 +6,9 @@ use std::sync::Arc;
 use std::sync::Condvar;
 use std::sync::Mutex;
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::thread;
 
 use egui::ColorImage;
 use hayro::hayro_interpret::font::{Glyph, GlyphRun};
@@ -20,7 +19,7 @@ use hayro::hayro_interpret::{
 };
 use hayro::hayro_syntax::object::dict::Dict;
 use hayro::hayro_syntax::object::dict::keys::{PREV, XREF_STM};
-use hayro::hayro_syntax::object::{Object, ObjectIdentifier};
+use hayro::hayro_syntax::object::{ObjectIdentifier, Stream};
 use hayro::hayro_syntax::reader::{Reader, ReaderContext, ReaderExt};
 use hayro::hayro_syntax::{Filter, Pdf};
 use hayro::kurbo::{Point, Rect as KurboRect};
@@ -36,7 +35,6 @@ pub const MAX_OBJECTS: usize = 100_000;
 pub const MAX_RENDER_SIDE: f32 = 4096.0;
 pub const MAX_RENDER_PIXELS: f32 = 8_000_000.0;
 pub const WORKER_THREAD_NAME: &str = "zapfast-pdf-preview";
-const CLEANUP_THREAD_NAME: &str = "zapfast-pdf-preview-cleanup";
 
 const MAX_RENDER_SCALE: f32 = 4.0;
 const MAX_PAGE_POINTS: f32 = 100_000.0;
@@ -60,8 +58,8 @@ pub struct TextGlyph {
     /// points, not merely the glyph transform's horizontal axis.
     pub baseline: (f32, f32),
     pub rect: egui::Rect,
-    /// A space inferred from a gap rather than encoded in the PDF. It keeps
-    /// Find and Copy readable without painting a highlight across the gap.
+    /// The gap before this painted glyph is a word boundary. It has no glyph
+    /// slot or rectangle of its own, even when this is the last indexed glyph.
     pub inferred_space: bool,
 }
 
@@ -96,82 +94,62 @@ pub struct Request {
 /// stays loaded, so the target is shared rather than captured once at spawn.
 type SharedContext = Arc<RwLock<egui::Context>>;
 
-/// Cleanups outlive the `Worker` value. A new document waits on its worker
-/// thread only for the cleanups already pending when it was spawned, so
-/// dismissal stays quick without two pages rendering at once. A worker never
-/// waits for the cleanup that joins itself.
-static NEXT_CLEANUP: AtomicU64 = AtomicU64::new(1);
-static PENDING_CLEANUPS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+/// Only dismissed workers that have not exited yet. A new worker takes a
+/// snapshot before it starts, so it can never wait for its own completion.
+static RETIRED_WORKERS: Mutex<Vec<Arc<AtomicBool>>> = Mutex::new(Vec::new());
 static CLEANUP_DONE: Condvar = Condvar::new();
 
-fn pending_cleanups() -> Vec<u64> {
-    PENDING_CLEANUPS
+fn retired_workers() -> std::sync::MutexGuard<'static, Vec<Arc<AtomicBool>>> {
+    RETIRED_WORKERS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
 }
 
-fn wait_for_previous_cleanups(ids: &[u64], cancelled: &AtomicBool) {
-    let mut pending = PENDING_CLEANUPS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    while ids.iter().any(|id| pending.contains(id)) {
-        if stopped(cancelled) {
-            return;
-        }
-        let (guard, _) = CLEANUP_DONE
-            .wait_timeout(pending, Duration::from_millis(50))
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        pending = guard;
+/// Held by the decoding thread itself, including while `run` unwinds. No
+/// second thread needs to be created to announce its exit.
+#[derive(Default)]
+struct SignalOnExit(Arc<AtomicBool>);
+
+impl Drop for SignalOnExit {
+    fn drop(&mut self) {
+        let mut retired = retired_workers();
+        self.0.store(true, Ordering::Relaxed);
+        retired.retain(|done| !Arc::ptr_eq(done, &self.0));
+        CLEANUP_DONE.notify_all();
     }
 }
 
+fn wait_for_previous_cleanups(predecessors: &[Arc<AtomicBool>], cancelled: &AtomicBool) {
+    drop(
+        CLEANUP_DONE
+            .wait_while(retired_workers(), |_| {
+                !stopped(cancelled)
+                    && predecessors
+                        .iter()
+                        .any(|done| !done.load(Ordering::Relaxed))
+            })
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+    );
+}
+
 pub struct Worker {
-    requests: Option<SyncSender<Request>>,
-    events: Option<Receiver<Event>>,
+    requests: SyncSender<Request>,
+    events: Receiver<Event>,
     cancelled: Arc<AtomicBool>,
     context: SharedContext,
-    join: Option<JoinHandle<()>>,
+    finished: Arc<AtomicBool>,
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        // Tell the worker to stop before its next expensive phase. Joining on
-        // this thread would hold the window still for an in-flight render, so
-        // the wait runs on a cleanup thread that a later worker joins first.
+        // Dropping the endpoints releases either channel wait. A render already
+        // in progress owns its completion signal until it returns.
         self.cancelled.store(true, Ordering::Relaxed);
-        // The worker may be blocked in `recv` or in a bounded `send`. Dropping
-        // both endpoints lets it leave either wait before the join.
-        self.requests.take();
-        self.events.take();
-        if let Some(join) = self.join.take() {
-            let id = NEXT_CLEANUP.fetch_add(1, Ordering::Relaxed);
-            {
-                let mut pending = PENDING_CLEANUPS
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                pending.push(id);
-            }
-            let spawned = thread::Builder::new()
-                .name(CLEANUP_THREAD_NAME.into())
-                .spawn(move || {
-                    let _ = join.join();
-                    let mut pending = PENDING_CLEANUPS
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    pending.retain(|pending| *pending != id);
-                    CLEANUP_DONE.notify_all();
-                });
-            if spawned.is_err() {
-                // Resource exhaustion: the handle has already been dropped,
-                // so the worker is detached. Do not block the caller here.
-                let mut pending = PENDING_CLEANUPS
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                pending.retain(|pending| *pending != id);
-                CLEANUP_DONE.notify_all();
-            }
+        let mut retired = retired_workers();
+        if !self.finished.load(Ordering::Relaxed) {
+            retired.push(Arc::clone(&self.finished));
         }
+        CLEANUP_DONE.notify_all();
     }
 }
 
@@ -184,10 +162,13 @@ impl Worker {
         let worker_cancel = Arc::clone(&cancelled);
         let context = Arc::new(RwLock::new(ctx));
         let worker_context = Arc::clone(&context);
-        let predecessors = pending_cleanups();
-        let join = thread::Builder::new()
+        let predecessors = retired_workers().clone();
+        let signal = SignalOnExit::default();
+        let finished = Arc::clone(&signal.0);
+        let _worker = thread::Builder::new()
             .name(WORKER_THREAD_NAME.into())
             .spawn(move || {
+                let _signal = signal;
                 run(
                     path,
                     request_rx,
@@ -195,14 +176,14 @@ impl Worker {
                     worker_context,
                     worker_cancel,
                     predecessors,
-                )
+                );
             })?;
         Ok(Self {
-            requests: Some(request_tx),
-            events: Some(event_rx),
+            requests: request_tx,
+            events: event_rx,
             cancelled,
             context,
-            join: Some(join),
+            finished,
         })
     }
 
@@ -216,16 +197,11 @@ impl Worker {
     }
 
     pub fn request(&self, request: Request) -> bool {
-        self.requests
-            .as_ref()
-            .is_some_and(|requests| requests.try_send(request).is_ok())
+        self.requests.try_send(request).is_ok()
     }
 
     pub fn next_event(&self) -> Result<Event, TryRecvError> {
-        match &self.events {
-            Some(events) => events.try_recv(),
-            None => Err(TryRecvError::Disconnected),
-        }
+        self.events.try_recv()
     }
 }
 
@@ -265,7 +241,7 @@ fn run(
     events: SyncSender<Event>,
     context: SharedContext,
     cancelled: Arc<AtomicBool>,
-    predecessors: Vec<u64>,
+    predecessors: Vec<Arc<AtomicBool>>,
 ) {
     wait_for_previous_cleanups(&predecessors, &cancelled);
     if stopped(&cancelled) {
@@ -551,12 +527,9 @@ fn xref_predecessors(dict: &Dict<'_>) -> Vec<usize> {
 /// Reads a classic xref table's trailer without decoding anything, only to
 /// reach the sections Hayro will follow before the object budget exists.
 fn xref_table_trailer<'a>(
-    data: &'a [u8],
-    offset: usize,
+    reader: &mut Reader<'a>,
     context: &ReaderContext<'a>,
 ) -> Option<Dict<'a>> {
-    let mut reader = Reader::new(data);
-    reader.jump(offset);
     reader.skip_white_spaces();
     reader.forward_tag(b"xref")?;
     loop {
@@ -585,9 +558,12 @@ fn cross_reference_streams_within_bounds(
     limit: u64,
     cancelled: &AtomicBool,
 ) -> Result<(), &'static str> {
+    // Without `startxref`, Hayro builds its own table by scanning objects.
+    // There is no xref chain to preflight in that case.
     let Some(start) = last_xref_offset(data) else {
         return Ok(());
     };
+    let invalid = "This file is not a readable PDF.";
     let context = ReaderContext::dummy();
     let mut visited = Vec::new();
     let mut pending = vec![start];
@@ -595,11 +571,11 @@ fn cross_reference_streams_within_bounds(
         if stopped(cancelled) {
             return Err("This PDF is no longer available.");
         }
-        if offset >= data.len()
-            || visited.contains(&offset)
-            || visited.len() >= MAX_XREF_CHAIN_DEPTH
-        {
+        if visited.contains(&offset) {
             continue;
+        }
+        if offset >= data.len() || visited.len() >= MAX_XREF_CHAIN_DEPTH {
+            return Err("This PDF is too complex to preview.");
         }
         visited.push(offset);
         let mut reader = Reader::new(data);
@@ -608,26 +584,46 @@ fn cross_reference_streams_within_bounds(
         let mut header = reader.clone();
         if header.read_without_context::<ObjectIdentifier>().is_some() {
             header.skip_white_spaces_and_comments();
-            let Some(Object::Stream(stream)) = header.read_with_context::<Object<'_>>(&context)
-            else {
-                continue;
-            };
-            let filters = stream.filters();
-            if filters.len() == 1
-                && filters[0] == Filter::FlateDecode
-                && matches!(
-                    flate_size(stream.raw_data().as_ref(), limit),
-                    Err(FlateError::TooLarge)
-                )
-            {
-                return Err("This PDF has a stream that expands too far.");
-            }
+            let stream = header
+                .read_with_context::<Stream<'_>>(&context)
+                .ok_or(invalid)?;
+            data_stream_within_bounds(&stream, &stream.filters(), limit)?;
             pending.extend(xref_predecessors(stream.dict()));
-        } else if let Some(trailer) = xref_table_trailer(data, offset, &context) {
+        } else {
+            let trailer = xref_table_trailer(&mut reader, &context).ok_or(invalid)?;
             pending.extend(xref_predecessors(&trailer));
         }
     }
     Ok(())
+}
+
+/// Check data filters before Hayro can apply them. Reject chains: bounding one
+/// stage does not bound the next buffer Hayro allocates. Leave unsupported
+/// encodings to the system viewer instead of asking Hayro to try them.
+fn data_stream_within_bounds(
+    stream: &Stream<'_>,
+    filters: &[Filter],
+    limit: u64,
+) -> Result<(), &'static str> {
+    let too_large = "This PDF has a stream that expands too far.";
+    let unsupported = "This PDF is too complex to preview.";
+    let max_size = match filters {
+        [] | [Filter::AsciiHexDecode] => stream.raw_data().len() as u64,
+        // One ASCII85 `z` expands to four bytes. Other groups expand less.
+        [Filter::Ascii85Decode] => (stream.raw_data().len() as u64).saturating_mul(4),
+        [Filter::FlateDecode] => {
+            flate_size(stream.raw_data().as_ref(), limit).map_err(|err| match err {
+                FlateError::TooLarge => too_large,
+                FlateError::Unsupported => unsupported,
+            })?
+        }
+        _ => return Err(unsupported),
+    };
+    if max_size > limit {
+        Err(too_large)
+    } else {
+        Ok(())
+    }
 }
 
 fn streams_within_bounds(pdf: &Pdf, cancelled: &AtomicBool) -> Result<(), &'static str> {
@@ -639,16 +635,20 @@ fn streams_within_bounds(pdf: &Pdf, cancelled: &AtomicBool) -> Result<(), &'stat
             continue;
         };
         let filters = stream.filters();
-        if filters.len() != 1 || filters[0] != Filter::FlateDecode {
+        // Hayro will not use an image codec to decode a data stream. Keep
+        // ordinary photos on its image path, but never skip a filter chain.
+        if matches!(
+            filters.as_slice(),
+            [
+                Filter::DctDecode
+                    | Filter::JpxDecode
+                    | Filter::Jbig2Decode
+                    | Filter::CcittFaxDecode
+            ]
+        ) {
             continue;
         }
-        let raw = stream.raw_data();
-        if matches!(
-            flate_size(raw.as_ref(), MAX_DECODED_STREAM_BYTES),
-            Err(FlateError::TooLarge)
-        ) {
-            return Err("This PDF has a stream that expands too far.");
-        }
+        data_stream_within_bounds(&stream, &filters, MAX_DECODED_STREAM_BYTES)?;
     }
     Ok(())
 }
@@ -932,7 +932,7 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
         self.dropped_fill = None;
         let glyphs = glyph_run.glyphs();
         for (index, glyph) in glyphs.iter().enumerate() {
-            let mut text = match glyph.as_unicode() {
+            let text = match glyph.as_unicode() {
                 Some(BfString::Char(c)) => c.to_string(),
                 Some(BfString::String(text)) => text,
                 None => continue,
@@ -1045,55 +1045,24 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
                 egui::pos2(max_x as f32, max_y as f32),
             );
             let extent = extent as f32;
-            if let Some(prev) = self.glyphs.last()
-                && prev.page == self.page
-                && let Some(prev_extent) = self.last_extent
-            {
-                let (bx, by) = baseline;
-                let dx = origin.x as f32 - prev.origin.0;
-                let dy = origin.y as f32 - prev.origin.1;
-                // Text advances along its baseline; a new line moves across
-                // it. Device X and Y only coincide with those for upright text.
-                let aligned = (dx * by - dy * bx).abs() < height * 0.4;
-                if same_baseline(prev.baseline, baseline_units) && aligned {
-                    let gap = word_gap(prev, prev_extent, (origin.x, origin.y));
-                    // A wide gutter is one word boundary. The separator has no
-                    // painted rect, so it never spans the gap in a highlight.
-                    let needs_space = gap > height * 0.22
-                        && !prev.text.chars().last().is_some_and(char::is_whitespace)
-                        && !text.chars().next().is_some_and(char::is_whitespace);
-                    if needs_space && self.glyphs.len() + 1 < self.limit {
-                        // Walk back along the previous baseline from this
-                        // glyph. An axis-aligned rect corner overreaches for
-                        // oblique text and can consume the whole word gap.
-                        let (pbx, pby) = prev.baseline;
-                        let start =
-                            egui::pos2(origin.x as f32 - pbx * gap, origin.y as f32 - pby * gap);
-                        self.glyphs.push(TextGlyph {
-                            page: self.page,
-                            order: self.order,
-                            text: " ".into(),
-                            origin: (start.x, start.y),
-                            baseline: prev.baseline,
-                            // The separator is searchable text, not painted
-                            // text. A zero-size rect keeps it out of hit
-                            // testing and selection overlays.
-                            rect: egui::Rect::from_min_max(
-                                egui::pos2(start.x, start.y),
-                                egui::pos2(start.x, start.y),
-                            ),
-                            inferred_space: true,
-                        });
-                        self.last_extent = Some(gap);
-                        self.order += 1;
-                    } else if needs_space {
-                        // The last slot belongs to the painted glyph. Keep the
-                        // boundary in its text so Find and Copy still see a
-                        // separator, without giving it a painted rect.
-                        text.insert(0, ' ');
-                    }
-                }
-            }
+            let inferred_space =
+                self.glyphs
+                    .last()
+                    .zip(self.last_extent)
+                    .is_some_and(|(prev, prev_extent)| {
+                        let (bx, by) = baseline;
+                        let dx = origin.x as f32 - prev.origin.0;
+                        let dy = origin.y as f32 - prev.origin.1;
+                        // Text advances along its baseline; a new line moves across
+                        // it. Device X and Y only coincide with those for upright text.
+                        let aligned = (dx * by - dy * bx).abs() < height * 0.4;
+                        prev.page == self.page
+                            && aligned
+                            && same_baseline(prev.baseline, baseline_units)
+                            && word_gap(prev, prev_extent, (origin.x, origin.y)) > height * 0.22
+                            && !prev.text.chars().last().is_some_and(char::is_whitespace)
+                            && !text.chars().next().is_some_and(char::is_whitespace)
+                    });
             self.glyphs.push(TextGlyph {
                 page: self.page,
                 order: self.order,
@@ -1101,7 +1070,7 @@ impl hayro::hayro_interpret::Device<'_> for TextExtractor {
                 origin: (origin.x as f32, origin.y as f32),
                 baseline,
                 rect,
-                inferred_space: false,
+                inferred_space,
             });
             self.last_extent = Some(extent);
             self.order += 1;
@@ -1179,6 +1148,56 @@ fn stream(contents: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(test)]
+fn filtered_stream(filter: &str, contents: &[u8]) -> Vec<u8> {
+    let mut bytes = format!(
+        "<< /Length {} /Filter {filter} >>\nstream\n",
+        contents.len()
+    )
+    .into_bytes();
+    bytes.extend_from_slice(contents);
+    bytes.extend_from_slice(b"endstream");
+    bytes
+}
+
+#[cfg(test)]
+fn pdf_with_filtered_stream(filter: &str, contents: &[u8]) -> Vec<u8> {
+    let bodies = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 4 0 R /Resources << >> >>"
+            .to_vec(),
+        filtered_stream(filter, contents),
+    ];
+    serialize_pdf(&bodies)
+}
+
+#[cfg(test)]
+fn xref_stream_with_filter(filter: &str, contents: &[u8]) -> Vec<u8> {
+    let mut bytes = b"%PDF-1.5\n".to_vec();
+    let offset = bytes.len();
+    bytes.extend_from_slice(
+        format!(
+            "1 0 obj\n<< /Type /XRef /Size 2 /W [1 2 1] /Filter {filter} /Length {} >>\nstream\n",
+            contents.len()
+        )
+        .as_bytes(),
+    );
+    bytes.extend_from_slice(contents);
+    bytes.extend_from_slice(b"\nendstream\nendobj\n");
+    bytes.extend_from_slice(format!("startxref\n{offset}\n%%EOF\n").as_bytes());
+    bytes
+}
+
+#[cfg(test)]
+fn zlib(data: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder.write_all(data).unwrap();
+    encoder.finish().unwrap()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::pdf_preview::{PageGeometry, PreviewState};
@@ -1210,61 +1229,80 @@ mod tests {
     fn dropping_a_worker_does_not_join_on_the_caller() {
         let (request_tx, _request_rx) = sync_channel(1);
         let (_event_tx, event_rx) = sync_channel(1);
-        let (started_tx, started_rx) = sync_channel(0);
         let (release_tx, release_rx) = sync_channel::<()>(0);
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancelled);
+        let signal = SignalOnExit::default();
+        let finished = Arc::clone(&signal.0);
         let join = thread::spawn(move || {
-            started_tx.send(()).unwrap();
-            release_rx.recv().unwrap();
+            let _signal = signal;
+            release_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
             assert!(stopped(&worker_cancel), "dropping cancels the worker");
         });
         let worker = Worker {
-            requests: Some(request_tx),
-            events: Some(event_rx),
+            requests: request_tx,
+            events: event_rx,
             cancelled,
             context: Arc::new(RwLock::new(egui::Context::default())),
-            join: Some(join),
+            finished: Arc::clone(&finished),
         };
-        started_rx.recv().unwrap();
         drop(worker);
+        assert!(
+            retired_workers()
+                .iter()
+                .any(|done| Arc::ptr_eq(done, &finished))
+        );
+        let (started_tx, started_rx) = sync_channel(0);
+        let (resumed_tx, resumed_rx) = sync_channel(1);
+        let previous = Arc::clone(&finished);
+        let successor = thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            wait_for_previous_cleanups(&[previous], &AtomicBool::new(false));
+            resumed_tx.send(()).unwrap();
+        });
+        started_rx.recv().unwrap();
+        assert_eq!(
+            resumed_rx.recv_timeout(std::time::Duration::from_millis(50)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        );
         release_tx.send(()).unwrap();
+        resumed_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        join.join().unwrap();
+        successor.join().unwrap();
+        assert!(finished.load(Ordering::Relaxed));
+        assert!(
+            !retired_workers()
+                .iter()
+                .any(|done| Arc::ptr_eq(done, &finished))
+        );
     }
 
     #[test]
     fn a_worker_does_not_wait_for_its_own_cleanup() {
-        let id = NEXT_CLEANUP.fetch_add(1, Ordering::Relaxed);
-        {
-            let mut pending = PENDING_CLEANUPS
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            pending.push(id);
-        }
+        let own = SignalOnExit::default();
+        retired_workers().push(Arc::clone(&own.0));
         wait_for_previous_cleanups(&[], &AtomicBool::new(false));
-        let mut pending = PENDING_CLEANUPS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        pending.retain(|pending| *pending != id);
     }
 
     #[test]
     fn a_cancelled_worker_leaves_the_predecessor_wait() {
-        let id = NEXT_CLEANUP.fetch_add(1, Ordering::Relaxed);
-        {
-            let mut pending = PENDING_CLEANUPS
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            pending.push(id);
-        }
+        let previous = SignalOnExit::default();
+        let predecessor = Arc::clone(&previous.0);
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancelled);
-        let join = thread::spawn(move || wait_for_previous_cleanups(&[id], &worker_cancel));
-        cancelled.store(true, Ordering::Relaxed);
+        let join =
+            thread::spawn(move || wait_for_previous_cleanups(&[predecessor], &worker_cancel));
+        {
+            let _guard = retired_workers();
+            cancelled.store(true, Ordering::Relaxed);
+            CLEANUP_DONE.notify_all();
+        }
         join.join().unwrap();
-        let mut pending = PENDING_CLEANUPS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        pending.retain(|pending| *pending != id);
+        assert!(!previous.0.load(Ordering::Relaxed));
     }
 
     #[test]
@@ -1306,6 +1344,82 @@ mod tests {
             cross_reference_streams_within_bounds(&bytes, 64, &cancelled).is_err(),
             "the xref bomb must be refused before `Pdf::new` decodes it"
         );
+    }
+
+    #[test]
+    fn data_stream_preflight_accepts_single_filters_and_rejects_chains() {
+        let compressed = zlib(b"tiny");
+        let cancelled = AtomicBool::new(false);
+        for (filter, contents) in [
+            ("/FlateDecode", compressed.as_slice()),
+            ("[/FlateDecode]", compressed.as_slice()),
+            ("/ASCIIHexDecode", b"4142".as_slice()),
+            ("/DCTDecode", b"4142".as_slice()),
+        ] {
+            let pdf = Pdf::new(pdf_with_filtered_stream(filter, contents)).unwrap();
+            assert_eq!(
+                streams_within_bounds(&pdf, &cancelled),
+                Ok(()),
+                "{filter} has one bounded stage"
+            );
+        }
+        for filter in [
+            "[/FlateDecode /ASCIIHexDecode]",
+            "[/DCTDecode /FlateDecode]",
+        ] {
+            let pdf = Pdf::new(pdf_with_filtered_stream(filter, &compressed)).unwrap();
+            assert_eq!(
+                streams_within_bounds(&pdf, &cancelled),
+                Err("This PDF is too complex to preview."),
+                "{filter} must not reach Hayro's decoder"
+            );
+        }
+    }
+
+    #[test]
+    fn xref_preflight_accepts_single_filters_and_rejects_chains() {
+        let compressed = zlib(b"tiny");
+        let cancelled = AtomicBool::new(false);
+        for (filter, contents) in [
+            ("/FlateDecode", compressed.as_slice()),
+            ("[/FlateDecode]", compressed.as_slice()),
+            ("/ASCIIHexDecode", b"4142".as_slice()),
+        ] {
+            let bytes = xref_stream_with_filter(filter, contents);
+            assert_eq!(
+                cross_reference_streams_within_bounds(&bytes, 64, &cancelled),
+                Ok(()),
+                "{filter} has one bounded stage"
+            );
+        }
+        let bytes = xref_stream_with_filter("[/FlateDecode /ASCIIHexDecode]", &compressed);
+        assert_eq!(
+            cross_reference_streams_within_bounds(&bytes, 64, &cancelled),
+            Err("This PDF is too complex to preview."),
+            "an xref filter chain must not reach Hayro's decoder"
+        );
+    }
+
+    #[test]
+    fn preflight_leaves_startxref_free_pdfs_to_hayro_fallback() {
+        let bytes = demo_pdf();
+        let xref = bytes
+            .windows(5)
+            .position(|window| window == b"xref\n")
+            .unwrap();
+        let trailer = bytes
+            .windows(8)
+            .position(|window| window == b"trailer\n")
+            .unwrap();
+        let mut fallback = bytes[..xref].to_vec();
+        fallback.extend_from_slice(&bytes[trailer..]);
+        assert!(!fallback.windows(9).any(|window| window == b"startxref"));
+        let cancelled = AtomicBool::new(false);
+        assert_eq!(
+            cross_reference_streams_within_bounds(&fallback, 64, &cancelled),
+            Ok(())
+        );
+        assert!(Pdf::new(fallback).is_ok(), "Hayro can rebuild this table");
     }
 
     #[test]
@@ -1446,27 +1560,24 @@ mod tests {
     }
 
     #[test]
-    fn tj_word_gaps_emit_space_glyphs() {
+    fn tj_word_gaps_separate_words() {
         let pdf = tj_gap_pdf(b"1 0 0 1 20 260 Tm");
         let text = extract_text(pdf.pages());
-        let joined: String = text[0].iter().map(|g| g.text.as_str()).collect();
-        assert_eq!(joined, "Hello world");
+        assert_find_and_copy(&text, "Hello world", "Hello world");
     }
 
     #[test]
     fn rotated_tj_word_gaps_follow_the_baseline() {
         let pdf = tj_gap_pdf(b"0 1 -1 0 100 100 Tm");
         let text = extract_text(pdf.pages());
-        let joined: String = text[0].iter().map(|g| g.text.as_str()).collect();
-        assert_eq!(joined, "Hello world");
+        assert_find_and_copy(&text, "Hello world", "Hello world");
     }
 
     #[test]
     fn separate_runs_with_a_wide_gap_infer_a_word_boundary() {
         let pdf = wide_gap_pdf(140);
         let text = extract_text(pdf.pages());
-        let joined: String = text[0].iter().map(|g| g.text.as_str()).collect();
-        assert_eq!(joined, "cat dog", "{joined}");
+        assert_find_and_copy(&text, "cat dog", "cat dog");
         assert!(
             text[0].iter().any(|glyph| glyph.inferred_space),
             "the wide same-baseline gap must still separate the words"
@@ -1485,8 +1596,6 @@ mod tests {
     fn vertical_tj_word_gaps_follow_the_advance_direction() {
         let pdf = vertical_gap_pdf();
         let text = extract_text(pdf.pages());
-        let joined: String = text[0].iter().map(|g| g.text.as_str()).collect();
-        assert_eq!(joined, "Hello world", "{joined}");
         assert_find_and_copy(&text, "Hello world", "Hello world");
         assert_eq!(text[0][0].baseline, (0.0, 1.0));
         // The fixture's negative vertical metric moves the next origin down
@@ -1512,8 +1621,7 @@ mod tests {
     fn oblique_tj_word_gaps_keep_the_space() {
         let pdf = tj_gap_pdf(b"0.7071 0.7071 -0.7071 0.7071 20 160 Tm");
         let text = extract_text(pdf.pages());
-        let joined: String = text[0].iter().map(|g| g.text.as_str()).collect();
-        assert_eq!(joined, "Hello world", "{joined}");
+        assert_find_and_copy(&text, "Hello world", "Hello world");
     }
 
     #[test]
@@ -1725,21 +1833,22 @@ mod tests {
         let (glyphs, truncated) = extract_page(&pdf.pages()[0], 0, 2);
         assert_eq!(glyphs.len(), 2);
         assert!(!truncated, "the last slot held the actual glyph");
-        assert!(
-            glyphs.iter().all(|glyph| !glyph.inferred_space),
-            "no synthetic space was added without a slot for its glyph"
-        );
-        let joined: String = glyphs.iter().map(|glyph| glyph.text.as_str()).collect();
-        assert_eq!(joined, "A B", "the boundary must stay on the second glyph");
+        assert!(glyphs[1].inferred_space);
+        let (a, b) = (glyphs[0].rect, glyphs[1].rect);
         let text = vec![glyphs];
         assert_find_and_copy(&text, "A B", "A B");
-        let mut state = PreviewState::new(PathBuf::new(), "AB".into());
+        let mut state = PreviewState::new(PathBuf::new(), "test".into());
         state.set_text(text);
+        state.set_query("A B".into());
+        assert_eq!(state.match_rects(0), [(a, true), (b, true)]);
+        state.set_query("A ".into());
+        assert_eq!(state.match_rects(0), [(a, true)]);
+        state.set_query("AB".into());
         assert_eq!(state.match_count(), 0, "the words must not run together");
     }
 
     #[test]
-    fn dropping_idle_worker_signals_cancellation_and_joins() {
+    fn dropping_idle_worker_releases_its_blocked_receive() {
         let file = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
         std::fs::write(file.path(), demo_pdf()).unwrap();
         let worker = Worker::spawn(file.path(), egui::Context::default()).unwrap();
@@ -1757,8 +1866,10 @@ mod tests {
             }
         }
         let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let finished = Arc::clone(&worker.finished);
         std::thread::spawn(move || {
             drop(worker);
+            wait_for_previous_cleanups(&[finished], &AtomicBool::new(false));
             let _ = done_tx.send(());
         });
         assert!(

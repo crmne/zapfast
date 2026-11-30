@@ -46,6 +46,14 @@ struct ReadingPosition {
     fraction: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum JumpTarget {
+    Opening,
+    Page,
+    Search,
+    Zoom(f32),
+}
+
 /// Where a page was painted, so a pointer can be mapped back to its document.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PageGeometry {
@@ -86,11 +94,7 @@ pub struct PreviewState {
     pages: Vec<(f32, f32)>,
     page: usize,
     zoom: f32,
-    jump: Option<(usize, u64)>,
-    jump_from_search: bool,
-    /// Page buttons and zoom changes must win over a search result that
-    /// arrives in the same batch. The opening jump must not.
-    jump_explicit: bool,
+    jump: Option<(usize, JumpTarget)>,
     jump_generation: u64,
     reading: Option<ReadingPosition>,
     requested: Option<(u64, usize, f32)>,
@@ -126,8 +130,6 @@ impl PreviewState {
             page: 0,
             zoom: 1.0,
             jump: None,
-            jump_from_search: false,
-            jump_explicit: false,
             jump_generation: 0,
             reading: None,
             requested: None,
@@ -145,20 +147,23 @@ impl PreviewState {
             active_match: 0,
             selection: None,
         };
-        state.set_jump(0, false);
+        state.set_jump(0, JumpTarget::Opening);
         state
     }
 
-    fn set_jump(&mut self, page: usize, from_search: bool) {
+    fn set_jump(&mut self, page: usize, target: JumpTarget) {
         self.jump_generation = self.jump_generation.wrapping_add(1);
-        self.jump = Some((page, self.jump_generation));
-        self.jump_from_search = from_search;
-        self.jump_explicit = false;
+        self.jump = Some((page, target));
     }
 
-    fn set_explicit_jump(&mut self, page: usize) {
-        self.set_jump(page, false);
-        self.jump_explicit = true;
+    /// A page or zoom chosen by the reader takes priority over a first match
+    /// discovered or typed in the same frame. The opening jump does not.
+    fn jump_to_first_match(&mut self) {
+        if !matches!(self.jump, Some((_, JumpTarget::Page | JumpTarget::Zoom(_))))
+            && let Some(first) = self.matches.first()
+        {
+            self.set_jump(first.page, JumpTarget::Search);
+        }
     }
 
     pub fn search_id() -> egui::Id {
@@ -358,12 +363,13 @@ impl PreviewState {
     }
 
     pub fn move_page(&mut self, step: i8) {
-        let Some(next) = self.page.checked_add_signed(isize::from(step)) else {
+        let from = self.jump.map_or(self.page, |(page, _)| page);
+        let Some(next) = from.checked_add_signed(isize::from(step)) else {
             return;
         };
         if next < self.pages.len() {
             self.page = next;
-            self.set_explicit_jump(next);
+            self.set_jump(next, JumpTarget::Page);
         }
     }
 
@@ -384,7 +390,17 @@ impl PreviewState {
             return;
         }
         self.zoom = zoom;
-        self.set_explicit_jump(self.page);
+        let (page, fraction) = match self.jump {
+            Some((page, JumpTarget::Zoom(fraction))) => (page, fraction),
+            Some((page, _)) => (page, 0.0),
+            None => (
+                self.page,
+                self.reading
+                    .filter(|r| r.page == self.page)
+                    .map_or(0.0, |r| r.fraction),
+            ),
+        };
+        self.set_jump(page, JumpTarget::Zoom(fraction));
         self.page_errors.clear();
         // A raster still in flight belongs to the old size. Dropping its id
         // makes the matching failure or image arrive as stale.
@@ -429,23 +445,23 @@ impl PreviewState {
             .collect()
     }
 
-    /// Returns the page, whether the jump came from a search result, and the
+    /// Returns the page, its scroll target, and the
     /// generation the view drew. The view reads this without consuming it;
     /// `App` acknowledges that generation after the frame, once the view has
     /// used it for the scroll offset. A newer jump queued in the same frame
     /// has a different generation and must survive the older acknowledgement.
     /// Page buttons must land at the top even when a match is active on that
     /// page.
-    pub fn pending_jump(&self) -> Option<(usize, bool, u64)> {
+    pub fn pending_jump(&self) -> Option<(usize, JumpTarget, u64)> {
         self.jump
-            .map(|(page, generation)| (page, self.jump_from_search, generation))
+            .map(|(page, target)| (page, target, self.jump_generation))
     }
 
     pub fn acknowledge_jump(&mut self, generation: u64) {
-        if self.jump.is_some_and(|(_, pending)| pending == generation) {
-            self.jump = None;
-            self.jump_from_search = false;
-            self.jump_explicit = false;
+        if self.jump_generation == generation
+            && let Some((page, _)) = self.jump.take()
+        {
+            self.page = page;
         }
     }
 
@@ -615,12 +631,8 @@ impl PreviewState {
             {
                 self.active_match = index;
             }
-            if !had_matches
-                && !self.query.is_empty()
-                && let Some(first) = self.matches.first()
-                && (self.jump.is_none() || self.jump_from_search || !self.jump_explicit)
-            {
-                self.set_jump(first.page, true);
+            if !had_matches {
+                self.jump_to_first_match();
             }
         }
     }
@@ -649,11 +661,9 @@ impl PreviewState {
     }
 
     fn clear_search_jump(&mut self) {
-        if self.jump_from_search {
+        if matches!(self.jump, Some((_, JumpTarget::Search))) {
             self.jump = None;
-            self.jump_explicit = false;
         }
-        self.jump_from_search = false;
     }
 
     pub fn query(&self) -> &str {
@@ -669,9 +679,7 @@ impl PreviewState {
         }
         self.query = query;
         self.recompute_matches();
-        if let Some(first) = self.matches.first() {
-            self.set_jump(first.page, true);
-        }
+        self.jump_to_first_match();
     }
 
     pub fn match_count(&self) -> usize {
@@ -694,7 +702,7 @@ impl PreviewState {
         let count = self.matches.len() as i64;
         let next = (self.active_match as i64 + i64::from(step)).rem_euclid(count);
         self.active_match = next as usize;
-        self.set_jump(self.matches[next as usize].page, true);
+        self.set_jump(self.matches[next as usize].page, JumpTarget::Search);
     }
 
     pub fn has_selection(&self) -> bool {
@@ -727,11 +735,12 @@ impl PreviewState {
             }
             let mut prev: Option<&TextGlyph> = None;
             for glyph in glyphs[first..=last].iter() {
-                if let Some(previous) = prev
-                    && line_changed(previous, glyph)
-                    && !text.ends_with('\n')
-                {
-                    text.push('\n');
+                if let Some(previous) = prev {
+                    if line_changed(previous, glyph) && !text.ends_with('\n') {
+                        text.push('\n');
+                    } else if glyph.inferred_space {
+                        text.push(' ');
+                    }
                 }
                 text.push_str(&glyph.text);
                 prev = Some(glyph);
@@ -752,7 +761,7 @@ impl PreviewState {
                 .iter()
                 .enumerate()
                 .rev()
-                .find(|(_, glyph)| !glyph.inferred_space && glyph.rect.contains(document))
+                .find(|(_, glyph)| glyph.rect.contains(document))
                 .map(|(glyph, _)| TextCursor {
                     page: geometry.page,
                     glyph,
@@ -767,7 +776,6 @@ impl PreviewState {
             glyphs
                 .iter()
                 .enumerate()
-                .filter(|(_, glyph)| !glyph.inferred_space)
                 .min_by(|(_, a), (_, b)| {
                     glyph_distance(a, document).total_cmp(&glyph_distance(b, document))
                 })
@@ -864,7 +872,6 @@ impl PreviewState {
         }
         glyphs[first..=last]
             .iter()
-            .filter(|glyph| !glyph.inferred_space)
             .map(|glyph| glyph.rect)
             .collect()
     }
@@ -898,15 +905,15 @@ impl PreviewState {
             let mut decomposed = Vec::new();
             let mut previous: Option<&TextGlyph> = None;
             for (index, glyph) in glyphs.iter().enumerate() {
-                if let Some(prev) = previous
-                    && line_changed(prev, glyph)
-                    && !prev.text.chars().last().is_some_and(char::is_whitespace)
-                    && !glyph.text.chars().next().is_some_and(char::is_whitespace)
+                if glyph.inferred_space
+                    || previous.is_some_and(|prev| {
+                        line_changed(prev, glyph)
+                            && !prev.text.chars().last().is_some_and(char::is_whitespace)
+                            && !glyph.text.chars().next().is_some_and(char::is_whitespace)
+                    })
                 {
-                    // Copy inserts a newline at a baseline change; search
-                    // uses a space so a byte offset still maps to a glyph.
-                    // Its owner is not the next painted glyph: a query ending
-                    // at this space must not highlight text on the next line.
+                    // Inferred word and line boundaries are both searchable,
+                    // but neither owns part of the next painted glyph.
                     decomposed.push((' ', NO_GLYPH));
                 }
                 for c in normalizer.normalize(&glyph.text).chars() {
@@ -1036,28 +1043,11 @@ fn glyph_distance(glyph: &TextGlyph, point: egui::Pos2) -> f32 {
     across * 4.0 + along
 }
 
-fn grow_rect(rect: &mut egui::Rect, glyph: &TextGlyph) {
-    rect.min.x = rect.min.x.min(glyph.rect.min.x);
-    rect.min.y = rect.min.y.min(glyph.rect.min.y);
-    rect.max.x = rect.max.x.max(glyph.rect.max.x);
-    rect.max.y = rect.max.y.max(glyph.rect.max.y);
-}
-
 fn union_owned_rects(glyphs: &[TextGlyph], owners: &[usize]) -> Option<egui::Rect> {
-    let mut rect: Option<egui::Rect> = None;
-    for &index in owners {
-        let Some(glyph) = glyphs.get(index) else {
-            continue;
-        };
-        if glyph.inferred_space {
-            continue;
-        }
-        match &mut rect {
-            Some(rect) => grow_rect(rect, glyph),
-            None => rect = Some(glyph.rect),
-        }
-    }
-    rect
+    owners
+        .iter()
+        .filter_map(|&index| glyphs.get(index).map(|g| g.rect))
+        .reduce(egui::Rect::union)
 }
 
 /// One rectangle per contiguous run on one baseline in a match. Canonical
@@ -1072,33 +1062,21 @@ fn match_line_rects(glyphs: &[TextGlyph], owners: &[usize]) -> Vec<egui::Rect> {
         .collect();
     indices.sort_unstable();
     indices.dedup();
-    let mut rects = Vec::new();
-    let mut group = Vec::new();
+    let mut rects: Vec<egui::Rect> = Vec::new();
     let mut previous: Option<usize> = None;
     for index in indices {
-        // An inferred word boundary is searchable text but not painted text.
-        // Split on it so a match across a wide gutter gets one highlight per
-        // word instead of a rectangle covering the empty space.
-        if glyphs[index].inferred_space {
-            if let Some(rect) = union_owned_rects(glyphs, &group) {
-                rects.push(rect);
-            }
-            group.clear();
-            previous = None;
-            continue;
+        let glyph = &glyphs[index];
+        if let Some(last) = previous
+            && index == last + 1
+            && !glyph.inferred_space
+            && !line_changed(&glyphs[last], glyph)
+            && let Some(rect) = rects.last_mut()
+        {
+            *rect = rect.union(glyph.rect);
+        } else {
+            rects.push(glyph.rect);
         }
-        let gap = previous.is_some_and(|last| index != last + 1);
-        if gap || previous.is_some_and(|last| line_changed(&glyphs[last], &glyphs[index])) {
-            if let Some(rect) = union_owned_rects(glyphs, &group) {
-                rects.push(rect);
-            }
-            group.clear();
-        }
-        group.push(index);
         previous = Some(index);
-    }
-    if let Some(rect) = union_owned_rects(glyphs, &group) {
-        rects.push(rect);
     }
     rects
 }
@@ -1178,8 +1156,6 @@ mod tests {
             page: 0,
             zoom: 1.0,
             jump: None,
-            jump_from_search: false,
-            jump_explicit: false,
             jump_generation: 0,
             reading: None,
             requested: None,
@@ -1333,9 +1309,9 @@ mod tests {
     }
 
     fn take_jump(state: &mut PreviewState) -> Option<(usize, bool)> {
-        let (page, from_search, generation) = state.pending_jump()?;
+        let (page, target, generation) = state.pending_jump()?;
         state.acknowledge_jump(generation);
-        Some((page, from_search))
+        Some((page, target == JumpTarget::Search))
     }
 
     fn acknowledge_pending(state: &mut PreviewState) {
@@ -1492,19 +1468,77 @@ mod tests {
 
     #[test]
     fn a_page_jump_survives_a_match_found_in_the_same_frame() {
+        for query_first in [false, true] {
+            let mut state = test_state();
+            state.pages = vec![(200.0, 300.0); 3];
+            acknowledge_pending(&mut state);
+            state.set_text(vec![vec![glyph(0, 0, "needle", 0.0)]]);
+            if query_first {
+                state.set_query("needle".into());
+                state.move_page(2);
+            } else {
+                state.move_page(2);
+                state.set_query("needle".into());
+            }
+            assert_eq!(
+                state.pending_jump().map(|(page, target, _)| (page, target)),
+                Some((2, JumpTarget::Page)),
+                "an explicit page click must win in either action order"
+            );
+            assert!(state.active_match_rect(0).is_some());
+        }
+    }
+
+    #[test]
+    fn a_page_step_continues_from_the_page_reached_by_search() {
         let mut state = test_state();
-        state.pages = vec![(200.0, 300.0); 3];
+        state.pages = vec![(200.0, 300.0); 5];
+        acknowledge_pending(&mut state);
+        state.set_text(vec![
+            Vec::new(),
+            Vec::new(),
+            vec![glyph(2, 0, "needle", 0.0)],
+        ]);
         state.set_query("needle".into());
-        state.move_page(2);
-        state.add_text(0, vec![vec![glyph(0, 0, "needle", 0.0)]], false, false);
+        let (page, target, generation) = state.pending_jump().expect("the search jump is pending");
+        assert_eq!((page, target), (2, JumpTarget::Search));
+        // The view queues its scroll observation before the acknowledgement.
+        assert!(!state.observe_scroll(vec2(200.0, 300.0), 0, 0.0));
+        state.acknowledge_jump(generation);
         assert_eq!(
-            state
-                .pending_jump()
-                .map(|(page, from_search, _)| (page, from_search)),
-            Some((2, false)),
-            "an explicit page click must not become the first search result"
+            state.page(),
+            2,
+            "the acknowledged search jump sets the page"
         );
-        assert!(state.active_match_rect(0).is_some());
+        state.move_page(1);
+        assert_eq!(
+            state.pending_jump().map(|(page, target, _)| (page, target)),
+            Some((3, JumpTarget::Page)),
+            "Page Down follows the match, not the page left behind"
+        );
+    }
+
+    #[test]
+    fn zoom_keeps_the_reading_fraction_but_page_jumps_start_at_the_top() {
+        let mut state = test_state();
+        state.pages = vec![(600.0, 800.0); 3];
+        acknowledge_pending(&mut state);
+        state.observe_scroll(vec2(600.0, 300.0), 1, 0.25);
+        state.zoom_by(1.25);
+        state.zoom_by(1.25);
+        assert_eq!(
+            state.pending_jump().map(|(page, target, _)| (page, target)),
+            Some((1, JumpTarget::Zoom(0.25))),
+            "a second zoom in the same frame keeps the same reading fraction"
+        );
+        let zoom = state.pending_jump().expect("the zoom jump is pending").2;
+        state.acknowledge_jump(zoom);
+        state.move_page(1);
+        assert_eq!(
+            state.pending_jump().map(|(page, target, _)| (page, target)),
+            Some((2, JumpTarget::Page)),
+            "a page button still lands at the top"
+        );
     }
 
     #[test]
@@ -1514,7 +1548,7 @@ mod tests {
         state.move_page(1);
         assert!(!state.observe_scroll(vec2(200.0, 300.0), 0, 0.5));
         let drawn = match state.pending_jump() {
-            Some((1, false, generation)) => generation,
+            Some((1, JumpTarget::Page, generation)) => generation,
             other => panic!("unexpected jump: {other:?}"),
         };
         assert_eq!(state.page(), 1);
@@ -1530,13 +1564,16 @@ mod tests {
         state.move_page(2);
         let newer = state.pending_jump().expect("the page button jumps").2;
         assert_ne!(drawn, newer);
+        state.page = 0;
         state.acknowledge_jump(drawn);
         assert_eq!(
             state.pending_jump(),
-            Some((2, false, newer)),
+            Some((2, JumpTarget::Page, newer)),
             "an older acknowledgement must not discard the newer jump"
         );
+        assert_eq!(state.page(), 0, "a stale acknowledgement must not move");
         state.acknowledge_jump(newer);
+        assert_eq!(state.page(), 2, "the drawn jump becomes the current page");
         assert_eq!(state.pending_jump(), None);
     }
 
@@ -1624,17 +1661,11 @@ mod tests {
     fn a_wide_gutter_is_not_painted_as_matched_text() {
         let mut state = test_state();
         let cat = glyph(0, 0, "cat", 0.0);
-        let separator = TextGlyph {
-            page: 0,
-            order: 1,
-            text: " ".into(),
-            origin: (60.0, 16.0),
-            baseline: (1.0, 0.0),
-            rect: egui::Rect::from_min_max(egui::pos2(60.0, 16.0), egui::pos2(60.0, 16.0)),
+        let dog = TextGlyph {
             inferred_space: true,
+            ..glyph(0, 1, "dog", 120.0)
         };
-        let dog = glyph(0, 2, "dog", 120.0);
-        state.set_text(vec![vec![cat, separator, dog]]);
+        state.set_text(vec![vec![cat, dog]]);
         state.set_query("cat dog".into());
         assert_eq!(state.match_count(), 1);
         let rects = state.match_rects(0);
@@ -1681,20 +1712,11 @@ mod tests {
     #[test]
     fn inferred_spaces_are_not_selection_endpoints() {
         let mut state = test_state();
-        let separator = TextGlyph {
-            page: 0,
-            order: 1,
-            text: " ".into(),
-            origin: (10.0, 20.0),
-            baseline: (1.0, 0.0),
-            rect: egui::Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(10.0, 20.0)),
+        let dog = TextGlyph {
             inferred_space: true,
+            ..glyph(0, 1, "dog", 60.0)
         };
-        state.set_text(vec![vec![
-            glyph(0, 0, "cat", 0.0),
-            separator,
-            glyph(0, 2, "dog", 60.0),
-        ]]);
+        state.set_text(vec![vec![glyph(0, 0, "cat", 0.0), dog]]);
         let pages = [PageGeometry {
             page: 0,
             rect: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(200.0, 300.0)),
@@ -1711,6 +1733,8 @@ mod tests {
             "the nearest fallback finds the dog glyph"
         );
         assert_eq!(state.selection_text().as_deref(), Some("cat dog"));
+        assert!(state.select(egui::pos2(65.0, 10.0), &pages, false));
+        assert_eq!(state.selection_text().as_deref(), Some("dog"));
     }
 
     #[test]

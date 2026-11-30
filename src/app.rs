@@ -7979,6 +7979,7 @@ impl App {
                     self.pdf_preview = Some(crate::pdf_preview::PreviewState::new(path, chat));
                     self.image_preview = None;
                     self.sticker_view = None;
+                    self.picture_inspecting = None;
                     // egui drops the focus of widgets behind a modal only on
                     // the frame after it first shows. Give up the composer
                     // now, or Enter would still send its draft while the
@@ -18770,10 +18771,23 @@ mod tests {
         let mut app = app();
         app.open_chat = Some("test-chat".into());
         let composer = crate::ui::conversation::composer_id();
+        let picture = app.stage(Pending::File("photo.png".into()));
+        app.picture_inspecting = Some(picture);
         app.focus_composer = true;
         ctx.memory_mut(|memory| memory.request_focus(composer));
 
         app.apply(Action::PreviewPdf(file.path().to_owned()), &ctx);
+        app.apply_backend_event(
+            Event::PictureInspected {
+                target: picture,
+                result: Ok((8, 6)),
+            },
+            true,
+        );
+        assert!(
+            app.picture_edit.is_none(),
+            "the late cropper must not take focus"
+        );
         let preview = app.pdf_preview.as_ref().expect("PDF preview opens");
         assert_eq!(preview.chat(), "test-chat");
         assert_eq!(preview.status(), crate::pdf_preview::Status::Loading);

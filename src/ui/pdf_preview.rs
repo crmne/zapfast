@@ -4,7 +4,7 @@ use egui::{Align, Frame, Layout, Margin, Rect, Sense, UiBuilder, vec2};
 
 use crate::app::App;
 use crate::model::Action;
-use crate::pdf_preview::{PageGeometry, PreviewState, Status};
+use crate::pdf_preview::{JumpTarget, PageGeometry, PreviewState, Status};
 use crate::theme::{self, Icon};
 
 const HEADER: f32 = 56.0;
@@ -462,13 +462,19 @@ fn page(
         .id_salt(("pdf-document", preview.path()))
         .auto_shrink(false);
     let jump = preview.pending_jump();
-    if let Some((page, from_search, _)) = jump {
+    if let Some((page, target, _)) = jump {
         let doc_size = preview.page_dimensions(page);
-        let matched = from_search
+        let matched = (target == JumpTarget::Search)
             .then(|| preview.active_match_rect(page))
             .flatten()
             .map(|found| document_rect(found, pages[page], doc_size));
-        scroll = scroll.scroll_offset(jump_scroll_offset(pages[page], matched, view.size(), width));
+        scroll = scroll.scroll_offset(jump_scroll_offset(
+            pages[page],
+            target,
+            matched,
+            view.size(),
+            width,
+        ));
     } else if let Some(offset) = preview.restored_offset(&pages, view.size(), width) {
         // The header reflow changed the viewport. Keep the reader on the same
         // sheet instead of letting the old absolute offset show the next one.
@@ -649,11 +655,19 @@ fn document_rect(document: Rect, image: Rect, size: egui::Vec2) -> Rect {
 /// the document's content rectangle.
 fn jump_scroll_offset(
     page: Rect,
+    target: JumpTarget,
     matched: Option<Rect>,
     view: egui::Vec2,
     width: f32,
 ) -> egui::Vec2 {
-    let mut offset = vec2((width - view.x) / 2.0, page.top());
+    let fraction = match target {
+        JumpTarget::Zoom(fraction) => fraction,
+        _ => 0.0,
+    };
+    let mut offset = vec2(
+        (width - view.x) / 2.0,
+        page.top() + fraction * page.height(),
+    );
     let Some(matched) = matched else {
         return offset;
     };
@@ -731,8 +745,18 @@ mod tests {
     fn a_page_jump_without_a_match_keeps_the_page_centred() {
         let page = Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(400.0, 600.0));
         assert_eq!(
-            jump_scroll_offset(page, None, vec2(800.0, 500.0), 1_000.0),
+            jump_scroll_offset(page, JumpTarget::Page, None, vec2(800.0, 500.0), 1_000.0),
             vec2(100.0, 0.0)
+        );
+        assert_eq!(
+            jump_scroll_offset(
+                page,
+                JumpTarget::Zoom(0.5),
+                None,
+                vec2(800.0, 500.0),
+                1_000.0
+            ),
+            vec2(100.0, 300.0)
         );
     }
 
@@ -741,13 +765,26 @@ mod tests {
         let page = Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(1_000.0, 800.0));
         let near_left = Rect::from_min_size(egui::pos2(150.0, 300.0), vec2(20.0, 20.0));
         assert_eq!(
-            jump_scroll_offset(page, Some(near_left), vec2(600.0, 500.0), 1_200.0),
+            jump_scroll_offset(
+                page,
+                JumpTarget::Search,
+                Some(near_left),
+                vec2(600.0, 500.0),
+                1_200.0
+            ),
             // (160 centre + 100 page centring - 35% of 600) by (310 - 35% of 500)
             vec2(50.0, 135.0)
         );
         let near_right = Rect::from_min_size(egui::pos2(950.0, 0.0), vec2(20.0, 20.0));
         assert_eq!(
-            jump_scroll_offset(page, Some(near_right), vec2(600.0, 500.0), 1_200.0).x,
+            jump_scroll_offset(
+                page,
+                JumpTarget::Search,
+                Some(near_right),
+                vec2(600.0, 500.0),
+                1_200.0
+            )
+            .x,
             600.0,
             "the scroll stops at the document's right edge"
         );
