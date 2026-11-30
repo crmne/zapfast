@@ -9,12 +9,35 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// the system wrote.
 fn chat_export_failure(locale: crate::i18n::Locale, failure: &str) -> String {
     match failure {
+        "The archive is unavailable" => {
+            crate::i18n::gettext(locale, "The archive is unavailable").into_owned()
+        }
         "This chat is no longer available" => {
             crate::i18n::gettext(locale, "This chat is no longer available").into_owned()
         }
         "Locked chats cannot be exported" => {
             crate::i18n::gettext(locale, "Locked chats cannot be exported").into_owned()
         }
+        "Choose an export folder" => {
+            crate::i18n::gettext(locale, "Choose an export folder").into_owned()
+        }
+        "This chat is no longer available for export" => {
+            crate::i18n::gettext(locale, "This chat is no longer available for export").into_owned()
+        }
+        "An archived message could not be read" => {
+            crate::i18n::gettext(locale, "An archived message could not be read").into_owned()
+        }
+        "An attachment could not be read; try exporting without attachments" => {
+            crate::i18n::gettext(
+                locale,
+                "An attachment could not be read; try exporting without attachments",
+            )
+            .into_owned()
+        }
+        "An attachment is not a regular file" => {
+            crate::i18n::gettext(locale, "An attachment is not a regular file").into_owned()
+        }
+        "Export cancelled" => crate::i18n::gettext(locale, "Export cancelled").into_owned(),
         written => written.to_owned(),
     }
 }
@@ -264,6 +287,61 @@ impl Worker {
 mod tests {
     use super::super::receipt_tests;
     use super::*;
+
+    /// Every sentence the archive says of an export that is not written into
+    /// the exported file is a refusal on its way to the window: each is said
+    /// in the interface's language, asked for by its own literal.
+    #[test]
+    fn every_refusal_of_the_export_is_said_in_the_interface_language() {
+        // A checkout may hold a file's lines ended with CRLF. Shipped code
+        // only: a test's own words are no promises.
+        let shipped = |source: &str| {
+            let source = source.replace("\r\n", "\n");
+            source[..source.find("\n#[cfg(test)]\nmod ").unwrap_or(source.len())].to_owned()
+        };
+        let (said, archive) = (
+            shipped(include_str!("chat_export.rs")),
+            shipped(include_str!("../../archive/chat_export.rs")),
+        );
+        // Written into the exported file, for whoever reads it, and the SQL
+        // the archive is read with: no words of the interface's. Each as the
+        // archive writes it, escapes and all, which is how they are read.
+        const WRITTEN: [&str; 9] = [
+            "ZapFast chat export: {}",
+            "Times are UTC. Only locally saved messages are included.",
+            r"No history or attachments were downloaded for this export.\n",
+            "Document: {file_name}{}",
+            "Sticker pack: {name}{}",
+            r"Contact: {display_name}\n{vcard}",
+            r"Poll: {question}\n{}",
+            r"Location: {}\n{}\nhttps://maps.google.com/?q={latitude},{longitude}",
+            "Live location (last saved position): https://maps.google.com/?q={latitude},{longitude}",
+        ];
+        let mut rest = archive.as_str();
+        let mut seen = 0;
+        while let Some(open) = rest.find('"') {
+            let after = &rest[open + 1..];
+            let bytes = after.as_bytes();
+            let mut end = 0;
+            while end < bytes.len() && bytes[end] != b'"' {
+                end += if bytes[end] == b'\\' { 2 } else { 1 };
+            }
+            let literal = &after[..end.min(bytes.len())];
+            rest = &after[(end + 1).min(bytes.len())..];
+            if !literal.contains(' ') || !literal.starts_with(|c: char| c.is_uppercase()) {
+                continue;
+            }
+            if WRITTEN.contains(&literal) || literal.starts_with("SELECT") {
+                continue;
+            }
+            seen += 1;
+            assert!(
+                said.contains(&format!("\"{literal}\"")),
+                "not said in the interface's language: {literal}"
+            );
+        }
+        assert_eq!(seen, 9, "the archive's refusals: {seen}");
+    }
 
     /// A cancelled picker result clears busy state without opening the archive or destination.
     #[test]
