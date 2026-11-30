@@ -123,6 +123,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 preview.path()
             }
             .map(Path::to_path_buf);
+            // The picture on screen, and the part of the stage a click beside
+            // it closes the viewer from.
             let drawn = if clip {
                 video(
                     app,
@@ -134,6 +136,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     &message,
                     &mut actions,
                 )
+                .map(|drawn| (drawn, stage))
             } else {
                 still(
                     app,
@@ -148,9 +151,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     &mut actions,
                 )
             };
-            // Zoomed, the stage's scrollbars sit in the field and take its clicks.
-            if let Some(drawn) = drawn.filter(|_| clip || preview.is_fit()) {
-                field_click(ui, stage, drawn, &mut actions);
+            if let Some((drawn, field)) = drawn {
+                field_click(ui, field, drawn, &mut actions);
             }
             if strip {
                 navigation_overlay(ui, stage, &palette, app.locale, clip, &mut actions);
@@ -195,9 +197,11 @@ fn panes(window: Rect, strip: bool) -> (Rect, Rect, Rect) {
 /// Closes the viewer on a click on the field the picture leaves uncovered:
 /// the pan area under it holds the whole stage, so the strip beside a picture
 /// would otherwise swallow the click. The controls laid over the picture are
-/// added after this, so they keep their own clicks.
-fn field_click(ui: &mut egui::Ui, stage: Rect, drawn: Rect, actions: &mut Vec<Action>) {
-    for (index, panel) in field_panels(stage, drawn).into_iter().enumerate() {
+/// added after this, so they keep their own clicks. `field` is the stage less
+/// the scroll bars a zoomed picture shows, which keep theirs (#1268); the
+/// panels only take clicks, so a drag on them still pans the picture.
+fn field_click(ui: &mut egui::Ui, field: Rect, drawn: Rect, actions: &mut Vec<Action>) {
+    for (index, panel) in field_panels(field, drawn).into_iter().enumerate() {
         if ui
             .interact(
                 panel,
@@ -210,6 +214,24 @@ fn field_click(ui: &mut egui::Ui, stage: Rect, drawn: Rect, actions: &mut Vec<Ac
             actions.push(Action::CloseImagePreview);
         }
     }
+}
+
+/// The stage less the strips along its right and bottom edges where the
+/// scroll area draws a bar: one for each axis its content overflows.
+fn without_scroll_bars(
+    stage: Rect,
+    overflows: [bool; 2],
+    style: &egui::style::ScrollStyle,
+) -> Rect {
+    let bar = style.bar_width + style.bar_outer_margin;
+    let mut field = stage;
+    if overflows[0] {
+        field.max.y = (field.max.y - bar).max(field.min.y);
+    }
+    if overflows[1] {
+        field.max.x = (field.max.x - bar).max(field.min.x);
+    }
+    field
 }
 
 /// The four parts of the stage around the picture, empty where it covers them.
@@ -572,7 +594,7 @@ fn still(
     message: &str,
     stage: Rect,
     actions: &mut Vec<Action>,
-) -> Option<Rect> {
+) -> Option<(Rect, Rect)> {
     let palette = app.palette;
     let canvas = stage.size();
     // An item whose attachment is not here yet is shown for what it is, with
@@ -721,8 +743,14 @@ fn still(
                     preview.fit();
                 }
             }
-            // The part of the picture the scroll area leaves on screen.
-            Some(picture.intersect(output.inner_rect))
+            // The part of the picture the scroll area leaves on screen, and the
+            // field around it that is not a scroll bar.
+            let overflows = [
+                output.content_size.x > output.inner_rect.width(),
+                output.content_size.y > output.inner_rect.height(),
+            ];
+            let field = without_scroll_bars(stage, overflows, &ui.spacing().scroll);
+            Some((picture.intersect(output.inner_rect), field))
         }
         Ok(egui::load::TexturePoll::Pending { .. }) => {
             theme::paint_spinner(ui, stage, 28.0, palette.accent);
@@ -1736,6 +1764,21 @@ mod tests {
         // because the row is wider than the strip.
         assert_eq!(pad(40), 0.0);
         assert!(row(40) > inner.width());
+    }
+
+    /// A zoomed picture's scroll bars keep their clicks: the field stops
+    /// short of the edge each overflowing axis draws its bar along.
+    #[test]
+    fn the_field_leaves_the_scroll_bars_their_clicks() {
+        let stage = Rect::from_min_size(pos2(0.0, 56.0), vec2(800.0, 400.0));
+        let style = egui::style::ScrollStyle::default();
+        let bar = style.bar_width + style.bar_outer_margin;
+        assert_eq!(without_scroll_bars(stage, [false, false], &style), stage);
+        let tall = without_scroll_bars(stage, [false, true], &style);
+        assert_eq!(tall.max, pos2(800.0 - bar, 456.0));
+        let wide = without_scroll_bars(stage, [true, false], &style);
+        assert_eq!(wide.max, pos2(800.0, 456.0 - bar));
+        assert_eq!(tall.min, stage.min);
     }
 
     /// The parts of the stage the picture leaves uncovered are the viewer's:

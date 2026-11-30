@@ -15726,6 +15726,63 @@ mod tests {
         assert!(app.image_preview.as_ref().unwrap().is_fit());
     }
 
+    /// A click on the field beside the picture closes the viewer at any
+    /// zoom, not only when the picture fits the window (#1268).
+    #[test]
+    fn a_click_beside_a_zoomed_picture_closes_the_viewer() {
+        for steps in [1, 3] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            let fit = open_sample_preview(&mut app, &ctx);
+            let fitted = preview_frame(&mut app, &ctx, vec![]);
+            for _ in 0..steps {
+                app.actions.push(crate::model::Action::ZoomImageOut);
+            }
+            render(&mut app, &ctx);
+            preview_frame(&mut app, &ctx, vec![]);
+            let preview = app.image_preview.as_ref().unwrap();
+            assert!(!preview.is_fit());
+            // Smaller than the chat's own copy of the photo once zoomed far
+            // enough out, so placed from the fitted picture rather than found.
+            let picture =
+                egui::Rect::from_center_size(fitted.center(), fitted.size() * preview.zoom() / fit);
+            let beside = egui::pos2(picture.left() - 20.0, picture.center().y);
+            preview_frame(
+                &mut app,
+                &ctx,
+                vec![egui::Event::PointerMoved(beside), primary(beside, true)],
+            );
+            preview_frame(&mut app, &ctx, vec![primary(beside, false)]);
+            render(&mut app, &ctx);
+            assert!(
+                app.image_preview.is_none(),
+                "{steps} steps out, a click beside {picture:?} left the viewer open"
+            );
+        }
+    }
+
+    /// Zoomed in, a click on the picture itself leaves the viewer open.
+    #[test]
+    fn a_click_on_a_zoomed_picture_keeps_the_viewer_open() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        open_sample_preview(&mut app, &ctx);
+        app.actions.push(crate::model::Action::ImageActualSize);
+        app.actions.push(crate::model::Action::ZoomImageIn);
+        render(&mut app, &ctx);
+        let picture = preview_frame(&mut app, &ctx, vec![]);
+        let at = egui::pos2(200.0, 300.0);
+        assert!(picture.contains(at), "{picture:?} covers the stage");
+        preview_frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(at), primary(at, true)],
+        );
+        preview_frame(&mut app, &ctx, vec![primary(at, false)]);
+        render(&mut app, &ctx);
+        assert!(app.image_preview.is_some());
+    }
+
     /// The original size opens with the double-clicked point in the middle
     /// of the area rather than wherever the top left lands.
     #[test]
