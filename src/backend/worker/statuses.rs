@@ -53,10 +53,28 @@ impl Drop for Posts {
 
 impl Posts {
     pub(super) fn remap(&mut self, from: &str, to: &str) -> bool {
+        let mut moved = false;
         for (sender, _, _) in &mut self.unsaved {
             if sender == from {
                 *sender = to.to_owned();
+                moved = true;
             }
+        }
+        if moved {
+            // Deletions refused under both ids of one author meet here: one
+            // entry each, at the later expiry, within the author's bound.
+            let mut merged: Vec<(String, String, i64)> = Vec::new();
+            for (sender, id, until) in std::mem::take(&mut self.unsaved) {
+                match merged
+                    .iter_mut()
+                    .find(|(known, same, _)| *known == sender && *same == id)
+                {
+                    Some(known) => known.2 = known.2.max(until),
+                    None => merged.push((sender, id, until)),
+                }
+            }
+            self.unsaved = merged;
+            self.bound_unsaved(to, None);
         }
         if !self.entries.iter().any(|entry| entry.item.sender == from)
             && !self.revoked.keys().any(|(sender, _)| sender == from)
@@ -107,6 +125,7 @@ impl Posts {
             let expires = self.revoked.entry((sender, id)).or_default();
             *expires = (*expires).max(until);
         }
+        self.bound_revoked(to, None);
         // An update and its deletion filed under the two ids of one author
         // meet only now: the deletion wins, as it would have on arrival.
         let revoked = &self.revoked;
@@ -121,31 +140,71 @@ impl Posts {
     /// flood of deletions never pushes out anyone else's, then the oldest overall.
     fn revoke(&mut self, sender: String, id: String, until: i64) {
         let added = (sender, id);
-        // Never the one just added: deletions made in the same second tie.
+        let expires = self.revoked.entry(added.clone()).or_default();
+        *expires = (*expires).max(until);
+        self.bound_revoked(&added.0, Some(&added));
+    }
+
+    /// Forgets the oldest deletions until `author` and then everyone are within
+    /// bounds, never `keep`: deletions made in the same second tie.
+    fn bound_revoked(&mut self, author: &str, keep: Option<&(String, String)>) {
         let oldest = |revoked: &HashMap<(String, String), i64>, author: Option<&str>| {
             revoked
                 .iter()
-                .filter(|(key, _)| **key != added && author.is_none_or(|author| key.0 == author))
+                .filter(|(key, _)| {
+                    Some(*key) != keep && author.is_none_or(|author| key.0 == author)
+                })
                 .min_by_key(|(_, until)| **until)
                 .map(|(key, _)| key.clone())
         };
-        let expires = self.revoked.entry(added.clone()).or_default();
-        *expires = (*expires).max(until);
-        let evict = if self
-            .revoked
-            .keys()
-            .filter(|(from, _)| *from == added.0)
-            .count()
-            > crate::status::REVOKE_PER_SENDER
-        {
-            oldest(&self.revoked, Some(&added.0))
-        } else if self.revoked.len() > crate::status::REVOKE_LIMIT {
-            oldest(&self.revoked, None)
-        } else {
-            None
-        };
-        if let Some(key) = evict {
+        loop {
+            let evict = if self
+                .revoked
+                .keys()
+                .filter(|(from, _)| from == author)
+                .count()
+                > crate::status::REVOKE_PER_SENDER
+            {
+                oldest(&self.revoked, Some(author))
+            } else if self.revoked.len() > crate::status::REVOKE_LIMIT {
+                oldest(&self.revoked, None)
+            } else {
+                None
+            };
+            let Some(key) = evict else { break };
             self.revoked.remove(&key);
+        }
+    }
+
+    /// The same bounds for deletions the archive refused (`unsaved`).
+    fn bound_unsaved(&mut self, author: &str, keep: Option<(&str, &str)>) {
+        let soonest = |unsaved: &[(String, String, i64)], author: Option<&str>| {
+            unsaved
+                .iter()
+                .enumerate()
+                .filter(|(_, (from, known, _))| {
+                    Some((from.as_str(), known.as_str())) != keep
+                        && author.is_none_or(|author| from == author)
+                })
+                .min_by_key(|(_, (_, _, until))| *until)
+                .map(|(index, _)| index)
+        };
+        loop {
+            let evict = if self
+                .unsaved
+                .iter()
+                .filter(|(from, _, _)| from == author)
+                .count()
+                > crate::status::REVOKE_PER_SENDER
+            {
+                soonest(&self.unsaved, Some(author))
+            } else if self.unsaved.len() > crate::status::REVOKE_LIMIT {
+                soonest(&self.unsaved, None)
+            } else {
+                None
+            };
+            let Some(index) = evict else { break };
+            self.unsaved.swap_remove(index);
         }
     }
 
@@ -1384,28 +1443,7 @@ impl Worker {
         // Bounded as memory's deletions are (`Posts::revoke`): the author's
         // own soonest to lapse go first, so one contact's flood never pushes
         // out anyone else's, then the soonest overall; never the one just added.
-        let soonest = |unsaved: &[(String, String, i64)], author: Option<&str>| {
-            unsaved
-                .iter()
-                .enumerate()
-                .filter(|(_, (from, known, _))| {
-                    !(from == sender && known == id) && author.is_none_or(|author| from == author)
-                })
-                .min_by_key(|(_, (_, _, until))| *until)
-                .map(|(index, _)| index)
-        };
-        let evict = if unsaved.iter().filter(|(from, _, _)| from == sender).count()
-            > crate::status::REVOKE_PER_SENDER
-        {
-            soonest(unsaved, Some(sender))
-        } else if unsaved.len() > crate::status::REVOKE_LIMIT {
-            soonest(unsaved, None)
-        } else {
-            None
-        };
-        if let Some(index) = evict {
-            unsaved.swap_remove(index);
-        }
+        self.status_posts.bound_unsaved(sender, Some((sender, id)));
         false
     }
 
@@ -2460,6 +2498,61 @@ mod tests {
         worker.expire_statuses();
         assert!(worker.archive.status_revoked(AUTHOR, "one", now).unwrap());
         assert!(worker.status_posts.unsaved.is_empty());
+    }
+
+    #[test]
+    fn merging_an_authors_two_ids_keeps_its_deletions_bounded() {
+        let mut posts = Posts::default();
+        let lid = "9001@lid";
+        let per = crate::status::REVOKE_PER_SENDER;
+        for index in 0..per {
+            posts
+                .unsaved
+                .push((AUTHOR.into(), format!("n{index}"), 1_000 + index as i64));
+            posts
+                .unsaved
+                .push((lid.into(), format!("l{index}"), 2_000 + index as i64));
+            posts.revoke(AUTHOR.into(), format!("n{index}"), 1_000 + index as i64);
+            posts.revoke(lid.into(), format!("l{index}"), 2_000 + index as i64);
+        }
+        // The same deletion refused under both ids becomes one entry.
+        posts.unsaved.push((lid.into(), "n0".into(), 5_000));
+        posts.unsaved.push((OTHER.into(), "theirs".into(), 1));
+        posts.revoke(OTHER.into(), "theirs".into(), 1);
+        posts.remap(lid, AUTHOR);
+        let author = |sender: &String| sender == AUTHOR;
+        assert_eq!(
+            posts
+                .unsaved
+                .iter()
+                .filter(|(from, _, _)| author(from))
+                .count(),
+            per
+        );
+        assert_eq!(
+            posts
+                .revoked
+                .keys()
+                .filter(|(from, _)| author(from))
+                .count(),
+            per
+        );
+        assert!(
+            posts
+                .unsaved
+                .iter()
+                .all(|(from, id, _)| id != "n1" || from != AUTHOR),
+            "the merged author's soonest to lapse go first"
+        );
+        assert!(
+            posts
+                .unsaved
+                .iter()
+                .any(|(from, id, until)| from == AUTHOR && id == "n0" && *until == 5_000),
+            "a deletion under both ids keeps the later expiry"
+        );
+        assert!(posts.unsaved.iter().any(|(from, _, _)| from == OTHER));
+        assert!(posts.revoked.contains_key(&(OTHER.into(), "theirs".into())));
     }
 
     #[test]
