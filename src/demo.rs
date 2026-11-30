@@ -14933,6 +14933,60 @@ mod tests {
             crate::backend::Command::React { chat: target_chat, message, emoji } if *target_chat == chat && message == id && emoji.is_empty())));
     }
 
+    /// The reaction list runs the popup's full width: a row names its emoji
+    /// at the right edge when the list mixes several, and not at all when
+    /// the summary above already names the only one (#1270).
+    #[test]
+    fn the_reaction_list_aligns_emoji_at_its_right_edge_only_when_mixed() {
+        for (emoji, expected) in [(["👍", "👍", "❤️"], 3), (["👍", "👍", "👍"], 0)] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            render(&mut app, &ctx);
+            let chat = app.open_chat.clone().unwrap();
+            let id = "ada-photo";
+            let message = app
+                .conversations
+                .get_mut(&chat)
+                .unwrap()
+                .messages
+                .iter_mut()
+                .find(|message| message.id == id)
+                .unwrap();
+            message.reactions.clear();
+            for (index, emoji) in emoji.into_iter().enumerate() {
+                message.reactions.push(crate::model::Reaction {
+                    sender: format!("1555000999{index}@s.whatsapp.net"),
+                    from_me: false,
+                    emoji: emoji.into(),
+                });
+            }
+            let list = crate::ui::conversation::bubble_id(&chat, id).with("reaction-list");
+            render(&mut app, &ctx);
+            egui::Popup::open_id(&ctx, list);
+            for _ in 0..3 {
+                frame_sized(&mut app, &ctx, 780.0, vec![]);
+            }
+            let popup = ctx
+                .memory(|memory| memory.area_rect(list))
+                .expect("the reaction list is open");
+            let rects = ctx
+                .data(|data| {
+                    data.get_temp::<Vec<egui::Rect>>(
+                        crate::ui::conversation::reaction_list_emoji_id(&chat, id),
+                    )
+                })
+                .unwrap_or_default();
+            assert_eq!(rects.len(), expected, "{emoji:?}");
+            for rect in rects {
+                assert!(
+                    popup.right() - rect.right() < 32.0 && rect.right() < popup.right(),
+                    "{rect:?} is not at the right edge of {popup:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn enter_retries_a_failed_gif_page_without_clearing_results() {
         for (next, query, expected_offset, retained) in [

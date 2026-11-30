@@ -7225,8 +7225,18 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
                     });
                 });
             widgets::menu_separator(ui, &palette);
+            // Each row names its emoji only when the list mixes several: with
+            // one, the summary above already says it. The list takes the
+            // popup's width, so its scroll bar runs along the popup's edge
+            // rather than beside the longest name, and the emoji line up at
+            // the right, clear of the bar (#1270).
+            let mixed = groups.len() > 1;
+            let scroll = ui.spacing().scroll;
+            let bar_room = scroll.bar_width + scroll.bar_outer_margin;
+            let mut emoji_rects = Vec::new();
             egui::ScrollArea::vertical()
                 .max_height(300.0)
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
                     for (emoji, people) in &groups {
                         for reaction in people {
@@ -7264,12 +7274,37 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
                                 } else {
                                     theme::text(ui, who, theme::regular(13.0), palette.text);
                                 }
-                                widgets::rich_text(ui, emoji, theme::regular(16.0), palette.text);
+                                if mixed {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.add_space(bar_room);
+                                            let drawn = widgets::rich_text(
+                                                ui,
+                                                emoji,
+                                                theme::regular(16.0),
+                                                palette.text,
+                                            );
+                                            emoji_rects.push(drawn.rect);
+                                        },
+                                    );
+                                }
                             });
                         }
                     }
                 });
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(
+                    reaction_list_emoji_id(&message.chat, &message.id),
+                    emoji_rects,
+                )
+            });
         });
+}
+
+/// Where the reaction list drew each row's emoji, for layout tests.
+pub fn reaction_list_emoji_id(chat: &str, message: &str) -> egui::Id {
+    bubble_id(chat, message).with("reaction-list-emoji")
 }
 
 const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
