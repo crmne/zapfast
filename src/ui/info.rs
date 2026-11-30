@@ -39,6 +39,7 @@ const ADD_MEMBERS_STOP: u8 = 12;
 const COPY_LINK_STOP: u8 = 13;
 const RESET_LINK_STOP: u8 = 14;
 const MEMBERS_VIEW_STOP: u8 = 15;
+const MEMBERS_SEARCH_STOP: u8 = 16;
 const TAB_STOP: u8 = 20;
 const LEAVE_STOP: u8 = 30;
 const RETRY_STOP: u8 = 31;
@@ -1110,10 +1111,16 @@ fn members_view(app: &mut App, ui: &mut egui::Ui, id: &str) {
                 &mut query,
                 &search_hint,
                 ui.available_width(),
-            );
+            )
+            .tab_stop(Stop::InfoControl(MEMBERS_SEARCH_STOP));
             app.info_members_search = query;
 
             let needle = crate::util::search_key(app.info_members_search.trim());
+            let digits: String = app
+                .info_members_search
+                .chars()
+                .filter(char::is_ascii_digit)
+                .collect();
             if shown.can_add && needle.is_empty() {
                 let label = crate::i18n::gettext(locale, "Add members");
                 let response = nav_row(app, ui, Icon::UserPlus, &label, ADD_MEMBERS_STOP);
@@ -1132,6 +1139,11 @@ fn members_view(app: &mut App, ui: &mut egui::Ui, id: &str) {
                     .filter(|(_, (member, name))| {
                         app.name_matches(name, &needle)
                             || member.to_ascii_lowercase().contains(&needle)
+                            || (!digits.is_empty()
+                                && member
+                                    .split('@')
+                                    .next()
+                                    .is_some_and(|user| user.contains(&digits)))
                     })
                     .map(|(index, _)| index)
                     .collect();
@@ -2763,6 +2775,33 @@ mod tests {
             .unwrap_or_default();
         assert!(labels.iter().any(|l| l == "Member 15"), "{labels:?}");
         assert!(labels.iter().any(|l| l == "José García"), "{labels:?}");
+        assert!(
+            crate::ui::focus::control(&ctx, Stop::InfoControl(MEMBERS_SEARCH_STOP)).is_some(),
+            "member search field must be reachable via Tab"
+        );
+
+        // Formatted phone-number search matches the member's JID digits.
+        app.info_members_search = "+1 555 000 0015".into();
+        let _ = draw(&mut app);
+        let by_phone = draw(&mut app);
+        let phone_labels: Vec<String> = by_phone
+            .platform_output
+            .accesskit_update
+            .map(|u| {
+                u.nodes
+                    .into_iter()
+                    .filter_map(|(_, n)| n.label().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            phone_labels.iter().any(|l| l == "Member 15"),
+            "{phone_labels:?}"
+        );
+        assert!(
+            !phone_labels.iter().any(|l| l == "Member 00"),
+            "{phone_labels:?}"
+        );
 
         // Accent-insensitive search keeps only José García.
         app.info_members_search = "jose".into();
