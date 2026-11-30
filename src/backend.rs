@@ -164,6 +164,15 @@ pub struct SendTurn {
     pub gate: crate::model::UploadGate,
 }
 
+/// Raw participant identity returned by `get_linked_groups_participants` before canonicalization.
+#[derive(Debug)]
+pub struct RawCommunityMember {
+    pub jid: String,
+    pub phone_number: Option<String>,
+    pub lid: Option<String>,
+    pub is_admin: bool,
+}
+
 #[derive(Debug)]
 pub enum Command {
     FetchBlocklist,
@@ -1215,6 +1224,73 @@ pub enum Command {
         subgroup: ChatId,
         result: Result<(), String>,
     },
+    /// Creates a new WhatsApp Community.
+    CreateCommunity {
+        name: String,
+        description: String,
+        create_general_chat: bool,
+    },
+    /// Internal result of creating a community.
+    CreateCommunityResult {
+        session: u64,
+        community: Option<ChatId>,
+        error: Option<String>,
+    },
+    /// Links existing groups into a community.
+    LinkCommunitySubgroups {
+        community: ChatId,
+        subgroups: Vec<ChatId>,
+    },
+    /// Internal result of linking subgroups into a community.
+    LinkCommunitySubgroupsResult {
+        session: u64,
+        community: ChatId,
+        linked: usize,
+        failed: usize,
+        error: Option<String>,
+    },
+    /// Creates a new subgroup inside a community.
+    CreateCommunitySubgroup {
+        community: ChatId,
+        name: String,
+        participants: Vec<ChatId>,
+    },
+    /// Internal result of creating a subgroup inside a community.
+    CreateCommunitySubgroupResult {
+        session: u64,
+        community: ChatId,
+        subgroup: Option<ChatId>,
+        error: Option<String>,
+    },
+    /// Unlinks a subgroup from its community.
+    UnlinkCommunitySubgroup {
+        community: ChatId,
+        subgroup: ChatId,
+        remove_orphan_members: bool,
+    },
+    /// Internal result of unlinking a subgroup.
+    UnlinkCommunitySubgroupResult {
+        session: u64,
+        community: ChatId,
+        subgroup: ChatId,
+        error: Option<String>,
+    },
+    /// Deactivates a community.
+    DeactivateCommunity(ChatId),
+    /// Internal result of deactivating a community.
+    DeactivateCommunityResult {
+        session: u64,
+        community: ChatId,
+        error: Option<String>,
+    },
+    /// Loads participants across all linked groups of a community.
+    LoadCommunityMembers(ChatId),
+    /// Internal result of loading community members.
+    CommunityMembersResult {
+        session: u64,
+        community: ChatId,
+        result: Result<Vec<RawCommunityMember>, String>,
+    },
     /// Internal pairing-code result.
     PairCode {
         result: Result<String, String>,
@@ -1339,6 +1415,40 @@ pub enum Event {
         community: ChatId,
         subgroup: ChatId,
         error: Option<String>,
+    },
+    /// Outcome of creating a new community.
+    CommunityCreated {
+        community: Option<ChatId>,
+        error: Option<String>,
+    },
+    /// Outcome of linking existing groups to a community.
+    CommunitySubgroupsLinked {
+        community: ChatId,
+        linked: usize,
+        failed: usize,
+        error: Option<String>,
+    },
+    /// Outcome of creating a new subgroup inside a community.
+    CommunitySubgroupCreated {
+        community: ChatId,
+        subgroup: Option<ChatId>,
+        error: Option<String>,
+    },
+    /// Outcome of unlinking a subgroup from a community.
+    CommunitySubgroupUnlinked {
+        community: ChatId,
+        subgroup: ChatId,
+        error: Option<String>,
+    },
+    /// Outcome of deactivating a community.
+    CommunityDeactivated {
+        community: ChatId,
+        error: Option<String>,
+    },
+    /// Loaded participants across all linked groups of a community.
+    CommunityMembersLoaded {
+        community: ChatId,
+        members: Result<Vec<crate::model::CommunityMember>, String>,
     },
     /// Unsent text stored for each chat, sent once at startup.
     Drafts(Vec<(ChatId, String)>),

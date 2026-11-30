@@ -162,6 +162,79 @@ pub struct Account {
     pub communities_search: String,
     /// Subgroups whose join request is currently in flight.
     pub joining_subgroups: HashSet<ChatId>,
+    /// Transient modal state for creating/managing communities and listing members.
+    pub community_ui: CommunityUiState,
+}
+
+/// Modal form and member-list state for WhatsApp Community management.
+#[derive(Debug)]
+pub struct CommunityUiState {
+    pub create_name: String,
+    pub create_description: String,
+    pub create_general: bool,
+    pub link_search: String,
+    pub link_selected: HashSet<ChatId>,
+    pub subgroup_name: String,
+    pub subgroup_search: String,
+    pub subgroup_selected: HashSet<ChatId>,
+    pub unlink_remove_orphans: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub members_chat: Option<ChatId>,
+    pub members_loading: bool,
+    pub members_error: Option<String>,
+    pub members_search: String,
+    pub members: Vec<crate::model::CommunityMember>,
+}
+
+impl Default for CommunityUiState {
+    fn default() -> Self {
+        Self {
+            create_name: String::new(),
+            create_description: String::new(),
+            create_general: true,
+            link_search: String::new(),
+            link_selected: HashSet::new(),
+            subgroup_name: String::new(),
+            subgroup_search: String::new(),
+            subgroup_selected: HashSet::new(),
+            unlink_remove_orphans: false,
+            busy: false,
+            error: None,
+            members_chat: None,
+            members_loading: false,
+            members_error: None,
+            members_search: String::new(),
+            members: Vec::new(),
+        }
+    }
+}
+
+impl CommunityUiState {
+    /// Resets transient form inputs and in-flight errors when opening or closing modals.
+    pub fn reset_forms(&mut self) {
+        self.create_name.clear();
+        self.create_description.clear();
+        self.create_general = true;
+        self.link_search.clear();
+        self.link_selected.clear();
+        self.subgroup_name.clear();
+        self.subgroup_search.clear();
+        self.subgroup_selected.clear();
+        self.unlink_remove_orphans = false;
+        self.busy = false;
+        self.error = None;
+    }
+
+    /// Clears cached community member modal data on logout or account reset.
+    pub fn clear_all(&mut self) {
+        self.reset_forms();
+        self.members_chat = None;
+        self.members_loading = false;
+        self.members_error = None;
+        self.members_search.clear();
+        self.members.clear();
+    }
 }
 
 impl Account {
@@ -278,6 +351,7 @@ impl Account {
             selected_community: None,
             communities_search: String::new(),
             joining_subgroups: HashSet::new(),
+            community_ui: CommunityUiState::default(),
         }
     }
 
