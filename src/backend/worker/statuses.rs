@@ -1372,9 +1372,26 @@ impl Worker {
         if self.archive.revoke_status(sender, id, expires).is_ok() {
             return true;
         }
-        self.status_posts
-            .unsaved
-            .push((sender.to_owned(), id.to_owned(), expires));
+        let unsaved = &mut self.status_posts.unsaved;
+        if let Some(known) = unsaved
+            .iter_mut()
+            .find(|(from, known, _)| from == sender && known == id)
+        {
+            known.2 = known.2.max(expires);
+        } else {
+            unsaved.push((sender.to_owned(), id.to_owned(), expires));
+        }
+        // Bounded as memory's deletions are: an archive that keeps refusing
+        // lets the one lapsing soonest go first.
+        if unsaved.len() > crate::status::REVOKE_LIMIT
+            && let Some(oldest) = unsaved
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, (_, _, until))| *until)
+                .map(|(index, _)| index)
+        {
+            unsaved.swap_remove(oldest);
+        }
         false
     }
 
@@ -2418,16 +2435,41 @@ mod tests {
         worker.ingest(&revoke("one"), &info(AUTHOR, "delete-one", now));
         assert!(worker.status_posts.entries.is_empty());
         assert!(!worker.archive.status_revoked(AUTHOR, "one", now).unwrap());
+        worker.ingest(&revoke("one"), &info(AUTHOR, "delete-one-again", now));
         worker.expire_statuses();
         assert_eq!(
             worker.status_posts.unsaved.len(),
             1,
-            "kept while the archive refuses"
+            "kept, once, while the archive refuses"
         );
         worker.archive.execute_for_tests("DROP TRIGGER refuse");
         worker.expire_statuses();
         assert!(worker.archive.status_revoked(AUTHOR, "one", now).unwrap());
         assert!(worker.status_posts.unsaved.is_empty());
+    }
+
+    #[test]
+    fn deletions_an_archive_keeps_refusing_stay_bounded() {
+        let (mut worker, _events, _commands, _runtime) = super::super::receipt_tests::worker();
+        let now = crate::util::now();
+        worker.archive.execute_for_tests(
+            "CREATE TRIGGER refuse BEFORE INSERT ON status_revocations BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        );
+        for index in 0..=crate::status::REVOKE_LIMIT {
+            worker.save_revocation(AUTHOR, &format!("{index}"), now + index as i64);
+        }
+        assert_eq!(
+            worker.status_posts.unsaved.len(),
+            crate::status::REVOKE_LIMIT
+        );
+        assert!(
+            !worker
+                .status_posts
+                .unsaved
+                .iter()
+                .any(|(_, id, _)| id == "0"),
+            "the one lapsing soonest goes first"
+        );
     }
 
     #[test]

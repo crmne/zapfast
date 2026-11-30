@@ -2945,33 +2945,43 @@ impl App {
     }
 
     /// Files unsent drafts still show or can return to: the composer's staged
-    /// attachments and the picture being cropped, and the account's Status
-    /// draft with its earlier versions. Clearing the media cache keeps them,
-    /// since an edited photo lives there until it is sent.
+    /// attachments, those parked with the account's other chats, the pictures
+    /// they were cropped from and the one being cropped, and the account's
+    /// Status draft with its earlier versions. Clearing the media cache keeps
+    /// them, since an edited photo lives there until it is sent.
     fn draft_files(&self, account: &AccountId) -> Vec<PathBuf> {
         let source = |source: &crate::model::PictureSource| match source {
             crate::model::PictureSource::File(path) => Some(path.clone()),
             crate::model::PictureSource::Pasted(_) => None,
         };
+        let staged = |staged: &Staged| match &staged.item {
+            Pending::File(path) | Pending::Document(path) => Some(path.clone()),
+            Pending::Picture { .. } => None,
+        };
+        let known = self.accounts.iter().find(|known| &known.id == account);
         let mut files: Vec<PathBuf> = self
             .pending
             .iter()
-            .filter_map(|staged| match &staged.item {
-                Pending::File(path) | Pending::Document(path) => Some(path.clone()),
-                Pending::Picture { .. } => None,
-            })
+            .filter_map(staged)
+            .chain(
+                known
+                    .into_iter()
+                    .flat_map(|known| known.attachment_drafts.values())
+                    .flat_map(|draft| draft.pending.iter())
+                    .filter_map(staged),
+            )
             .chain(
                 self.picture_edit
                     .as_ref()
                     .and_then(|edit| source(&edit.source)),
             )
+            .chain(
+                self.picture_origins
+                    .values()
+                    .filter_map(|origin| source(&origin.source)),
+            )
             .collect();
-        if let Some(draft) = self
-            .accounts
-            .iter()
-            .find(|known| &known.id == account)
-            .and_then(|known| known.status_draft.as_ref())
-        {
+        if let Some(draft) = known.and_then(|known| known.status_draft.as_ref()) {
             files.extend(draft.media.iter().cloned());
             files.extend(draft.undo.iter().cloned());
             files.extend(draft.redo.iter().cloned());
@@ -28976,6 +28986,30 @@ mod status_tests {
             }),
             ..Default::default()
         });
+        // A chat photo cropped and left in another chat, and what it came from.
+        let parked = root.path().join("parked.jpg");
+        let uncropped = root.path().join("uncropped.jpg");
+        app.attachment_drafts.insert(
+            "15550001111@s.whatsapp.net".into(),
+            AttachmentDraft {
+                pending: vec![Staged {
+                    id: 7,
+                    item: Pending::File(parked.clone()),
+                    preview: None,
+                }],
+                ..Default::default()
+            },
+        );
+        app.picture_origins.insert(
+            7,
+            crate::model::PictureOrigin {
+                source: crate::model::PictureSource::File(uncropped.clone()),
+                width: 10,
+                height: 10,
+                crop: crate::model::PictureCrop::full(10, 10),
+                turns: 0,
+            },
+        );
         app.backend.record_demo_commands();
         let id = app.account().id.clone();
         app.apply(Action::ClearMediaCache(id), &egui::Context::default());
@@ -28983,7 +29017,7 @@ mod status_tests {
         let [Command::ClearMediaCache { keep, .. }] = commands.as_slice() else {
             panic!("one clear: {commands:?}");
         };
-        for file in [&edited, &undo, &original] {
+        for file in [&edited, &undo, &original, &parked, &uncropped] {
             assert!(keep.contains(file), "{file:?} is kept");
         }
     }
