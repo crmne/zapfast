@@ -34,10 +34,10 @@ pub fn international_phone_with_default(
 ) -> Option<String> {
     let explicit_prefix = input.trim().starts_with('+') || input.trim().starts_with("00");
     let plus = input.trim().starts_with('+');
-    if default_country_code.is_none() || explicit_prefix {
-        if let Some(digits) = international_phone(input) {
-            return Some(digits);
-        }
+    if (default_country_code.is_none() || explicit_prefix)
+        && let Some(digits) = international_phone(input)
+    {
+        return Some(digits);
     }
     let input = input.trim();
     let input = input.strip_prefix('+').unwrap_or(input);
