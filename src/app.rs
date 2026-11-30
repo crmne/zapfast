@@ -11851,6 +11851,13 @@ impl App {
         }
         ctx.data_mut(|data| data.insert_temp(frame_id, (frame, false)));
         let requested = ctx.input(|input| self.paste_keys.read(input));
+        if !requested && self.paste_keys.repeating_staged() {
+            ctx.input_mut(|input| {
+                input
+                    .events
+                    .retain(|event| !matches!(event, egui::Event::Paste(_)))
+            });
+        }
         // A message or button may retain keyboard focus after clicking it.
         // Other text fields still own their clipboard input.
         let editing_text = ctx.text_edit_focused();
@@ -11878,6 +11885,7 @@ impl App {
             && let Some(contents) = read_clipboard()
         {
             ctx.data_mut(|data| data.insert_temp(frame_id, (frame, true)));
+            self.paste_keys.staged();
             // A browser can offer both pixels and its source URL, and a file
             // manager both paths and their text. Consume the text before the
             // composer sees it, keeping any existing caption.
@@ -12073,6 +12081,11 @@ struct PasteKeys {
     handled: bool,
     /// When a `Paste` event last arrived with Ctrl/Cmd held.
     held_paste_at: Option<f64>,
+    /// A `Paste` arrived with Ctrl/Cmd held and V has not been released:
+    /// further ones are the keyboard repeating that press (#1144).
+    held: bool,
+    /// The held press staged an attachment, so its repeats' text is dropped.
+    staged: bool,
 }
 
 impl PasteKeys {
@@ -12100,6 +12113,12 @@ impl PasteKeys {
                 egui::Event::WindowFocused(_) => *self = Self::default(),
                 egui::Event::ModifiersChanged(modifiers) => self.set_modifiers(*modifiers, now),
                 egui::Event::Paste(_) => {
+                    // egui-winit turns every repeat of a held Ctrl/Cmd+V
+                    // into another `Paste`; only the first one asks.
+                    if self.held {
+                        continue;
+                    }
+                    self.held = self.command;
                     // egui-winit supplies text for Ctrl/Cmd+Shift+V too.
                     // Leave it for the text field instead of staging pixels.
                     requested |= !(self.command && self.shift);
@@ -12129,6 +12148,7 @@ impl PasteKeys {
                     self.typed_v = false;
                     self.handled = false;
                     self.plain_at = None;
+                    self.release_held();
                     if !self.command {
                         // The next release needs a Ctrl/Cmd of its own.
                         self.command_at = None;
@@ -12162,8 +12182,28 @@ impl PasteKeys {
                 self.plain_at = Some(now);
             }
         }
+        if !down {
+            // Nothing repeats once Ctrl/Cmd is up.
+            self.release_held();
+        }
         self.command = down;
         self.shift = modifiers.shift;
+    }
+
+    fn release_held(&mut self) {
+        self.held = false;
+        self.staged = false;
+    }
+
+    /// The held press staged an attachment.
+    fn staged(&mut self) {
+        self.staged = self.held;
+    }
+
+    /// A repeat of a press that staged an attachment: its text must not
+    /// reach the composer either.
+    fn repeating_staged(&self) -> bool {
+        self.held && self.staged
     }
 }
 
@@ -16457,6 +16497,28 @@ mod tests {
         );
         assert_eq!(app.pending.len(), 1);
         assert_eq!(app.composer, "caption");
+    }
+
+    /// Holding Ctrl+V past the keyboard's repeat delay sends the press again,
+    /// and egui-winit turns each repeat into another `Paste` (#1144).
+    #[test]
+    fn a_held_paste_shortcut_stages_a_file_once() {
+        let (mut app, ctx) = clipboard_app();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("clip.mp4");
+        std::fs::write(&path, b"fixture").unwrap();
+        let file = Some(vec![path]);
+        let paste = || egui::Event::Paste("file:///clip.mp4".into());
+        clipboard_frame_with_files(&mut app, &ctx, vec![paste()], file.clone(), false);
+        // Key repeat: the shortcut is still held, V was never released.
+        clipboard_frame_with_files(&mut app, &ctx, vec![paste()], file.clone(), false);
+        clipboard_frame_with_files(&mut app, &ctx, vec![paste(), paste()], file.clone(), false);
+        clipboard_frame_with_files(&mut app, &ctx, vec![paste_release()], file.clone(), false);
+        assert_eq!(app.pending.len(), 1, "one press, one attachment");
+        assert_eq!(app.composer, "caption", "repeats must not type the path");
+        // The next press is a paste of its own.
+        clipboard_frame_with_files(&mut app, &ctx, vec![paste()], file.clone(), false);
+        assert_eq!(app.pending.len(), 2);
     }
 
     /// A keyboard paste remains owned until V-up even if Control went up first.
