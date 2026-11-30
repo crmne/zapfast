@@ -3932,14 +3932,23 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             "sticker-search" => sticker_sample(app, crate::model::StickerShelf::Recent, "laugh"),
             "sticker-animated" => animated_sticker_sample(app),
             "sticker-add" => sticker_sample(app, crate::model::StickerShelf::Add, ""),
-            // A received sticker shown large, not yet a favorite.
+            // A received sticker shown large, not yet a favorite, naming the
+            // pack and publisher its file carries.
             "sticker-view" => {
                 sticker_sample(app, crate::model::StickerShelf::Recent, "");
                 app.picker = None;
-                app.sticker_view = app
-                    .stickers_received
-                    .first()
-                    .map(|path| crate::image_preview::StickerPreview::new(path.clone()));
+                app.sticker_view = app.stickers_received.first().and_then(|path| {
+                    let info = crate::sticker_meta::StickerInfo {
+                        pack_name: "Good dogs".into(),
+                        publisher: "Ada Lovelace".into(),
+                        emojis: vec!["🐶".into()],
+                        ..Default::default()
+                    };
+                    let tagged = crate::sticker_meta::write(&std::fs::read(path).ok()?, &info)?;
+                    let named = path.with_file_name("good-dogs.webp");
+                    std::fs::write(&named, tagged).ok()?;
+                    Some(crate::image_preview::StickerPreview::new(named))
+                });
             }
             "sticker-maker" => {
                 let (photo, _) = sample_files(app);
@@ -14463,6 +14472,31 @@ mod tests {
         );
         assert!(app.image_preview.is_none());
         assert_eq!(app.composer, "unsent draft");
+    }
+
+    /// A sticker shown large names its pack and publisher between the
+    /// sticker and the favorite button, and a short window shrinks the
+    /// sticker so the button stays on screen.
+    #[test]
+    fn a_large_sticker_names_its_pack_and_keeps_its_button_on_screen() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("sticker-view"));
+        let view = app.sticker_view.as_ref().expect("open");
+        assert_eq!(view.pack_name(), Some("Good dogs"));
+        assert_eq!(view.publisher(), Some("Ada Lovelace"));
+        let button = || {
+            ctx.data(|data| {
+                data.get_temp::<egui::Rect>(crate::ui::image_preview::sticker_favorite_id())
+            })
+            .expect("the favorite button is drawn")
+        };
+        for height in [780.0, 360.0, 260.0] {
+            let size = egui::vec2(1180.0, height);
+            render_sized(&mut app, &ctx, size);
+            assert!(button().bottom() <= size.y, "{height}: {:?}", button());
+        }
     }
 
     /// A sticker shown large offers the favorite toggle that matches its

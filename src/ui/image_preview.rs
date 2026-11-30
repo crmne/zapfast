@@ -1476,6 +1476,11 @@ fn navigation_overlay(
 
 /// Height kept below a sticker for its favorite button and the card margins.
 const STICKER_BUTTON_ROOM: f32 = 110.0;
+/// Height kept for each line naming the sticker's pack or publisher, the gap
+/// after them included.
+const STICKER_LINE_ROOM: f32 = 26.0;
+/// Space between the pack's lines and the favorite button.
+const STICKER_LABEL_GAP: f32 = 12.0;
 /// A sticker's side in the viewer, as in WhatsApp's: a card, not the window.
 /// Animated frames are decoded at most 320 pixels wide, so this stays sharp.
 const STICKER_VIEW_SIDE: f32 = 300.0;
@@ -1488,7 +1493,19 @@ pub fn show_sticker(app: &mut App, ctx: &egui::Context) {
     };
     let palette = app.palette;
     let favorite = preview.favorite(&app.stickers_saved).cloned();
-    let side = sticker_side(ctx.content_rect().size());
+    // The pack's name and publisher, as WhatsApp shows them under a sticker.
+    let labels: Vec<_> = [
+        preview
+            .pack_name()
+            .map(|text| (text, theme::medium(14.5), palette.text)),
+        preview
+            .publisher()
+            .map(|text| (text, theme::regular(13.0), palette.secondary)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let side = sticker_side(ctx.content_rect().size(), labels.len());
     let card = Frame::new()
         .fill(palette.overlay)
         .stroke(Stroke::new(1.0, palette.outline))
@@ -1514,6 +1531,14 @@ pub fn show_sticker(app: &mut App, ctx: &egui::Context) {
                     app.actions.push(Action::CloseStickerPreview);
                 }
                 ui.add_space(16.0);
+                for (text, font, color) in &labels {
+                    let line = crate::ui::widgets::line(ui, text, font.clone(), *color, side, 1);
+                    let (_, rect) = ui.allocate_space(line.size());
+                    line.paint(ui, rect.min, *color);
+                }
+                if !labels.is_empty() {
+                    ui.add_space(STICKER_LABEL_GAP);
+                }
                 // Favorites sync still assumes WebP media. Never advertise
                 // it for native .was stickers until that protocol path exists.
                 if preview
@@ -1561,8 +1586,9 @@ pub fn sticker_favorite_id() -> egui::Id {
 
 /// Side of the square a sticker is shown in, shrunk only when the window
 /// cannot fit the card.
-fn sticker_side(viewport: Vec2) -> f32 {
-    ((viewport.y - STICKER_BUTTON_ROOM).min(viewport.x - 48.0)).clamp(64.0, STICKER_VIEW_SIDE)
+fn sticker_side(viewport: Vec2, lines: usize) -> f32 {
+    let room = STICKER_BUTTON_ROOM + lines as f32 * STICKER_LINE_ROOM;
+    ((viewport.y - room).min(viewport.x - 48.0)).clamp(64.0, STICKER_VIEW_SIDE)
 }
 
 fn paint_sticker(
@@ -1693,12 +1719,18 @@ mod tests {
 
     #[test]
     fn stickers_show_on_a_card_that_fits_small_windows() {
-        assert_eq!(sticker_side(vec2(1180.0, 780.0)), STICKER_VIEW_SIDE);
+        assert_eq!(sticker_side(vec2(1180.0, 780.0), 0), STICKER_VIEW_SIDE);
+        assert_eq!(sticker_side(vec2(1180.0, 780.0), 2), STICKER_VIEW_SIDE);
         assert_eq!(
-            sticker_side(vec2(1180.0, 300.0)),
+            sticker_side(vec2(1180.0, 300.0), 0),
             300.0 - STICKER_BUTTON_ROOM
         );
-        assert_eq!(sticker_side(vec2(10.0, 10.0)), 64.0);
+        // The pack's name and publisher take their room from the sticker.
+        assert_eq!(
+            sticker_side(vec2(1180.0, 300.0), 2),
+            300.0 - STICKER_BUTTON_ROOM - 2.0 * STICKER_LINE_ROOM
+        );
+        assert_eq!(sticker_side(vec2(10.0, 10.0), 2), 64.0);
         let square = Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(600.0));
         assert_eq!(fit_within(vec2(512.0, 512.0), square), square);
         assert_eq!(
