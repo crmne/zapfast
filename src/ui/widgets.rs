@@ -1292,12 +1292,7 @@ pub fn radio_option(
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 82.0), Sense::click());
     theme::reveal_focus(&response);
     response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::RadioButton,
-            ui.is_enabled(),
-            selected,
-            label,
-        )
+        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, label)
     });
     if response.hovered() {
         ui.painter().rect_filled(rect, 12.0, palette.surface_hover);
@@ -1361,7 +1356,7 @@ pub fn round_check(
     enabled: bool,
     label: &str,
 ) -> bool {
-    let id = ui.id().with(("round-check", key));
+    let id = ui.scope_id().with(("round-check", key));
     let response = ui.interact(
         rect,
         id,
@@ -1409,7 +1404,11 @@ pub fn square_check(
     checked: bool,
     label: &str,
 ) -> bool {
-    let response = ui.interact(rect, ui.id().with(("square-check", key)), Sense::click());
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with(("square-check", key)),
+        Sense::click(),
+    );
     selection_check(ui, palette, rect, response, checked, label, true)
 }
 
@@ -1435,9 +1434,8 @@ fn selection_check(
             rect.width() / 2.0 + 3.0
         },
     );
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, checked, label)
-    });
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, checked, label));
     if ui.is_rect_visible(rect) {
         let radius = rect.width() / 2.0 - 1.0;
         if square {

@@ -289,7 +289,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui) {
                                         .min((editor.height() / (size * 1.3)).floor().max(1.0)
                                             as usize),
                                 )
-                                .horizontal_align(Align::Center)
+                                .align(egui::Align2([Align::Center, Align::TOP]))
                                 .char_limit(crate::status::TEXT_LIMIT),
                         );
                     }
@@ -414,7 +414,7 @@ fn footer(app: &mut App, ui: &mut egui::Ui, draft: &crate::status::Draft, full: 
                         let add = crate::ui::attachment_preview::add_tile(ui, &palette);
                         add.widget_info(|| {
                             egui::WidgetInfo::labeled(
-                                egui::WidgetType::Button,
+                                egui::Role::Button,
                                 true,
                                 gettext(locale, "Choose another photo or video"),
                             )

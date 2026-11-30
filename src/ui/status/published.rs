@@ -5,7 +5,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
     let locale = app.locale;
     let palette = app.palette;
     if let Some(id) = app.status_delete_confirm.clone() {
-        let response = egui::Modal::new(egui::Id::new("delete-own-status")).show(ctx, |ui| {
+        let response = egui::Modal::new(egui::Id::unique("delete-own-status")).show(ctx, |ui| {
             ui.set_max_width(340.0);
             ui.heading(gettext(locale, "Delete status?"));
             ui.label(gettext(
@@ -43,7 +43,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
             .iter()
             .filter(|viewer| app.shows_status_viewer(viewer))
             .collect();
-        let response = egui::Modal::new(egui::Id::new("own-status-viewers")).show(ctx, |ui| {
+        let response = egui::Modal::new(egui::Id::unique("own-status-viewers")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 64.0).clamp(240.0, 360.0));
             ui.horizontal(|ui| {
                 if theme::icon_button(

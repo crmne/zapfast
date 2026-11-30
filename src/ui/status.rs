@@ -60,7 +60,7 @@ pub(super) fn audience_button(app: &App, ui: &mut egui::Ui) -> egui::Response {
     theme::reveal_focus(&response);
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
-            egui::WidgetType::Button,
+            egui::Role::Button,
             ui.is_enabled(),
             format!("{}: {label}", gettext(app.locale, "Status audience")),
         )
@@ -379,7 +379,7 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
         },
     );
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, gettext(locale, "My status"))
+        egui::WidgetInfo::labeled(egui::Role::Button, true, gettext(locale, "My status"))
     });
     if response.clicked() {
         let account = app.account().id.clone();
@@ -493,7 +493,7 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
                     }
                     let picture = app.avatar(sender);
                     response.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), name)
+                        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name)
                     });
                     if response.hovered() || response.has_focus() {
                         ui.painter().rect_filled(rect, 0.0, palette.surface_hover);
@@ -598,7 +598,7 @@ fn start_button(
             },
         );
         theme::paint_icon(ui, icon, rect, 22.0, palette.text);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
         theme::focus_outline(ui, response.id, rect, 20.0);
         ui.label(RichText::new(label).size(10.5).color(palette.secondary));
         response
@@ -665,7 +665,7 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, item: &Item) {
             // padding, stay there instead of stepping through the stories.
             ui.interact(
                 panel.map_or(reply, |panel| panel.union(reply)).expand(8.0),
-                ui.id().with("status-reply-backdrop"),
+                ui.scope_id().with("status-reply-backdrop"),
                 Sense::CLICK,
             );
             widgets::paint_vertical_gradient(
@@ -1040,7 +1040,7 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, item: &Item) {
                                 };
                             if app.status_picker.is_some() {
                                 ui.memory_mut(|memory| {
-                                    memory.request_focus(egui::Id::new("sticker-search"))
+                                    memory.request_focus(egui::Id::unique("sticker-search"))
                                 });
                                 app.actions.push(Action::FetchStatusStickers {
                                     account: account.clone(),
@@ -1089,7 +1089,7 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, item: &Item) {
                                     crate::emoji::paint_cluster(ui, emoji, rect);
                                     response.widget_info(|| {
                                         egui::WidgetInfo::labeled(
-                                            egui::WidgetType::Button,
+                                            egui::Role::Button,
                                             !busy,
                                             emoji,
                                         )
@@ -1124,7 +1124,7 @@ fn motion(ui: &egui::Ui, item: &Item, step: i8) -> (f32, f32) {
     }
     const DURATION: f64 = 0.22;
     let ctx = ui.ctx();
-    let id = egui::Id::new("status-story-motion");
+    let id = egui::Id::unique("status-story-motion");
     let now = ui.input(|input| input.time);
     let frame = ctx.cumulative_frame_nr();
     let key = (item.sender.clone(), item.id.clone());
@@ -1170,7 +1170,11 @@ fn taps(app: &mut App, ui: &mut egui::Ui, story: Rect, account: &crate::model::A
     ] {
         // Clicks only: the zones are no tab stops of their own, the arrows
         // beside the story and the keys do the same for the keyboard.
-        let response = ui.interact(rect, ui.id().with(("status-tap", direction)), Sense::CLICK);
+        let response = ui.interact(
+            rect,
+            ui.scope_id().with(("status-tap", direction)),
+            Sense::CLICK,
+        );
         let pressed_id = response.id.with("pressed");
         let now = ui.input(|input| input.time);
         let pressed = ui.ctx().data(|data| data.get_temp::<f64>(pressed_id));

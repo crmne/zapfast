@@ -13353,10 +13353,10 @@ mod tests {
             .insert(hidden.into());
         render(&mut app, &ctx);
         let panel = ctx
-            .data(|data| data.get_temp::<egui::Rect>(egui::Id::new("status-audience-panel")))
+            .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique("status-audience-panel")))
             .unwrap();
         let chips = ctx
-            .data(|data| data.get_temp::<egui::Rect>(egui::Id::new("status-chip-viewport")))
+            .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique("status-chip-viewport")))
             .unwrap();
         assert!(
             chips.right() > panel.right() - 12.0,
@@ -13393,6 +13393,7 @@ mod tests {
                         delta: egui::vec2(0.0, -80.0),
                         modifiers: egui::Modifiers::NONE,
                         phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
                     },
                 ],
             );
@@ -13574,7 +13575,7 @@ mod tests {
         });
         render(&mut app, &ctx);
         let panel = ctx
-            .data(|data| data.get_temp::<egui::Rect>(egui::Id::new("status-audience-panel")))
+            .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique("status-audience-panel")))
             .unwrap();
         click_review_control(&mut app, &ctx, "Only share with…", Role::RadioButton);
         render(&mut app, &ctx);
@@ -13591,7 +13592,7 @@ mod tests {
         );
         assert_eq!(
             panel,
-            ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::new("status-audience-panel")))
+            ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::unique("status-audience-panel")))
                 .unwrap()
         );
         let nodes = accessible_nodes(&mut app, &ctx, Vec::new());

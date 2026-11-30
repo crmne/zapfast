@@ -177,7 +177,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui) {
                 pos2(full.right(), full.bottom() - 66.0),
             );
             if let Some(image) = &editor.preview {
-                let key = egui::Id::new("status-photo-preview-texture");
+                let key = egui::Id::unique("status-photo-preview-texture");
                 let cached = ui.ctx().data(|data| {
                     data.get_temp::<(crate::model::AccountId, u64, u64, egui::TextureHandle)>(key)
                 });
@@ -219,7 +219,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui) {
                 let response = ui
                     .interact(
                         photo,
-                        egui::Id::new("status-photo-canvas"),
+                        egui::Id::unique("status-photo-canvas"),
                         Sense::click_and_drag(),
                     )
                     .on_hover_cursor(if editor.tool == Tool::Text {
@@ -229,7 +229,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui) {
                     });
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(
-                        egui::WidgetType::Image,
+                        egui::Role::Image,
                         !editor.applying,
                         gettext(locale, "Photo editing canvas"),
                     )
@@ -292,7 +292,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui) {
         .as_ref()
         .and_then(|draft| draft.error.as_ref())
     {
-        egui::Area::new(egui::Id::new("status-photo-error"))
+        egui::Area::new(egui::Id::unique("status-photo-error"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos2(24.0, bottom - 92.0))
             .show(ui.ctx(), |ui| {
@@ -367,7 +367,7 @@ fn controls(
                 let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
                 response.widget_info(|| {
                     egui::WidgetInfo::selected(
-                        egui::WidgetType::RadioButton,
+                        egui::Role::RadioButton,
                         true,
                         editor.color == color,
                         format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b()),

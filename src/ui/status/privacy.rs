@@ -11,7 +11,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
     if inline && app.status_privacy_picker.is_none() {
         return;
     }
-    let response = egui::Modal::new(egui::Id::new("status-audience"))
+    let response = egui::Modal::new(egui::Id::unique("status-audience"))
         .frame(
             Frame::new()
                 .fill(palette.window)
@@ -26,10 +26,10 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
             let (panel, _) = ui.allocate_exact_size(size, Sense::hover());
             let picking = app.status_privacy_picker.is_some();
             #[cfg(any(test, feature = "demo"))]
-            ctx.data_mut(|data| data.insert_temp(egui::Id::new("status-audience-panel"), panel));
+            ctx.data_mut(|data| data.insert_temp(egui::Id::unique("status-audience-panel"), panel));
             let mut child = ui.new_child(
                 egui::UiBuilder::new()
-                    .id(egui::Id::new(("status-audience-content", picking)))
+                    .scope_id(egui::Id::unique(("status-audience-content", picking)))
                     .layout(Layout::top_down(Align::Min))
                     .max_rect(panel),
             );
@@ -124,7 +124,7 @@ fn choices(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette, inline: b
                 app.status_privacy_picker = Some(Audience { mode, selected });
                 app.status_privacy_search.clear();
                 ui.memory_mut(|memory| {
-                    memory.request_focus(egui::Id::new("status-audience-search"))
+                    memory.request_focus(egui::Id::unique("status-audience-search"))
                 });
             }
         }
@@ -233,7 +233,7 @@ fn contacts(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
     let search = widgets::search_field(
         ui,
         &search_palette,
-        egui::Id::new("status-audience-search"),
+        egui::Id::unique("status-audience-search"),
         &mut app.status_privacy_search,
         &gettext(locale, "Search name or number"),
         ui.available_width(),
@@ -286,7 +286,7 @@ fn contacts(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
             });
         #[cfg(any(test, feature = "demo"))]
         ui.ctx().data_mut(|data| {
-            data.insert_temp(egui::Id::new("status-chip-viewport"), _scroll.inner_rect)
+            data.insert_temp(egui::Id::unique("status-chip-viewport"), _scroll.inner_rect)
         });
     });
     ui.add_space(10.0);

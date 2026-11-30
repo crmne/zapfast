@@ -432,7 +432,7 @@ struct StatusEmoji {
 }
 
 fn status_emoji_id() -> egui::Id {
-    egui::Id::new("status-emoji-state")
+    egui::Id::unique("status-emoji-state")
 }
 
 /// Starts the Status emoji grid afresh: empty search, focused.
