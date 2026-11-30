@@ -2480,10 +2480,40 @@ pub struct InfoPanel {
     pub view: InfoView,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EnterpriseCaRetry {
+    WhatsApp {
+        generation: u64,
+        attempt: u64,
+        trust_revision: u64,
+    },
+    SignalSticker {
+        url: String,
+        trust_revision: u64,
+    },
+}
+
+impl EnterpriseCaRetry {
+    pub fn trust_revision(&self) -> u64 {
+        match self {
+            Self::WhatsApp { trust_revision, .. } | Self::SignalSticker { trust_revision, .. } => {
+                *trust_revision
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dialog {
     Shortcuts,
     About,
+    ConfirmEnterpriseCa {
+        host: String,
+        root: crate::enterprise_ca::NativeRoot,
+        certificate: Box<crate::enterprise_ca::CertificateInfo>,
+        retry: EnterpriseCaRetry,
+    },
+    TrustedEnterpriseCas,
     ConfirmUnlink,
     ConfirmRemoveAccount(AccountId),
     /// Confirms emptying one account's media cache.
@@ -2723,6 +2753,12 @@ pub fn forward_limit(frequently_forwarded: bool) -> usize {
 /// Actions queued by views and applied after drawing.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    ApproveEnterpriseCa {
+        root: crate::enterprise_ca::NativeRoot,
+        retry: EnterpriseCaRetry,
+    },
+    CancelEnterpriseCa,
+    RemoveEnterpriseCa(String),
     FetchBlocklist,
     SetBlocked {
         chat: ChatId,
