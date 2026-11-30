@@ -592,13 +592,21 @@ fn month_in_date(locale: Locale, month: i8) -> String {
     }
 }
 
+/// A day's number in a date. Czech writes it as an ordinal, "26. listopadu".
+fn day_in_date(locale: Locale, date: Date) -> String {
+    match locale {
+        Locale::Czech => format!("{}.", date.day()),
+        _ => date.day().to_string(),
+    }
+}
+
 /// A date as "23 Sep 2026".
 pub fn short_date(locale: Locale, date: Date) -> String {
     let month: String = month_in_date(locale, date.month())
         .chars()
         .take(3)
         .collect();
-    format!("{} {month} {}", date.day(), date.year())
+    format!("{} {month} {}", day_in_date(locale, date), date.year())
 }
 
 /// A date with its weekday, as "Wednesday, 23 September 2026".
@@ -606,7 +614,7 @@ pub fn long_date(locale: Locale, date: Date) -> String {
     format!(
         "{}, {} {} {}",
         weekday_name(locale, date.weekday()),
-        date.day(),
+        day_in_date(locale, date),
         month_in_date(locale, date.month()),
         date.year()
     )
@@ -1483,8 +1491,9 @@ mod tests {
             for month in 1..=12 {
                 let date = jiff::civil::date(2024, month, 5);
                 let short = short_date(locale, date);
+                let day = if locale == Locale::Czech { "5. " } else { "5 " };
                 assert!(
-                    short.starts_with("5 ") && short.ends_with(" 2024"),
+                    short.starts_with(day) && short.ends_with(" 2024"),
                     "{short}"
                 );
             }
@@ -1507,11 +1516,11 @@ mod tests {
                 continue;
             }
             let long = long_date(locale, date);
-            assert!(long.ends_with(" 2026") && long.contains(" 26 "), "{long}");
+            assert!(long.ends_with(" 2026") && long.contains(" 26"), "{long}");
             assert!(!long.contains("November"), "{long}");
             let short = short_date(locale, date);
             assert!(
-                short.starts_with("26 ") && short.ends_with(" 2026"),
+                short.starts_with("26") && short.ends_with(" 2026"),
                 "{short}"
             );
             if !plain.starts_with("Nov") {
@@ -1544,7 +1553,8 @@ mod tests {
         assert_eq!(month_in_date(Locale::Czech, 11), "listopadu");
         assert_eq!(month_in_date(Locale::Czech, 9), "září");
         assert_eq!(month_heading(Locale::Czech, date), "listopad 2026");
-        assert!(long_date(Locale::Czech, date).ends_with(" 26 listopadu 2026"));
+        assert!(long_date(Locale::Czech, date).ends_with(" 26. listopadu 2026"));
+        assert_eq!(short_date(Locale::Czech, date), "26. lis 2026");
     }
 
     #[test]
