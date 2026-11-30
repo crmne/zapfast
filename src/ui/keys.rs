@@ -2936,7 +2936,7 @@ mod tests {
         let (actions, _) = press_in_pdf(
             &mut app,
             &ctx,
-            egui::Id::new("pdf-next-match"),
+            egui::Id::unique("pdf-next-match"),
             Key::Enter,
             Modifiers::NONE,
         );

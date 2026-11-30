@@ -162,12 +162,12 @@ impl PreviewState {
     }
 
     pub fn search_id() -> egui::Id {
-        egui::Id::new("pdf-search")
+        egui::Id::unique("pdf-search")
     }
 
     /// The document canvas. Enter belongs to the viewer when this has focus.
     pub fn document_id() -> egui::Id {
-        egui::Id::new("pdf-document-canvas")
+        egui::Id::unique("pdf-document-canvas")
     }
 
     pub fn start(&mut self, ctx: &egui::Context) {

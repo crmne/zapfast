@@ -13,12 +13,12 @@ const WIDE_HEADER_MIN: f32 = 880.0;
 const SEARCH_BAR_WIDTH: f32 = 320.0;
 
 pub(crate) fn modal_id() -> egui::Id {
-    egui::Id::new("pdf-preview")
+    egui::Id::unique("pdf-preview")
 }
 
 /// A flag the global conversation selection hook reads before the frame.
 pub(crate) fn modal_active_id() -> egui::Id {
-    egui::Id::new("pdf-preview-active")
+    egui::Id::unique("pdf-preview-active")
 }
 
 pub(crate) fn set_modal_active(ctx: &egui::Context, active: bool) {
@@ -143,7 +143,7 @@ fn main_row(
 ) {
     let search_t = if wide {
         ui.ctx().animate_bool_with_time(
-            egui::Id::new("pdf-search-bar"),
+            egui::Id::unique("pdf-search-bar"),
             preview.search_open(),
             0.16,
         )
@@ -592,7 +592,7 @@ fn page(
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
             }
         });
-        let top = output.state.offset.y;
+        let top = output.state.clamped_offset().y;
         let height = output.inner_rect.height();
         let visible = visible_pages(&pages, top, height);
         // Use the page at the reading edge, so a jump to a short sheet
