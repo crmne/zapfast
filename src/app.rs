@@ -986,6 +986,7 @@ pub struct App {
     /// window made to answer it (`take_window_activation`). A `Cell`, since
     /// the shell lends the app out only by reference before that window.
     window_activation: std::cell::Cell<Option<crate::notify::ActivationToken>>,
+    notification_replies: crate::notify::ReplyQueue,
     notifications: crate::notify::Notifications,
     /// Unread count on the taskbar icon, where the desktop reads it. `None`
     /// for demo and test runs, which must not touch the real taskbar.
@@ -1825,6 +1826,7 @@ impl App {
             control_commands: None,
             notification_opens: Default::default(),
             window_activation: Default::default(),
+            notification_replies: Default::default(),
             notifications: Default::default(),
             badge: None,
             app_lock,
@@ -2175,6 +2177,7 @@ impl App {
         self.accounts[index].backend.shutdown();
         // The backend ends its call on the way out; the surface goes with it.
         let removed = self.accounts[index].id.clone();
+        self.discard_notification_replies(&removed);
         self.forget_call_of(&removed);
         let dirs = self.accounts[index].dirs.clone();
         // The key outlives the archive only by mistake: forget it once the
@@ -2560,6 +2563,84 @@ impl App {
         self.window_activation.take()
     }
 
+    fn handle_notification_replies(&mut self) {
+        let replies = std::mem::take(
+            &mut *self
+                .notification_replies
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()),
+        );
+        for crate::notify::NotificationReply { target, text } in replies {
+            let text = text.trim();
+            if text.is_empty() {
+                continue;
+            }
+            let reply = crate::notify::NotificationReply {
+                target,
+                text: text.to_owned(),
+            };
+            if !self.send_notification_reply(&reply) {
+                self.keep_notification_reply(reply);
+            }
+        }
+    }
+
+    fn notification_reply_account(
+        &self,
+        target: &crate::notify::NotificationTarget,
+    ) -> Option<&Account> {
+        if self.app_lock.is_locked() || !self.settings.notification_content {
+            return None;
+        }
+        self.accounts.iter().find(|account| {
+            account.id == target.account && notification_reply_allowed(account, &target.chat)
+        })
+    }
+
+    pub(crate) fn can_retry_notification_reply(
+        &self,
+        reply: &crate::notify::NotificationReply,
+    ) -> bool {
+        self.notification_reply_account(&reply.target).is_some()
+    }
+
+    fn send_notification_reply(&self, reply: &crate::notify::NotificationReply) -> bool {
+        self.notification_reply_account(&reply.target)
+            .is_some_and(|account| {
+                account
+                    .backend
+                    .send_notification_reply(reply.target.chat.clone(), reply.text.clone())
+            })
+    }
+
+    pub(crate) fn keep_notification_reply(&mut self, reply: crate::notify::NotificationReply) {
+        if !self
+            .accounts
+            .iter()
+            .any(|account| account.id == reply.target.account)
+        {
+            return;
+        }
+        let message =
+            crate::i18n::gettext(self.locale, "Couldn't send notification reply").into_owned();
+        self.push_error_toast(message, Some(reply));
+        self.actions.push(Action::ShowWindow);
+        self.waker.wake();
+    }
+
+    fn discard_notification_replies(&mut self, account: &AccountId) {
+        self.notification_replies
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|reply| &reply.target.account != account);
+        self.toasts.retain(|toast| {
+            toast
+                .notification_reply
+                .as_ref()
+                .is_none_or(|reply| &reply.target.account != account)
+        });
+    }
+
     fn clear_chat_notifications(&mut self, chat: &str) {
         let account = self.account().id.clone();
         self.notifications.clear(&account, chat);
@@ -2638,6 +2719,20 @@ impl App {
             .or_else(|| self.cached_avatar(&sender));
         let waker = self.waker.clone();
         let sound = notification_sound(&self.settings, chat_sound, is_group, for_us);
+        let reply = if cfg!(any(target_os = "windows", test))
+            && notification_reply_allowed(self.account(), chat_id)
+        {
+            Some(crate::notify::ReplyOffer {
+                #[cfg(target_os = "windows")]
+                replies: std::sync::Arc::clone(&self.notification_replies),
+                #[cfg(target_os = "windows")]
+                placeholder: crate::i18n::gettext(self.locale, "Type a reply").into_owned(),
+                #[cfg(target_os = "windows")]
+                send: crate::i18n::gettext(self.locale, "Send").into_owned(),
+            })
+        } else {
+            None
+        };
         self.notifications.show(
             title,
             body,
@@ -2649,6 +2744,7 @@ impl App {
                 message: Some(message.id.clone()),
             },
             std::sync::Arc::clone(&self.notification_opens),
+            reply,
             move || waker.wake(),
             limited,
         );
@@ -2684,6 +2780,7 @@ impl App {
                 message: Some(message.to_owned()),
             },
             std::sync::Arc::clone(&self.notification_opens),
+            None,
             move || waker.wake(),
             limited,
         );
@@ -4978,6 +5075,24 @@ impl App {
                 unsent,
                 reason,
             } => self.send_refused(chat, quoting, unsent, reason),
+            Event::NotificationReplyRefused { chat, text } => {
+                self.keep_notification_reply(crate::notify::NotificationReply {
+                    target: crate::notify::NotificationTarget {
+                        account: self.account().id.clone(),
+                        chat,
+                        message: None,
+                    },
+                    text,
+                });
+            }
+            Event::NotificationReplySendFailed => {
+                self.toast_error(crate::i18n::gettext(
+                    self.locale,
+                    "Couldn't send notification reply. Its text is in the chat.",
+                ));
+                self.actions.push(Action::ShowWindow);
+                self.waker.wake();
+            }
             Event::GroupSaving { chat, saving } => {
                 if saving {
                     self.group_saving.insert(chat);
@@ -5213,6 +5328,7 @@ impl App {
                 self.new_contact_dialog_request = None;
                 self.new_contact_pending = false;
                 let account = self.account().id.clone();
+                self.discard_notification_replies(&account);
                 self.poll_voting.clear();
                 self.interactive_sending.clear();
                 self.poll_creating = false;
@@ -8184,6 +8300,16 @@ impl App {
                     self.toasts.remove(index);
                 }
             }
+            Action::RetryNotificationReply(index) => {
+                if self
+                    .toasts
+                    .get(index)
+                    .and_then(|toast| toast.notification_reply.as_ref())
+                    .is_some_and(|reply| self.send_notification_reply(reply))
+                {
+                    self.toasts.remove(index);
+                }
+            }
             Action::Reply(id) => {
                 // Replying while editing starts a new message: the edited
                 // text must not go out as the reply.
@@ -10389,6 +10515,7 @@ impl App {
             message,
             kind: ToastKind::Info,
             created: Instant::now(),
+            notification_reply: None,
         });
         while self
             .toasts
@@ -10461,32 +10588,45 @@ impl App {
     }
 
     pub fn toast_error(&mut self, message: impl Into<String>) {
-        let message = message.into();
+        self.push_error_toast(message.into(), None);
+    }
+
+    fn push_error_toast(
+        &mut self,
+        message: String,
+        notification_reply: Option<crate::notify::NotificationReply>,
+    ) {
         let said = self.toast_said(&message);
         self.announcer.say(crate::announcer::Category::Error, said);
         log::warn!("an operation failed; details are shown in the window");
         // Errors stay until dismissed: a repeat moves to the end instead of
         // stacking, and only the newest few are kept.
-        self.toasts
-            .retain(|toast| toast.kind != ToastKind::Error || toast.message != message);
-        while self
-            .toasts
-            .iter()
-            .filter(|toast| toast.kind == ToastKind::Error)
-            .count()
-            >= MAX_ERROR_TOASTS
-        {
-            let oldest = self
+        if notification_reply.is_none() {
+            let plain_error = |toast: &Toast| {
+                toast.kind == ToastKind::Error && toast.notification_reply.is_none()
+            };
+            self.toasts
+                .retain(|toast| !plain_error(toast) || toast.message != message);
+            while self
                 .toasts
                 .iter()
-                .position(|toast| toast.kind == ToastKind::Error)
-                .expect("counted above");
-            self.toasts.remove(oldest);
+                .filter(|toast| plain_error(toast))
+                .count()
+                >= MAX_ERROR_TOASTS
+            {
+                let oldest = self
+                    .toasts
+                    .iter()
+                    .position(plain_error)
+                    .expect("counted above");
+                self.toasts.remove(oldest);
+            }
         }
         self.toasts.push(Toast {
             message,
             kind: ToastKind::Error,
             created: Instant::now(),
+            notification_reply,
         });
     }
 
@@ -10588,6 +10728,7 @@ impl App {
         self.tick_audio(ctx);
         self.tick_video(ctx);
         self.apply_actions(ctx);
+        self.handle_notification_replies();
         self.sync_chat_export_permission();
         self.sync_prefetch();
         self.hold_media();
@@ -12632,6 +12773,17 @@ fn notification_eligible(chat: &Chat, now: i64, message_at: i64) -> bool {
         return false;
     }
     now - message_at <= 60
+}
+
+fn notification_reply_allowed(account: &crate::account::Account, id: &str) -> bool {
+    account.settings.notifications
+        && account.link.is_connected()
+        && !account.blocklist.contains(id)
+        && account
+            .chats
+            .iter()
+            .find(|chat| chat.id == id)
+            .is_some_and(|chat| !chat.locked && !chat.archived && chat.can_send())
 }
 
 mod calls;
@@ -15456,6 +15608,138 @@ mod tests {
             app.app_lock.deferred.as_slice(),
             [crate::app_lock::Deferred::Message(target)] if target.account.as_str() == "2"
         ));
+    }
+
+    #[test]
+    fn a_notification_reply_uses_the_receiving_account_and_leaves_drafts_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut commands) = two_accounts(directory.path());
+        let chat = "15550003333@s.whatsapp.net";
+        for account in &mut app.accounts {
+            account.chats.push(Chat::new(chat.into(), "Ada".into()));
+            account
+                .drafts
+                .insert(chat.into(), "a different draft".into());
+        }
+        let target = crate::notify::NotificationTarget {
+            account: app.accounts[1].id.clone(),
+            chat: chat.into(),
+            message: Some("m1".into()),
+        };
+        app.notification_replies
+            .lock()
+            .unwrap()
+            .push(crate::notify::NotificationReply {
+                target,
+                text: "  Hello 🙂  ".into(),
+            });
+
+        app.handle_notification_replies();
+        app.handle_notification_replies();
+
+        assert!(matches!(
+            commands.try_recv().unwrap(),
+            Command::ReplyNotification { chat: to, text } if to == chat && text == "Hello 🙂"
+        ));
+        assert!(commands.try_recv().is_err());
+        assert_eq!(app.active, 0);
+        assert!(app.actions.is_empty());
+        for account in &app.accounts {
+            assert_eq!(account.drafts[chat], "a different draft");
+        }
+    }
+
+    #[test]
+    fn a_notification_reply_rechecks_locks_and_connectivity() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut commands) = two_accounts(directory.path());
+        let chat = "15550003333@s.whatsapp.net";
+        app.accounts[1]
+            .chats
+            .push(Chat::new(chat.into(), "Ada".into()));
+        let target = crate::notify::NotificationTarget {
+            account: app.accounts[1].id.clone(),
+            chat: chat.into(),
+            message: Some("m1".into()),
+        };
+        let reply = |app: &mut App, text: &str| {
+            app.notification_replies
+                .lock()
+                .unwrap()
+                .push(crate::notify::NotificationReply {
+                    target: target.clone(),
+                    text: text.into(),
+                });
+            app.handle_notification_replies();
+        };
+
+        reply(&mut app, "  ");
+        assert!(app.actions.is_empty());
+        app.accounts[1].chats[0].locked = true;
+        reply(&mut app, "chat locked");
+        app.accounts[1].chats[0].locked = false;
+        app.accounts[1].link = LinkStatus::Connecting;
+        reply(&mut app, "offline");
+        app.accounts[1].link = LinkStatus::Connected;
+        app.app_lock = crate::app_lock::AppLock::new(true);
+        reply(&mut app, "app locked");
+        app.app_lock.release();
+        app.settings.notification_content = false;
+        reply(&mut app, "previews hidden");
+
+        assert!(commands.try_recv().is_err());
+        assert!(app.app_lock.deferred.is_empty());
+        assert_eq!(app.toasts.len(), 4);
+        assert!(
+            app.toasts
+                .iter()
+                .all(|toast| toast.kind == ToastKind::Error && toast.notification_reply.is_some())
+        );
+    }
+
+    #[test]
+    fn a_refused_notification_reply_can_be_retried_without_touching_the_draft() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut commands) = two_accounts(directory.path());
+        let chat = "15550003333@s.whatsapp.net";
+        app.accounts[1]
+            .chats
+            .push(Chat::new(chat.into(), "Ada".into()));
+        app.accounts[1]
+            .drafts
+            .insert(chat.into(), "Keep this draft".into());
+        app.accounts[1].link = LinkStatus::Connecting;
+        app.composer = "Keep the active composer".into();
+        app.active = 1;
+        app.apply_backend_event(
+            Event::NotificationReplyRefused {
+                chat: chat.into(),
+                text: "Try again".into(),
+            },
+            false,
+        );
+        app.active = 0;
+
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::ShowWindow))
+        );
+        let ctx = egui::Context::default();
+        app.apply(Action::RetryNotificationReply(0), &ctx);
+        assert_eq!(app.toasts.len(), 1);
+        assert!(commands.try_recv().is_err());
+
+        app.accounts[1].link = LinkStatus::Connected;
+        app.apply(Action::RetryNotificationReply(0), &ctx);
+        assert!(matches!(
+            commands.try_recv().unwrap(),
+            Command::ReplyNotification { chat: to, text } if to == chat && text == "Try again"
+        ));
+        assert!(app.toasts.is_empty());
+        assert_eq!(app.active, 0);
+        assert_eq!(app.composer, "Keep the active composer");
+        assert_eq!(app.accounts[1].drafts[chat], "Keep this draft");
     }
 
     #[test]
@@ -27497,12 +27781,14 @@ mod app_lock_tests {
     #[test]
     fn notifications_while_locked_carry_no_chat_sender_text_or_picture() {
         let mut app = unlocked_app();
+        app.link = LinkStatus::Connected;
         let message = incoming(&mut app);
         app.chats[0].notification_sound = Some(crate::settings::NotificationSound::Alert);
         app.maybe_notify(CHAT, &message);
         let shown = app.notifications.shown.last().unwrap().clone();
         assert_eq!(shown.title, "Ada Lovelace");
         assert_eq!(shown.body, "the engine is ready");
+        assert!(shown.can_reply);
 
         app.lock_app();
         app.maybe_notify(CHAT, &message);
@@ -27510,6 +27796,7 @@ mod app_lock_tests {
         assert_eq!(shown.title, "ZapFast");
         assert_eq!(shown.body, "New message");
         assert_eq!(shown.picture, None);
+        assert!(!shown.can_reply);
         assert_eq!(
             shown.sound, app.settings.message_sound,
             "the chat's own sound would name it"

@@ -1110,6 +1110,7 @@ pub async fn run(
         late_older: VecDeque::new(),
         older_ids_match: false,
         interactive_sending: HashMap::new(),
+        notification_sending: HashSet::new(),
         awaiting_ack: HashMap::new(),
         send_turns: HashMap::new(),
         receipts_watch: None,
@@ -1553,6 +1554,7 @@ struct Worker {
     poll_history: poll_history::Requests,
     poll_sending: HashSet<(ChatId, String)>,
     interactive_sending: HashMap<(ChatId, String), String>,
+    notification_sending: HashSet<String>,
     /// Everything WhatsApp has not acknowledged yet, by id: our sent messages,
     /// whose first ack's server time replaces their local stamp, and direct
     /// disappearing-timer changes, which are written only once accepted.
@@ -4868,6 +4870,7 @@ impl Worker {
         self.favorite_chats = Default::default();
         self.poll_sending.clear();
         self.interactive_sending.clear();
+        self.notification_sending.clear();
         self.poll_history = Default::default();
         self.prefetch.reset_session();
         self.late_older.clear();
@@ -7543,7 +7546,10 @@ impl Worker {
                 quoting,
                 mentions,
                 preview,
-            } => self.send_text(chat, text, quoting, mentions, preview),
+            } => self.send_text(chat, text, quoting, mentions, preview, false),
+            Command::ReplyNotification { chat, text } => {
+                self.send_text(chat, text, None, Vec::new(), None, true);
+            }
             Command::FetchLinkPreview { url } => self.fetch_link_preview(url),
             Command::SendLocation {
                 chat,
@@ -9209,6 +9215,7 @@ impl Worker {
                 }
             }
             Command::Sent { chat, id, error } => {
+                let notification_reply = self.notification_sending.remove(&id);
                 let completed = self.interactive_sending.iter().find_map(
                     |((pending_chat, source), pending_id)| {
                         (pending_chat == &chat && pending_id == &id).then(|| source.clone())
@@ -9245,7 +9252,11 @@ impl Worker {
                 self.emit_chat(&chat);
                 self.advance_serial_forward(&id);
                 if let Some(error) = error {
-                    self.emit(Event::Error(format!("Message not sent: {error}")));
+                    if notification_reply {
+                        self.emit(Event::NotificationReplySendFailed);
+                    } else {
+                        self.emit(Event::Error(format!("Message not sent: {error}")));
+                    }
                 }
             }
             Command::Downloaded {
@@ -9827,7 +9838,15 @@ impl Worker {
         quoting: Option<crate::model::ReplyTarget>,
         mentions: Vec<String>,
         preview: Option<crate::model::ComposedPreview>,
+        notification_reply: bool,
     ) {
+        if notification_reply
+            && (!self.destination_writable(&chat)
+                || !matches!(self.archive.chat(&chat), Ok(Some(chat)) if !chat.locked && !chat.archived))
+        {
+            self.emit(Event::NotificationReplyRefused { chat, text });
+            return;
+        }
         let (context, shown) = match self.quote_target(&chat, quoting.as_ref()) {
             Ok(Some((context, shown))) => (Some(context), Some(shown)),
             Ok(None) => (None, None),
@@ -9837,13 +9856,18 @@ impl Worker {
             }
         };
         let (Some(client), Some(jid)) = (self.connected_client(), Self::jid_of(&chat)) else {
-            self.refuse(chat, quoting, Unsent::Text(text), Refusal::Offline);
+            if notification_reply {
+                self.emit(Event::NotificationReplyRefused { chat, text });
+            } else {
+                self.refuse(chat, quoting, Unsent::Text(text), Refusal::Offline);
+            }
             return;
         };
         let mut mentions = mentions;
         if self.wants_mention_all(&chat, &text) {
             crate::mentions::push_everyone_id(&mut mentions);
         }
+        let retained_reply = notification_reply.then(|| text.clone());
         let (mut message, content, thumbnail) =
             self.compose_text(text, context, &mentions, preview);
         let expiration = self.apply_ephemeral(&chat, &mut message);
@@ -9869,6 +9893,13 @@ impl Worker {
             thumbnail,
         };
         self.store_message(row, Some(message.encode_to_vec()), None);
+        if let Some(text) = retained_reply {
+            if !self.awaiting_ack.contains_key(&id) {
+                self.emit(Event::NotificationReplyRefused { chat, text });
+                return;
+            }
+            self.notification_sending.insert(id.clone());
+        }
         tokio::spawn(send_outgoing(
             client,
             self.commands.clone(),
@@ -20827,6 +20858,7 @@ mod receipt_tests {
             late_older: VecDeque::new(),
             older_ids_match: false,
             interactive_sending: HashMap::new(),
+            notification_sending: HashSet::new(),
             awaiting_ack: HashMap::new(),
             send_turns: HashMap::new(),
             receipts_watch: None,
@@ -25209,6 +25241,24 @@ mod receipt_tests {
             worker.archive.messages(PEER, None, 100).unwrap().len(),
             before
         );
+    }
+
+    #[tokio::test]
+    async fn an_offline_notification_reply_keeps_its_text_out_of_the_composer() {
+        let (mut worker, events, _, _) = worker();
+        worker.archive.ensure_chat(PEER, "Fixture").unwrap();
+        assert!(worker.destination_writable(PEER));
+        worker
+            .handle_command(Command::ReplyNotification {
+                chat: PEER.into(),
+                text: "Retain this reply".into(),
+            })
+            .await;
+        assert!(matches!(
+            events.try_iter().collect::<Vec<_>>().as_slice(),
+            [Event::NotificationReplyRefused { chat, text }]
+                if chat == PEER && text == "Retain this reply"
+        ));
     }
 
     #[tokio::test]

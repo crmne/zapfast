@@ -775,7 +775,11 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
                                             14.0,
                                             palette.secondary,
                                             palette.text,
-                                            &crate::i18n::gettext(app.locale, "Dismiss"),
+                                            &if toast.notification_reply.is_some() {
+                                                crate::i18n::gettext(app.locale, "Discard reply")
+                                            } else {
+                                                crate::i18n::gettext(app.locale, "Dismiss")
+                                            },
                                         );
                                         // Store the rect for interaction tests.
                                         ui.ctx().data_mut(|data| {
@@ -784,7 +788,25 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
                                         if close.clicked() {
                                             actions.push(Action::DismissToast(index));
                                         }
-                                        if theme::icon_button(
+                                        if let Some(reply) = &toast.notification_reply {
+                                            let enabled = app.can_retry_notification_reply(reply);
+                                            let retry = ui.add_enabled_ui(enabled, |ui| {
+                                                theme::icon_button(
+                                                    ui,
+                                                    Icon::Send,
+                                                    14.0,
+                                                    palette.secondary,
+                                                    palette.text,
+                                                    &crate::i18n::gettext(
+                                                        app.locale,
+                                                        "Retry notification reply",
+                                                    ),
+                                                )
+                                            });
+                                            if retry.inner.clicked() {
+                                                actions.push(Action::RetryNotificationReply(index));
+                                            }
+                                        } else if theme::icon_button(
                                             ui,
                                             Icon::Copy,
                                             14.0,

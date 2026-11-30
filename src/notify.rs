@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 pub use fastframe_dock::Badge;
 #[cfg(target_os = "windows")]
 pub use fastframe_dock::Taskbar;
+#[cfg(target_os = "windows")]
+mod windows_reply;
 
 /// The localized accessible text for the Windows unread overlay.
 #[cfg(any(target_os = "windows", test))]
@@ -98,6 +100,29 @@ pub fn hand_to_next_window(token: ActivationToken) {
     unsafe { std::env::set_var("XDG_ACTIVATION_TOKEN", token.0) };
 }
 
+#[derive(Clone)]
+pub(crate) struct NotificationReply {
+    pub target: NotificationTarget,
+    pub text: String,
+}
+
+impl std::fmt::Debug for NotificationReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NotificationReply(..)")
+    }
+}
+
+pub(crate) type ReplyQueue = Arc<Mutex<Vec<NotificationReply>>>;
+
+pub(crate) struct ReplyOffer {
+    #[cfg(target_os = "windows")]
+    pub replies: ReplyQueue,
+    #[cfg(target_os = "windows")]
+    pub placeholder: String,
+    #[cfg(target_os = "windows")]
+    pub send: String,
+}
+
 /// The key a call's notification waits under, apart from the chat's message
 /// notifications: answering a call takes back its own notification and leaves
 /// a message that arrived meanwhile on the desktop.
@@ -165,6 +190,7 @@ pub struct Shown {
     pub body: String,
     pub picture: Option<PathBuf>,
     pub sound: NotificationSound,
+    pub can_reply: bool,
 }
 
 impl Notifications {
@@ -230,7 +256,7 @@ impl Notifications {
     /// whose notifications are `limited` is allowed once, then refused for
     /// `THROTTLE_WINDOW` counted from the notification that was shown;
     /// refused messages do not extend the wait. The wait starts here, so a
-    /// burst of messages shows one notification; [`Self::show`] ends it again
+    /// burst of messages shows one notification. `show` ends it again
     /// if the desktop then fails to show that notification.
     pub fn allow(
         &self,
@@ -311,7 +337,7 @@ impl Notifications {
 
     /// Shows a notification; platform delivery runs outside the interface thread.
     #[expect(clippy::too_many_arguments)]
-    pub fn show(
+    pub(crate) fn show(
         &mut self,
         title: String,
         body: String,
@@ -319,6 +345,7 @@ impl Notifications {
         sound: NotificationSound,
         target: NotificationTarget,
         opened: Arc<Mutex<Vec<Click>>>,
+        reply: Option<ReplyOffer>,
         wake: impl Fn() + Send + 'static,
         limited: bool,
     ) {
@@ -339,6 +366,7 @@ impl Notifications {
                 body,
                 picture,
                 sound,
+                can_reply: reply.is_some(),
             });
             return;
         }
@@ -363,6 +391,7 @@ impl Notifications {
                     &sound,
                     target,
                     opened,
+                    reply,
                     wake,
                     cancelled,
                     failed,
@@ -504,8 +533,7 @@ fn notification_app_id() -> &'static str {
     }
 }
 
-/// Fastframe owns the platform adapters and one bounded native worker. This
-/// thread only keeps ZapFast's account-scoped cancellation and click routing.
+/// Keeps account-scoped cancellation and click routing outside the UI thread.
 #[expect(clippy::too_many_arguments)]
 fn deliver(
     title: &str,
@@ -514,6 +542,7 @@ fn deliver(
     sound: &NotificationSound,
     target: NotificationTarget,
     opened: Arc<Mutex<Vec<Click>>>,
+    reply: Option<ReplyOffer>,
     wake: impl Fn() + Send + 'static,
     mut cancelled: tokio::sync::oneshot::Receiver<Stop>,
     failed: impl FnOnce(),
@@ -566,6 +595,39 @@ fn deliver(
             let Some(wait) = before_showing(&mut cancelled) else { return; };
             wait
         } else { false };
+        #[cfg(target_os = "windows")]
+        if let Some(reply) = &reply
+            && may_wait
+            && windows_reply::input_supported()
+        {
+            let (events, mut responses) = tokio::sync::mpsc::unbounded_channel();
+            match windows_reply::show(title, body, picture, sound, reply, events) {
+                Ok(toast) => {
+                    use windows_reply::Response;
+                    tokio::select! {
+                        biased;
+                        _ = &mut cancelled => toast.close(),
+                        response = responses.recv() => match response {
+                            Some(Response::Open) => {
+                                opened.lock().unwrap_or_else(|p| p.into_inner()).push(target.into());
+                                wake();
+                            }
+                            Some(Response::Reply(text)) => {
+                                reply.replies.lock().unwrap_or_else(|p| p.into_inner())
+                                    .push(NotificationReply { target, text });
+                                wake();
+                            }
+                            Some(Response::Failed) => failed(),
+                            _ => {}
+                        }
+                    }
+                    return;
+                }
+                Err(error) => log::debug!("inline notification unavailable on Windows: {error}"),
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = reply;
         let mut notification = Notification::new(title).body(body).category("im.received").sound(native_sound(sound)).action("default", "Open");
         if let Some(picture) = picture { notification = notification.image(picture); }
         let (events, mut responses) = tokio::sync::mpsc::unbounded_channel();
@@ -877,6 +939,7 @@ mod tests {
                 message: Some("test-message".into()),
             },
             Default::default(),
+            None,
             || {},
             false,
         );
