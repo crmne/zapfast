@@ -487,8 +487,9 @@ fn run() -> eframe::Result<()> {
                     // Registered here rather than in `attach`, which headless
                     // tests call too: they must never start a browser.
                     #[cfg(all(unix, not(target_os = "macos")))]
-                    cc.egui_ctx
-                        .add_plugin(zapfast::opener::DetachedLinks::default());
+                    let links = zapfast::opener::Links::default();
+                    #[cfg(all(unix, not(target_os = "macos")))]
+                    cc.egui_ctx.add_plugin(links.plugin());
                     #[cfg(feature = "demo")]
                     if cli.demo_macos {
                         zapfast::theme::preview_macos(&cc.egui_ctx);
@@ -496,6 +497,8 @@ fn run() -> eframe::Result<()> {
                     Ok(Box::new(Shell {
                         app,
                         window_recovery_checked: false,
+                        #[cfg(all(unix, not(target_os = "macos")))]
+                        links,
                         stalls: Default::default(),
                         transparent,
                         update_receipt: receipt,
@@ -666,6 +669,9 @@ fn native_options(
 struct Shell {
     /// Whether this window's first frame checked that a monitor shows it.
     window_recovery_checked: bool,
+    /// Opens this window's links with an activation token.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    links: zapfast::opener::Links,
     /// Logs an update that froze the window for a moment.
     stalls: fastframe_shell::StallWatch,
     /// Whether this window was made transparent, for the Messages theme.
@@ -795,6 +801,8 @@ impl Shell {
         }
         app.background_frame(ctx);
         app.window_logic(ctx);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.links.drive(ctx, frame);
         #[cfg(target_os = "windows")]
         if let (Some(window), Some(count)) = (frame.winit_window(), app.taskbar_badge_count())
             && let Some(at) = self.taskbar.show(
