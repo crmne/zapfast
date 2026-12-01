@@ -13287,9 +13287,9 @@ mod tests {
         render(app, ctx);
     }
 
-    /// File selection keeps cropping bound to the chosen photo; cancellation drops the complete draft.
+    /// File selection keeps cropping bound to the chosen photo; cancellation keeps the draft.
     #[test]
-    fn attachment_review_switches_files_preserves_cropping_and_discards_caption() {
+    fn attachment_review_switches_files_and_keeps_the_draft_on_discard() {
         let mut app = app();
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
@@ -13346,7 +13346,7 @@ mod tests {
         assert_eq!(app.composer, "Look at these");
         click_review_button(&mut app, &ctx, "Discard attachments");
         assert!(app.pending.is_empty());
-        assert!(app.composer.is_empty(), "Close discards the caption");
+        assert_eq!(app.composer, "Look at these", "Close keeps the draft");
         render(&mut app, &ctx);
         assert!(
             !app.copy_rows.lock().unwrap().is_empty(),
@@ -13367,7 +13367,7 @@ mod tests {
             vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
         );
         assert!(app.pending.is_empty(), "Escape cancels the review too");
-        assert!(app.composer.is_empty(), "Escape discards the caption");
+        assert_eq!(app.composer, "Another caption", "Escape keeps the draft");
     }
 
     /// A large paste renders without resizing; bounded backend pixels are uploaded on a later frame.
