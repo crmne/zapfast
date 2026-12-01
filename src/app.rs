@@ -688,7 +688,7 @@ pub struct App {
     pub pdf_preview: Option<crate::pdf_preview::PreviewState>,
     /// Demo/test: document points to select once the preview's text is indexed.
     #[cfg(any(test, feature = "demo"))]
-    pub(crate) demo_pdf_selection: Option<(egui::Pos2, egui::Pos2)>,
+    pub demo_pdf_selection: Option<(egui::Pos2, egui::Pos2)>,
     /// The motion photo whose clip plays over it: its chat and message.
     pub motion_playing: Option<(ChatId, String)>,
     /// Sticker currently shown large.
@@ -8080,6 +8080,9 @@ impl App {
                 if let Some(preview) = &mut self.pdf_preview {
                     preview.close_search();
                 }
+                ctx.memory_mut(|memory| {
+                    memory.request_focus(crate::pdf_preview::PreviewState::document_id())
+                });
             }
             Action::PdfMatch(step) => {
                 if let Some(preview) = &mut self.pdf_preview {
@@ -16762,6 +16765,27 @@ mod tests {
         let preview = app.pdf_preview.as_ref().expect("the preview stays open");
         assert!(!preview.search_open());
         assert_eq!(preview.query(), "");
+    }
+
+    #[test]
+    fn closing_pdf_search_moves_focus_to_the_document_canvas() {
+        let (mut app, ctx) = clipboard_app();
+        let mut preview =
+            crate::pdf_preview::PreviewState::new(PathBuf::from("fixture.pdf"), "fixture".into());
+        preview.open_search();
+        app.pdf_preview = Some(preview);
+        ctx.memory_mut(|memory| {
+            memory.request_focus(crate::pdf_preview::PreviewState::search_id())
+        });
+        app.actions.push(Action::ClosePdfSearch);
+        app.apply_actions(&ctx);
+        assert!(
+            ctx.memory(|memory| memory.has_focus(crate::pdf_preview::PreviewState::document_id()))
+        );
+        assert!(
+            !app.pdf_preview.as_ref().unwrap().search_open(),
+            "the search field is closed"
+        );
     }
 
     #[test]

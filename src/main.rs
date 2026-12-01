@@ -449,6 +449,7 @@ fn run() -> eframe::Result<()> {
     let shot = cli.demo_shot.clone().map(|path| Shot {
         path,
         due: std::time::Instant::now() + std::time::Duration::from_millis(cli.demo_shot_delay),
+        wait_for_pdf_selection: pdf_selection_demo(cli.demo_page.as_deref()),
         asked: false,
         image: Default::default(),
     });
@@ -732,9 +733,17 @@ struct Shell {
 struct Shot {
     path: std::path::PathBuf,
     due: std::time::Instant,
+    /// PDF selection lands only after the worker's final text batch and the
+    /// page has a size, so a fixed delay cannot guarantee the capture sees it.
+    wait_for_pdf_selection: bool,
     asked: bool,
     /// The picture, once the window has drawn it.
     image: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>,
+}
+
+#[cfg(feature = "demo")]
+fn pdf_selection_demo(page: Option<&str>) -> bool {
+    page.is_some_and(|page| page.split(',').any(|part| part.trim() == "pdf-selection"))
 }
 
 #[cfg(feature = "demo")]
@@ -744,7 +753,9 @@ impl Shell {
             return;
         };
         ctx.request_repaint();
-        if !shot.asked && std::time::Instant::now() >= shot.due {
+        let selection_pending =
+            shot.wait_for_pdf_selection && self.app.demo_pdf_selection.is_some();
+        if !shot.asked && std::time::Instant::now() >= shot.due && !selection_pending {
             let taken = std::sync::Arc::clone(&shot.image);
             ctx.request_screenshot(move |image| {
                 *taken.lock().unwrap_or_else(|p| p.into_inner()) = Some(image);
@@ -1067,6 +1078,13 @@ mod target_cli_tests {
 #[cfg(all(test, feature = "demo"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn demo_shot_waits_for_pdf_selection_only_on_that_page() {
+        assert!(pdf_selection_demo(Some("pdf-preview,pdf-selection")));
+        assert!(!pdf_selection_demo(Some("pdf-preview")));
+        assert!(!pdf_selection_demo(None));
+    }
 
     #[test]
     fn tour_cli_accepts_manual_and_delayed_starts() {

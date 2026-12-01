@@ -394,6 +394,9 @@ fn search_widgets(
             let mut query = preview.query().to_owned();
             let search = egui::TextEdit::singleline(&mut query)
                 .id(PreviewState::search_id())
+                // Closed, the field is a fading picture: keep it from taking
+                // focus or clicks until the animation is done.
+                .interactive(preview.search_open())
                 .hint_text(crate::i18n::gettext(locale, "Find in PDF"))
                 .desired_width(ui.available_width().max(72.0))
                 .show(ui)

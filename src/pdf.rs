@@ -18,8 +18,8 @@ use hayro::hayro_interpret::{
     InterpreterSettings, SoftMask, TransformExt, interpret_page,
 };
 use hayro::hayro_syntax::object::dict::Dict;
-use hayro::hayro_syntax::object::dict::keys::{PREV, XREF_STM};
-use hayro::hayro_syntax::object::{Object, ObjectIdentifier, Stream};
+use hayro::hayro_syntax::object::dict::keys::{PREV, TYPE, XREF_STM};
+use hayro::hayro_syntax::object::{Name, Object, ObjectIdentifier, Stream};
 use hayro::hayro_syntax::reader::{Reader, ReaderContext, ReaderExt};
 use hayro::hayro_syntax::{Filter, Pdf};
 use hayro::kurbo::{Point, Rect as KurboRect};
@@ -464,6 +464,7 @@ fn load(path: &Path, cancelled: &AtomicBool) -> Result<Pdf, &'static str> {
     // `Pdf::new` decodes the cross-reference stream before it exposes any
     // object bounds, so count that inflation before construction.
     cross_reference_streams_within_bounds(&bytes, MAX_DECODED_STREAM_BYTES, cancelled)?;
+    object_streams_within_bounds(&bytes, MAX_DECODED_STREAM_BYTES, cancelled)?;
     let pdf = Pdf::new(bytes).map_err(|_| "This file is not a readable PDF.")?;
     if pdf.len() > MAX_OBJECTS {
         return Err("This PDF is too complex to preview.");
@@ -570,11 +571,11 @@ fn cross_reference_streams_within_bounds(
         if stopped(cancelled) {
             return Err("This PDF is no longer available.");
         }
-        if offset >= data.len()
-            || visited.contains(&offset)
-            || visited.len() >= MAX_XREF_CHAIN_DEPTH
-        {
+        if offset >= data.len() || visited.contains(&offset) {
             continue;
+        }
+        if visited.len() >= MAX_XREF_CHAIN_DEPTH {
+            return Err("This PDF is too complex to preview.");
         }
         visited.push(offset);
         let mut reader = Reader::new(data);
@@ -591,6 +592,45 @@ fn cross_reference_streams_within_bounds(
             pending.extend(xref_predecessors(stream.dict()));
         } else if let Some(trailer) = xref_table_trailer(&mut reader, &context) {
             pending.extend(xref_predecessors(&trailer));
+        }
+    }
+    Ok(())
+}
+
+/// Hayro decodes every `/ObjStm` it finds while scanning for a fallback xref,
+/// and again when it resolves an object stored in one. Bound those streams in
+/// the raw bytes before construction, since the object budget only exists
+/// after `Pdf::new` returns.
+fn object_streams_within_bounds(
+    data: &[u8],
+    limit: u64,
+    cancelled: &AtomicBool,
+) -> Result<(), &'static str> {
+    let context = ReaderContext::dummy();
+    let mut pos = 0usize;
+    while pos + 1 < data.len() {
+        if stopped(cancelled) {
+            return Err("This PDF is no longer available.");
+        }
+        let Some(relative) = data[pos..].windows(2).position(|window| window == b"<<") else {
+            break;
+        };
+        let start = pos + relative;
+        let mut reader = Reader::new(data);
+        reader.jump(start);
+        if let Some(dict) = reader.read_with_context::<Dict<'_>>(&context)
+            && dict.get::<Name<'_>>(TYPE).as_deref() == Some(b"ObjStm")
+        {
+            let mut stream_reader = Reader::new(data);
+            stream_reader.jump(start);
+            if let Some(stream) = stream_reader.read_with_context::<Stream<'_>>(&context) {
+                data_stream_within_bounds(&stream, &stream.filters(), limit)?;
+                pos = stream_reader.offset().max(start + 2);
+            } else {
+                pos = start + 2;
+            }
+        } else {
+            pos = start + 2;
         }
     }
     Ok(())
@@ -1363,6 +1403,58 @@ mod tests {
         assert!(
             cross_reference_streams_within_bounds(&bytes, 64, &cancelled).is_err(),
             "the xref bomb must be refused before `Pdf::new` decodes it"
+        );
+    }
+
+    #[test]
+    fn xref_preflight_refuses_unvisited_sections_at_the_chain_cap() {
+        let mut bytes = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for index in 0..=MAX_XREF_CHAIN_DEPTH {
+            offsets.push(bytes.len());
+            let previous = index
+                .checked_sub(1)
+                .map(|earlier| format!(" /Prev {}", offsets[earlier]))
+                .unwrap_or_default();
+            bytes.extend_from_slice(
+                format!(
+                    "xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 1 /Root 1 0 R{previous} >>\n"
+                )
+                .as_bytes(),
+            );
+        }
+        bytes.extend_from_slice(
+            format!("startxref\n{}\n%%EOF\n", offsets[MAX_XREF_CHAIN_DEPTH]).as_bytes(),
+        );
+        let cancelled = AtomicBool::new(false);
+        assert_eq!(
+            cross_reference_streams_within_bounds(&bytes, 64, &cancelled),
+            Err("This PDF is too complex to preview."),
+            "a chain past the cap must not succeed with unchecked sections"
+        );
+    }
+
+    #[test]
+    fn object_stream_decode_is_bounded_before_pdf_new() {
+        use std::io::Write;
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        encoder.write_all(&vec![b'x'; 4_096]).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let mut bytes = b"%PDF-1.5\n".to_vec();
+        bytes.extend_from_slice(
+            format!(
+                "1 0 obj\n<< /Type /ObjStm /N 1 /First 8 /Length {} /Filter /FlateDecode >>\nstream\n",
+                compressed.len()
+            )
+            .as_bytes(),
+        );
+        bytes.extend_from_slice(&compressed);
+        bytes.extend_from_slice(b"\nendstream\nendobj\n");
+        let cancelled = AtomicBool::new(false);
+        assert_eq!(
+            object_streams_within_bounds(&bytes, 64, &cancelled),
+            Err("This PDF has a stream that expands too far."),
+            "the fallback scan must not inflate an object stream past the bound"
         );
     }
 
