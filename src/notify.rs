@@ -103,6 +103,7 @@ pub fn hand_to_next_window(token: ActivationToken) {
 #[derive(Clone)]
 pub(crate) struct NotificationReply {
     pub target: NotificationTarget,
+    pub session: u64,
     pub text: String,
 }
 
@@ -115,6 +116,8 @@ impl std::fmt::Debug for NotificationReply {
 pub(crate) type ReplyQueue = Arc<Mutex<Vec<NotificationReply>>>;
 
 pub(crate) struct ReplyOffer {
+    #[cfg(target_os = "windows")]
+    pub session: u64,
     #[cfg(target_os = "windows")]
     pub replies: ReplyQueue,
     #[cfg(target_os = "windows")]
@@ -155,6 +158,12 @@ enum Stop {
     /// Newer notifications took its place: leave it on the desktop, but stop
     /// waiting, so a click on it no longer opens the chat.
     Release,
+}
+
+impl Stop {
+    fn closes_notification(self) -> bool {
+        self == Self::Close
+    }
 }
 
 /// What a notification still to be shown was told meanwhile: `None` when its
@@ -606,7 +615,9 @@ fn deliver(
                     use windows_reply::Response;
                     tokio::select! {
                         biased;
-                        _ = &mut cancelled => toast.close(),
+                        stop = &mut cancelled => {
+                            if stop.map_or(true, Stop::closes_notification) { toast.close(); }
+                        }
                         response = responses.recv() => match response {
                             Some(Response::Open) => {
                                 opened.lock().unwrap_or_else(|p| p.into_inner()).push(target.into());
@@ -614,7 +625,7 @@ fn deliver(
                             }
                             Some(Response::Reply(text)) => {
                                 reply.replies.lock().unwrap_or_else(|p| p.into_inner())
-                                    .push(NotificationReply { target, text });
+                                    .push(NotificationReply { target, session: reply.session, text });
                                 wake();
                             }
                             Some(Response::Failed) => failed(),
@@ -639,7 +650,7 @@ fn deliver(
             tokio::select! {
                 biased;
                 stop = &mut cancelled, if may_wait => {
-                    if stop != Ok(Stop::Release) { handle.close(); }
+                    if stop.map_or(true, Stop::closes_notification) { handle.close(); }
                     return;
                 }
                 response = responses.recv() => match response {
@@ -869,7 +880,7 @@ mod tests {
             .map(|index| notifications.register(&account("1"), &format!("chat {}", index % 3)))
             .collect();
         let mut newest = notifications.register(&account("1"), "chat 0");
-        assert_eq!(waiting[0].try_recv(), Ok(Stop::Release));
+        assert!(!waiting[0].try_recv().unwrap().closes_notification());
         for later in &mut waiting[1..] {
             assert_eq!(later.try_recv(), Err(TryRecvError::Empty));
         }
@@ -879,8 +890,8 @@ mod tests {
 
         // Reading a chat still closes what is left of it.
         notifications.clear(&account("1"), "chat 0");
-        assert_eq!(newest.try_recv(), Ok(Stop::Close));
-        assert_eq!(waiting[3].try_recv(), Ok(Stop::Close));
+        assert!(newest.try_recv().unwrap().closes_notification());
+        assert!(waiting[3].try_recv().unwrap().closes_notification());
         assert_eq!(waiting[1].try_recv(), Err(TryRecvError::Empty));
     }
 

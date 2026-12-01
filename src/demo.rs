@@ -2230,6 +2230,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             "notification-reply-before" => app.toast("Couldn't send notification reply"),
             "notification-reply-after" => {
                 app.keep_notification_reply(crate::notify::NotificationReply {
+                    session: 0,
                     target: crate::notify::NotificationTarget {
                         account: app.account().id.clone(),
                         chat: SAMPLES[0].id.into(),

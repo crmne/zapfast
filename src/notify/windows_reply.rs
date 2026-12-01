@@ -205,6 +205,7 @@ mod tests {
     #[test]
     fn native_notification_reply_has_a_bound_text_field_and_literal_preview() {
         let reply = ReplyOffer {
+            session: 0,
             replies: Default::default(),
             placeholder: "Type a reply".into(),
             send: "Send".into(),

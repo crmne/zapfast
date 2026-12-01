@@ -4893,6 +4893,7 @@ impl Worker {
         self.awaiting_ack.clear();
         self.early_acks.clear();
         self.account_session = self.account_session.wrapping_add(1);
+        self.emit(Event::NotificationSession(self.account_session));
         self.group_pictures_sent.clear();
         self.me_pn = None;
         self.me_lid = None;
@@ -7546,9 +7547,16 @@ impl Worker {
                 quoting,
                 mentions,
                 preview,
-            } => self.send_text(chat, text, quoting, mentions, preview, false),
-            Command::ReplyNotification { chat, text } => {
-                self.send_text(chat, text, None, Vec::new(), None, true);
+            } => self.send_text(chat, text, quoting, mentions, preview, None),
+            Command::ReplyNotification {
+                session,
+                chat,
+                text,
+            } => {
+                if session == self.account_session {
+                    let chat = self.canonical_str(&chat);
+                    self.send_text(chat, text, None, Vec::new(), None, Some(session));
+                }
             }
             Command::FetchLinkPreview { url } => self.fetch_link_preview(url),
             Command::SendLocation {
@@ -9838,13 +9846,17 @@ impl Worker {
         quoting: Option<crate::model::ReplyTarget>,
         mentions: Vec<String>,
         preview: Option<crate::model::ComposedPreview>,
-        notification_reply: bool,
+        notification_session: Option<u64>,
     ) {
-        if notification_reply
+        if let Some(session) = notification_session
             && (!self.destination_writable(&chat)
                 || !matches!(self.archive.chat(&chat), Ok(Some(chat)) if !chat.locked && !chat.archived))
         {
-            self.emit(Event::NotificationReplyRefused { chat, text });
+            self.emit(Event::NotificationReplyRefused {
+                session,
+                chat,
+                text,
+            });
             return;
         }
         let (context, shown) = match self.quote_target(&chat, quoting.as_ref()) {
@@ -9856,8 +9868,12 @@ impl Worker {
             }
         };
         let (Some(client), Some(jid)) = (self.connected_client(), Self::jid_of(&chat)) else {
-            if notification_reply {
-                self.emit(Event::NotificationReplyRefused { chat, text });
+            if let Some(session) = notification_session {
+                self.emit(Event::NotificationReplyRefused {
+                    session,
+                    chat,
+                    text,
+                });
             } else {
                 self.refuse(chat, quoting, Unsent::Text(text), Refusal::Offline);
             }
@@ -9867,7 +9883,7 @@ impl Worker {
         if self.wants_mention_all(&chat, &text) {
             crate::mentions::push_everyone_id(&mut mentions);
         }
-        let retained_reply = notification_reply.then(|| text.clone());
+        let retained_reply = notification_session.map(|session| (session, text.clone()));
         let (mut message, content, thumbnail) =
             self.compose_text(text, context, &mentions, preview);
         let expiration = self.apply_ephemeral(&chat, &mut message);
@@ -9893,9 +9909,13 @@ impl Worker {
             thumbnail,
         };
         self.store_message(row, Some(message.encode_to_vec()), None);
-        if let Some(text) = retained_reply {
+        if let Some((session, text)) = retained_reply {
             if !self.awaiting_ack.contains_key(&id) {
-                self.emit(Event::NotificationReplyRefused { chat, text });
+                self.emit(Event::NotificationReplyRefused {
+                    session,
+                    chat,
+                    text,
+                });
                 return;
             }
             self.notification_sending.insert(id.clone());
@@ -25250,15 +25270,42 @@ mod receipt_tests {
         assert!(worker.destination_writable(PEER));
         worker
             .handle_command(Command::ReplyNotification {
+                session: 0,
                 chat: PEER.into(),
                 text: "Retain this reply".into(),
             })
             .await;
         assert!(matches!(
             events.try_iter().collect::<Vec<_>>().as_slice(),
-            [Event::NotificationReplyRefused { chat, text }]
+            [Event::NotificationReplyRefused { session: 0, chat, text }]
                 if chat == PEER && text == "Retain this reply"
         ));
+    }
+
+    #[tokio::test]
+    async fn a_notification_reply_resolves_lids_and_rejects_a_previous_session() {
+        let (mut worker, events, _, _) = worker();
+        let lid = "200000000000001";
+        worker.archive.ensure_chat(PEER, "Fixture").unwrap();
+        worker.learn_lid(lid, PEER.split_once('@').unwrap().0);
+        let _ = events.try_iter().count();
+        worker.account_session = 1;
+
+        let reply = |session| Command::ReplyNotification {
+            session,
+            chat: format!("{lid}@lid"),
+            text: "Fixture reply".into(),
+        };
+        worker.handle_command(reply(0)).await;
+        assert!(events.try_recv().is_err());
+
+        worker.handle_command(reply(1)).await;
+        assert!(matches!(
+            events.try_iter().collect::<Vec<_>>().as_slice(),
+            [Event::NotificationReplyRefused { session: 1, chat, text }]
+                if chat == PEER && text == "Fixture reply"
+        ));
+        assert!(worker.archive.messages(PEER, None, 100).unwrap().is_empty());
     }
 
     #[tokio::test]

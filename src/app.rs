@@ -2570,15 +2570,12 @@ impl App {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner()),
         );
-        for crate::notify::NotificationReply { target, text } in replies {
-            let text = text.trim();
+        for mut reply in replies {
+            let text = reply.text.trim();
             if text.is_empty() {
                 continue;
             }
-            let reply = crate::notify::NotificationReply {
-                target,
-                text: text.to_owned(),
-            };
+            reply.text = text.to_owned();
             if !self.send_notification_reply(&reply) {
                 self.keep_notification_reply(reply);
             }
@@ -2587,38 +2584,43 @@ impl App {
 
     fn notification_reply_account(
         &self,
-        target: &crate::notify::NotificationTarget,
+        reply: &crate::notify::NotificationReply,
     ) -> Option<&Account> {
         if self.app_lock.is_locked() || !self.settings.notification_content {
             return None;
         }
-        self.accounts.iter().find(|account| {
-            account.id == target.account && notification_reply_allowed(account, &target.chat)
-        })
+        let account = self.accounts.iter().find(|account| {
+            account.id == reply.target.account && account.notification_session == reply.session
+        })?;
+        let chat = account
+            .notification_chat_aliases
+            .get(&reply.target.chat)
+            .unwrap_or(&reply.target.chat);
+        notification_reply_allowed(account, chat).then_some(account)
     }
 
     pub(crate) fn can_retry_notification_reply(
         &self,
         reply: &crate::notify::NotificationReply,
     ) -> bool {
-        self.notification_reply_account(&reply.target).is_some()
+        self.notification_reply_account(reply).is_some()
     }
 
     fn send_notification_reply(&self, reply: &crate::notify::NotificationReply) -> bool {
-        self.notification_reply_account(&reply.target)
+        self.notification_reply_account(reply)
             .is_some_and(|account| {
-                account
-                    .backend
-                    .send_notification_reply(reply.target.chat.clone(), reply.text.clone())
+                account.backend.send_notification_reply(
+                    reply.session,
+                    reply.target.chat.clone(),
+                    reply.text.clone(),
+                )
             })
     }
 
     pub(crate) fn keep_notification_reply(&mut self, reply: crate::notify::NotificationReply) {
-        if !self
-            .accounts
-            .iter()
-            .any(|account| account.id == reply.target.account)
-        {
+        if !self.accounts.iter().any(|account| {
+            account.id == reply.target.account && account.notification_session == reply.session
+        }) {
             return;
         }
         let message =
@@ -2723,6 +2725,8 @@ impl App {
             && notification_reply_allowed(self.account(), chat_id)
         {
             Some(crate::notify::ReplyOffer {
+                #[cfg(target_os = "windows")]
+                session: self.account().notification_session,
                 #[cfg(target_os = "windows")]
                 replies: std::sync::Arc::clone(&self.notification_replies),
                 #[cfg(target_os = "windows")]
@@ -3904,8 +3908,9 @@ impl App {
                     && let Some(Dialog::ConfirmBlock { chat, .. }) = &mut self.dialog
                     && chat == &from
                 {
-                    *chat = to;
+                    *chat = to.clone();
                 }
+                self.notification_chat_aliases.insert(from, to);
                 self.blocklist = state;
                 self.apply_backend_event(Event::Chats(chats), live);
             }
@@ -5075,13 +5080,24 @@ impl App {
                 unsent,
                 reason,
             } => self.send_refused(chat, quoting, unsent, reason),
-            Event::NotificationReplyRefused { chat, text } => {
+            Event::NotificationSession(session) => {
+                self.notification_session = session;
+                self.notification_chat_aliases.clear();
+                let account = self.account().id.clone();
+                self.discard_notification_replies(&account);
+            }
+            Event::NotificationReplyRefused {
+                session,
+                chat,
+                text,
+            } => {
                 self.keep_notification_reply(crate::notify::NotificationReply {
                     target: crate::notify::NotificationTarget {
                         account: self.account().id.clone(),
                         chat,
                         message: None,
                     },
+                    session,
                     text,
                 });
             }
@@ -15631,6 +15647,7 @@ mod tests {
             .unwrap()
             .push(crate::notify::NotificationReply {
                 target,
+                session: 0,
                 text: "  Hello 🙂  ".into(),
             });
 
@@ -15639,7 +15656,8 @@ mod tests {
 
         assert!(matches!(
             commands.try_recv().unwrap(),
-            Command::ReplyNotification { chat: to, text } if to == chat && text == "Hello 🙂"
+            Command::ReplyNotification { session: 0, chat: to, text }
+                if to == chat && text == "Hello 🙂"
         ));
         assert!(commands.try_recv().is_err());
         assert_eq!(app.active, 0);
@@ -15647,6 +15665,57 @@ mod tests {
         for account in &app.accounts {
             assert_eq!(account.drafts[chat], "a different draft");
         }
+    }
+
+    #[test]
+    fn notification_replies_use_the_originating_accounts_session_and_mapping() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut commands) = two_accounts(directory.path());
+        let lid = "200000000000001@lid";
+        let chat = "15550003333@s.whatsapp.net";
+        let previous = "15550004444@s.whatsapp.net";
+        let mut reply = crate::notify::NotificationReply {
+            target: crate::notify::NotificationTarget {
+                account: app.accounts[1].id.clone(),
+                chat: lid.into(),
+                message: None,
+            },
+            session: 0,
+            text: "Fixture reply".into(),
+        };
+
+        app.accounts[0]
+            .notification_chat_aliases
+            .insert(lid.into(), previous.into());
+        app.active = 1;
+        app.accounts[1]
+            .notification_chat_aliases
+            .insert(lid.into(), previous.into());
+        app.apply_backend_event(Event::NotificationSession(1), false);
+        assert!(app.accounts[1].notification_chat_aliases.is_empty());
+        app.apply_backend_event(
+            Event::BlocklistMapped {
+                from: lid.into(),
+                to: chat.into(),
+                chats: vec![Chat::new(chat.into(), "Ada".into())],
+                state: app.blocklist.clone(),
+            },
+            false,
+        );
+        app.active = 0;
+        app.notification_replies.lock().unwrap().push(reply.clone());
+        app.handle_notification_replies();
+        assert!(commands.try_recv().is_err());
+        assert!(app.toasts.is_empty());
+
+        reply.session = 1;
+        app.notification_replies.lock().unwrap().push(reply);
+        app.handle_notification_replies();
+        assert!(matches!(
+            commands.try_recv().unwrap(),
+            Command::ReplyNotification { session: 1, chat: to, text }
+                if to == lid && text == "Fixture reply"
+        ));
     }
 
     #[test]
@@ -15668,6 +15737,7 @@ mod tests {
                 .unwrap()
                 .push(crate::notify::NotificationReply {
                     target: target.clone(),
+                    session: 0,
                     text: text.into(),
                 });
             app.handle_notification_replies();
@@ -15713,6 +15783,7 @@ mod tests {
         app.active = 1;
         app.apply_backend_event(
             Event::NotificationReplyRefused {
+                session: 0,
                 chat: chat.into(),
                 text: "Try again".into(),
             },
@@ -15734,7 +15805,8 @@ mod tests {
         app.apply(Action::RetryNotificationReply(0), &ctx);
         assert!(matches!(
             commands.try_recv().unwrap(),
-            Command::ReplyNotification { chat: to, text } if to == chat && text == "Try again"
+            Command::ReplyNotification { session: 0, chat: to, text }
+                if to == chat && text == "Try again"
         ));
         assert!(app.toasts.is_empty());
         assert_eq!(app.active, 0);

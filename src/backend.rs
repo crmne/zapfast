@@ -221,6 +221,7 @@ pub enum Command {
         preview: Option<crate::model::ComposedPreview>,
     },
     ReplyNotification {
+        session: u64,
         chat: ChatId,
         text: String,
     },
@@ -1646,9 +1647,12 @@ pub enum Event {
         unsent: Unsent,
         reason: Refusal,
     },
+    /// Invalidates outstanding native reply callbacks when the account unlinks.
+    NotificationSession(u64),
     /// A notification reply could not be queued for sending. Keep its text
     /// separate from the chat's composer.
     NotificationReplyRefused {
+        session: u64,
         chat: ChatId,
         text: String,
     },
@@ -1959,9 +1963,13 @@ impl Backend {
         let _ = self.commands.send(command);
     }
 
-    pub(crate) fn send_notification_reply(&self, chat: ChatId, text: String) -> bool {
+    pub(crate) fn send_notification_reply(&self, session: u64, chat: ChatId, text: String) -> bool {
         self.commands
-            .send(Command::ReplyNotification { chat, text })
+            .send(Command::ReplyNotification {
+                session,
+                chat,
+                text,
+            })
             .is_ok()
     }
 
