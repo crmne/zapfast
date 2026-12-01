@@ -1649,7 +1649,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
         }
         let mut x = left;
         let typing = app.typing_in(&chat.id);
-        let preview_color = if unread && !muted {
+        let mut preview_color = if unread && !muted {
             palette.secondary
         } else {
             palette.dim
@@ -1698,7 +1698,12 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             )
         } else if let Some(last) = &chat.last {
             let mut prefix = String::new();
-            if last.from_me {
+            let preview_kind = last.preview_kind();
+            let is_call = matches!(
+                preview_kind,
+                Some(crate::model::PreviewKind::MissedCall | crate::model::PreviewKind::Call)
+            );
+            if last.from_me && !is_call {
                 let tick_rect =
                     Rect::from_center_size(pos2(x + 8.0, line_y + 8.0), Vec2::splat(16.0));
                 widgets::ticks(
@@ -1713,7 +1718,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
                     ),
                 );
                 x += 20.0;
-            } else if chat.is_group() {
+            } else if !last.from_me && chat.is_group() {
                 let sender = app.display_name_or(&last.sender, last.sender_name.as_deref());
                 let first = app.short_name(&last.sender, &sender);
                 prefix = format!("{first}: ");
@@ -1729,11 +1734,45 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
                 sender.paint(ui, pos2(x, line_y), preview_color);
                 x += width;
             }
+            let preview_icon = preview_kind.map(|kind| {
+                use crate::model::PreviewKind;
+                match kind {
+                    PreviewKind::MissedCall => {
+                        preview_color = palette.danger;
+                        (Icon::PhoneMissed, palette.danger)
+                    }
+                    PreviewKind::Call => (Icon::Phone, preview_color),
+                    PreviewKind::Photo => (Icon::Image, preview_color),
+                    PreviewKind::Video => (Icon::Video, preview_color),
+                    PreviewKind::Gif => (Icon::Gif, preview_color),
+                    PreviewKind::Voice => (Icon::Mic, preview_color),
+                    PreviewKind::Audio => (Icon::Music, preview_color),
+                    PreviewKind::Document => (Icon::FileText, preview_color),
+                    PreviewKind::Sticker => (Icon::Sticker, preview_color),
+                    PreviewKind::Location => (Icon::MapPin, preview_color),
+                    PreviewKind::Contact => (Icon::Contact, preview_color),
+                    PreviewKind::Poll => (Icon::ListChecks, preview_color),
+                    PreviewKind::ViewOnce => (Icon::ViewOnce, preview_color),
+                    PreviewKind::Deleted => (Icon::Ban, preview_color),
+                    PreviewKind::PhoneOnly => (Icon::Smartphone, preview_color),
+                }
+            });
+            let icon_x = x;
+            if preview_icon.is_some() {
+                x += 17.0;
+            }
             // The row runs the message's lines together, as WhatsApp and
             // Telegram do, so a short first line reads on to an ellipsis
             // instead of looking like the whole message.
-            let text =
-                crate::markup::plain(&app.resolve_mention_tokens(&last.full_in(app.locale)), &[]);
+            let text = crate::markup::plain(
+                &app.resolve_mention_tokens(&last.preview_text_in(app.locale)),
+                &[],
+            );
+            let accessible =
+                crate::markup::plain(&app.resolve_mention_tokens(&last.full_in(app.locale)), &[])
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
             let words = widgets::line(
                 ui,
                 &text.split_whitespace().collect::<Vec<_>>().join(" "),
@@ -1741,7 +1780,15 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
                 preview_color,
                 (badge_right - x).max(0.0),
                 1,
-            );
+            )
+            .with_accessible_text(accessible);
+            if let Some((icon, tint)) = preview_icon {
+                let icon_rect = Rect::from_center_size(
+                    pos2(icon_x + 6.5, line_y + words.size().y / 2.0 + 0.5),
+                    Vec2::splat(13.0),
+                );
+                icon.image(tint, 13.0).paint_at(ui, icon_rect);
+            }
             // Offer the whole message when the row cut it short or ran its
             // lines together.
             if words.galley.elided || last.full.trim_end() != last.summary {
@@ -3234,5 +3281,178 @@ mod tests {
         let center = compact_badge_center(avatar);
         assert!(center.x + width / 2.0 <= rail.right(), "{width} too wide");
         assert!(center.y - 10.0 >= rail.top(), "the badge fits its cell");
+    }
+
+    #[test]
+    fn preview_kind_and_text_cover_calls_and_media() {
+        use crate::i18n::Locale;
+        use crate::model::{Delivery, LastMessage, PreviewKind};
+
+        let preview = |summary: &str, labelled: bool| LastMessage {
+            from_me: false,
+            sender: "alice".to_owned(),
+            sender_name: None,
+            summary: summary.to_owned(),
+            full: summary.to_owned(),
+            labelled,
+            missed_call: false,
+            status: Delivery::Read,
+        };
+        assert_eq!(
+            preview("Missed video call", true).preview_kind(),
+            Some(PreviewKind::MissedCall)
+        );
+        assert_eq!(
+            preview("Missed voice call", true).preview_kind(),
+            Some(PreviewKind::MissedCall)
+        );
+        assert_eq!(
+            preview("Video call (3 min 5 s)", true).preview_kind(),
+            Some(PreviewKind::Call)
+        );
+        assert_eq!(
+            preview("Voice call", true).preview_kind(),
+            Some(PreviewKind::Call)
+        );
+        assert_eq!(
+            preview("Document: Notes.pdf", true).preview_kind(),
+            Some(PreviewKind::Document)
+        );
+        assert_eq!(
+            preview("Document: Notes.pdf", true).preview_text_in(Locale::English),
+            "Notes.pdf"
+        );
+        assert_eq!(
+            preview("Photo: Sunset", true).preview_kind(),
+            Some(PreviewKind::Photo)
+        );
+        assert_eq!(
+            preview("Photo: Sunset", true).preview_text_in(Locale::English),
+            "Sunset"
+        );
+        assert_eq!(
+            preview("Photo", true).preview_text_in(Locale::English),
+            "Photo"
+        );
+        assert_eq!(
+            preview("Voice message (0:42)", true).preview_kind(),
+            Some(PreviewKind::Voice)
+        );
+        assert_eq!(preview("Missed video call", false).preview_kind(), None);
+        assert_eq!(preview("Document: Notes.pdf", false).preview_kind(), None);
+        assert_eq!(preview("Hello", true).preview_kind(), None);
+    }
+
+    #[test]
+    fn chat_list_paints_preview_icons_and_danger_for_missed_calls() {
+        use crate::model::{Delivery, LastMessage};
+
+        let (_directory, mut app, _ids, ctx) = rail_app(0);
+        ctx.enable_accesskit();
+        let palette = app.palette;
+        for (summary, expected_text, missed_call, expect_danger, expect_dim_icon) in [
+            ("Missed video call", "Missed video call", true, true, false),
+            ("Missed voice call", "Missed voice call", true, true, false),
+            ("Video call", "Video call", true, true, false),
+            (
+                "Video call (3 min 5 s)",
+                "Video call (3 min 5 s)",
+                false,
+                false,
+                true,
+            ),
+            ("Document: Notes.pdf", "Notes.pdf", false, false, true),
+            (
+                "Voice message (0:42)",
+                "Voice message (0:42)",
+                false,
+                false,
+                true,
+            ),
+        ] {
+            let mut chat = Chat::new("alice@s.whatsapp.net".to_owned(), "Alice".to_owned());
+            chat.last_activity = 1_700_000_000;
+            chat.last = Some(LastMessage {
+                from_me: missed_call && summary == "Video call",
+                sender: "alice@s.whatsapp.net".to_owned(),
+                sender_name: None,
+                summary: summary.to_owned(),
+                full: summary.to_owned(),
+                labelled: true,
+                missed_call,
+                status: Delivery::Read,
+            });
+            app.chats = vec![chat];
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(320.0, 240.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        show(&mut app, ui);
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            let danger_icon = output.shapes.iter().any(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) => rect.fill == palette.danger,
+                _ => false,
+            });
+            let dim_icon = output.shapes.iter().any(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) => {
+                    rect.fill == palette.dim
+                        && (rect.rect.width() - 13.0).abs() < 1.0
+                        && (rect.rect.height() - 13.0).abs() < 1.0
+                }
+                _ => false,
+            });
+            let text_present = output.shapes.iter().any(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => text.galley.text() == expected_text,
+                _ => false,
+            });
+            let danger_text = output.shapes.iter().any(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => {
+                    text.galley.text() == expected_text
+                        && (text.override_text_color == Some(palette.danger)
+                            || text
+                                .galley
+                                .job
+                                .sections
+                                .iter()
+                                .any(|section| section.format.color == palette.danger))
+                }
+                _ => false,
+            });
+            assert!(
+                text_present,
+                "{summary}: expected preview text {expected_text:?}"
+            );
+            let accessible_present = output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .is_some_and(|update| {
+                    update.nodes.iter().any(|(_, node)| {
+                        node.label() == Some(summary) || node.value() == Some(summary)
+                    })
+                });
+            assert!(
+                accessible_present,
+                "{summary}: expected accessible label {summary:?} in AccessKit tree"
+            );
+            assert_eq!(
+                danger_icon, expect_danger,
+                "{summary}: missed-call icon in danger colour"
+            );
+            assert_eq!(
+                dim_icon, expect_dim_icon,
+                "{summary}: preview icon in dim colour"
+            );
+            assert_eq!(
+                danger_text, expect_danger,
+                "{summary}: preview text in danger colour"
+            );
+        }
     }
 }

@@ -1004,6 +1004,11 @@ the button under **Calls** brings the full list back.
 In a short window, scroll the rail to reach its lower buttons. Tab and
 Shift+Tab bring the focused button into view, too.
 
+Each row in the chat list previews the latest message with a small icon for
+calls, documents, photos, videos, voice messages, and other media, dropping
+redundant prefixes such as `Document: ` when a file name or caption follows.
+Missed and unanswered calls show a red missed-call icon and label.
+
 ## Notifications and the tray
 
 Closing the window keeps ZapFast linked in the tray, unless **Keep running when
