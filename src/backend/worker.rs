@@ -18895,11 +18895,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn caption_only_edit_keeps_image_download_keys() {
-        let (mut worker, _, _, _) = receipt_tests::worker();
-        let chat = "200@s.whatsapp.net";
-        worker.archive.ensure_chat(chat, "Synthetic").unwrap();
+    fn downloadable_image() -> wa::message::ImageMessage {
         let mut image = wa::message::ImageMessage::default();
         image.media_key = Some(vec![4; 32]);
         image.direct_path = Some("/fixture".into());
@@ -18908,8 +18904,64 @@ mod tests {
         image.width = Some(640);
         image.height = Some(480);
         image.jpeg_thumbnail = Some(vec![1, 2]);
+        image
+    }
+
+    #[test]
+    fn an_edited_placeholder_cannot_replace_image_keys_or_thumbnail() {
+        let phone = "1@s.whatsapp.net";
+        let lid = "9@lid";
+        let mut picture = wa::Message::default();
+        picture.image_message = MessageField::some(downloadable_image());
+        let content = classify(&picture).unwrap();
+        let raw = picture.encode_to_vec();
+        for image_chat in [phone, lid] {
+            for placeholder in [
+                Content::Unsupported {
+                    what: "fixture".into(),
+                },
+                Content::PhoneOnly {
+                    view_once: false,
+                    live_location: false,
+                    once: None,
+                },
+            ] {
+                let archive = Archive::in_memory().unwrap();
+                for chat in [phone, lid] {
+                    archive.ensure_chat(chat, "Fixture").unwrap();
+                    let mut row = crate::archive::tests::message(chat, "m", 100, false);
+                    let bytes = if chat == image_chat {
+                        row.content = content.clone();
+                        row.thumbnail = thumbnail_of(&picture);
+                        raw.as_slice()
+                    } else {
+                        row.edited = true;
+                        row.content = placeholder.clone();
+                        row.thumbnail = Some(vec![9]);
+                        b"placeholder payload"
+                    };
+                    archive.insert_message(&row, Some(bytes)).unwrap();
+                }
+                archive.put_lid("9", "1").unwrap();
+                let kept = archive.message(phone, "m").unwrap().unwrap();
+                assert_eq!(kept.content, content);
+                assert!(!kept.edited);
+                assert_eq!(
+                    archive.raw(phone, "m").unwrap().as_deref(),
+                    Some(raw.as_slice())
+                );
+                assert_eq!(kept.thumbnail, thumbnail_of(&picture));
+            }
+        }
+    }
+
+    #[test]
+    fn caption_only_edit_keeps_image_download_keys() {
+        let (mut worker, _, _, _) = receipt_tests::worker();
+        let chat = "200@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "Synthetic").unwrap();
         let mut original = album_member("album");
-        original.image_message = MessageField::some(image);
+        original.image_message = MessageField::some(downloadable_image());
         let mut row = crate::archive::tests::message(chat, "picture", 1, false);
         row.content = classify(&original).unwrap();
         row.thumbnail = thumbnail_of(&original);

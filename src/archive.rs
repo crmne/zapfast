@@ -322,6 +322,10 @@ impl MessageCopy {
             reactions: serde_json::from_str(reactions).unwrap_or_default(),
         }
     }
+
+    fn is_placeholder(&self) -> bool {
+        self.content.as_ref().is_some_and(replaceable)
+    }
 }
 
 /// How a merge settles the reactions of a message it meets twice.
@@ -1360,14 +1364,17 @@ impl Archive {
             params![lid_chat, phone_chat],
         )?;
         let copies = self.duplicate_copies(&lid_chat, &phone_chat)?;
-        // The merge keeps unreadable destination content. Keep its payload in
-        // SQLite too, including a NULL thumbnail, without buffering media blobs.
-        let unreadable: Vec<_> = copies
+        // A newer placeholder can lose to the destination content. Preserve the
+        // destination's bytes before the upsert, passing only IDs to SQLite.
+        let keep_payload: Vec<_> = copies
             .iter()
-            .filter_map(|(id, [_, dest])| dest.content.is_none().then_some(id))
+            .filter(|(_, [incoming, dest])| {
+                dest.content.is_none() || (incoming.is_placeholder() && !dest.is_placeholder())
+            })
+            .map(|(id, _)| id)
             .collect();
         transaction.execute(
-            "WITH unreadable(id) AS (SELECT value FROM json_each(?3))
+            "WITH keep_payload(id) AS (SELECT value FROM json_each(?3))
              INSERT INTO messages (chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, broadcast_list)
              SELECT ?2, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, broadcast_list
              FROM messages WHERE chat = ?1 AND timestamp > COALESCE(
@@ -1379,10 +1386,10 @@ impl Archive {
                 quoted = COALESCE(messages.quoted, excluded.quoted),
                 reactions = CASE WHEN messages.reactions = '[]' THEN excluded.reactions ELSE messages.reactions END,
                 edited = MAX(messages.edited, excluded.edited),
-                raw = CASE WHEN messages.id IN unreadable THEN messages.raw
+                raw = CASE WHEN messages.id IN keep_payload THEN messages.raw
                     WHEN excluded.edited > messages.edited THEN excluded.raw
                     WHEN messages.edited > excluded.edited THEN messages.raw ELSE COALESCE(messages.raw, excluded.raw) END,
-                thumbnail = CASE WHEN messages.id IN unreadable THEN messages.thumbnail
+                thumbnail = CASE WHEN messages.id IN keep_payload THEN messages.thumbnail
                     WHEN excluded.edited > messages.edited THEN excluded.thumbnail
                     WHEN messages.edited > excluded.edited THEN messages.thumbnail ELSE COALESCE(messages.thumbnail, excluded.thumbnail) END,
                 mentions = CASE WHEN excluded.edited > messages.edited OR messages.mentions = '[]'
@@ -1392,7 +1399,7 @@ impl Archive {
                 read_at = COALESCE(messages.read_at, excluded.read_at),
                 history_order = COALESCE(messages.history_order, excluded.history_order),
                 broadcast_list = COALESCE(messages.broadcast_list, excluded.broadcast_list)",
-            params![lid_chat, phone_chat, serde_json::to_string(&unreadable).expect("message IDs are strings")],
+            params![lid_chat, phone_chat, serde_json::to_string(&keep_payload).expect("message IDs are strings")],
         )?;
         Self::move_message_metadata(&transaction, &lid_chat, &phone_chat)?;
         self.settle_duplicates(&phone_chat, copies, Reactions::Kept)?;
@@ -1589,18 +1596,14 @@ impl Archive {
             return Ok(());
         }
         let real = if replaceable(kept) {
-            copies.iter().find(|copy| {
-                copy.content
-                    .as_ref()
-                    .is_none_or(|content| !replaceable(content))
-            })
+            copies.iter().find(|copy| !copy.is_placeholder())
         } else {
             None
         };
-        if let Some(real) = real {
+        if let Some(real) = real.filter(|copy| copy.chat != chat) {
             self.connection.execute(
-                "UPDATE messages SET raw = COALESCE(
-                    (SELECT raw FROM messages WHERE chat = ?3 AND id = ?2), raw)
+                "UPDATE messages SET (raw, thumbnail) = (
+                    SELECT raw, thumbnail FROM messages WHERE chat = ?3 AND id = ?2)
                  WHERE chat = ?1 AND id = ?2",
                 params![chat, id, real.chat],
             )?;
