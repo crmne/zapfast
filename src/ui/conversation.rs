@@ -9410,6 +9410,7 @@ fn album_content(
     let mut tiles = Vec::with_capacity(messages.len());
     for (row, chunk) in messages.chunks(columns).enumerate() {
         // An own bubble lays out right to left; the grid keeps reading order.
+        let mut below = Vec::new();
         ui.allocate_ui_with_layout(
             vec2(tile * columns as f32 + gap, tile),
             Layout::left_to_right(Align::Min),
@@ -9419,11 +9420,38 @@ fn album_content(
                     if let Some(rect) =
                         album_tile(ui, view, message, vec2(tile, tile), row, column, actions)
                     {
+                        if not_sent(message) {
+                            let starred = view.starred.is_some_and(|ids| ids.contains(&message.id));
+                            let pinned = view.pins.is_some_and(|ids| ids.contains(&message.id));
+                            let width = footer_width(ui, message, starred, pinned);
+                            if picture_footer_fits(rect, width) {
+                                if ui.is_rect_visible(rect) {
+                                    if matches!(message.content, Content::Video { .. }) {
+                                        video_metadata_shade(ui, rect);
+                                    }
+                                    footer_over_picture(
+                                        ui, view, message, rect, starred, pinned, actions,
+                                    );
+                                }
+                            } else if messages.last().is_some_and(|last| last.id != message.id) {
+                                // The last member already owns the footer below the album.
+                                below.push((message, rect, width, starred, pinned));
+                            }
+                        }
                         tiles.push((rect, message.id.clone()));
                     }
                 }
             },
         );
+        for (message, tile, reserve, starred, pinned) in below {
+            let (row, _) = ui.allocate_exact_size(vec2(width.max(reserve), 15.0), Sense::hover());
+            let right = tile.right().max(row.left() + reserve).min(row.right());
+            let slot = Rect::from_min_size(
+                pos2(right - reserve, row.top()),
+                vec2(reserve, row.height()),
+            );
+            footer(ui, view, message, Some(slot), starred, pinned, actions);
+        }
     }
 
     for message in messages {
@@ -9628,14 +9656,6 @@ fn album_tile(
                     theme::paint_icon(ui, Icon::Download, disc, 20.0, Color32::WHITE)
                 }
             }
-        }
-        if not_sent(message) {
-            if matches!(message.content, Content::Video { .. }) {
-                video_metadata_shade(ui, rect);
-            }
-            let starred = view.starred.is_some_and(|ids| ids.contains(&message.id));
-            let pinned = view.pins.is_some_and(|ids| ids.contains(&message.id));
-            footer_over_picture(ui, view, message, rect, starred, pinned, actions);
         }
     }
     // A motion photo in an album keeps its own badge and clip.
@@ -10582,7 +10602,7 @@ fn preview_layout(
             };
             let full = if ui.is_rect_visible(Rect::from_min_size(
                 ui.next_widget_position(),
-                vec2(card_width, height),
+                vec2(card_width, if video { height } else { card_width * 1.5 }),
             )) {
                 path.and_then(|path| {
                     let uri = crate::util::image_uri(path);
@@ -10607,14 +10627,27 @@ fn preview_layout(
             } else {
                 None
             };
-            let height = if video {
-                height
+            // Preserve the measured aspect while this card participates in layout,
+            // including frames where its texture is outside the clip.
+            let height = if !video && let Some(path) = path {
+                ui.ctx().memory_mut(|memory| {
+                    let aspects = memory
+                        .caches
+                        .cache::<egui::cache::FramePublisher<egui::Id, f32>>();
+                    let key = egui::Id::unique(("link-image-aspect", path));
+                    let aspect = full
+                        .as_ref()
+                        .map(|t| t.size.y / t.size.x)
+                        .or_else(|| aspects.get(&key).copied());
+                    if let Some(aspect) = aspect {
+                        aspects.set(key, aspect);
+                        card_width * aspect.min(1.5)
+                    } else {
+                        height
+                    }
+                })
             } else {
-                full.as_ref()
-                    .map_or(height, |texture| {
-                        card_width * texture.size.y / texture.size.x
-                    })
-                    .min(card_width * 1.5)
+                height
             };
             let (rect, _) = ui.allocate_exact_size(vec2(card_width, height), Sense::hover());
             if ui.is_rect_visible(rect) {
@@ -10968,6 +11001,7 @@ pub(crate) fn thumbnail_uri(ctx: &egui::Context, chat: &str, id: &str, bytes: &[
 
 /// Default image bounds based on [`CARD_WIDTH`].
 const PICTURE_WIDTH: f32 = CARD_WIDTH;
+const MIN_PICTURE_WIDTH: f32 = 120.0;
 const PICTURE_HEIGHT: f32 = 440.0;
 const STICKER_SIDE: f32 = 180.0;
 /// Height of a header row, the chat list's and the conversation's alike, so
@@ -10983,16 +11017,11 @@ fn fit_picture(width: f32, height: f32, max_width: f32, max_height: f32) -> Vec2
     };
     let max_width = max_width.max(0.0);
     let max_height = max_height.max(0.0);
-    let scale = (max_width / width).min(max_height / height).clamp(0.0, 1.0);
-    let scale = if width * scale < 120.0 {
-        (120.0 / width).min(max_width / width).max(0.0)
-    } else {
-        scale
-    };
-    vec2(
-        (width * scale).max(0.0),
-        (height * scale).max(90.0).max(0.0),
-    )
+    let scale = (MIN_PICTURE_WIDTH / width)
+        .max(1.0)
+        .min(max_width / width)
+        .min(max_height / height);
+    vec2(width * scale, (height * scale).max(90.0).min(max_height))
 }
 
 /// Fits a sticker to the standard square size.
@@ -11408,7 +11437,10 @@ fn video(
         limit,
         PICTURE_HEIGHT.min(limit * 1.3),
     );
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    // Letterbox very narrow clips so the play target and footer still fit.
+    let frame = vec2(size.x.max(MIN_PICTURE_WIDTH.min(limit)), size.y);
+    let (rect, response) = ui.allocate_exact_size(frame, Sense::click());
+    let picture = Rect::from_center_size(rect.center(), size);
     #[cfg(test)]
     ui.ctx().data_mut(|data| {
         data.insert_temp(bubble_id(&view.chat.id, &message.id).with("video"), rect);
@@ -11435,7 +11467,7 @@ fn video(
         if ui.is_rect_visible(rect) {
             ui.painter().image(
                 texture.id(),
-                rect,
+                picture,
                 Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
                 Color32::WHITE,
             );
@@ -11491,7 +11523,7 @@ fn video(
                 } else if let Some(thumbnail) = thumbnail {
                     // Keep the inline JPEG until the downloaded frame is ready.
                     let uri = thumbnail_uri(ui.ctx(), &message.chat, &message.id, thumbnail);
-                    paint_cover(ui, uri, rect, 6.0);
+                    paint_cover(ui, uri, picture, 6.0);
                 }
             }
         }
@@ -12899,6 +12931,59 @@ mod tests {
     }
 
     #[test]
+    fn a_tall_posterless_video_fits_its_frame() {
+        let size = frame_size(&media(Some(108), Some(1920)), None, 320.0, 416.0);
+        assert_eq!(size.y, 416.0);
+        assert!((size.x / size.y - 108.0 / 1920.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_failed_album_member_keeps_its_marks_below_a_narrow_tile() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        with_still_view(|view| {
+            let messages: Vec<_> = (0..3)
+                .map(|n| {
+                    let mut row = message(Content::Video {
+                        caption: None,
+                        media: media(Some(320), Some(240)),
+                        seconds: None,
+                        gif: false,
+                        note: false,
+                    });
+                    row.id = n.to_string();
+                    row.chat = view.chat.id.clone();
+                    row.from_me = true;
+                    row.status = if n == 1 {
+                        Delivery::Failed
+                    } else {
+                        Delivery::Sent
+                    };
+                    row
+                })
+                .collect();
+            let marked = ["1".to_owned()].into_iter().collect();
+            let view = View {
+                starred: Some(&marked),
+                pins: Some(&marked),
+                ..*view
+            };
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let tiles = album_content(ui, &view, &messages, 163.0, &mut Vec::new());
+                let footer = ctx
+                    .data(|d| d.get_temp::<Rect>(footer_id(&view.chat.id, "1")))
+                    .unwrap();
+                assert!(footer.top() >= tiles[1].0.bottom() && footer.bottom() <= tiles[2].0.top());
+                assert!(
+                    footer.left() >= tiles[0].0.left()
+                        && footer.right() <= tiles[1].0.right() + 0.01
+                );
+            });
+            output.textures_delta.clear();
+        });
+    }
+
+    #[test]
     fn narrow_video_metadata_does_not_overlap_or_escape_the_bubble() {
         for width in [80, 720] {
             for status in [Delivery::Sent, Delivery::Failed] {
@@ -13392,64 +13477,76 @@ mod tests {
                 video,
                 image: Some(Box::new(Media {
                     path: Some(path.clone()),
-                    ..media(Some(640), Some(640))
+                    ..media(Some(640), Some(80))
                 })),
             };
             let ctx = egui::Context::default();
             crate::theme::install(&ctx);
             egui_extras::install_image_loaders(&ctx);
             let uri = crate::util::image_uri(&path);
-            let full = (0..100)
-                .find_map(|_| {
-                    match ctx.try_load_texture(
-                        &uri,
-                        egui::TextureOptions::LINEAR,
-                        egui::load::SizeHint::default(),
-                    ) {
-                        Ok(egui::load::TexturePoll::Ready { texture }) => Some(texture),
-                        Ok(egui::load::TexturePoll::Pending { .. }) => {
-                            std::thread::sleep(std::time::Duration::from_millis(5));
-                            None
-                        }
-                        Err(error) => panic!("full preview failed: {error}"),
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let full = loop {
+                match ctx.try_load_texture(
+                    &uri,
+                    egui::TextureOptions::LINEAR,
+                    egui::load::SizeHint::default(),
+                ) {
+                    Ok(egui::load::TexturePoll::Ready { texture }) => break texture,
+                    Ok(egui::load::TexturePoll::Pending { .. }) => {
+                        assert!(
+                            std::time::Instant::now() < deadline,
+                            "full preview still pending"
+                        );
+                        std::thread::sleep(std::time::Duration::from_millis(5));
                     }
-                })
-                .expect("full preview texture decoded");
+                    Err(error) => panic!("full preview failed: {error}"),
+                }
+            };
             assert_eq!(full.size, vec2(640.0, 320.0));
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                preview_layout(
-                    ui,
-                    &Palette::dark(),
-                    &preview,
-                    &Message {
-                        thumbnail: Some(jpeg.get_ref().clone()),
-                        ..message(Content::text("synthetic"))
+            let mut measured = None;
+            for clip_top in [0.0, 65.0, 500.0] {
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let mut clip = ui.clip_rect();
+                    clip.min.y = ui.next_widget_position().y + clip_top;
+                    ui.set_clip_rect(clip);
+                    let card = preview_layout(
+                        ui,
+                        &Palette::dark(),
+                        &preview,
+                        &Message {
+                            thumbnail: Some(jpeg.get_ref().clone()),
+                            ..message(Content::text("synthetic"))
+                        },
+                        240.0,
+                        &mut Vec::new(),
+                    );
+                    assert_eq!(card.height(), *measured.get_or_insert(card.height()));
+                });
+                output.textures_delta.clear();
+                if clip_top == 500.0 {
+                    continue;
+                }
+                let painted = output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Rect(rect) => rect
+                            .brush
+                            .as_ref()
+                            .filter(|brush| brush.fill_texture_id == full.id),
+                        _ => None,
+                    })
+                    .expect("the full-resolution image is painted");
+                assert_eq!(
+                    painted.uv,
+                    if video {
+                        Rect::from_min_max(pos2(0.25, 0.0), pos2(0.75, 1.0))
+                    } else {
+                        Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0))
                     },
-                    240.0,
-                    &mut Vec::new(),
+                    "crop uses decoded dimensions, not stale protocol dimensions"
                 );
-            });
-            output.textures_delta.clear();
-            let painted = output
-                .shapes
-                .iter()
-                .find_map(|shape| match &shape.shape {
-                    egui::Shape::Rect(rect) => rect
-                        .brush
-                        .as_ref()
-                        .filter(|brush| brush.fill_texture_id == full.id),
-                    _ => None,
-                })
-                .expect("the full-resolution image is painted");
-            assert_eq!(
-                painted.uv,
-                if video {
-                    Rect::from_min_max(pos2(0.25, 0.0), pos2(0.75, 1.0))
-                } else {
-                    Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0))
-                },
-                "crop uses decoded dimensions, not stale protocol dimensions"
-            );
+            }
         }
     }
 
