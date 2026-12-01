@@ -1372,8 +1372,10 @@ impl Archive {
                 quoted = COALESCE(messages.quoted, excluded.quoted),
                 reactions = CASE WHEN messages.reactions = '[]' THEN excluded.reactions ELSE messages.reactions END,
                 edited = MAX(messages.edited, excluded.edited),
-                raw = COALESCE(messages.raw, excluded.raw),
-                thumbnail = COALESCE(messages.thumbnail, excluded.thumbnail),
+                raw = CASE WHEN excluded.edited > messages.edited THEN excluded.raw
+                    WHEN messages.edited > excluded.edited THEN messages.raw ELSE COALESCE(messages.raw, excluded.raw) END,
+                thumbnail = CASE WHEN excluded.edited > messages.edited THEN excluded.thumbnail
+                    WHEN messages.edited > excluded.edited THEN messages.thumbnail ELSE COALESCE(messages.thumbnail, excluded.thumbnail) END,
                 mentions = CASE WHEN excluded.edited > messages.edited OR messages.mentions = '[]'
                     THEN excluded.mentions ELSE messages.mentions END,
                 forwarded = MAX(messages.forwarded, excluded.forwarded),
@@ -2577,6 +2579,7 @@ impl Archive {
                        AND (json_extract(content, '$.media.path') = ?3
                             OR json_extract(content, '$.card.image.path') = ?3
                             OR json_extract(content, '$.motion.path') = ?3
+                            OR json_extract(content, '$.preview.image.path') = ?3
                             OR EXISTS (SELECT 1 FROM json_each(content, '$.card.carousel') c
                                        WHERE json_extract(c.value, '$.image.path') = ?3)))",
             )?
@@ -5287,6 +5290,8 @@ pub(crate) mod tests {
                 };
                 archive.insert_message(&row, None).unwrap();
             }
+            assert!(archive.file_in_use(Path::new("shared.jpg")).unwrap());
+            assert!(!archive.file_in_use(Path::new("absent.jpg")).unwrap());
             let removed = match removal {
                 "clear" => archive.clear_chat(chat),
                 "delete" => archive.delete_chat(chat),

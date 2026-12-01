@@ -5426,11 +5426,14 @@ impl Worker {
                     }
                     self.edits.remove(&(chat.clone(), target.clone()));
                     if let Some(edited) = protocol.edited_message.as_option()
-                        && let Some(mut content) = classify(edited)
+                        && let Ok(previous) = self.archive.raw(&chat, &target)
                     {
+                        let edited = received_edit(edited, previous.as_deref());
+                        let Some(mut content) = classify(&edited) else {
+                            return;
+                        };
                         let mentions =
                             self.mentions_of(&recorded_mention_ids(edited.get_base_message()));
-                        // Preserve downloaded media when updating a caption.
                         let existing = self.archive.message(&chat, &target).ok().flatten();
                         if let Some(existing) = &existing {
                             content.keep_local_paths(&existing.content);
@@ -10732,7 +10735,11 @@ impl Worker {
             )
         });
         tokio::spawn(async move {
-            let cache_id = card.map_or_else(|| id.clone(), |index| format!("{id}-card-{index}"));
+            let cache_id = match (&preview, card) {
+                (Some(preview), _) => format!("{id}-{}", link_preview::cache_id(preview)),
+                (_, Some(index)) => format!("{id}-card-{index}"),
+                _ => id.clone(),
+            };
             let cache_path = media_path(&cache, &chat, &cache_id, &mime, file_name.as_deref());
             let named = file_name
                 .as_deref()
@@ -15189,15 +15196,61 @@ fn reaction_emoji(text: Option<&str>, grouping_key: Option<&str>) -> Option<Stri
         .map(str::to_owned)
 }
 
-fn message_secret_from_raw(raw: &[u8]) -> Option<Vec<u8>> {
-    let message = wa::Message::decode_from_slice(raw).ok()?;
-    let base = message.get_base_message();
+/// Caption edits can omit the entire attachment except for its new caption.
+fn received_edit(edited: &wa::Message, previous: Option<&[u8]>) -> wa::Message {
+    let Some(previous) = previous.and_then(|raw| wa::Message::decode_from_slice(raw).ok()) else {
+        return edited.clone();
+    };
+    if previous.is_view_once() {
+        return previous;
+    }
+    let old = previous.get_base_message();
+    let new = edited.get_base_message();
+    macro_rules! complete_caption {
+        ($field:ident) => {
+            if let (Some(before), Some(after)) = (old.$field.as_option(), new.$field.as_option())
+                && after.media_key.is_none()
+                && !edited.is_view_once()
+            {
+                let mut attachment = before.clone();
+                attachment.caption.clone_from(&after.caption);
+                attachment.context_info.clone_from(&after.context_info);
+                let mut complete = new.clone();
+                complete.$field = MessageField::some(attachment);
+                Some(complete)
+            } else {
+                None
+            }
+        };
+    }
+    let mut message = complete_caption!(image_message)
+        .or_else(|| complete_caption!(video_message))
+        .or_else(|| complete_caption!(ptv_message))
+        .or_else(|| complete_caption!(document_message))
+        .unwrap_or_else(|| edited.clone());
+    if message_secret(&message).is_none()
+        && let Some(secret) = message_secret(edited).or_else(|| message_secret(&previous))
+    {
+        message
+            .message_context_info
+            .get_or_insert_default()
+            .message_secret = Some(secret.to_vec());
+    }
+    message
+}
+
+fn message_secret(message: &wa::Message) -> Option<&[u8]> {
     message
         .message_context_info
         .as_option()
-        .or(base.message_context_info.as_option())
-        .and_then(|context| context.message_secret.clone())
+        .or_else(|| message.get_base_message().message_context_info.as_option())
+        .and_then(|context| context.message_secret.as_deref())
         .filter(|secret| secret.len() == 32)
+}
+
+fn message_secret_from_raw(raw: &[u8]) -> Option<Vec<u8>> {
+    let message = wa::Message::decode_from_slice(raw).ok()?;
+    message_secret(&message).map(<[u8]>::to_vec)
 }
 
 fn ensure_message_secret(raw: Vec<u8>, secret: Option<&[u8]>) -> Vec<u8> {
@@ -18706,6 +18759,19 @@ mod tests {
             .unwrap()
             .thumbnail_sha256 = Some(vec![4; 32]);
         let mut current = classify(&replacement).unwrap();
+        if let (
+            Content::Text {
+                preview: Some(old), ..
+            },
+            Content::Text {
+                preview: Some(new), ..
+            },
+        ) = (&old, &current)
+        {
+            assert_ne!(link_preview::cache_id(old), link_preview::cache_id(new));
+        } else {
+            panic!("expected preview fixtures");
+        }
         current.keep_local_paths(&old);
         assert!(
             current.media().unwrap().path.is_none(),
@@ -18714,29 +18780,56 @@ mod tests {
     }
 
     #[test]
-    fn live_link_edits_store_current_download_keys_and_thumbnail() {
-        let (mut worker, _, _, _) = receipt_tests::worker();
-        let chat = "200@s.whatsapp.net";
-        worker.archive.ensure_chat(chat, "Synthetic").unwrap();
-        let raw = full_link_preview_fixture();
-        let mut row = crate::archive::tests::message(chat, "edited-link", 1, false);
-        row.content = classify(&raw).unwrap();
-        worker
-            .archive
-            .insert_message(&row, Some(&raw.encode_to_vec()))
-            .unwrap();
-        let mut edited = raw;
-        let text = edited.extended_text_message.as_option_mut().unwrap();
-        text.text = Some("https://example.com/edited".into());
-        text.matched_text = text.text.clone();
-        text.thumbnail_sha256 = Some(vec![4; 32]);
-        text.jpeg_thumbnail = Some(b"new poster".to_vec());
+    fn merging_a_received_edit_keeps_its_download_keys_and_clears_the_old_thumbnail() {
+        let phone = "1@s.whatsapp.net";
+        let lid = "9@lid";
+        for edited in [phone, lid] {
+            let archive = Archive::in_memory().unwrap();
+            let mut replacement = full_link_preview_fixture();
+            replacement
+                .extended_text_message
+                .as_option_mut()
+                .unwrap()
+                .thumbnail_sha256 = Some(vec![4; 32]);
+            for chat in [phone, lid] {
+                archive.ensure_chat(chat, "Fixture").unwrap();
+                let mut row = crate::archive::tests::message(chat, "m", 100, false);
+                row.edited = chat == edited;
+                let raw = if row.edited {
+                    replacement.clone()
+                } else {
+                    let mut original = full_link_preview_fixture();
+                    original
+                        .extended_text_message
+                        .as_option_mut()
+                        .unwrap()
+                        .jpeg_thumbnail = Some(vec![1]);
+                    original
+                };
+                row.content = classify(&raw).unwrap();
+                row.thumbnail = thumbnail_of(&raw);
+                archive
+                    .insert_message(&row, Some(&raw.encode_to_vec()))
+                    .unwrap();
+            }
+            archive.put_lid("9", "1").unwrap();
+            let kept = archive.message(phone, "m").unwrap().unwrap();
+            assert_eq!(kept.content, classify(&replacement).unwrap());
+            assert_eq!(
+                archive.raw(phone, "m").unwrap().unwrap(),
+                replacement.encode_to_vec()
+            );
+            assert_eq!(kept.thumbnail, None);
+        }
+    }
+
+    fn ingest_edit(worker: &mut Worker, chat: &str, id: &str, edited: wa::Message) {
         let mut protocol = wa::message::ProtocolMessage::default();
         protocol.r#type = Some(wa::message::protocol_message::Type::MESSAGE_EDIT);
         let mut key = wa::MessageKey::default();
-        key.id = Some(row.id.clone());
+        key.id = Some(id.to_owned());
         protocol.key = MessageField::some(key);
-        protocol.edited_message = MessageField::some(edited.clone());
+        protocol.edited_message = MessageField::some(edited);
         let mut event = wa::Message::default();
         event.protocol_message = MessageField::some(protocol);
         worker.ingest(
@@ -18752,9 +18845,33 @@ mod tests {
                 ..Default::default()
             },
         );
+    }
+
+    #[test]
+    fn live_link_edits_store_current_download_keys_and_thumbnail() {
+        let (mut worker, _, _, _) = receipt_tests::worker();
+        let chat = "200@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "Synthetic").unwrap();
+        let raw = full_link_preview_fixture();
+        let mut row = crate::archive::tests::message(chat, "edited-link", 1, false);
+        row.content = classify(&raw).unwrap();
+        worker
+            .archive
+            .insert_message(
+                &row,
+                Some(&ensure_message_secret(raw.encode_to_vec(), Some(&[7; 32]))),
+            )
+            .unwrap();
+        let mut edited = raw;
+        let text = edited.extended_text_message.as_option_mut().unwrap();
+        text.text = Some("https://example.com/edited".into());
+        text.matched_text = text.text.clone();
+        text.thumbnail_sha256 = Some(vec![4; 32]);
+        text.jpeg_thumbnail = Some(b"new poster".to_vec());
+        ingest_edit(&mut worker, chat, &row.id, edited.clone());
         assert_eq!(
             worker.archive.raw(chat, &row.id).unwrap().unwrap(),
-            edited.encode_to_vec()
+            ensure_message_secret(edited.encode_to_vec(), Some(&[7; 32]))
         );
         assert_eq!(
             worker
@@ -18765,6 +18882,47 @@ mod tests {
                 .thumbnail
                 .as_deref(),
             Some(b"new poster".as_slice())
+        );
+    }
+
+    #[test]
+    fn caption_only_edit_keeps_image_download_keys() {
+        let (mut worker, _, _, _) = receipt_tests::worker();
+        let chat = "200@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "Synthetic").unwrap();
+        let mut image = wa::message::ImageMessage::default();
+        image.media_key = Some(vec![4; 32]);
+        image.direct_path = Some("/fixture".into());
+        image.file_sha256 = Some(vec![5; 32]);
+        image.file_enc_sha256 = Some(vec![6; 32]);
+        image.width = Some(640);
+        image.height = Some(480);
+        image.jpeg_thumbnail = Some(vec![1, 2]);
+        let mut original = wa::Message::default();
+        original.image_message = MessageField::some(image);
+        let mut row = crate::archive::tests::message(chat, "picture", 1, false);
+        row.content = classify(&original).unwrap();
+        row.thumbnail = thumbnail_of(&original);
+        worker
+            .archive
+            .insert_message(&row, Some(&original.encode_to_vec()))
+            .unwrap();
+        let mut caption = wa::message::ImageMessage::default();
+        caption.caption = Some("Edited".into());
+        let mut edit = wa::Message::default();
+        edit.image_message = MessageField::some(caption);
+        ingest_edit(&mut worker, chat, &row.id, edit);
+        let saved = worker.archive.message(chat, &row.id).unwrap().unwrap();
+        assert!(
+            matches!(saved.content, Content::Image {caption: Some(ref c), ..} if c == "Edited")
+        );
+        let media = saved.content.media().unwrap();
+        assert_eq!((media.width, media.height), (Some(640), Some(480)));
+        assert_eq!(saved.thumbnail, row.thumbnail);
+        original.image_message.as_option_mut().unwrap().caption = Some("Edited".into());
+        assert_eq!(
+            worker.archive.raw(chat, &row.id).unwrap().unwrap(),
+            original.encode_to_vec()
         );
     }
 

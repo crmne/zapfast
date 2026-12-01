@@ -116,6 +116,15 @@ pub(super) fn picture(text: &wa::message::ExtendedTextMessage) -> Option<Downloa
     .ok()
 }
 
+/// A forwarded preview can retain the file after the source message is edited.
+pub(super) fn cache_id(preview: &LinkPreview) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(preview.image_sha256.as_deref().unwrap_or_default());
+    hash.update(preview.url.as_bytes());
+    format!("preview-{}", crate::settings::hex(&hash.finalize()))
+}
+
 const USER_AGENT: &str = concat!("ZapFast/", env!("CARGO_PKG_VERSION"));
 /// Page and picture together.
 const TOTAL_TIME: Duration = Duration::from_secs(5);
