@@ -514,9 +514,9 @@ waits for the download to finish; videos over the
 A video keeps its portrait or landscape frame and play button even when the
 message has no thumbnail. After the download, ZapFast samples a frame about a
 second into the video, or near the end of a shorter clip. The inline thumbnail
-stays visible while decoding and if the sample is black or unavailable,
-including in albums. Forwarded videos, including
-TikTok shares, use the same layout. Videos without captions carry their time
+stays visible while decoding or if the sample is too dark to show detail.
+Without a usable thumbnail, the video shows its decoded frame. Albums and
+forwarded videos, including TikTok shares, follow the same rule. Videos without captions carry their time
 over the bottom corner; captions stay below the video with the time beside
 them. A camera icon precedes the duration. Duration and overlaid time use plain
 white text over a bottom fade. Playback controls keep clear of the overlaid time.

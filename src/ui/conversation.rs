@@ -9574,14 +9574,21 @@ fn album_tile(
     theme::reveal_focus(&response);
     if ui.is_rect_visible(rect) {
         ui.painter().rect_filled(rect, 5.0, view.palette.surface);
+        let inline = || {
+            message.thumbnail.as_deref().map(|bytes| {
+                thumbnail_uri(
+                    ui.ctx(),
+                    &message.chat,
+                    &format!("{}-album-{row}-{column}", message.id),
+                    bytes,
+                )
+            })
+        };
         let poster = if matches!(message.content, Content::Video { .. }) {
             media
                 .path
-                .as_ref()
-                .and_then(|path| match animation::video_poster(ui, path, rect) {
-                    animation::Frame::Ready(texture) => Some(texture),
-                    _ => None,
-                })
+                .as_deref()
+                .and_then(|path| downloaded_video_poster(ui, path, rect, inline))
         } else {
             None
         };
@@ -9598,16 +9605,7 @@ fn album_tile(
                         crate::image_cache::touch(ui.ctx(), &uri);
                         uri
                     })
-                    .or_else(|| {
-                        message.thumbnail.as_deref().map(|bytes| {
-                            thumbnail_uri(
-                                ui.ctx(),
-                                &message.chat,
-                                &format!("{}-album-{row}-{column}", message.id),
-                                bytes,
-                            )
-                        })
-                    });
+                    .or_else(inline);
                 uri.map(egui::Image::new)
             });
         if let Some(image) = image {
@@ -10533,24 +10531,6 @@ fn whatsapp_media_preview(ctx: &egui::Context, palette: &Palette, message: &Mess
             if large_preview(ctx, preview, message.thumbnail.as_deref()))
 }
 
-/// Keep the decoded size while a card participates in layout, including clipped frames.
-fn cached_preview_size(ctx: &egui::Context, path: &Path, decoded: Option<Vec2>) -> Option<Vec2> {
-    let (size, changed) = ctx.memory_mut(|memory| {
-        let sizes = memory
-            .caches
-            .cache::<egui::cache::FramePublisher<egui::Id, Vec2>>();
-        let key = egui::Id::unique(("link-image-size", path));
-        let previous = sizes.get(&key).copied();
-        let size = decoded.or(previous)?;
-        sizes.set(key, size);
-        Some((size, previous != Some(size)))
-    })?;
-    if changed {
-        ctx.request_repaint();
-    }
-    Some(size)
-}
-
 fn preview_dimensions(
     ctx: &egui::Context,
     preview: &LinkPreview,
@@ -10558,7 +10538,9 @@ fn preview_dimensions(
 ) -> Option<Vec2> {
     let image = preview.image.as_deref();
     image
-        .and_then(|image| cached_preview_size(ctx, image.path.as_deref()?, None))
+        .and_then(|image| {
+            crate::image_cache::size(ctx, &crate::util::image_uri(image.path.as_deref()?))
+        })
         .or_else(|| {
             let image = image?;
             let (w, h) = image.width.zip(image.height)?;
@@ -10617,7 +10599,12 @@ fn preview_layout(
                         egui::TextureOptions::LINEAR,
                         egui::load::SizeHint::default(),
                     ) {
-                        Ok(egui::load::TexturePoll::Ready { texture }) => Some(texture),
+                        Ok(egui::load::TexturePoll::Ready { texture }) => {
+                            if !video {
+                                crate::image_cache::record_size(ui.ctx(), &uri, texture.size);
+                            }
+                            Some(texture)
+                        }
                         Ok(egui::load::TexturePoll::Pending { .. }) => None,
                         Err(_) => {
                             actions.push(Action::UnreadableMedia {
@@ -10635,10 +10622,9 @@ fn preview_layout(
             let height = if video {
                 card_width
             } else {
-                let decoded = full
+                let size = full
                     .as_ref()
-                    .and_then(|t| cached_preview_size(ui.ctx(), path?, Some(t.size)));
-                let size = decoded
+                    .map(|texture| texture.size)
                     .or_else(|| preview_dimensions(ui.ctx(), preview, thumbnail))
                     .unwrap_or(Vec2::splat(1.0));
                 card_width * (size.y / size.x).min(1.5)
@@ -10799,7 +10785,11 @@ fn composer_preview_layout(
                                     egui::load::SizeHint::default(),
                                 ) {
                                     Ok(egui::load::TexturePoll::Ready { texture }) => {
-                                        cached_preview_size(ui.ctx(), path, Some(texture.size));
+                                        crate::image_cache::record_size(
+                                            ui.ctx(),
+                                            &uri,
+                                            texture.size,
+                                        );
                                         Some(uri)
                                     }
                                     Ok(egui::load::TexturePoll::Pending { .. }) => None,
@@ -10912,6 +10902,26 @@ fn location_card(
             actions.push(Action::OpenUrl(crate::geo::map_url(spot)));
         }
     });
+}
+
+/// Keep a dark video frame until the inline thumbnail can actually be painted.
+fn downloaded_video_poster(
+    ui: &egui::Ui,
+    path: &Path,
+    rect: Rect,
+    inline: impl FnOnce() -> Option<String>,
+) -> Option<egui::TextureHandle> {
+    let (poster, dark) = animation::video_poster(ui, path, rect)?;
+    if dark
+        && let Some(uri) = inline()
+        && matches!(
+            egui::Image::new(uri).load_for_size(ui.ctx(), rect.size()),
+            Ok(egui::load::TexturePoll::Ready { .. })
+        )
+    {
+        return None;
+    }
+    Some(poster)
 }
 
 /// Paints a picture over `rect` as a photo fills its tile: scaled to cover
@@ -11502,12 +11512,15 @@ fn video(
                 );
             }
             None => {
-                let poster = media.path.as_ref().filter(|_| !gif).and_then(|path| {
-                    match animation::video_poster(ui, path, rect) {
-                        animation::Frame::Ready(texture) => Some(texture),
-                        _ => None,
-                    }
-                });
+                let inline = || {
+                    thumbnail
+                        .map(|bytes| thumbnail_uri(ui.ctx(), &message.chat, &message.id, bytes))
+                };
+                let poster = media
+                    .path
+                    .as_deref()
+                    .filter(|_| !gif)
+                    .and_then(|path| downloaded_video_poster(ui, path, rect, inline));
                 if let Some(texture) = poster {
                     ui.painter().rect_filled(rect, 6.0, Color32::BLACK);
                     paint_texture(
@@ -11517,9 +11530,7 @@ fn video(
                         Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
                         6.0,
                     );
-                } else if let Some(thumbnail) = thumbnail {
-                    // Keep the inline JPEG until the downloaded frame is ready.
-                    let uri = thumbnail_uri(ui.ctx(), &message.chat, &message.id, thumbnail);
+                } else if let Some(uri) = inline() {
                     paint_cover(ui, uri, picture, 6.0);
                 }
             }
@@ -11928,25 +11939,30 @@ pub(crate) fn video_controls(
     {
         actions.push(Action::CycleVideoSpeed);
     }
-    let time = format!(
-        "{} / {}",
-        crate::util::duration(status.position.as_secs() as u32),
-        crate::util::duration(status.total.as_secs() as u32)
-    );
-    let galley = ui.painter().layout_no_wrap(
-        time,
-        theme::tabular(fastframe_fonts::Weight::Medium, 11.5),
-        Color32::WHITE,
-    );
-    let text = pos2(toggle.right() + 4.0, bar.center().y - galley.size().y / 2.0);
+    let total = crate::util::duration(status.total.as_secs() as u32);
+    let font = theme::tabular(fastframe_fonts::Weight::Medium, 11.5);
+    // Reserve the widest clock so playback crossing a minute digit cannot move the seek target.
+    let clock_width = ui
+        .painter()
+        .layout_no_wrap(format!("{total} / {total}"), font.clone(), Color32::WHITE)
+        .size()
+        .x;
+    let start = toggle.right() + 4.0;
     let right = speed.left() - 6.0;
     const MIN_TRACK: f32 = 12.0;
-    let left = if text.x + galley.size().x + 10.0 + MIN_TRACK <= right {
-        let end = text.x + galley.size().x;
-        ui.painter().galley(text, galley, Color32::WHITE);
-        end + 10.0
+    let left = if !status.total.is_zero() && start + clock_width + 10.0 + MIN_TRACK <= right {
+        let position = crate::util::duration(status.position.as_secs() as u32);
+        let clock =
+            ui.painter()
+                .layout_no_wrap(format!("{position} / {total}"), font, Color32::WHITE);
+        ui.painter().galley(
+            pos2(start, bar.center().y - clock.size().y / 2.0),
+            clock,
+            Color32::WHITE,
+        );
+        start + clock_width + 10.0
     } else {
-        text.x
+        start
     };
     let track = Rect::from_min_max(
         pos2(left, bar.center().y - 8.0),
@@ -12917,7 +12933,7 @@ mod tests {
             video: false,
             image_sha256: None,
             image: Some(Box::new(Media {
-                path: Some(path),
+                path: Some(path.clone()),
                 ..media(None, None)
             })),
         };
@@ -12950,6 +12966,20 @@ mod tests {
                 );
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
+            // Leave the chat long enough for its textures to be swept.
+            for _ in 0..3 {
+                ctx.run_ui(egui::RawInput::default(), |_| {})
+                    .textures_delta
+                    .clear();
+            }
+            for n in 0..120 {
+                crate::image_cache::touch(&ctx, &format!("bytes://other-chat-{n}"));
+            }
+            crate::image_cache::sweep(&ctx);
+            assert!(large_preview(&ctx, &preview, row.thumbnail.as_deref()));
+            // A redownload at the same URI may have different dimensions.
+            crate::image_cache::forget(&ctx, &crate::util::image_uri(&path));
+            assert!(!large_preview(&ctx, &preview, row.thumbnail.as_deref()));
         });
     }
 
@@ -13014,12 +13044,76 @@ mod tests {
     }
 
     #[test]
+    fn a_dark_video_poster_yields_only_to_a_decoded_thumbnail() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dark.mp4");
+        if !std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=64x48:r=1:d=1",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "1",
+            ])
+            .arg(&path)
+            .status()
+            .is_ok_and(|status| status.success())
+        {
+            return;
+        }
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(4, 4)
+            .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+            .unwrap();
+        let good = thumbnail_uri(&ctx, "fixture", "good", jpeg.get_ref());
+        let bad = thumbnail_uri(&ctx, "fixture", "bad", b"unreadable");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let mut checked = false;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(64.0, 48.0), Sense::hover());
+                if downloaded_video_poster(ui, &path, rect, || None).is_some()
+                    && matches!(
+                        egui::Image::new(&good).load_for_size(&ctx, rect.size()),
+                        Ok(egui::load::TexturePoll::Ready { .. })
+                    )
+                {
+                    assert!(
+                        downloaded_video_poster(ui, &path, rect, || Some(bad.clone())).is_some()
+                    );
+                    assert!(
+                        downloaded_video_poster(ui, &path, rect, || Some(good.clone())).is_none()
+                    );
+                    checked = true;
+                }
+            });
+            output.textures_delta.clear();
+            if checked {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the downloaded poster or inline JPEG failed to load"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
     fn paused_video_controls_fit_the_frame() {
         with_still_view(|view| {
             let ctx = egui::Context::default();
             crate::theme::install(&ctx);
             let mut had_seek = false;
-            for width in (80..=320).step_by(4) {
+            let mut prior = None;
+            for (width, elapsed) in (80..=320).step_by(4).flat_map(|w| [(w, 599), (w, 600)]) {
                 let width = width as f32;
                 let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(width, 200.0));
                 let mut targets = Vec::new();
@@ -13033,8 +13127,8 @@ mod tests {
                     };
                     let status = crate::video::Status {
                         state: crate::video::State::Paused,
-                        position: std::time::Duration::from_secs(30),
-                        total: std::time::Duration::from_secs(120),
+                        position: std::time::Duration::from_secs(elapsed),
+                        total: std::time::Duration::from_secs(1200),
                         frame: None,
                     };
                     video_controls(
@@ -13066,7 +13160,18 @@ mod tests {
                     }
                     _ => None,
                 });
-                let seek = targets.iter().any(|(key, _)| *key == "seek");
+                let seek_rect = targets
+                    .iter()
+                    .find(|(key, _)| *key == "seek")
+                    .map(|(_, rect)| *rect);
+                if elapsed == 600 {
+                    assert_eq!(
+                        seek_rect, prior,
+                        "seek target moved at 10:00, width {width}"
+                    );
+                }
+                prior = seek_rect;
+                let seek = seek_rect.is_some();
                 assert!(
                     !had_seek || seek,
                     "seek control disappeared at width {width}"

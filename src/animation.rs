@@ -57,10 +57,8 @@ struct Playing {
     /// another place, such as a chat bubble behind the sticker viewer, must
     /// not restart it from the first frame on every pass.
     played_in: u64,
-    /// Whether every frame is decoded. Paused animations can fall back to
-    /// their poster under the shared budget; playing visible animations keep
-    /// their frames until they leave the viewport.
-    complete: bool,
+    /// Paused animations can fall back to their poster under the shared budget.
+    kind: FrameSet,
     /// A decode of every frame is running for this poster.
     upgrading: bool,
 }
@@ -86,9 +84,14 @@ struct Animations {
 #[derive(Clone, Default)]
 struct Cache(Arc<Mutex<Animations>>);
 
-/// Result returned by a decoder thread, and whether it holds every frame
-/// rather than only the poster.
-type Delivery = (PathBuf, Option<Decoded>, bool);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrameSet {
+    Poster,
+    DarkPoster,
+    Complete,
+}
+
+type Delivery = (PathBuf, Option<Decoded>, FrameSet);
 
 /// Decoded frames waiting for texture upload.
 #[derive(Clone, Default)]
@@ -119,9 +122,9 @@ fn inbox_for(ctx: &egui::Context, scope: egui::Id) -> Inbox {
 }
 
 /// Current display state for a media file.
-pub enum Frame {
+pub enum Frame<T = TextureHandle> {
     /// Current animation frame.
-    Ready(TextureHandle),
+    Ready(T),
     /// Decode in progress; show the poster.
     Pending,
     /// Unsupported in-app; show the poster and allow opening the file.
@@ -149,18 +152,22 @@ pub fn frame_with_cache(
     } else {
         DecodeMode::FirstFrame
     };
-    frame_inner(ui, path, rect, mode, scope)
+    frame_inner(ui, path, rect, mode, scope, |texture, _| texture)
 }
 
-/// Still preview for a regular video, shared by its bubble and album tiles.
-pub fn video_poster(ui: &egui::Ui, path: &Path, rect: egui::Rect) -> Frame {
-    frame_inner(
+/// A regular video's sampled texture and whether an embedded picture should take priority.
+pub fn video_poster(ui: &egui::Ui, path: &Path, rect: egui::Rect) -> Option<(TextureHandle, bool)> {
+    match frame_inner(
         ui,
         path,
         rect,
         DecodeMode::VideoPoster,
         egui::Id::unique("video-posters"),
-    )
+        |texture, kind| (texture, kind == FrameSet::DarkPoster),
+    ) {
+        Frame::Ready(poster) => Some(poster),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -170,13 +177,14 @@ enum DecodeMode {
     VideoPoster,
 }
 
-fn frame_inner(
+fn frame_inner<T>(
     ui: &egui::Ui,
     path: &Path,
     rect: egui::Rect,
     mode: DecodeMode,
     scope: egui::Id,
-) -> Frame {
+    ready: impl FnOnce(TextureHandle, FrameSet) -> T,
+) -> Frame<T> {
     let animate = matches!(mode, DecodeMode::Playing);
     // ScrollArea still lays out clipped rows. They must neither start decoders
     // nor keep the window repainting while their pixels are off screen.
@@ -191,13 +199,13 @@ fn frame_inner(
         std::mem::take(&mut *inbox.0.lock().unwrap_or_else(|p| p.into_inner()));
     let mut animations = cache.0.lock().unwrap_or_else(|p| p.into_inner());
     let uploaded = !arrived.is_empty();
-    for (arrived_path, decoded, complete) in arrived {
+    for (arrived_path, decoded, kind) in arrived {
         let entry = match decoded {
             Some(_)
-                if !complete
+                if kind != FrameSet::Complete
                     && matches!(
                         animations.entries.get(&arrived_path),
-                        Some(Entry::Ready(playing)) if playing.complete
+                        Some(Entry::Ready(playing)) if playing.kind == FrameSet::Complete
                     ) =>
             {
                 // Every frame is already here; a late poster adds nothing.
@@ -215,7 +223,7 @@ fn frame_inner(
                         (ctx.load_texture(name, image, TextureOptions::LINEAR), delay)
                     })
                     .collect();
-                let animating = complete && frames.len() > 1;
+                let animating = kind == FrameSet::Complete && frames.len() > 1;
                 Entry::Ready(Playing {
                     frames,
                     total: total.max(Duration::from_millis(50)),
@@ -223,7 +231,7 @@ fn frame_inner(
                     last_drawn: Instant::now(),
                     animating,
                     played_in: 0,
-                    complete,
+                    kind,
                     upgrading: false,
                 })
             }
@@ -232,7 +240,7 @@ fn frame_inner(
                 // instead of asking again on every frame.
                 Some(Entry::Ready(playing)) => {
                     playing.upgrading = false;
-                    playing.complete = true;
+                    playing.kind = FrameSet::Complete;
                     continue;
                 }
                 _ => Entry::Failed,
@@ -289,10 +297,10 @@ fn frame_inner(
                 if playing.played_in + 1 < pass {
                     playing.animating = false;
                 }
-                return Frame::Ready(playing.frames[0].0.clone());
+                return Frame::Ready(ready(playing.frames[0].0.clone(), playing.kind));
             }
             playing.played_in = pass;
-            if !playing.complete {
+            if playing.kind != FrameSet::Complete {
                 // Keep showing the poster while the other frames decode.
                 if !playing.upgrading {
                     match start_decode(ctx, &inbox, path, DecodeMode::Playing) {
@@ -300,10 +308,10 @@ fn frame_inner(
                         Start::Busy => {
                             ctx.request_repaint_after(Duration::from_millis(150));
                         }
-                        Start::Failed => playing.complete = true,
+                        Start::Failed => playing.kind = FrameSet::Complete,
                     }
                 }
-                return Frame::Ready(playing.frames[0].0.clone());
+                return Frame::Ready(ready(playing.frames[0].0.clone(), playing.kind));
             }
             if !playing.animating {
                 playing.started = now;
@@ -327,7 +335,7 @@ fn frame_inner(
                 // GIF skips frames rather than slowing down.
                 crate::motion::request_frame_after(ctx, until_next.max(Duration::from_millis(10)));
             }
-            Frame::Ready(playing.frames[chosen].0.clone())
+            Frame::Ready(ready(playing.frames[chosen].0.clone(), playing.kind))
         }
         Some(Entry::Decoding) => Frame::Pending,
         Some(Entry::Failed) => Frame::Unavailable,
@@ -408,7 +416,6 @@ fn start_decode(ctx: &egui::Context, inbox: &Inbox, path: &Path, mode: DecodeMod
     let file = path.to_path_buf();
     let ctx = ctx.clone();
     let inbox = inbox.clone();
-    let all = matches!(mode, DecodeMode::Playing);
     let spawned = std::thread::Builder::new()
         .name("animation-decode".into())
         .spawn(move || {
@@ -417,14 +424,26 @@ fn start_decode(ctx: &egui::Context, inbox: &Inbox, path: &Path, mode: DecodeMod
             let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match mode {
                 DecodeMode::FirstFrame => decode(&file, 1),
                 DecodeMode::Playing => decode(&file, MAX_FRAMES),
-                DecodeMode::VideoPoster => sampled_video_poster(&file),
+                DecodeMode::VideoPoster => decode_video(&file, VideoFrames::Poster),
             }))
             .unwrap_or(None);
+            let kind = match mode {
+                DecodeMode::Playing => FrameSet::Complete,
+                DecodeMode::VideoPoster
+                    if decoded
+                        .as_ref()
+                        .and_then(|d| d.frames.first())
+                        .is_some_and(|(frame, _)| is_dark(frame)) =>
+                {
+                    FrameSet::DarkPoster
+                }
+                _ => FrameSet::Poster,
+            };
             inbox
                 .0
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .push((file, decoded, all));
+                .push((file, decoded, kind));
             ctx.request_repaint();
         });
     if spawned.is_err() {
@@ -617,17 +636,11 @@ enum VideoFrames {
     Poster,
 }
 
-fn sampled_video_poster(path: &Path) -> Option<Decoded> {
-    let decoded = decode_video(path, VideoFrames::Poster)?;
-    // A black sample supplies no detail. Leave the embedded thumbnail visible.
-    decoded
-        .frames
-        .first()?
-        .0
+fn is_dark(frame: &ColorImage) -> bool {
+    frame
         .pixels
         .iter()
-        .any(|p| p.r().max(p.g()).max(p.b()) > 16)
-        .then_some(decoded)
+        .all(|p| p.r().max(p.g()).max(p.b()) <= 16)
 }
 
 /// Decode WhatsApp's H.264 MP4s in-process and use ffmpeg for other codecs.
@@ -640,6 +653,49 @@ fn decode_mp4(path: &Path, frames: VideoFrames) -> Option<Decoded> {
     let file = std::fs::File::open(path).ok()?;
     let size = file.metadata().ok()?.len();
     decode_mp4_from(std::io::BufReader::new(file), size, frames)
+}
+
+/// Number of pictures preceding the one displayed at one second. H.264 emits
+/// pictures in presentation order, even when the container stores B-frames out of order.
+fn poster_skip<R: Read + std::io::Seek>(
+    mp4: &mut mp4::Mp4Reader<R>,
+    track_id: u32,
+    count: u32,
+    target: i64,
+) -> Option<usize> {
+    let track = mp4.tracks().get(&track_id)?;
+    let before = if track.trafs.is_empty() {
+        let table = &track.trak.mdia.minf.stbl;
+        let offsets = table
+            .ctts
+            .iter()
+            .flat_map(|ctts| &ctts.entries)
+            .flat_map(|entry| std::iter::repeat_n(entry.sample_offset, entry.sample_count as usize))
+            .chain(std::iter::repeat(0));
+        let durations =
+            table.stts.entries.iter().flat_map(|entry| {
+                std::iter::repeat_n(entry.sample_delta, entry.sample_count as usize)
+            });
+        let mut start = 0i64;
+        let mut before = 0;
+        for (duration, offset) in durations.zip(offsets).take(count as usize) {
+            before += usize::from(start + i64::from(offset) <= target);
+            start += i64::from(duration);
+        }
+        before
+    } else {
+        // Fragment timing comes from the demuxer instead of the track's sample table.
+        let mut before = 0;
+        for id in 1..=count {
+            let sample = mp4.read_sample(track_id, id).ok()??;
+            before += usize::from(
+                i128::from(sample.start_time) + i128::from(sample.rendering_offset)
+                    <= i128::from(target),
+            );
+        }
+        before
+    };
+    Some(before.saturating_sub(1))
 }
 
 /// Decodes the video track of an MP4 of `size` bytes read from `reader`.
@@ -658,13 +714,6 @@ fn decode_mp4_from<R: std::io::Read + std::io::Seek>(
     let timescale = u64::from(track.timescale().max(1));
     let end = (track.duration().as_nanos() * u128::from(timescale) / 1_000_000_000) as i64;
     let shift = edit_shift(track) as i64;
-    let (mut skip, limit) = match frames {
-        VideoFrames::Sequence(limit) => (0, limit),
-        VideoFrames::Poster => {
-            let sample = (track.frame_rate().round() as usize).clamp(1, 60);
-            (sample.min(count as usize).saturating_sub(1), 1)
-        }
-    };
     // Flushing after every packet, the default, breaks streams with
     // B-frames: the decoder then gives up at the first one. Reordered frames
     // come out on their own and the rest with `flush_remaining`.
@@ -683,6 +732,19 @@ fn decode_mp4_from<R: std::io::Read + std::io::Seek>(
     push_annex_b(&mut parameters, track.sequence_parameter_set().ok()?);
     push_annex_b(&mut parameters, track.picture_parameter_set().ok()?);
     let _ = decoder.decode(&parameters);
+    let (count, mut skip, limit) = match frames {
+        VideoFrames::Sequence(limit) => (count, 0, limit),
+        VideoFrames::Poster => {
+            let count = count.min(MAX_FRAMES as u32);
+            let skip = poster_skip(
+                &mut mp4,
+                track_id,
+                count,
+                shift.saturating_add(timescale as i64),
+            )?;
+            (count, skip, 1)
+        }
+    };
     // Only convert the sampled poster to RGBA. Earlier frames prime the decoder.
     let poster = matches!(frames, VideoFrames::Poster);
     let mut convert = |yuv: &openh264::decoder::DecodedYUV<'_>| {
@@ -845,7 +907,7 @@ fn enforce_budget(animations: &mut Animations, path: &Path, now: Instant) {
                 resident -= playing.frames.len() - 1;
                 playing.total = playing.frames[0].1;
                 playing.frames.truncate(1);
-                playing.complete = false;
+                playing.kind = FrameSet::Poster;
                 playing.upgrading = false;
             }
             Some(Entry::Ready(playing)) => {
@@ -951,18 +1013,16 @@ fn decode_with_ffmpeg(path: &Path, selection: VideoFrames) -> Option<Decoded> {
     // Use even dimensions and preserve aspect ratio.
     let out_height = ((height as u64 * out_width as u64 / width as u64) as u32).max(2) & !1;
     let fps = 15u32;
-    let mut filter = format!("fps={fps},scale={out_width}:{out_height}");
-    let limit = match selection {
-        VideoFrames::Sequence(n) => n,
-        VideoFrames::Poster => {
-            // Hold a short clip's last frame up to the one-second sample.
-            filter.push_str(&format!(
-                ",tpad=stop_mode=clone:stop_duration=1,select='eq(n,{})'",
-                fps - 1
-            ));
-            1
-        }
+    let (sample, limit) = match selection {
+        VideoFrames::Sequence(n) => (format!("fps={fps}"), n),
+        // Round timestamps up so the one-second output shows the picture already
+        // on screen at that instant. Hold the last picture of a shorter clip.
+        VideoFrames::Poster => (
+            "tpad=stop_mode=clone:stop_duration=1,fps=1:round=up,select='eq(n,1)'".into(),
+            1,
+        ),
     };
+    let filter = format!("{sample},scale={out_width}:{out_height}");
     let mut child = Command::new("ffmpeg")
         .args(["-v", "error", "-i"])
         .arg(path)
@@ -1311,13 +1371,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn has_ffprobe() -> bool {
+        !matches!(Command::new("ffprobe").arg("-version").output(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    }
+
     #[test]
-    fn a_video_poster_samples_past_black_and_falls_back_if_still_black() {
+    fn short_videos_keep_their_last_frame_even_when_dark() {
         if !ffmpeg_present() {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        for (color, has_picture) in [("white", true), ("black", false)] {
+        for (color, dark) in [("white", false), ("black", true)] {
             let path = dir.path().join(format!("{color}.mp4"));
             let made = Command::new("ffmpeg")
                 .args([
@@ -1342,13 +1406,77 @@ mod tests {
             }
             let first = decode_mp4(&path, VideoFrames::Sequence(1)).unwrap();
             assert!(first.frames[0].0.pixels[0].r() <= 16);
-            let poster = sampled_video_poster(&path);
-            assert_eq!(poster.is_some(), has_picture);
-            if let Some(poster) = poster {
-                assert_eq!(poster.frames.len(), 1);
+            let poster = decode_mp4(&path, VideoFrames::Poster).unwrap();
+            assert_eq!(poster.frames.len(), 1);
+            assert_eq!(is_dark(&poster.frames[0].0), dark);
+            if !dark {
                 assert!(poster.frames[0].0.pixels[0].r() > 220);
-                let via_ffmpeg = decode_with_ffmpeg(&path, VideoFrames::Poster).unwrap();
-                assert!(via_ffmpeg.frames[0].0.pixels[0].r() > 220);
+                if has_ffprobe() {
+                    let via_ffmpeg = decode_with_ffmpeg(&path, VideoFrames::Poster).unwrap();
+                    assert!(via_ffmpeg.frames[0].0.pixels[0].r() > 220);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_variable_rate_video_uses_the_picture_displayed_at_one_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("variable.mp4");
+        // Most frames are in the first two seconds. Only the scene at one second is white.
+        let filter = "drawbox=color=white:t=fill:enable='between(t,0.95,1.05)',select='lt(t,2)+not(mod(n,60))'";
+        let made = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=64x48:r=60:d=10",
+            ])
+            .args([
+                "-vf",
+                filter,
+                "-fps_mode",
+                "vfr",
+                "-c:v",
+                "libx264",
+                "-bf",
+                "2",
+                "-threads",
+                "1",
+            ])
+            .arg(&path)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            return;
+        }
+        let fragmented = dir.path().join("fragmented.mp4");
+        assert!(
+            Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(&path)
+                .args([
+                    "-c",
+                    "copy",
+                    "-movflags",
+                    "frag_keyframe+empty_moov+default_base_moof"
+                ])
+                .arg(&fragmented)
+                .status()
+                .unwrap()
+                .success()
+        );
+        for clip in [path, fragmented] {
+            let sample = decode_mp4(&clip, VideoFrames::Poster).unwrap();
+            assert!(
+                sample.frames[0].0.pixels[0].r() > 220,
+                "wrong scene for {}",
+                clip.display()
+            );
+            if has_ffprobe() {
+                let sample = decode_with_ffmpeg(&clip, VideoFrames::Poster).unwrap();
+                assert!(sample.frames[0].0.pixels[0].r() > 220);
             }
         }
     }
@@ -1506,7 +1634,7 @@ mod tests {
                     last_drawn: Instant::now(),
                     animating: false,
                     played_in: 0,
-                    complete: true,
+                    kind: FrameSet::Complete,
                     upgrading: false,
                 }),
             );
@@ -1582,7 +1710,7 @@ mod tests {
                     last_drawn: Instant::now() - IDLE - Duration::from_secs(10),
                     animating: false,
                     played_in: 0,
-                    complete: true,
+                    kind: FrameSet::Complete,
                     upgrading: false,
                 }),
             );
@@ -1646,7 +1774,7 @@ mod tests {
                     last_drawn: Instant::now() - IDLE - Duration::from_secs(10),
                     animating: false,
                     played_in: 0,
-                    complete: true,
+                    kind: FrameSet::Complete,
                     upgrading: false,
                 }),
             );
@@ -1664,7 +1792,7 @@ mod tests {
                     last_drawn: Instant::now(),
                     animating: false,
                     played_in: 0,
-                    complete: true,
+                    kind: FrameSet::Complete,
                     upgrading: false,
                 }),
             );
@@ -1769,7 +1897,7 @@ mod tests {
                     last_drawn: Instant::now() - Duration::from_secs(1),
                     animating: false,
                     played_in: 0,
-                    complete: true,
+                    kind: FrameSet::Complete,
                     upgrading: false,
                 }),
             );
@@ -1788,7 +1916,7 @@ mod tests {
                     })
                     .collect(),
             }),
-            true,
+            FrameSet::Complete,
         ));
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -1817,7 +1945,10 @@ mod tests {
             panic!("a recently drawn animation keeps its poster");
         };
         assert_eq!(old.frames.len(), 1);
-        assert!(!old.complete, "it decodes again when it next plays");
+        assert!(
+            old.kind != FrameSet::Complete,
+            "it decodes again when it next plays"
+        );
     }
 
     #[test]
@@ -1850,7 +1981,7 @@ mod tests {
                     last_drawn: Instant::now(),
                     animating: true,
                     played_in: 0,
-                    complete: true,
+                    kind: FrameSet::Complete,
                     upgrading: false,
                 }),
             );
@@ -1869,7 +2000,7 @@ mod tests {
                     })
                     .collect(),
             }),
-            true,
+            FrameSet::Complete,
         ));
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -1927,7 +2058,7 @@ mod tests {
         };
         let path = PathBuf::from("released.gif");
         for id in [scope, default] {
-            let delivery = (path.clone(), Some(decoded()), true);
+            let delivery = (path.clone(), Some(decoded()), FrameSet::Complete);
             inbox_for(&ctx, id).0.lock().unwrap().push(delivery);
         }
         let mut output = ctx.run_ui(
@@ -1952,7 +2083,7 @@ mod tests {
         let resident = |id| cache_for(&ctx, id).0.lock().unwrap().entries.len();
         assert_eq!((resident(scope), resident(default)), (1, 1));
 
-        let late = (path.clone(), Some(decoded()), true);
+        let late = (path.clone(), Some(decoded()), FrameSet::Complete);
         inbox_for(&ctx, scope).0.lock().unwrap().push(late);
         release(&ctx, scope);
         assert_eq!((resident(scope), resident(default)), (0, 1));
@@ -2146,7 +2277,7 @@ mod tests {
             };
             let complete = matches!(
                 cache(&ctx).0.lock().expect("cache").entries.get(&paths[0]),
-                Some(Entry::Ready(playing)) if playing.complete
+                Some(Entry::Ready(playing)) if playing.kind == FrameSet::Complete
             );
             if complete {
                 break;
@@ -2209,7 +2340,7 @@ mod tests {
                         last_drawn: Instant::now() - IDLE - Duration::from_secs(10),
                         animating: false,
                         played_in: 0,
-                        complete: true,
+                        kind: FrameSet::Complete,
                         upgrading: false,
                     }),
                 );
