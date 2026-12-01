@@ -1360,8 +1360,15 @@ impl Archive {
             params![lid_chat, phone_chat],
         )?;
         let copies = self.duplicate_copies(&lid_chat, &phone_chat)?;
+        // The merge keeps unreadable destination content. Keep its payload in
+        // SQLite too, including a NULL thumbnail, without buffering media blobs.
+        let unreadable: Vec<_> = copies
+            .iter()
+            .filter_map(|(id, [_, dest])| dest.content.is_none().then_some(id))
+            .collect();
         transaction.execute(
-            "INSERT INTO messages (chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, broadcast_list)
+            "WITH unreadable(id) AS (SELECT value FROM json_each(?3))
+             INSERT INTO messages (chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, broadcast_list)
              SELECT ?2, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, broadcast_list
              FROM messages WHERE chat = ?1 AND timestamp > COALESCE(
                 (SELECT through FROM chat_removals WHERE chat = ?2), -1)
@@ -1372,9 +1379,11 @@ impl Archive {
                 quoted = COALESCE(messages.quoted, excluded.quoted),
                 reactions = CASE WHEN messages.reactions = '[]' THEN excluded.reactions ELSE messages.reactions END,
                 edited = MAX(messages.edited, excluded.edited),
-                raw = CASE WHEN excluded.edited > messages.edited THEN excluded.raw
+                raw = CASE WHEN messages.id IN unreadable THEN messages.raw
+                    WHEN excluded.edited > messages.edited THEN excluded.raw
                     WHEN messages.edited > excluded.edited THEN messages.raw ELSE COALESCE(messages.raw, excluded.raw) END,
-                thumbnail = CASE WHEN excluded.edited > messages.edited THEN excluded.thumbnail
+                thumbnail = CASE WHEN messages.id IN unreadable THEN messages.thumbnail
+                    WHEN excluded.edited > messages.edited THEN excluded.thumbnail
                     WHEN messages.edited > excluded.edited THEN messages.thumbnail ELSE COALESCE(messages.thumbnail, excluded.thumbnail) END,
                 mentions = CASE WHEN excluded.edited > messages.edited OR messages.mentions = '[]'
                     THEN excluded.mentions ELSE messages.mentions END,
@@ -1383,7 +1392,7 @@ impl Archive {
                 read_at = COALESCE(messages.read_at, excluded.read_at),
                 history_order = COALESCE(messages.history_order, excluded.history_order),
                 broadcast_list = COALESCE(messages.broadcast_list, excluded.broadcast_list)",
-            params![lid_chat, phone_chat],
+            params![lid_chat, phone_chat, serde_json::to_string(&unreadable).expect("message IDs are strings")],
         )?;
         Self::move_message_metadata(&transaction, &lid_chat, &phone_chat)?;
         self.settle_duplicates(&phone_chat, copies, Reactions::Kept)?;
@@ -1490,7 +1499,7 @@ impl Archive {
              FROM messages f JOIN messages t ON t.chat = ?2 AND t.id = f.id
              WHERE f.chat = ?1 AND f.timestamp > COALESCE(
                 (SELECT through FROM chat_removals WHERE chat = ?2), -1)
-             AND (f.content <> t.content OR f.reactions <> t.reactions)
+             AND (f.content <> t.content OR f.edited <> t.edited OR f.reactions <> t.reactions)
              ORDER BY f.id",
         )?;
         let rows = statement.query_map(params![from, to], |row| {
@@ -6802,6 +6811,35 @@ pub(crate) mod tests {
                 .content,
             once
         );
+    }
+
+    #[test]
+    fn a_privacy_id_merge_keeps_the_unreadable_contents_payload() {
+        let phone = "1@s.whatsapp.net";
+        let lid = "9@lid";
+        let archive = both_copies(|row, chat| row.edited = chat == lid);
+        let future = r#"{"type":"future-content"}"#;
+        archive.connection.execute(
+            "UPDATE messages SET content = ?2, raw = x'1234', thumbnail = x'56' WHERE chat = ?1",
+            params![phone, future],
+        ).unwrap();
+        archive
+            .connection
+            .execute(
+                "UPDATE messages SET raw = x'78', thumbnail = NULL WHERE chat = ?1",
+                [lid],
+            )
+            .unwrap();
+        archive.put_lid("9", "1").unwrap();
+        let kept: (String, bool, Vec<u8>, Vec<u8>) = archive
+            .connection
+            .query_row(
+                "SELECT content, edited, raw, thumbnail FROM messages WHERE chat = ?1 AND id = 'm'",
+                [phone],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, (future.into(), false, vec![0x12, 0x34], vec![0x56]));
     }
 
     /// A merge reads only the copies it has something to settle on, and

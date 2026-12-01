@@ -9269,9 +9269,11 @@ impl Worker {
                         if preview.same_picture(&downloaded))
                 });
                 if changed {
-                    // A link was edited during the transfer. Discard its old
-                    // poster and resolve the current message's keys again.
-                    if let Ok(path) = result {
+                    // Retry with the edited link's keys. A forward may still
+                    // display the poster that just finished downloading.
+                    if let Ok(path) = result
+                        && matches!(self.archive.file_in_use(&path), Ok(false))
+                    {
                         let _ = tokio::fs::remove_file(path).await;
                     }
                     self.downloads.remove(&(chat.clone(), id.clone(), card));
@@ -15216,6 +15218,14 @@ fn received_edit(edited: &wa::Message, previous: Option<&[u8]>) -> wa::Message {
                 attachment.caption.clone_from(&after.caption);
                 attachment.context_info.clone_from(&after.context_info);
                 let mut complete = new.clone();
+                let association = &old.message_context_info.message_association;
+                if new.message_context_info.message_association.is_unset() && association.is_set() {
+                    complete
+                        .message_context_info
+                        .get_or_insert_default()
+                        .message_association
+                        .clone_from(association);
+                }
                 complete.$field = MessageField::some(attachment);
                 Some(complete)
             } else {
@@ -18898,7 +18908,7 @@ mod tests {
         image.width = Some(640);
         image.height = Some(480);
         image.jpeg_thumbnail = Some(vec![1, 2]);
-        let mut original = wa::Message::default();
+        let mut original = album_member("album");
         original.image_message = MessageField::some(image);
         let mut row = crate::archive::tests::message(chat, "picture", 1, false);
         row.content = classify(&original).unwrap();
@@ -18918,6 +18928,7 @@ mod tests {
         );
         let media = saved.content.media().unwrap();
         assert_eq!((media.width, media.height), (Some(640), Some(480)));
+        assert_eq!(media.album.as_deref(), Some("album"));
         assert_eq!(saved.thumbnail, row.thumbnail);
         original.image_message.as_option_mut().unwrap().caption = Some("Edited".into());
         assert_eq!(
@@ -18943,7 +18954,7 @@ mod tests {
 
     #[tokio::test]
     async fn link_preview_download_cannot_attach_to_a_link_edited_during_transfer() {
-        for change_url in [false, true] {
+        for (change_url, shared) in [(false, false), (true, false), (false, true)] {
             let (mut worker, events, _, _) = receipt_tests::worker();
             let chat = "200@s.whatsapp.net";
             worker.archive.ensure_chat(chat, "Synthetic").unwrap();
@@ -18971,6 +18982,12 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let path = root.path().join("old-picture.jpg");
             std::fs::write(&path, b"old picture").unwrap();
+            if shared {
+                let mut forward = crate::archive::tests::message(chat, "forward", 2, false);
+                forward.content = classify(&raw).unwrap();
+                forward.content.media_mut().unwrap().path = Some(path.clone());
+                worker.archive.insert_message(&forward, None).unwrap();
+            }
             worker.downloads.insert((chat.into(), row.id.clone(), None));
             worker
                 .handle_command(Command::Downloaded {
@@ -18981,7 +18998,11 @@ mod tests {
                     result: Ok(path.clone()),
                 })
                 .await;
-            assert!(!path.exists(), "the obsolete cached image is removed");
+            assert_eq!(
+                path.exists(),
+                shared,
+                "only a forwarded picture is retained"
+            );
             assert!(
                 worker
                     .archive

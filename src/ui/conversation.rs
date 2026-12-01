@@ -11799,6 +11799,9 @@ pub(crate) fn video_controls(
     );
     let id = ui.scope_id().with(("video-controls", message));
     let toggle = Rect::from_center_size(pos2(bar.left() + 18.0, bar.center().y), Vec2::splat(26.0));
+    if !bar.contains_rect(toggle) {
+        return;
+    }
     let playing = status.state == crate::video::State::Playing;
     theme::paint_icon(
         ui,
@@ -11825,6 +11828,9 @@ pub(crate) fn video_controls(
     }
     let window =
         Rect::from_center_size(pos2(bar.right() - 18.0, bar.center().y), Vec2::splat(26.0));
+    if window.left() < toggle.right() + 4.0 {
+        return;
+    }
     ui.ctx()
         .data_mut(|data| data.insert_temp(egui::Id::unique(("video-window", message)), window));
     theme::paint_icon(
@@ -11859,6 +11865,9 @@ pub(crate) fn video_controls(
         pos2(window.left() - 15.0, bar.center().y),
         Vec2::splat(26.0),
     );
+    if sound.left() < toggle.right() + 4.0 {
+        return;
+    }
     let muted = controls.player.muted();
     theme::paint_icon(
         ui,
@@ -11894,6 +11903,9 @@ pub(crate) fn video_controls(
         ),
         vec2(speed_galley.size().x + 10.0, 18.0),
     );
+    if speed.left() < toggle.right() + 4.0 {
+        return;
+    }
     ui.painter()
         .rect_filled(speed, 9.0, Color32::from_white_alpha(40));
     ui.painter().galley(
@@ -11919,11 +11931,18 @@ pub(crate) fn video_controls(
         Color32::WHITE,
     );
     let text = pos2(toggle.right() + 4.0, bar.center().y - galley.size().y / 2.0);
+    let right = speed.left() - 6.0;
+    let left = if text.x + galley.size().x <= right {
+        let end = text.x + galley.size().x;
+        ui.painter().galley(text, galley, Color32::WHITE);
+        end + 10.0
+    } else {
+        text.x
+    };
     let track = Rect::from_min_max(
-        pos2(text.x + galley.size().x + 10.0, bar.center().y - 8.0),
-        pos2(speed.left() - 6.0, bar.center().y + 8.0),
+        pos2(left, bar.center().y - 8.0),
+        pos2(right, bar.center().y + 8.0),
     );
-    ui.painter().galley(text, galley, Color32::WHITE);
     if track.width() < 12.0 {
         return;
     }
@@ -12928,6 +12947,71 @@ mod tests {
             painted,
             "a missing cached icon must not hide its inline thumbnail"
         );
+    }
+
+    #[test]
+    fn paused_video_controls_fit_the_frame() {
+        with_still_view(|view| {
+            for width in [80.0, 120.0, 320.0] {
+                let ctx = egui::Context::default();
+                crate::theme::install(&ctx);
+                let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(width, 200.0));
+                let mut targets = Vec::new();
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let id = ui.scope_id().with(("video-controls", "fixture"));
+                    let controls = VideoControls {
+                        player: view.video,
+                        locale: view.locale,
+                        accent: Color32::WHITE,
+                        expanded: false,
+                    };
+                    let status = crate::video::Status {
+                        state: crate::video::State::Paused,
+                        position: std::time::Duration::from_secs(30),
+                        total: std::time::Duration::from_secs(120),
+                        frame: None,
+                    };
+                    video_controls(
+                        ui,
+                        &controls,
+                        "fixture",
+                        Path::new("fixture"),
+                        rect,
+                        &status,
+                        &mut Vec::new(),
+                    );
+                    targets = ["toggle", "seek", "speed", "sound", "window"]
+                        .iter()
+                        .filter_map(|key| {
+                            ctx.read_response(id.with(*key))
+                                .map(|response| (*key, response.rect))
+                        })
+                        .collect();
+                });
+                output.textures_delta.clear();
+                assert!(targets.iter().any(|(key, _)| *key == "toggle"));
+                assert!(targets.iter().any(|(key, _)| *key == "window"));
+                if width == 320.0 {
+                    assert_eq!(targets.len(), 5);
+                }
+                let clock = output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text().contains(" / ") => {
+                        Some(Rect::from_min_size(text.pos, text.galley.size()))
+                    }
+                    _ => None,
+                });
+                assert_eq!(clock.is_some(), width == 320.0);
+                for (i, (_, target)) in targets.iter().enumerate() {
+                    assert!(rect.contains_rect(*target));
+                    assert!(
+                        targets[..i]
+                            .iter()
+                            .all(|(_, other)| !target.intersects(*other))
+                    );
+                    assert!(clock.is_none_or(|clock| !target.intersects(clock)));
+                }
+            }
+        });
     }
 
     #[test]
