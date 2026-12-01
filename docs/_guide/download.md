@@ -173,6 +173,10 @@ or aarch64 for Windows on ARM:
 - [{{ name }}-v{{ v }}-x86_64-pc-windows-msvc.msi]({{ base }}/{{ name }}-v{{ v }}-x86_64-pc-windows-msvc.msi)
 - [{{ name }}-v{{ v }}-aarch64-pc-windows-msvc.msi]({{ base }}/{{ name }}-v{{ v }}-aarch64-pc-windows-msvc.msi)
 
+Double-click the downloaded `.msi` to install {{ app }}. Installation may
+finish without a setup wizard or a completion message. To open {{ app }},
+search for it in the Windows Start menu and select it.
+
 If you installed {{ app }} with the older setup program (`-setup.exe`), 0.20.0
 and later move to the package through their own updates. On 0.19.0 or earlier,
 run the `.msi` once: it installs into the same folder and replaces the old
