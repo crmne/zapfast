@@ -4640,10 +4640,13 @@ mod tests {
             let mut delay = std::time::Duration::MAX;
             // Avatars and media load on threads that ask for a frame when
             // they finish; measure once three frames in a row had none
-            // pending.
+            // pending. A load marks itself ready before its thread asks for
+            // that frame, and on a slow machine the ask can land inside the
+            // next one, so a frame that ended asking for another at once
+            // has not settled either.
             let mut settled = 0;
             for frame in 0..400 {
-                if ctx.has_pending_images() {
+                if ctx.has_pending_images() || delay.is_zero() {
                     settled = 0;
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 } else {
