@@ -10949,7 +10949,7 @@ fn link_thumbnail_uri(
 ) -> String {
     let id = format!(
         "{id}-link-{:x}",
-        egui::Id::new((&preview.url, bytes)).value()
+        egui::Id::unique((&preview.url, bytes)).value()
     );
     thumbnail_uri(ctx, chat, &id, bytes)
 }
@@ -11649,7 +11649,7 @@ fn video(
 /// Shared rounded fade behind video metadata, backed by one cached two-pixel texture.
 fn video_metadata_shade(ui: &egui::Ui, rect: Rect) {
     // One two-pixel texture provides a rounded bottom fade for both labels.
-    let shade_id = egui::Id::new("video-bottom-shade");
+    let shade_id = egui::Id::unique("video-bottom-shade");
     let shade = ui
         .ctx()
         .data(|data| data.get_temp::<egui::TextureHandle>(shade_id))
@@ -14693,45 +14693,50 @@ END:VCARD"
 
         // 4. Right-click a link preview card -> "Copy link" copies preview.url.
         // Use a fresh context so the menu still open from step 3 does not cover the card.
-        let preview_ctx = egui::Context::default();
-        preview_ctx.enable_accesskit();
-        crate::theme::install(&preview_ctx);
-        let preview_msg = message(Content::Text {
-            text: "Read this article".to_owned(),
-            preview: Some(LinkPreview {
-                url: "https://example.com/article".to_owned(),
-                title: Some("Example Article".to_owned()),
-                description: Some("Summary".to_owned()),
-            }),
-        });
-        run_bubble(&preview_ctx, &preview_msg, Vec::new());
-        let preview_rect = preview_ctx
-            .data(|data| {
-                data.get_temp::<Rect>(
-                    bubble_id("1@s.whatsapp.net", &preview_msg.id).with("preview"),
-                )
-            })
-            .expect("preview rect");
-        run_bubble(
-            &preview_ctx,
-            &preview_msg,
-            click_events(preview_rect.center(), egui::PointerButton::Secondary),
-        );
-        let (out, _) = run_bubble(&preview_ctx, &preview_msg, Vec::new());
-        let copy_link_rect = menu_button_rect(&out, "Copy link")
-            .expect("Copy link should appear when right-clicking a preview card");
-        let (_, actions) = run_bubble(
-            &preview_ctx,
-            &preview_msg,
-            click_events(copy_link_rect.center(), egui::PointerButton::Primary),
-        );
-        assert!(
-            actions.iter().any(|action| matches!(
-                action,
-                Action::CopyText(copied) if copied == "https://example.com/article"
-            )),
-            "expected CopyText for preview link, got {actions:?}"
-        );
+        for video in [false, true] {
+            let preview_ctx = egui::Context::default();
+            preview_ctx.enable_accesskit();
+            crate::theme::install(&preview_ctx);
+            let preview_msg = message(Content::Text {
+                text: "Read this article".to_owned(),
+                preview: Some(LinkPreview {
+                    url: "https://example.com/article".to_owned(),
+                    title: Some("Example Article".to_owned()),
+                    description: Some("Summary".to_owned()),
+                    video,
+                    image: None,
+                    image_sha256: None,
+                }),
+            });
+            run_bubble(&preview_ctx, &preview_msg, Vec::new());
+            let preview_rect = preview_ctx
+                .data(|data| {
+                    data.get_temp::<Rect>(
+                        bubble_id("1@s.whatsapp.net", &preview_msg.id).with("preview"),
+                    )
+                })
+                .expect("preview rect");
+            run_bubble(
+                &preview_ctx,
+                &preview_msg,
+                click_events(preview_rect.center(), egui::PointerButton::Secondary),
+            );
+            let (out, _) = run_bubble(&preview_ctx, &preview_msg, Vec::new());
+            let copy_link_rect = menu_button_rect(&out, "Copy link")
+                .expect("Copy link should appear when right-clicking a preview card");
+            let (_, actions) = run_bubble(
+                &preview_ctx,
+                &preview_msg,
+                click_events(copy_link_rect.center(), egui::PointerButton::Primary),
+            );
+            assert!(
+                actions.iter().any(|action| matches!(
+                    action,
+                    Action::CopyText(copied) if copied == "https://example.com/article"
+                )),
+                "expected CopyText for preview link, got {actions:?}"
+            );
+        }
     }
 
     #[test]

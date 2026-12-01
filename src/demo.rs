@@ -24787,7 +24787,7 @@ mod tests {
             SAMPLES[0].id,
             "tiktok-video",
         ));
-        let button = rect(egui::Id::new(("video-window", "tiktok-video")));
+        let button = rect(egui::Id::unique(("video-window", "tiktok-video")));
         assert!(video.contains_rect(clock));
         assert!(
             clock.bottom() <= button.top(),
