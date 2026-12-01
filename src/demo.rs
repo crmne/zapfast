@@ -1956,7 +1956,7 @@ fn video_sample(app: &mut App, play: Option<&str>) {
 }
 
 /// A forwarded portrait video with a TikTok caption and no inline JPEG.
-/// The ready state demonstrates recovery from the downloaded first frame.
+/// The ready state demonstrates recovery from the downloaded video.
 fn forwarded_video_sample(app: &mut App, downloaded: bool) {
     let chat = SAMPLES[0].id;
     let mut media = media(
@@ -24749,15 +24749,33 @@ mod tests {
     fn captionless_video_metadata_stays_clear_of_playback_controls() {
         let mut app = app();
         apply_flags(&mut app, Some("video-preview"));
-        let path = app.conversations[SAMPLES[0].id].messages[0]
+        let media = app.conversations.get_mut(SAMPLES[0].id).unwrap().messages[0]
             .content
-            .media()
-            .unwrap()
-            .path
-            .clone()
+            .media_mut()
             .unwrap();
+        media.width = Some(120);
+        media.height = Some(90);
+        let path = media.path.clone().unwrap();
         let ctx = egui::Context::default();
         app.attach(&ctx);
+        let video_id =
+            crate::ui::conversation::bubble_id(SAMPLES[0].id, "tiktok-video").with("video");
+        let has_play_disc = |shapes: &[egui::epaint::ClippedShape]| {
+            let rect = ctx
+                .data(|data| data.get_temp::<egui::Rect>(video_id))
+                .unwrap();
+            shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Circle(circle)
+                if circle.center == rect.center() && circle.radius == 24.0)
+            })
+        };
+        render(&mut app, &ctx);
+        assert!(has_play_disc(&frame_sized(
+            &mut app,
+            &ctx,
+            780.0,
+            Vec::new()
+        )));
         for _ in 0..2 {
             app.actions.push(crate::model::Action::PlayVideo {
                 message: "tiktok-video".into(),
@@ -24780,9 +24798,15 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        assert!(!has_play_disc(&frame_sized(
+            &mut app,
+            &ctx,
+            780.0,
+            Vec::new()
+        )));
         let rect = |id| ctx.data(|data| data.get_temp::<egui::Rect>(id)).unwrap();
-        let video =
-            rect(crate::ui::conversation::bubble_id(SAMPLES[0].id, "tiktok-video").with("video"));
+        let video = rect(video_id);
+        assert_eq!(video.size(), egui::vec2(120.0, 90.0));
         let clock = rect(crate::ui::conversation::footer_id(
             SAMPLES[0].id,
             "tiktok-video",

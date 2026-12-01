@@ -5850,7 +5850,7 @@ fn bubble_frame(
     // A picture without a caption carries its time over its corner, so
     // the bubble closes under it as evenly as it opens above it.
     let over_picture = album.is_none() && time_over_picture(message);
-    let media_preview = whatsapp_media_preview(&palette, message);
+    let media_preview = whatsapp_media_preview(ui.ctx(), &palette, message);
     let mut margin = bubble_margin(&palette, message, over_picture);
     if media_preview {
         margin.left = 9;
@@ -6350,7 +6350,7 @@ fn settled_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f32) ->
         preview: Some(preview),
         ..
     } = &message.content
-        && large_preview(preview, message.thumbnail.as_deref())
+        && large_preview(ui.ctx(), preview, message.thumbnail.as_deref())
     {
         let whatsapp = view.palette.bubbles == theme::BubbleStyle::WhatsApp;
         let picture = if preview.is_video() {
@@ -8670,7 +8670,7 @@ fn content(
         }
         Content::Text { text, preview } => {
             if let Some(preview) = preview {
-                if whatsapp_media_preview(&palette, message) {
+                if whatsapp_media_preview(ui.ctx(), &palette, message) {
                     // The picture reaches toward the bubble edge; text keeps
                     // WhatsApp's wider inset without increasing the bubble.
                     Frame::new()
@@ -9578,7 +9578,7 @@ fn album_tile(
             media
                 .path
                 .as_ref()
-                .and_then(|path| match animation::frame(ui, path, rect, false) {
+                .and_then(|path| match animation::video_poster(ui, path, rect) {
                     animation::Frame::Ready(texture) => Some(texture),
                     _ => None,
                 })
@@ -10187,7 +10187,7 @@ fn rich_body(
     let palette = view.palette;
     let mentions = mentions_of(view, message);
     let style = markup::Style {
-        size: if whatsapp_media_preview(&palette, message) {
+        size: if whatsapp_media_preview(ui.ctx(), &palette, message) {
             14.0
         } else {
             BODY_SIZE
@@ -10458,7 +10458,7 @@ fn preview_card(
     actions: &mut Vec<Action>,
 ) {
     let palette = view.palette;
-    let large = large_preview(preview, message.thumbnail.as_deref());
+    let large = large_preview(ui.ctx(), preview, message.thumbnail.as_deref());
     let thumbnail = message
         .thumbnail
         .as_deref()
@@ -10527,38 +10527,58 @@ fn preview_card(
     }
 }
 
-fn whatsapp_media_preview(palette: &Palette, message: &Message) -> bool {
+fn whatsapp_media_preview(ctx: &egui::Context, palette: &Palette, message: &Message) -> bool {
     palette.bubbles == theme::BubbleStyle::WhatsApp
         && matches!(&message.content, Content::Text { preview: Some(preview), .. }
-            if large_preview(preview, message.thumbnail.as_deref()))
+            if large_preview(ctx, preview, message.thumbnail.as_deref()))
 }
 
-/// Small site icons stay compact; media posters and WhatsApp's larger
-/// downloadable pictures use the expanded layout.
-fn large_preview(preview: &LinkPreview, thumbnail: Option<&[u8]>) -> bool {
-    if preview.is_video() {
-        return true;
+/// Keep the decoded size while a card participates in layout, including clipped frames.
+fn cached_preview_size(ctx: &egui::Context, path: &Path, decoded: Option<Vec2>) -> Option<Vec2> {
+    let (size, changed) = ctx.memory_mut(|memory| {
+        let sizes = memory
+            .caches
+            .cache::<egui::cache::FramePublisher<egui::Id, Vec2>>();
+        let key = egui::Id::unique(("link-image-size", path));
+        let previous = sizes.get(&key).copied();
+        let size = decoded.or(previous)?;
+        sizes.set(key, size);
+        Some((size, previous != Some(size)))
+    })?;
+    if changed {
+        ctx.request_repaint();
     }
-    let dimensions = preview
-        .image
-        .as_ref()
-        .and_then(|image| {
-            image
-                .width
-                .zip(image.height)
-                .filter(|(width, height)| *width > 0 && *height > 0)
+    Some(size)
+}
+
+fn preview_dimensions(
+    ctx: &egui::Context,
+    preview: &LinkPreview,
+    thumbnail: Option<&[u8]>,
+) -> Option<Vec2> {
+    let image = preview.image.as_deref();
+    image
+        .and_then(|image| cached_preview_size(ctx, image.path.as_deref()?, None))
+        .or_else(|| {
+            let image = image?;
+            let (w, h) = image.width.zip(image.height)?;
+            (w > 0 && h > 0).then(|| vec2(w as f32, h as f32))
         })
         .or_else(|| {
-            thumbnail.and_then(|bytes| {
-                image::ImageReader::new(std::io::Cursor::new(bytes))
-                    .with_guessed_format()
-                    .ok()
-                    .and_then(|reader| reader.into_dimensions().ok())
-            })
-        });
-    dimensions.map_or(preview.image.is_some(), |(width, height)| {
-        width >= 200 || height >= 200
-    })
+            let (w, h) = image::ImageReader::new(std::io::Cursor::new(thumbnail?))
+                .with_guessed_format()
+                .ok()?
+                .into_dimensions()
+                .ok()?;
+            Some(vec2(w as f32, h as f32))
+        })
+}
+
+/// Small site icons stay compact; media posters use the expanded layout.
+fn large_preview(ctx: &egui::Context, preview: &LinkPreview, thumbnail: Option<&[u8]>) -> bool {
+    preview.is_video()
+        || preview_dimensions(ctx, preview, thumbnail)
+            .map_or(preview.image.is_some(), |size| size.max_elem() >= 200.0)
 }
 
 /// Received/sent link cards put the image above the caption, as WhatsApp
@@ -10576,33 +10596,18 @@ fn preview_layout(
         ui.set_width(card_width);
         ui.spacing_mut().item_spacing.y = 0.0;
         let image = preview.image.as_ref();
-        let dimensions = image
-            .and_then(|image| image.width.zip(image.height))
-            .filter(|(w, h)| *w > 0 && *h > 0)
-            .or_else(|| {
-                thumbnail.and_then(|bytes| {
-                    image::ImageReader::new(std::io::Cursor::new(bytes))
-                        .with_guessed_format()
-                        .ok()?
-                        .into_dimensions()
-                        .ok()
-                })
-            });
         let path = image.and_then(|image| image.path.as_ref());
         if thumbnail.is_some()
             || path.is_some()
             || image.is_some_and(|image| matches!(image.state, MediaState::Downloading))
         {
-            let (w, h) = dimensions.unwrap_or((1, 1));
             let video = preview.is_video();
-            let height = if video {
-                card_width
-            } else {
-                (card_width * h as f32 / w as f32).min(card_width * 1.5)
-            };
             let full = if ui.is_rect_visible(Rect::from_min_size(
                 ui.next_widget_position(),
-                vec2(card_width, if video { height } else { card_width * 1.5 }),
+                vec2(
+                    card_width,
+                    if video { card_width } else { card_width * 1.5 },
+                ),
             )) {
                 path.and_then(|path| {
                     let uri = crate::util::image_uri(path);
@@ -10627,27 +10632,16 @@ fn preview_layout(
             } else {
                 None
             };
-            // Preserve the measured aspect while this card participates in layout,
-            // including frames where its texture is outside the clip.
-            let height = if !video && let Some(path) = path {
-                ui.ctx().memory_mut(|memory| {
-                    let aspects = memory
-                        .caches
-                        .cache::<egui::cache::FramePublisher<egui::Id, f32>>();
-                    let key = egui::Id::unique(("link-image-aspect", path));
-                    let aspect = full
-                        .as_ref()
-                        .map(|t| t.size.y / t.size.x)
-                        .or_else(|| aspects.get(&key).copied());
-                    if let Some(aspect) = aspect {
-                        aspects.set(key, aspect);
-                        card_width * aspect.min(1.5)
-                    } else {
-                        height
-                    }
-                })
+            let height = if video {
+                card_width
             } else {
-                height
+                let decoded = full
+                    .as_ref()
+                    .and_then(|t| cached_preview_size(ui.ctx(), path?, Some(t.size)));
+                let size = decoded
+                    .or_else(|| preview_dimensions(ui.ctx(), preview, thumbnail))
+                    .unwrap_or(Vec2::splat(1.0));
+                card_width * (size.y / size.x).min(1.5)
             };
             let (rect, _) = ui.allocate_exact_size(vec2(card_width, height), Sense::hover());
             if ui.is_rect_visible(rect) {
@@ -10804,7 +10798,10 @@ fn composer_preview_layout(
                                     egui::TextureOptions::LINEAR,
                                     egui::load::SizeHint::default(),
                                 ) {
-                                    Ok(egui::load::TexturePoll::Ready { .. }) => Some(uri),
+                                    Ok(egui::load::TexturePoll::Ready { texture }) => {
+                                        cached_preview_size(ui.ctx(), path, Some(texture.size));
+                                        Some(uri)
+                                    }
                                     Ok(egui::load::TexturePoll::Pending { .. }) => None,
                                     Err(_) => {
                                         unreadable = true;
@@ -11422,8 +11419,8 @@ fn video(
     use crate::video::State;
     let palette = view.palette;
     // A missing inline thumbnail does not change a video into a file row.
-    // Keep its frame and play target while downloading; the first decoded
-    // frame becomes its poster once the file is available.
+    // Keep its frame and play target while downloading, then sample a poster
+    // from the local video.
     let thumbnail = message
         .thumbnail
         .as_deref()
@@ -11506,7 +11503,7 @@ fn video(
             }
             None => {
                 let poster = media.path.as_ref().filter(|_| !gif).and_then(|path| {
-                    match animation::frame(ui, path, rect, false) {
+                    match animation::video_poster(ui, path, rect) {
                         animation::Frame::Ready(texture) => Some(texture),
                         _ => None,
                     }
@@ -11533,7 +11530,7 @@ fn video(
             .is_some_and(|status| video_controls_visible(ui, status, rect));
         let bottom = rect.bottom() - if controls { VIDEO_CONTROLS_HEIGHT } else { 0.0 };
         video_metadata_shade(ui, Rect::from_min_max(rect.min, pos2(rect.right(), bottom)));
-        if state != Some(State::Playing) {
+        if !controls && state != Some(State::Playing) {
             let disc = Rect::from_center_size(rect.center(), Vec2::splat(48.0));
             ui.painter()
                 .circle_filled(disc.center(), 24.0, Color32::from_black_alpha(140));
@@ -11712,9 +11709,20 @@ fn video_metadata_shade(ui: &egui::Ui, rect: Rect) {
 
 const VIDEO_CONTROLS_HEIGHT: f32 = 32.0;
 
+fn video_play_toggle(rect: Rect) -> Rect {
+    Rect::from_center_size(
+        pos2(
+            rect.left() + 18.0,
+            rect.bottom() - VIDEO_CONTROLS_HEIGHT / 2.0,
+        ),
+        Vec2::splat(26.0),
+    )
+}
+
 fn video_controls_visible(ui: &egui::Ui, status: &crate::video::Status, rect: Rect) -> bool {
-    status.state == crate::video::State::Paused
-        || (status.state == crate::video::State::Playing && ui.rect_contains_pointer(rect))
+    rect.contains_rect(video_play_toggle(rect))
+        && (status.state == crate::video::State::Paused
+            || (status.state == crate::video::State::Playing && ui.rect_contains_pointer(rect)))
 }
 
 /// What "Fill the window" does: the video covers the window, starting it
@@ -11798,7 +11806,7 @@ pub(crate) fn video_controls(
         Color32::from_black_alpha(150),
     );
     let id = ui.scope_id().with(("video-controls", message));
-    let toggle = Rect::from_center_size(pos2(bar.left() + 18.0, bar.center().y), Vec2::splat(26.0));
+    let toggle = video_play_toggle(rect);
     if !bar.contains_rect(toggle) {
         return;
     }
@@ -11932,7 +11940,8 @@ pub(crate) fn video_controls(
     );
     let text = pos2(toggle.right() + 4.0, bar.center().y - galley.size().y / 2.0);
     let right = speed.left() - 6.0;
-    let left = if text.x + galley.size().x <= right {
+    const MIN_TRACK: f32 = 12.0;
+    let left = if text.x + galley.size().x + 10.0 + MIN_TRACK <= right {
         let end = text.x + galley.size().x;
         ui.painter().galley(text, galley, Color32::WHITE);
         end + 10.0
@@ -11943,7 +11952,7 @@ pub(crate) fn video_controls(
         pos2(left, bar.center().y - 8.0),
         pos2(right, bar.center().y + 8.0),
     );
-    if track.width() < 12.0 {
+    if track.width() < MIN_TRACK {
         return;
     }
     let response = ui
@@ -12890,6 +12899,61 @@ mod tests {
     }
 
     #[test]
+    fn a_downloaded_article_picture_outgrows_its_inline_icon() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("article.png");
+        image::RgbImage::new(640, 360).save(&path).unwrap();
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(72, 72)
+            .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+            .unwrap();
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        egui_extras::install_image_loaders(&ctx);
+        let preview = LinkPreview {
+            url: "https://example.com/article".into(),
+            title: None,
+            description: None,
+            video: false,
+            image_sha256: None,
+            image: Some(Box::new(Media {
+                path: Some(path),
+                ..media(None, None)
+            })),
+        };
+        with_still_view(|view| {
+            let mut row = message(Content::Text {
+                text: preview.url.clone(),
+                preview: Some(preview.clone()),
+            });
+            row.chat = view.chat.id.clone();
+            row.thumbnail = Some(jpeg.into_inner());
+            assert!(!large_preview(&ctx, &preview, row.thumbnail.as_deref()));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    preview_card(ui, view, &row, &preview, 240.0, &mut Vec::new());
+                });
+                output.textures_delta.clear();
+                let id = bubble_id(&row.chat, &row.id).with("preview");
+                let rect = ctx.data(|data| data.get_temp::<Rect>(id)).unwrap();
+                if rect.height() > 135.0 {
+                    assert_eq!(
+                        preview_dimensions(&ctx, &preview, row.thumbnail.as_deref()),
+                        Some(vec2(640.0, 360.0))
+                    );
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the downloaded picture stayed compact"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        });
+    }
+
+    #[test]
     fn compact_preview_uses_inline_pixels_when_the_cached_file_is_unreadable() {
         let root = tempfile::tempdir().unwrap();
         let ctx = egui::Context::default();
@@ -12952,9 +13016,11 @@ mod tests {
     #[test]
     fn paused_video_controls_fit_the_frame() {
         with_still_view(|view| {
-            for width in [80.0, 120.0, 320.0] {
-                let ctx = egui::Context::default();
-                crate::theme::install(&ctx);
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            let mut had_seek = false;
+            for width in (80..=320).step_by(4) {
+                let width = width as f32;
                 let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(width, 200.0));
                 let mut targets = Vec::new();
                 let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -13000,7 +13066,16 @@ mod tests {
                     }
                     _ => None,
                 });
-                assert_eq!(clock.is_some(), width == 320.0);
+                let seek = targets.iter().any(|(key, _)| *key == "seek");
+                assert!(
+                    !had_seek || seek,
+                    "seek control disappeared at width {width}"
+                );
+                assert!(clock.is_none() || seek);
+                if width <= 120.0 || width == 320.0 {
+                    assert_eq!(clock.is_some(), width == 320.0);
+                }
+                had_seek = seek;
                 for (i, (_, target)) in targets.iter().enumerate() {
                     assert!(rect.contains_rect(*target));
                     assert!(
@@ -13472,18 +13547,18 @@ mod tests {
             .write_to(&mut jpeg, image::ImageFormat::Jpeg)
             .unwrap();
         assert!(
-            !large_preview(&preview, Some(jpeg.get_ref())),
+            !large_preview(&ctx, &preview, Some(jpeg.get_ref())),
             "a small site icon is not a media poster"
         );
         preview.image = Some(Box::new(media(Some(64), Some(64))));
         assert!(
-            !large_preview(&preview, Some(jpeg.get_ref())),
+            !large_preview(&ctx, &preview, Some(jpeg.get_ref())),
             "download metadata does not enlarge a favicon"
         );
         preview.image.as_mut().unwrap().width = None;
         preview.image.as_mut().unwrap().height = None;
         assert!(
-            !large_preview(&preview, Some(jpeg.get_ref())),
+            !large_preview(&ctx, &preview, Some(jpeg.get_ref())),
             "inline dimensions classify an icon when download dimensions are absent"
         );
         let old_uri = link_thumbnail_uri(&ctx, &preview, "synthetic", "edited", jpeg.get_ref());

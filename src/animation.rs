@@ -94,6 +94,7 @@ type Delivery = (PathBuf, Option<Decoded>, bool);
 #[derive(Clone, Default)]
 struct Inbox(Arc<Mutex<Vec<Delivery>>>);
 
+#[cfg(test)]
 fn cache(ctx: &egui::Context) -> Cache {
     cache_for(ctx, egui::Id::unique("default"))
 }
@@ -143,16 +144,40 @@ pub fn frame_with_cache(
     animate: bool,
     scope: egui::Id,
 ) -> Frame {
-    frame_inner(ui, path, rect, animate, scope)
+    let mode = if animate {
+        DecodeMode::Playing
+    } else {
+        DecodeMode::FirstFrame
+    };
+    frame_inner(ui, path, rect, mode, scope)
+}
+
+/// Still preview for a regular video, shared by its bubble and album tiles.
+pub fn video_poster(ui: &egui::Ui, path: &Path, rect: egui::Rect) -> Frame {
+    frame_inner(
+        ui,
+        path,
+        rect,
+        DecodeMode::VideoPoster,
+        egui::Id::unique("video-posters"),
+    )
+}
+
+#[derive(Clone, Copy)]
+enum DecodeMode {
+    FirstFrame,
+    Playing,
+    VideoPoster,
 }
 
 fn frame_inner(
     ui: &egui::Ui,
     path: &Path,
     rect: egui::Rect,
-    animate: bool,
+    mode: DecodeMode,
     scope: egui::Id,
 ) -> Frame {
+    let animate = matches!(mode, DecodeMode::Playing);
     // ScrollArea still lays out clipped rows. They must neither start decoders
     // nor keep the window repainting while their pixels are off screen.
     if !ui.is_rect_visible(rect) {
@@ -270,7 +295,7 @@ fn frame_inner(
             if !playing.complete {
                 // Keep showing the poster while the other frames decode.
                 if !playing.upgrading {
-                    match start_decode(ctx, &inbox, path, true) {
+                    match start_decode(ctx, &inbox, path, DecodeMode::Playing) {
                         Start::Started => playing.upgrading = true,
                         Start::Busy => {
                             ctx.request_repaint_after(Duration::from_millis(150));
@@ -306,7 +331,7 @@ fn frame_inner(
         }
         Some(Entry::Decoding) => Frame::Pending,
         Some(Entry::Failed) => Frame::Unavailable,
-        None => match start_decode(ctx, &inbox, path, animate) {
+        None => match start_decode(ctx, &inbox, path, mode) {
             Start::Started => {
                 animations
                     .entries
@@ -329,10 +354,15 @@ fn frame_inner(
 /// Forgets what is known of `path`, a failure included, so the file there is
 /// decoded afresh the next time it is drawn.
 pub fn forget(ctx: &egui::Context, path: &Path) {
-    let cache = cache(ctx);
-    let mut animations = cache.0.lock().unwrap_or_else(|p| p.into_inner());
-    animations.entries.remove(path);
-    animations.idle.remove(path);
+    for scope in [
+        egui::Id::unique("default"),
+        egui::Id::unique("video-posters"),
+    ] {
+        let cache = cache_for(ctx, scope);
+        let mut animations = cache.0.lock().unwrap_or_else(|p| p.into_inner());
+        animations.entries.remove(path);
+        animations.idle.remove(path);
+    }
 }
 
 /// Drops everything a [`frame_with_cache`] scope holds. The idle sweep runs
@@ -368,9 +398,8 @@ enum Start {
     Failed,
 }
 
-/// Decodes `path` on a thread, every frame when `all` and otherwise only the
-/// poster, and delivers the result to `inbox`.
-fn start_decode(ctx: &egui::Context, inbox: &Inbox, path: &Path, all: bool) -> Start {
+/// Decode on a worker thread and deliver the selected frames to the inbox.
+fn start_decode(ctx: &egui::Context, inbox: &Inbox, path: &Path, mode: DecodeMode) -> Start {
     if DECODING.load(std::sync::atomic::Ordering::Acquire) >= MAX_DECODERS {
         return Start::Busy;
     }
@@ -379,15 +408,18 @@ fn start_decode(ctx: &egui::Context, inbox: &Inbox, path: &Path, all: bool) -> S
     let file = path.to_path_buf();
     let ctx = ctx.clone();
     let inbox = inbox.clone();
-    let limit = if all { MAX_FRAMES } else { 1 };
+    let all = matches!(mode, DecodeMode::Playing);
     let spawned = std::thread::Builder::new()
         .name("animation-decode".into())
         .spawn(move || {
             let _slot = slot;
             // Convert decoder panics to failed results.
-            let decoded =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(&file, limit)))
-                    .unwrap_or(None);
+            let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match mode {
+                DecodeMode::FirstFrame => decode(&file, 1),
+                DecodeMode::Playing => decode(&file, MAX_FRAMES),
+                DecodeMode::VideoPoster => sampled_video_poster(&file),
+            }))
+            .unwrap_or(None);
             inbox
                 .0
                 .lock()
@@ -448,7 +480,7 @@ fn decode(path: &Path, limit: usize) -> Option<Decoded> {
         }
         "webp" | "gif" => decode_image(path, &extension, limit),
         "was" => crate::lottie::decode(path, limit).map(|frames| Decoded { frames }),
-        _ => decode_video(path, limit),
+        _ => decode_video(path, VideoFrames::Sequence(limit)),
     }
 }
 
@@ -579,42 +611,60 @@ fn to_color_image(image: &image::RgbaImage) -> ColorImage {
     )
 }
 
-/// Decodes MP4 to scaled RGBA frames with `ffmpeg`.
-fn decode_video(path: &Path, limit: usize) -> Option<Decoded> {
-    // Decode WhatsApp's H.264 MP4s in-process and use ffmpeg for other codecs.
-    decode_mp4(path, limit).or_else(|| decode_with_ffmpeg(path, limit))
+#[derive(Clone, Copy)]
+enum VideoFrames {
+    Sequence(usize),
+    Poster,
+}
+
+fn sampled_video_poster(path: &Path) -> Option<Decoded> {
+    let decoded = decode_video(path, VideoFrames::Poster)?;
+    // A black sample supplies no detail. Leave the embedded thumbnail visible.
+    decoded
+        .frames
+        .first()?
+        .0
+        .pixels
+        .iter()
+        .any(|p| p.r().max(p.g()).max(p.b()) > 16)
+        .then_some(decoded)
+}
+
+/// Decode WhatsApp's H.264 MP4s in-process and use ffmpeg for other codecs.
+fn decode_video(path: &Path, frames: VideoFrames) -> Option<Decoded> {
+    decode_mp4(path, frames).or_else(|| decode_with_ffmpeg(path, frames))
 }
 
 /// Decodes an MP4 video track in-process.
-fn decode_mp4(path: &Path, limit: usize) -> Option<Decoded> {
+fn decode_mp4(path: &Path, frames: VideoFrames) -> Option<Decoded> {
     let file = std::fs::File::open(path).ok()?;
     let size = file.metadata().ok()?.len();
-    decode_mp4_from(std::io::BufReader::new(file), size, limit)
+    decode_mp4_from(std::io::BufReader::new(file), size, frames)
 }
 
 /// Decodes the video track of an MP4 of `size` bytes read from `reader`.
 fn decode_mp4_from<R: std::io::Read + std::io::Seek>(
     reader: R,
     size: u64,
-    limit: usize,
+    frames: VideoFrames,
 ) -> Option<Decoded> {
     let mut mp4 = mp4::Mp4Reader::read_header(reader, size).ok()?;
-    let (track_id, timescale, shift, end, sps, pps, count) = {
-        let track = mp4
-            .tracks()
-            .values()
-            .find(|track| track.track_type().ok() == Some(mp4::TrackType::Video))?;
-        (
-            track.track_id(),
-            u64::from(track.timescale().max(1)),
-            edit_shift(track) as i64,
-            track.duration(),
-            track.sequence_parameter_set().ok()?.to_vec(),
-            track.picture_parameter_set().ok()?.to_vec(),
-            track.sample_count(),
-        )
+    let track = mp4
+        .tracks()
+        .values()
+        .find(|track| track.track_type().ok() == Some(mp4::TrackType::Video))?;
+    let track_id = track.track_id();
+    let count = track.sample_count();
+    let timescale = u64::from(track.timescale().max(1));
+    let end = (track.duration().as_nanos() * u128::from(timescale) / 1_000_000_000) as i64;
+    let shift = edit_shift(track) as i64;
+    let (mut skip, limit) = match frames {
+        VideoFrames::Sequence(limit) => (0, limit),
+        VideoFrames::Poster => {
+            let sample = (track.frame_rate().round() as usize).clamp(1, 60);
+            (sample.min(count as usize).saturating_sub(1), 1)
+        }
     };
-    let end = (end.as_nanos() * u128::from(timescale) / 1_000_000_000) as i64;
     // Flushing after every packet, the default, breaks streams with
     // B-frames: the decoder then gives up at the first one. Reordered frames
     // come out on their own and the rest with `flush_remaining`.
@@ -630,9 +680,19 @@ fn decode_mp4_from<R: std::io::Read + std::io::Seek>(
     let mut times: Vec<i64> = Vec::new();
     // Send parameter sets and samples to the decoder in Annex B format.
     let mut parameters = Vec::new();
-    push_annex_b(&mut parameters, &sps);
-    push_annex_b(&mut parameters, &pps);
+    push_annex_b(&mut parameters, track.sequence_parameter_set().ok()?);
+    push_annex_b(&mut parameters, track.picture_parameter_set().ok()?);
     let _ = decoder.decode(&parameters);
+    // Only convert the sampled poster to RGBA. Earlier frames prime the decoder.
+    let poster = matches!(frames, VideoFrames::Poster);
+    let mut convert = |yuv: &openh264::decoder::DecodedYUV<'_>| {
+        if skip == 0 {
+            frame_of(yuv)
+        } else {
+            skip -= 1;
+            None
+        }
+    };
     let mut truncated = false;
     for sample_id in 1..=count {
         if images.len() >= limit {
@@ -642,11 +702,13 @@ fn decode_mp4_from<R: std::io::Read + std::io::Seek>(
         let Ok(Some(sample)) = mp4.read_sample(track_id, sample_id) else {
             break;
         };
-        times.push(sample.start_time as i64 + i64::from(sample.rendering_offset));
+        if !poster {
+            times.push(sample.start_time as i64 + i64::from(sample.rendering_offset));
+        }
         let mut annex_b = Vec::with_capacity(sample.bytes.len() + 16);
         avcc_to_annex_b(&mut annex_b, &sample.bytes);
         if let Ok(Some(yuv)) = decoder.decode(&annex_b)
-            && let Some(image) = frame_of(&yuv)
+            && let Some(image) = convert(&yuv)
         {
             images.push(image);
         }
@@ -657,13 +719,18 @@ fn decode_mp4_from<R: std::io::Read + std::io::Seek>(
                 truncated = true;
                 break;
             }
-            if let Some(image) = frame_of(yuv) {
+            if let Some(image) = convert(yuv) {
                 images.push(image);
             }
         }
     }
     if images.is_empty() {
         return None;
+    }
+    if poster {
+        return Some(Decoded {
+            frames: vec![(images.pop()?, Duration::ZERO)],
+        });
     }
     times.sort_unstable();
     let delay = |ticks: i64| {
@@ -708,9 +775,7 @@ pub(crate) fn poster(bytes: &[u8]) -> Option<Poster> {
         .find(|track| track.track_type().ok() == Some(mp4::TrackType::Video))?;
     let (width, height) = (u32::from(track.width()), u32::from(track.height()));
     let seconds = mp4.duration().as_secs_f64().round() as u32;
-    // A second in, within what a sixty-frame clip costs to decode.
-    let frames = (track.frame_rate().round() as usize).clamp(1, 60);
-    let picture = decode_mp4_from(std::io::Cursor::new(bytes), size, frames)
+    let picture = decode_mp4_from(std::io::Cursor::new(bytes), size, VideoFrames::Poster)
         .and_then(|decoded| decoded.frames.into_iter().last())
         .and_then(|(frame, _)| {
             let [frame_width, frame_height] = frame.size;
@@ -735,7 +800,7 @@ pub(crate) fn poster(bytes: &[u8]) -> Option<Poster> {
 /// Frame `index` of a video (or its last, if shorter), for demo posters.
 #[cfg(any(test, feature = "demo"))]
 pub(crate) fn video_frame(path: &Path, index: usize) -> Option<ColorImage> {
-    decode_video(path, index + 1)?
+    decode_video(path, VideoFrames::Sequence(index + 1))?
         .frames
         .pop()
         .map(|(image, _)| image)
@@ -857,7 +922,7 @@ pub(crate) fn avcc_to_annex_b(out: &mut Vec<u8>, sample: &[u8]) {
     }
 }
 
-fn decode_with_ffmpeg(path: &Path, limit: usize) -> Option<Decoded> {
+fn decode_with_ffmpeg(path: &Path, selection: VideoFrames) -> Option<Decoded> {
     if !ffmpeg_present() {
         return None;
     }
@@ -886,13 +951,27 @@ fn decode_with_ffmpeg(path: &Path, limit: usize) -> Option<Decoded> {
     // Use even dimensions and preserve aspect ratio.
     let out_height = ((height as u64 * out_width as u64 / width as u64) as u32).max(2) & !1;
     let fps = 15u32;
+    let mut filter = format!("fps={fps},scale={out_width}:{out_height}");
+    let limit = match selection {
+        VideoFrames::Sequence(n) => n,
+        VideoFrames::Poster => {
+            // Hold a short clip's last frame up to the one-second sample.
+            filter.push_str(&format!(
+                ",tpad=stop_mode=clone:stop_duration=1,select='eq(n,{})'",
+                fps - 1
+            ));
+            1
+        }
+    };
     let mut child = Command::new("ffmpeg")
         .args(["-v", "error", "-i"])
         .arg(path)
         .args([
             "-an",
             "-vf",
-            &format!("fps={fps},scale={out_width}:{out_height}"),
+            &filter,
+            "-frames:v",
+            &limit.to_string(),
             "-f",
             "rawvideo",
             "-pix_fmt",
@@ -913,10 +992,8 @@ fn decode_with_ffmpeg(path: &Path, limit: usize) -> Option<Decoded> {
         if stdout.read_exact(&mut buffer).is_err() {
             break;
         }
-        frames.push((
-            ColorImage::from_rgba_unmultiplied([out_width as usize, out_height as usize], &buffer),
-            delay,
-        ));
+        let size = [out_width as usize, out_height as usize];
+        frames.push((ColorImage::from_rgba_unmultiplied(size, &buffer), delay));
     }
     let _ = child.kill();
     let _ = child.wait();
@@ -1232,6 +1309,48 @@ mod tests {
         assert_eq!(decoded.frames.len(), 2);
         assert_eq!(decoded.frames[0].1, Duration::from_millis(100));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_video_poster_samples_past_black_and_falls_back_if_still_black() {
+        if !ffmpeg_present() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for (color, has_picture) in [("white", true), ("black", false)] {
+            let path = dir.path().join(format!("{color}.mp4"));
+            let made = Command::new("ffmpeg")
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &format!("color=c={color}:s=64x48:r=12:d=0.75"),
+                    "-vf",
+                    "fade=t=in:st=0:d=0.25",
+                    "-c:v",
+                    "libx264",
+                    "-threads",
+                    "1",
+                ])
+                .arg(&path)
+                .status()
+                .unwrap();
+            if !made.success() {
+                return; // This ffmpeg build lacks the test encoder.
+            }
+            let first = decode_mp4(&path, VideoFrames::Sequence(1)).unwrap();
+            assert!(first.frames[0].0.pixels[0].r() <= 16);
+            let poster = sampled_video_poster(&path);
+            assert_eq!(poster.is_some(), has_picture);
+            if let Some(poster) = poster {
+                assert_eq!(poster.frames.len(), 1);
+                assert!(poster.frames[0].0.pixels[0].r() > 220);
+                let via_ffmpeg = decode_with_ffmpeg(&path, VideoFrames::Poster).unwrap();
+                assert!(via_ffmpeg.frames[0].0.pixels[0].r() > 220);
+            }
+        }
     }
 
     #[test]
@@ -2152,7 +2271,8 @@ mod probe {
             return;
         };
         let started = Instant::now();
-        let decoded = decode_mp4(Path::new(&path), MAX_FRAMES).expect("decodes in-process");
+        let decoded = decode_mp4(Path::new(&path), VideoFrames::Sequence(MAX_FRAMES))
+            .expect("decodes in-process");
         eprintln!(
             "{} frames of {:?}, first delay {:?}, in {:?}",
             decoded.frames.len(),

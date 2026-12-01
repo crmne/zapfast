@@ -74,9 +74,10 @@ setting from your phone.
 
 Link previews in messages show a large picture above the title, description,
 and site name. Reels and other video links have a square poster with a play
-button; clicking the preview opens the link. Article pictures keep their
-aspect ratio. In the WhatsApp bubble style, pictures sit close to the bubble
-edges and the timestamp sits below the last link's baseline.
+button. Clicking the preview opens the link. Article pictures keep their
+aspect ratio. Tall pictures are cropped at the top and bottom to fit the card.
+In the WhatsApp bubble style, pictures sit close to the bubble edges and the
+timestamp sits below the last link's baseline.
 When WhatsApp supplies a larger preview picture, ZapFast
 downloads it from WhatsApp into the account's cache, keeping the inline
 thumbnail while it loads. Preview pictures load even when automatic attachment
@@ -511,9 +512,10 @@ play from their local file. Playback
 waits for the download to finish; videos over the
 [64 MiB automatic download limit](#attachments) download when you click them.
 A video keeps its portrait or landscape frame and play button even when the
-message has no thumbnail. Once its file downloads, a decoded frame replaces
-the small inline thumbnail. The inline image stays visible while decoding or
-if the codec is unavailable, including in albums. Forwarded videos, including
+message has no thumbnail. After the download, ZapFast samples a frame about a
+second into the video, or near the end of a shorter clip. The inline thumbnail
+stays visible while decoding and if the sample is black or unavailable,
+including in albums. Forwarded videos, including
 TikTok shares, use the same layout. Videos without captions carry their time
 over the bottom corner; captions stay below the video with the time beside
 them. A camera icon precedes the duration. Duration and overlaid time use plain

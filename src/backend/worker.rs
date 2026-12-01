@@ -15250,12 +15250,14 @@ fn received_edit(edited: &wa::Message, previous: Option<&[u8]>) -> wa::Message {
 }
 
 fn message_secret(message: &wa::Message) -> Option<&[u8]> {
-    message
-        .message_context_info
-        .as_option()
-        .or_else(|| message.get_base_message().message_context_info.as_option())
-        .and_then(|context| context.message_secret.as_deref())
-        .filter(|secret| secret.len() == 32)
+    fn valid(message: &wa::Message) -> Option<&[u8]> {
+        message
+            .message_context_info
+            .message_secret
+            .as_deref()
+            .filter(|secret| secret.len() == 32)
+    }
+    valid(message).or_else(|| valid(message.get_base_message()))
 }
 
 fn message_secret_from_raw(raw: &[u8]) -> Option<Vec<u8>> {
@@ -18855,6 +18857,31 @@ mod tests {
                 ..Default::default()
             },
         );
+    }
+
+    #[test]
+    fn an_edit_preserves_the_valid_secret_of_a_wrapped_message() {
+        let mut wrapped = wa::Message::default();
+        let inner = wrapped
+            .ephemeral_message
+            .get_or_insert_default()
+            .message
+            .get_or_insert_default();
+        inner.conversation = Some("before".into());
+        inner
+            .message_context_info
+            .get_or_insert_default()
+            .message_secret = Some(vec![7; 32]);
+        let mut edit = wa::Message::default();
+        edit.conversation = Some("after".into());
+        for (outer, expected) in [(None, 7), (Some(vec![1; 2]), 7), (Some(vec![3; 32]), 3)] {
+            wrapped
+                .message_context_info
+                .get_or_insert_default()
+                .message_secret = outer;
+            let merged = received_edit(&edit, Some(&wrapped.encode_to_vec()));
+            assert_eq!(message_secret(&merged), Some([expected; 32].as_slice()));
+        }
     }
 
     #[test]
