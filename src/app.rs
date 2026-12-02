@@ -10177,6 +10177,14 @@ impl App {
                 if matches!(&dialog, Dialog::SendLocation(_)) {
                     self.location_draft.clear();
                 }
+                if matches!(dialog, Dialog::EditMemberTag { .. }) {
+                    // Each opening starts a draft with its own undo history.
+                    egui::TextEdit::store_state(
+                        ctx,
+                        crate::ui::dialogs::member_tag_field_id(),
+                        Default::default(),
+                    );
+                }
                 if let Dialog::Forward { chat, messages } = &dialog {
                     self.forward_search.clear();
                     self.forward_recipients.clear();
