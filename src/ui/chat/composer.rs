@@ -56,7 +56,6 @@ pub(crate) fn attachment_review(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -
     reviewing_attachments(app, chat).then(|| super::attachment_preview::bar(app, ui))
 }
 
-/// Top-level bottom panel for composing messages, handling read-only states, strips, and send dispatch.
 pub struct Composer;
 
 impl Composer {
@@ -287,14 +286,12 @@ impl Composer {
     }
 }
 
-/// Content rendered inside [`ReplyDrawer`].
 #[derive(Clone)]
 pub enum ReplyContent {
     Quoted(Box<Message>),
     Unavailable,
 }
 
-/// Animated reply preview drawer that expands the top of `ComposerPill` upwards without moving the input row.
 pub struct ReplyDrawer {
     pub content: Option<ReplyContent>,
     pub progress: f32,
@@ -1225,7 +1222,6 @@ impl ComposerInputRow {
     }
 }
 
-/// Active voice recording bar displayed inside `ComposerPill`.
 pub struct VoiceRecorderBar;
 
 impl VoiceRecorderBar {

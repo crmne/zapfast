@@ -71,7 +71,6 @@ pub(crate) const NOT_SENT: &str = "Not sent";
 pub(crate) const NOT_SENT_HINT: &str =
     "This message could not be sent, and ZapFast will not retry it. Send it again yourself.";
 
-/// Shared immutable state snapshot for rendering a conversation frame.
 pub(crate) struct View<'a> {
     pub(crate) palette: Palette,
     pub(crate) locale: crate::i18n::Locale,
@@ -107,7 +106,6 @@ pub(crate) struct View<'a> {
     pub(crate) arrivals: &'a HashMap<String, Instant>,
 }
 
-/// Primary controller for the open conversation pane.
 pub struct ChatView;
 
 impl ChatView {

@@ -39,7 +39,6 @@ fn field_id() -> egui::Id {
     egui::Id::unique("chat-message-search")
 }
 
-/// Smooth Fluent ease-out tween: fast initial motion, ultra-smooth gentle deceleration.
 #[inline]
 pub(super) fn ease_out_cubic(t: f32) -> f32 {
     let p = 1.0 - t.clamp(0.0, 1.0);
