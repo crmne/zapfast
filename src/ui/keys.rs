@@ -2933,7 +2933,7 @@ mod tests {
     fn a_focused_pdf_button_owns_enter() {
         let (_root, mut app) = pdf_app();
         let ctx = egui::Context::default();
-        let (actions, _) = press_in_pdf(
+        let (actions, left) = press_in_pdf(
             &mut app,
             &ctx,
             egui::Id::unique("pdf-next-match"),
@@ -2941,6 +2941,7 @@ mod tests {
             Modifiers::NONE,
         );
         assert!(actions.is_empty(), "the button steps its own match");
+        assert_eq!(left, 1, "the focused button keeps its Enter event");
     }
 
     #[test]

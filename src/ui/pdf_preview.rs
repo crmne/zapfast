@@ -650,7 +650,8 @@ fn page(
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
             }
         });
-        let top = output.state.clamped_offset().y;
+        let scroll = output.state.clamped_offset();
+        let top = scroll.y;
         let height = output.inner_rect.height();
         let visible = visible_pages(&pages, top, height);
         // Use the page at the reading edge, so a jump to a short sheet
@@ -662,9 +663,12 @@ fn page(
         } else {
             0.0
         };
+        let horizontal =
+            horizontal_reading_anchor(scroll.x, pages[current].width(), view.width(), width);
         actions.push(Action::PdfScrolled {
             page: current,
             fraction,
+            horizontal,
             viewport: (view.width(), view.height()),
         });
         let pixels_per_point = ui.ctx().pixels_per_point();
@@ -702,7 +706,22 @@ fn document_rect(document: Rect, image: Rect, size: egui::Vec2) -> Rect {
     )
 }
 
-/// Where a page jump lands. Without a match the page stays centred; with one
+fn horizontal_reading_anchor(scroll_x: f32, page_width: f32, view_width: f32, width: f32) -> f32 {
+    if page_width <= 0.0 {
+        return 0.5;
+    }
+    let page_left = (width - page_width) / 2.0;
+    ((scroll_x + view_width * 0.5 - page_left) / page_width).clamp(0.0, 1.0)
+}
+
+fn page_horizontal_offset(page_width: f32, anchor: f32, view_width: f32, width: f32) -> f32 {
+    let page_left = (width - page_width) / 2.0;
+    let max_x = (width - view_width).max(0.0);
+    (page_left + anchor.clamp(0.0, 1.0) * page_width - view_width * 0.5).clamp(0.0, max_x)
+}
+
+/// Where a page jump lands. Without a match the page stays centred; zoom jumps
+/// keep the reader's horizontal and vertical place on the page; with a match
 /// the match is brought into view, accounting for the page's own centring in
 /// the document's content rectangle.
 fn jump_scroll_offset(
@@ -712,14 +731,17 @@ fn jump_scroll_offset(
     view: egui::Vec2,
     width: f32,
 ) -> egui::Vec2 {
-    let fraction = match target {
-        JumpTarget::Zoom(fraction) => fraction,
-        _ => 0.0,
+    let (horizontal, vertical) = match target {
+        JumpTarget::Zoom {
+            vertical,
+            horizontal,
+        } => (
+            page_horizontal_offset(page.width(), horizontal, view.x, width),
+            vertical,
+        ),
+        _ => ((width - view.x) / 2.0, 0.0),
     };
-    let mut offset = vec2(
-        (width - view.x) / 2.0,
-        page.top() + fraction * page.height(),
-    );
+    let mut offset = vec2(horizontal, page.top() + vertical * page.height());
     let Some(matched) = matched else {
         return offset;
     };
@@ -807,12 +829,72 @@ mod tests {
         assert_eq!(
             jump_scroll_offset(
                 page,
-                JumpTarget::Zoom(0.5),
+                JumpTarget::Zoom {
+                    vertical: 0.5,
+                    horizontal: 0.5,
+                },
                 None,
                 vec2(800.0, 500.0),
                 1_000.0
             ),
             vec2(100.0, 300.0)
+        );
+    }
+
+    #[test]
+    fn a_zoom_jump_preserves_and_clamps_the_horizontal_reading_position() {
+        let view = vec2(500.0, 400.0);
+        // Wide page panned to the right margin: 500..1000 of 1000.
+        let anchor = horizontal_reading_anchor(500.0, 1_000.0, view.x, 1_000.0);
+        assert!((anchor - 0.75).abs() < 0.001);
+
+        // Zooming 2x keeps the same spot centred rather than jumping to (2000 - 500) / 2.
+        let zoomed_page = Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(2_000.0, 1_600.0));
+        let offset = jump_scroll_offset(
+            zoomed_page,
+            JumpTarget::Zoom {
+                vertical: 0.25,
+                horizontal: anchor,
+            },
+            None,
+            view,
+            2_000.0,
+        );
+        assert_eq!(offset, vec2(1_250.0, 400.0));
+
+        // Clamping stops at the document bounds if the anchor nears the edge.
+        assert_eq!(
+            jump_scroll_offset(
+                zoomed_page,
+                JumpTarget::Zoom {
+                    vertical: 0.0,
+                    horizontal: 1.0,
+                },
+                None,
+                view,
+                2_000.0,
+            )
+            .x,
+            1_500.0
+        );
+        assert_eq!(
+            jump_scroll_offset(
+                zoomed_page,
+                JumpTarget::Zoom {
+                    vertical: 0.0,
+                    horizontal: 0.0,
+                },
+                None,
+                view,
+                2_000.0,
+            )
+            .x,
+            0.0
+        );
+        // Ordinary page jumps still centre horizontally.
+        assert_eq!(
+            jump_scroll_offset(zoomed_page, JumpTarget::Page, None, view, 2_000.0).x,
+            750.0
         );
     }
 

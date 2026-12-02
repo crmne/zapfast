@@ -8007,11 +8007,16 @@ impl App {
             Action::PdfScrolled {
                 page,
                 fraction,
+                horizontal,
                 viewport,
             } => {
                 if let Some(preview) = &mut self.pdf_preview {
-                    let changed =
-                        preview.observe_scroll(egui::vec2(viewport.0, viewport.1), page, fraction);
+                    let changed = preview.observe_scroll(
+                        egui::vec2(viewport.0, viewport.1),
+                        page,
+                        fraction,
+                        horizontal,
+                    );
                     if changed {
                         ctx.request_repaint();
                     }
@@ -18893,6 +18898,7 @@ mod tests {
             Action::PdfScrolled {
                 page: 0,
                 fraction: 0.25,
+                horizontal: 0.5,
                 viewport: (600.0, 712.0),
             },
             &ctx,

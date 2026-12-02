@@ -760,19 +760,27 @@ fn pdf_selection_demo(page: Option<&str>) -> bool {
 fn pdf_selection_abort_reason(
     wait_for_pdf_selection: bool,
     asked: bool,
-    preview: Option<(zapfast::pdf_preview::Status, bool, Option<&'static str>)>,
+    selection_seeded: bool,
+    preview: Option<(
+        zapfast::pdf_preview::Status,
+        bool,
+        Option<&'static str>,
+        bool,
+    )>,
 ) -> Option<&'static str> {
     if !wait_for_pdf_selection || asked {
         return None;
     }
-    let Some((status, has_page_zero_texture, page_zero_error)) = preview else {
+    let Some((status, has_page_zero_texture, page_zero_error, has_selection)) = preview else {
         return Some("PDF preview closed before screenshot");
     };
     match status {
         zapfast::pdf_preview::Status::Failed(message) => Some(message),
         zapfast::pdf_preview::Status::Loading | zapfast::pdf_preview::Status::Ready => {
-            if !has_page_zero_texture {
+            if !has_page_zero_texture && page_zero_error.is_some() {
                 page_zero_error
+            } else if !selection_seeded && !has_selection {
+                Some("PDF text selection cleared before screenshot")
             } else {
                 None
             }
@@ -800,11 +808,15 @@ impl Shell {
                 preview.status(),
                 preview.texture(0).is_some(),
                 preview.page_error(0),
+                preview.has_selection(),
             )
         });
-        if let Some(reason) =
-            pdf_selection_abort_reason(shot.wait_for_pdf_selection, shot.asked, preview_snapshot)
-        {
+        if let Some(reason) = pdf_selection_abort_reason(
+            shot.wait_for_pdf_selection,
+            shot.asked,
+            self.app.demo_pdf_selection.is_some(),
+            preview_snapshot,
+        ) {
             let message = format!("cannot capture pdf-selection demo: {reason}");
             log::error!("{message}");
             *shot.error.lock().unwrap_or_else(|p| p.into_inner()) = Some(message);
@@ -820,7 +832,7 @@ impl Shell {
             self.app
                 .pdf_preview
                 .as_ref()
-                .map(|preview| preview.texture(0).is_some()),
+                .map(|preview| preview.texture(0).is_some() && preview.has_selection()),
         );
         if !shot.asked && std::time::Instant::now() >= shot.due && !selection_pending {
             let taken = std::sync::Arc::clone(&shot.image);
@@ -1165,20 +1177,22 @@ mod tests {
             pdf_selection_abort_reason(
                 true,
                 false,
+                true,
                 Some((
                     loading.status(),
                     loading.texture(0).is_some(),
                     loading.page_error(0),
+                    loading.has_selection(),
                 )),
             ),
             None
         );
         assert!(
-            pdf_selection_abort_reason(true, false, None).is_some(),
+            pdf_selection_abort_reason(true, false, false, None).is_some(),
             "missing preview before screenshot request must abort even after seed consumption"
         );
         assert_eq!(
-            pdf_selection_abort_reason(true, true, None),
+            pdf_selection_abort_reason(true, true, false, None),
             None,
             "closing the preview after the screenshot was requested keeps the pending image"
         );
@@ -1188,19 +1202,37 @@ mod tests {
         );
 
         assert_eq!(
-            pdf_selection_abort_reason(true, false, Some((Status::Ready, true, None))),
+            pdf_selection_abort_reason(true, false, false, Some((Status::Ready, true, None, true)),),
             None
         );
         assert!(!pdf_selection_capture_pending(true, None, Some(true)));
+
+        assert!(
+            pdf_selection_abort_reason(
+                true,
+                false,
+                false,
+                Some((Status::Ready, true, None, false)),
+            )
+            .is_some(),
+            "clearing the selection after seed consumption aborts instead of waiting"
+        );
+        assert_eq!(
+            pdf_selection_abort_reason(true, true, false, Some((Status::Ready, true, None, false)),),
+            None,
+            "clearing the selection after requesting the screenshot preserves it"
+        );
 
         assert_eq!(
             pdf_selection_abort_reason(
                 true,
                 false,
+                false,
                 Some((
                     Status::Ready,
                     false,
-                    Some("This PDF page could not be rendered.")
+                    Some("This PDF page could not be rendered."),
+                    false,
                 )),
             ),
             Some("This PDF page could not be rendered.")

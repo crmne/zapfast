@@ -1,6 +1,6 @@
 //! Bounded, off-thread rendering of downloaded PDF attachments.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
@@ -586,16 +586,39 @@ fn load_with_page_bounds(
     if stopped(cancelled) {
         return Err("This PDF is no longer available.");
     }
-    // `Pdf::new` decodes the cross-reference stream before it exposes any
-    // object bounds, so count that inflation before construction.
-    cross_reference_streams_within_bounds(&bytes, MAX_DECODED_STREAM_BYTES, cancelled)?;
-    object_streams_within_bounds(&bytes, MAX_DECODED_STREAM_BYTES, cancelled)?;
-    let pdf = Pdf::new(bytes).map_err(|_| "This file is not a readable PDF.")?;
+    preflight_with_limits(
+        bytes,
+        MAX_DECODED_STREAM_BYTES,
+        MAX_TOTAL_STREAM_BYTES,
+        cancelled,
+    )
+}
+
+fn preflight_with_limits(
+    bytes: Vec<u8>,
+    stream_limit: u64,
+    total_limit: u64,
+    cancelled: &AtomicBool,
+) -> Result<(Pdf, Vec<u64>), &'static str> {
+    let data = Arc::new(bytes);
+    let mut remaining = total_limit;
+    let mut checked = HashSet::new();
+    // `Pdf::new` decodes the cross-reference and object streams before it
+    // exposes any object bounds, so share the startup budget across them first.
+    cross_reference_streams_with_budget(
+        &data,
+        stream_limit,
+        &mut remaining,
+        &mut checked,
+        cancelled,
+    )?;
+    object_streams_with_budget(&data, stream_limit, &mut remaining, &mut checked, cancelled)?;
+    let pdf = Pdf::new(Arc::clone(&data)).map_err(|_| "This file is not a readable PDF.")?;
     if pdf.len() > MAX_OBJECTS {
         return Err("This PDF is too complex to preview.");
     }
-    streams_within_bounds(&pdf, cancelled)?;
-    let page_bytes = page_contents_within_bounds(&pdf, MAX_DECODED_STREAM_BYTES, cancelled)?;
+    streams_within_budget(&pdf, stream_limit, &mut remaining, &checked, cancelled)?;
+    let page_bytes = page_contents_within_bounds(&pdf, stream_limit, cancelled)?;
     Ok((pdf, page_bytes))
 }
 
@@ -680,9 +703,22 @@ fn xref_table_trailer<'a>(
 /// exposes the document's objects. Count those streams first, following the
 /// same `/Prev` and `/XRefStm` links, so a small compressed bomb cannot allocate
 /// before the preview's bounds apply.
+#[cfg(test)]
 fn cross_reference_streams_within_bounds(
     data: &[u8],
     limit: u64,
+    cancelled: &AtomicBool,
+) -> Result<(), &'static str> {
+    let mut remaining = u64::MAX;
+    let mut checked = HashSet::new();
+    cross_reference_streams_with_budget(data, limit, &mut remaining, &mut checked, cancelled)
+}
+
+fn cross_reference_streams_with_budget(
+    data: &[u8],
+    stream_limit: u64,
+    remaining: &mut u64,
+    checked: &mut HashSet<(usize, usize)>,
     cancelled: &AtomicBool,
 ) -> Result<(), &'static str> {
     // Without `startxref`, Hayro builds its own table by scanning objects.
@@ -714,7 +750,7 @@ fn cross_reference_streams_within_bounds(
             else {
                 continue;
             };
-            let _ = data_stream_within_bounds(&stream, &stream.filters(), limit)?;
+            check_structural_stream(data, &stream, stream_limit, remaining, checked)?;
             pending.extend(xref_predecessors(stream.dict()));
         } else if let Some(trailer) = xref_table_trailer(&mut reader, &context) {
             pending.extend(xref_predecessors(&trailer));
@@ -727,9 +763,22 @@ fn cross_reference_streams_within_bounds(
 /// and again when it resolves an object stored in one. Bound those streams in
 /// the raw bytes before construction, since the object budget only exists
 /// after `Pdf::new` returns.
+#[cfg(test)]
 fn object_streams_within_bounds(
     data: &[u8],
     limit: u64,
+    cancelled: &AtomicBool,
+) -> Result<(), &'static str> {
+    let mut remaining = u64::MAX;
+    let mut checked = HashSet::new();
+    object_streams_with_budget(data, limit, &mut remaining, &mut checked, cancelled)
+}
+
+fn object_streams_with_budget(
+    data: &[u8],
+    stream_limit: u64,
+    remaining: &mut u64,
+    checked: &mut HashSet<(usize, usize)>,
     cancelled: &AtomicBool,
 ) -> Result<(), &'static str> {
     let context = ReaderContext::dummy();
@@ -750,7 +799,7 @@ fn object_streams_within_bounds(
             let mut stream_reader = Reader::new(data);
             stream_reader.jump(start);
             if let Some(stream) = stream_reader.read_with_context::<Stream<'_>>(&context) {
-                let _ = data_stream_within_bounds(&stream, &stream.filters(), limit)?;
+                check_structural_stream(data, &stream, stream_limit, remaining, checked)?;
             }
             // Advance past the dictionary only, not past `endstream`: Hayro's
             // fallback scanner resumes right after `>>` and scans the payload.
@@ -759,6 +808,52 @@ fn object_streams_within_bounds(
             pos = start + 2;
         }
     }
+    Ok(())
+}
+
+fn dict_span(base: &[u8], dict: &Dict<'_>) -> Option<(usize, usize)> {
+    let slice = dict.data();
+    let ptr = slice.as_ptr();
+    if !base.as_ptr_range().contains(&ptr) {
+        return None;
+    }
+    let offset = (ptr as usize).checked_sub(base.as_ptr() as usize)?;
+    (offset.checked_add(slice.len())? <= base.len()).then_some((offset, slice.len()))
+}
+
+fn check_structural_stream(
+    base: &[u8],
+    stream: &Stream<'_>,
+    stream_limit: u64,
+    remaining: &mut u64,
+    checked: &mut HashSet<(usize, usize)>,
+) -> Result<(), &'static str> {
+    let span = dict_span(base, stream.dict());
+    if span.is_some_and(|key| checked.contains(&key)) {
+        return Ok(());
+    }
+    check_stream_within_budget(stream, &stream.filters(), stream_limit, remaining)?;
+    if let Some(key) = span {
+        checked.insert(key);
+    }
+    Ok(())
+}
+
+fn check_stream_within_budget(
+    stream: &Stream<'_>,
+    filters: &[Filter],
+    stream_limit: u64,
+    remaining: &mut u64,
+) -> Result<(), &'static str> {
+    let limit = (*remaining).min(stream_limit);
+    let size = match data_stream_within_bounds(stream, filters, limit) {
+        Ok(size) => size,
+        Err("This PDF has a stream that expands too far.") if *remaining < stream_limit => {
+            return Err("This PDF is too complex to preview.");
+        }
+        Err(message) => return Err(message),
+    };
+    *remaining = remaining.saturating_sub(size);
     Ok(())
 }
 
@@ -798,6 +893,7 @@ fn data_stream_within_bounds(
     }
 }
 
+#[cfg(test)]
 fn streams_within_bounds(pdf: &Pdf, cancelled: &AtomicBool) -> Result<(), &'static str> {
     streams_within_limits(
         pdf,
@@ -807,6 +903,7 @@ fn streams_within_bounds(pdf: &Pdf, cancelled: &AtomicBool) -> Result<(), &'stat
     )
 }
 
+#[cfg(test)]
 fn streams_within_limits(
     pdf: &Pdf,
     stream_limit: u64,
@@ -814,6 +911,23 @@ fn streams_within_limits(
     cancelled: &AtomicBool,
 ) -> Result<(), &'static str> {
     let mut remaining = total_limit;
+    streams_within_budget(
+        pdf,
+        stream_limit,
+        &mut remaining,
+        &HashSet::new(),
+        cancelled,
+    )
+}
+
+fn streams_within_budget(
+    pdf: &Pdf,
+    stream_limit: u64,
+    remaining: &mut u64,
+    already_checked: &HashSet<(usize, usize)>,
+    cancelled: &AtomicBool,
+) -> Result<(), &'static str> {
+    let base = pdf.data().as_ref();
     for object in pdf.objects() {
         if stopped(cancelled) {
             return Err("This PDF is no longer available.");
@@ -821,21 +935,16 @@ fn streams_within_limits(
         let Some(stream) = object.into_stream() else {
             continue;
         };
+        if dict_span(base, stream.dict()).is_some_and(|span| already_checked.contains(&span)) {
+            continue;
+        }
         let filters = stream.filters();
         // Hayro will not use an image codec to decode a data stream. Keep
         // ordinary photos on its image path, but never skip a filter chain.
         if is_image_only_filter(&filters) {
             continue;
         }
-        let limit = remaining.min(stream_limit);
-        let size = match data_stream_within_bounds(&stream, &filters, limit) {
-            Ok(size) => size,
-            Err("This PDF has a stream that expands too far.") if remaining < stream_limit => {
-                return Err("This PDF is too complex to preview.");
-            }
-            Err(message) => return Err(message),
-        };
-        remaining = remaining.saturating_sub(size);
+        check_stream_within_budget(&stream, &filters, stream_limit, remaining)?;
     }
     Ok(())
 }
@@ -2492,6 +2601,81 @@ mod tests {
         assert_eq!(
             streams_within_limits(&pdf, 20, 100, &cancelled),
             Err("This PDF has a stream that expands too far.")
+        );
+    }
+
+    #[test]
+    fn startup_budget_spans_xref_objstm_and_objects_without_double_counting() {
+        let content_raw = b"BT /F1 12 Tf 20 260 Td (Hi) Tj ET\n";
+        let content_compressed = zlib(content_raw);
+        let objstm_raw = b"6 0  << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+        let objstm_compressed = zlib(objstm_raw);
+
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> >> >>".to_vec(),
+            filtered_stream("/FlateDecode", &content_compressed),
+            {
+                let mut body = format!(
+                    "<< /Type /ObjStm /N 1 /First 5 /Filter /FlateDecode /Length {} >>\nstream\n",
+                    objstm_compressed.len()
+                )
+                .into_bytes();
+                body.extend_from_slice(&objstm_compressed);
+                body.extend_from_slice(b"\nendstream");
+                body
+            },
+        ];
+
+        let mut bytes = b"%PDF-1.5\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(bytes.len());
+            bytes.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+            bytes.extend_from_slice(body);
+            bytes.extend_from_slice(b"\nendobj\n");
+        }
+        let xref_offset = bytes.len();
+        let mut xref_raw = Vec::new();
+        xref_raw.extend_from_slice(&[0, 0, 0, 255]);
+        for offset in &offsets {
+            xref_raw.extend_from_slice(&[1, (*offset >> 8) as u8, (*offset & 0xff) as u8, 0]);
+        }
+        xref_raw.extend_from_slice(&[2, 0, 5, 0]);
+        xref_raw.extend_from_slice(&[1, (xref_offset >> 8) as u8, (xref_offset & 0xff) as u8, 0]);
+        let xref_compressed = zlib(&xref_raw);
+        bytes.extend_from_slice(
+            format!(
+                "7 0 obj\n<< /Type /XRef /Size 8 /W [1 2 1] /Root 1 0 R /Filter /FlateDecode /Length {} >>\nstream\n",
+                xref_compressed.len()
+            )
+            .as_bytes(),
+        );
+        bytes.extend_from_slice(&xref_compressed);
+        bytes.extend_from_slice(b"\nendstream\nendobj\n");
+        bytes.extend_from_slice(format!("startxref\n{xref_offset}\n%%EOF\n").as_bytes());
+
+        let xref_len = xref_raw.len() as u64;
+        let objstm_len = objstm_raw.len() as u64;
+        let content_len = content_raw.len() as u64;
+        let total = xref_len + objstm_len + content_len;
+        let stream_limit = xref_len.max(objstm_len).max(content_len);
+        let cancelled = AtomicBool::new(false);
+
+        assert!(
+            preflight_with_limits(bytes.clone(), stream_limit, total, &cancelled).is_ok(),
+            "structural and page streams within both limits must pass without double counting"
+        );
+        assert_eq!(
+            preflight_with_limits(bytes.clone(), stream_limit, total - 1, &cancelled).err(),
+            Some("This PDF is too complex to preview."),
+            "combined structural and page streams past the shared budget must fail"
+        );
+        assert_eq!(
+            preflight_with_limits(bytes, stream_limit, xref_len + objstm_len - 1, &cancelled).err(),
+            Some("This PDF is too complex to preview."),
+            "structural streams exceeding the shared budget must fail before Pdf::new"
         );
     }
 }

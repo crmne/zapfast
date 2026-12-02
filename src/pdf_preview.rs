@@ -44,6 +44,8 @@ struct ReadingPosition {
     page: usize,
     /// Fraction of the drawn page height below its top edge.
     fraction: f32,
+    /// Horizontal viewport centre relative to the drawn page width.
+    horizontal: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,7 +53,7 @@ pub enum JumpTarget {
     Opening,
     Page,
     Search,
-    Zoom(f32),
+    Zoom { vertical: f32, horizontal: f32 },
 }
 
 /// Where a page was painted, so a pointer can be mapped back to its document.
@@ -176,8 +178,10 @@ impl PreviewState {
     /// A page or zoom chosen by the reader takes priority over a first match
     /// discovered or typed in the same frame. The opening jump does not.
     fn jump_to_first_match(&mut self) {
-        if !matches!(self.jump, Some((_, JumpTarget::Page | JumpTarget::Zoom(_))))
-            && let Some(first) = self.matches.first()
+        if !matches!(
+            self.jump,
+            Some((_, JumpTarget::Page | JumpTarget::Zoom { .. }))
+        ) && let Some(first) = self.matches.first()
         {
             self.set_jump(first.page, JumpTarget::Search);
             self.auto_search_jump = true;
@@ -429,17 +433,29 @@ impl PreviewState {
         self.zoom = zoom;
         let active_jump = (!self.auto_search_jump).then_some(self.jump).flatten();
         let from_reading = active_jump.is_none() || self.zoom_from_reading;
-        let (page, fraction) = match active_jump {
-            Some((page, JumpTarget::Zoom(fraction))) => (page, fraction),
-            Some((page, _)) => (page, 0.0),
-            None => (
-                self.page,
-                self.reading
-                    .filter(|r| r.page == self.page)
-                    .map_or(0.0, |r| r.fraction),
-            ),
+        let (page, vertical, horizontal) = match active_jump {
+            Some((
+                page,
+                JumpTarget::Zoom {
+                    vertical,
+                    horizontal,
+                },
+            )) => (page, vertical, horizontal),
+            Some((page, _)) => (page, 0.0, 0.5),
+            None => self
+                .reading
+                .filter(|r| r.page == self.page)
+                .map_or((self.page, 0.0, 0.5), |r| {
+                    (self.page, r.fraction, r.horizontal)
+                }),
         };
-        self.set_jump(page, JumpTarget::Zoom(fraction));
+        self.set_jump(
+            page,
+            JumpTarget::Zoom {
+                vertical,
+                horizontal,
+            },
+        );
         self.zoom_from_reading = from_reading;
         self.page_errors.clear();
         // A raster still in flight belongs to the old size. Dropping its id
@@ -509,18 +525,33 @@ impl PreviewState {
 
     /// Records the position observed after drawing. Returns whether the page
     /// changed, so the window can wake for the next frame.
-    pub fn observe_scroll(&mut self, viewport: egui::Vec2, page: usize, fraction: f32) -> bool {
+    pub fn observe_scroll(
+        &mut self,
+        viewport: egui::Vec2,
+        page: usize,
+        fraction: f32,
+        horizontal: f32,
+    ) -> bool {
         let fraction = fraction.clamp(0.0, 1.0);
+        let horizontal = horizontal.clamp(0.0, 1.0);
         self.reading = Some(ReadingPosition {
             viewport,
             page,
             fraction,
+            horizontal,
         });
         if self.zoom_from_reading
-            && let Some((jump_page, JumpTarget::Zoom(jump_fraction))) = &mut self.jump
+            && let Some((
+                jump_page,
+                JumpTarget::Zoom {
+                    vertical: jump_fraction,
+                    horizontal: jump_horizontal,
+                },
+            )) = &mut self.jump
         {
             *jump_page = page;
             *jump_fraction = fraction;
+            *jump_horizontal = horizontal;
             self.zoom_from_reading = false;
             let changed = self.page != page;
             self.page = page;
@@ -1277,7 +1308,7 @@ mod tests {
         let before = vec2(600.0, 712.0);
         let after = vec2(600.0, 672.0);
         acknowledge_pending(&mut state);
-        assert!(state.observe_scroll(before, 19, 0.25));
+        assert!(state.observe_scroll(before, 19, 0.25, 0.5));
         assert_eq!(state.page(), 19);
         let pages = state.layout(after);
         let width = pages
@@ -1563,7 +1594,7 @@ mod tests {
         let (page, target, generation) = state.pending_jump().expect("the search jump is pending");
         assert_eq!((page, target), (2, JumpTarget::Search));
         // The view queues its scroll observation before the acknowledgement.
-        assert!(!state.observe_scroll(vec2(200.0, 300.0), 0, 0.0));
+        assert!(!state.observe_scroll(vec2(200.0, 300.0), 0, 0.0, 0.5));
         state.acknowledge_jump(generation);
         assert_eq!(
             state.page(),
@@ -1583,13 +1614,19 @@ mod tests {
         let mut state = test_state();
         state.pages = vec![(600.0, 800.0); 3];
         acknowledge_pending(&mut state);
-        state.observe_scroll(vec2(600.0, 300.0), 1, 0.25);
+        state.observe_scroll(vec2(600.0, 300.0), 1, 0.25, 0.8);
         state.zoom_by(1.25);
         state.zoom_by(1.25);
         assert_eq!(
             state.pending_jump().map(|(page, target, _)| (page, target)),
-            Some((1, JumpTarget::Zoom(0.25))),
-            "a second zoom in the same frame keeps the same reading fraction"
+            Some((
+                1,
+                JumpTarget::Zoom {
+                    vertical: 0.25,
+                    horizontal: 0.8,
+                }
+            )),
+            "a second zoom in the same frame keeps the same reading anchor"
         );
         let zoom = state.pending_jump().expect("the zoom jump is pending").2;
         state.acknowledge_jump(zoom);
@@ -1606,7 +1643,7 @@ mod tests {
         let mut state = test_state();
         state.pages = vec![(200.0, 300.0); 2];
         state.move_page(1);
-        assert!(!state.observe_scroll(vec2(200.0, 300.0), 0, 0.5));
+        assert!(!state.observe_scroll(vec2(200.0, 300.0), 0, 0.5, 0.5));
         let drawn = match state.pending_jump() {
             Some((1, JumpTarget::Page, generation)) => generation,
             other => panic!("unexpected jump: {other:?}"),
@@ -2411,13 +2448,19 @@ mod tests {
         let mut state = test_state();
         state.pages = vec![(600.0, 800.0); 3];
         acknowledge_pending(&mut state);
-        state.observe_scroll(vec2(600.0, 300.0), 0, 0.2);
+        state.observe_scroll(vec2(600.0, 300.0), 0, 0.2, 0.25);
 
         state.zoom_by(1.25);
-        state.observe_scroll(vec2(600.0, 300.0), 1, 0.65);
+        state.observe_scroll(vec2(600.0, 300.0), 1, 0.65, 0.85);
         assert_eq!(
             state.pending_jump().map(|(page, target, _)| (page, target)),
-            Some((1, JumpTarget::Zoom(0.65))),
+            Some((
+                1,
+                JumpTarget::Zoom {
+                    vertical: 0.65,
+                    horizontal: 0.85,
+                }
+            )),
             "same-frame scroll must update the zoom anchor instead of pulling back"
         );
         assert_eq!(state.page(), 1);
@@ -2427,10 +2470,16 @@ mod tests {
         state.acknowledge_jump(drawn);
         state.move_page(1);
         state.zoom_by(1.25);
-        assert!(!state.observe_scroll(vec2(600.0, 300.0), 0, 0.1));
+        assert!(!state.observe_scroll(vec2(600.0, 300.0), 0, 0.1, 0.1));
         assert_eq!(
             state.pending_jump().map(|(page, target, _)| (page, target)),
-            Some((2, JumpTarget::Zoom(0.0)))
+            Some((
+                2,
+                JumpTarget::Zoom {
+                    vertical: 0.0,
+                    horizontal: 0.5,
+                }
+            ))
         );
     }
 

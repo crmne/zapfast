@@ -2982,6 +2982,8 @@ pub enum Action {
         page: usize,
         /// Fraction of the drawn page height below its top edge.
         fraction: f32,
+        /// Horizontal viewport centre relative to the drawn page width.
+        horizontal: f32,
         viewport: (f32, f32),
     },
     /// Acknowledges the page or match jump the PDF view used in this frame.
