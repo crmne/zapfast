@@ -2150,6 +2150,54 @@ fn info_sample(app: &mut App, chat: &str, view: InfoView) {
     ));
 }
 
+fn member_tags_sample(app: &mut App) {
+    for chat in &mut app.chats {
+        let tag = match chat.name.as_str() {
+            "Rust Berlin" => "Treasurer",
+            "Family" => "Goalkeeper",
+            _ => continue,
+        };
+        if let Some(settings) = &mut chat.group_settings {
+            settings.member_tags = Some([(JONAS.to_owned(), tag.into())].into());
+            settings.member_tags_enabled = Some(true);
+        }
+    }
+}
+
+fn group_chat_tags_sample(app: &mut App, tagged: bool) {
+    let group = SAMPLES[1].id;
+    if tagged {
+        member_tags_sample(app);
+    }
+    let mira = app.chat(group).unwrap().participants[1].clone();
+    let now = crate::util::now();
+    let conversation = app.conversations.get_mut(group).unwrap();
+    conversation.messages = [
+        ("tag-first", JONAS, "I booked the hall for Friday."),
+        ("tag-continuation", JONAS, "We can set up from six."),
+        ("tag-untagged", mira.as_str(), "I'll bring the projector."),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (id, sender, text))| {
+        let mut row = message(
+            group,
+            id,
+            false,
+            now - 180 + index as i64 * 60,
+            Content::text(text),
+        );
+        row.sender = sender.to_owned();
+        row
+    })
+    .collect();
+    conversation.complete = true;
+    app.open_chat = Some(group.to_owned());
+    app.typing.clear();
+    app.unread_divider = None;
+    app.scroll_to_bottom = true;
+}
+
 /// Three local labels worn by some of the sample chats.
 fn labels_sample(app: &mut App) {
     let label = |id: &str, name: &str, color_hex: &str, created_at| crate::model::Label {
@@ -2298,6 +2346,9 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
         match part {
             "history-date" => history_date_sample(app),
             "chat" | "" => {}
+            "group-chat-tags" | "group-chat-tags-before" => {
+                group_chat_tags_sample(app, part == "group-chat-tags");
+            }
             "blocked" | "blocked-contacts" | "block-confirm" => {
                 app.blocklist.ids = Some(if part == "block-confirm" {
                     Default::default()
@@ -3328,6 +3379,9 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 }
             }
             "group-info"
+            | "group-info-members"
+            | "group-info-tags"
+            | "member-tag-edit"
             | "group-info-rename"
             | "group-info-locked"
             | "group-info-saving"
@@ -3344,8 +3398,42 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 {
                     chat.ephemeral_expiration = Some(86_400);
                 }
+                let member_demo = matches!(
+                    part,
+                    "group-info-members" | "group-info-tags" | "member-tag-edit"
+                );
+                if member_demo {
+                    if part != "group-info-members" {
+                        member_tags_sample(app);
+                    }
+                    if let Some(chat) = app.chats.iter_mut().find(|chat| chat.id == group) {
+                        chat.group_description = Some(String::new());
+                        if let Some(settings) = &mut chat.group_settings {
+                            settings.members_add = false;
+                            settings.members_share_link = false;
+                        }
+                    }
+                }
                 app.open_chat = Some(group.to_owned());
                 info_sample(app, group, InfoView::Overview);
+                if member_demo {
+                    // Keep the member rows in view at the normal demo height.
+                    app.set_info_media(ChatMedia {
+                        chat: group.to_owned(),
+                        ..Default::default()
+                    });
+                }
+                if part == "member-tag-edit" {
+                    app.chats
+                        .iter_mut()
+                        .find(|chat| chat.id == group)
+                        .unwrap()
+                        .update_own_member_tag(&[ME], "Organiser".to_owned());
+                    app.dialog = Some(Dialog::EditMemberTag {
+                        chat: group.to_owned(),
+                        draft: "Organiser".to_owned(),
+                    });
+                }
                 if part == "group-info-rename" {
                     app.group_name_edit = Some("Rust Berlin 🦀".to_owned());
                 }
@@ -10493,6 +10581,9 @@ mod tests {
             "info-docs",
             "info-links",
             "group-info",
+            "group-info-tags",
+            "member-tag-edit",
+            "group-chat-tags",
             "group-info-rename",
             "group-info-locked",
             "group-info-saving",
@@ -12230,6 +12321,148 @@ mod tests {
         apply_flags(&mut app, Some("group-info"));
         let listing = app.info_media.as_ref().expect("the group is listed");
         assert!(!listing.media.is_empty(), "the group's photo");
+    }
+
+    #[test]
+    fn group_info_shows_member_tags_beside_their_names() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("group-info-tags"));
+        let family = SAMPLES
+            .iter()
+            .find(|sample| sample.name == "Family")
+            .unwrap()
+            .id;
+        for (group, expected, absent) in [
+            (SAMPLES[1].id, "Treasurer", "Goalkeeper"),
+            (family, "Goalkeeper", "Treasurer"),
+        ] {
+            if app.open_chat.as_deref() != Some(group) {
+                app.open_chat = Some(group.to_owned());
+                info_sample(&mut app, group, InfoView::Overview);
+            }
+            let height = if group == family { 1000.0 } else { 780.0 };
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, height));
+            let mut nodes = Vec::new();
+            for _ in 0..3 {
+                nodes = accessible_nodes_in(&mut app, &ctx, screen, Vec::new());
+            }
+            let label = |text| {
+                nodes
+                    .iter()
+                    .find(|(label, role, _)| label == text && *role == egui::accesskit::Role::Label)
+            };
+            let (_, _, tag) = label(expected).expect("the member tag is visible");
+            assert!(nodes.iter().any(|(label, _, name)| {
+                label == "Jonas" && name.x < tag.x && (name.y - tag.y).abs() < 1.0
+            }));
+            assert!(label("Mira").is_some());
+            assert!(label("Group admin").is_some());
+            assert!(label(absent).is_none());
+        }
+    }
+
+    #[test]
+    fn the_member_tag_editor_uses_our_own_group_row_and_removes_the_tag() {
+        let mut app = app();
+        apply_flags(&mut app, Some("group-info-tags"));
+        let group = SAMPLES[1].id;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        let button = |app: &mut App, label: &str| {
+            render(app, &ctx);
+            accessible_nodes(app, &ctx, Vec::new())
+                .into_iter()
+                .find(|(name, role, _)| name == label && *role == egui::accesskit::Role::Button)
+                .unwrap_or_else(|| panic!("missing button {label}"))
+                .2
+        };
+        let click = |app: &mut App, pos| {
+            for pressed in [true, false] {
+                frame_with(
+                    app,
+                    &ctx,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        let add = button(&mut app, "Add member tag");
+        click(&mut app, add);
+        assert_eq!(
+            app.dialog,
+            Some(Dialog::EditMemberTag {
+                chat: group.into(),
+                draft: String::new()
+            })
+        );
+        render(&mut app, &ctx);
+        frame_with(&mut app, &ctx, vec![egui::Event::Text("Organiser".into())]);
+        let save = button(&mut app, "Save");
+        click(&mut app, save);
+        render(&mut app, &ctx);
+        assert_eq!(app.chat(group).unwrap().member_tag(ME), Some("Organiser"));
+        assert!(app.dialog.is_none());
+        let edit = button(&mut app, "Edit member tag");
+        click(&mut app, edit);
+        let remove = button(&mut app, "Remove tag");
+        click(&mut app, remove);
+        render(&mut app, &ctx);
+        let chat = app.chat(group).unwrap();
+        assert_eq!(chat.member_tag(ME), None);
+        assert_eq!(chat.member_tag(JONAS), Some("Treasurer"));
+    }
+
+    #[test]
+    fn group_chat_shows_member_tags_beside_the_sender_once_per_run() {
+        use egui::accesskit::Role;
+        for screen_width in [1180.0, 360.0] {
+            let mut app = app();
+            apply_flags(&mut app, Some("group-chat-tags"));
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            app.attach(&ctx);
+            let screen =
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(screen_width, 780.0));
+            let mut nodes = Vec::new();
+            for _ in 0..3 {
+                nodes = accessible_nodes_in(&mut app, &ctx, screen, Vec::new());
+            }
+            let tags: Vec<_> = nodes
+                .iter()
+                .filter(|(text, role, _)| text == "Treasurer" && *role == Role::Label)
+                .collect();
+            assert_eq!(tags.len(), 1);
+            let (_, _, tag) = tags[0];
+            assert!(nodes.iter().any(|(text, role, name)| {
+                text == "Jonas"
+                    && *role == Role::Label
+                    && name.x < tag.x
+                    && (name.y - tag.y).abs() < 1.0
+            }));
+            let tagged_rows: Vec<_> = nodes
+                .iter()
+                .filter(|(text, role, _)| {
+                    *role == Role::ListBoxOption && text.contains("Treasurer")
+                })
+                .collect();
+            assert_eq!(tagged_rows.len(), 1);
+            assert!(
+                tagged_rows[0]
+                    .0
+                    .contains("Jonas, Treasurer, I booked the hall for Friday.")
+            );
+        }
     }
 
     /// The info panel's header ends where the chat header beside it ends, so

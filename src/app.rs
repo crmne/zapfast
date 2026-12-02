@@ -5591,6 +5591,12 @@ impl App {
                     self.group_saving.remove(&chat);
                 }
             }
+            Event::MemberTagSaved { chat, result } => {
+                self.member_tag_saving.remove(&chat);
+                if live {
+                    self.member_tag_finished(&chat, result);
+                }
+            }
             Event::TimerSaving { chat, saving } => {
                 if saving {
                     self.timer_saving.insert(chat);
@@ -5843,6 +5849,7 @@ impl App {
                 // A change in flight belonged to that account. Its completion
                 // is discarded, so nothing else would clear this.
                 self.group_saving.clear();
+                self.member_tag_saving.clear();
                 self.timer_saving.clear();
                 self.communities.clear();
                 self.selected_community = None;
@@ -6179,6 +6186,52 @@ impl App {
         }
     }
 
+    fn save_member_tag(&mut self, chat: ChatId, tag: String) {
+        let tag = tag.trim().to_owned();
+        if !crate::model::valid_member_tag(&tag)
+            || !matches!(&self.dialog, Some(Dialog::EditMemberTag { chat: open, .. }) if open == &chat)
+            || !self.link.is_connected()
+            || !self.chat(&chat).is_some_and(|row| {
+                (!row.locked || self.locked_folder_open())
+                    && row.editable_member_tag_owner(&self.our_ids()).is_some()
+            })
+            || !self.member_tag_saving.insert(chat.clone())
+        {
+            return;
+        }
+        #[cfg(any(test, feature = "demo"))]
+        if self.backend.is_offline() {
+            if let Some(mut row) = self.chat(&chat).cloned()
+                && row.update_own_member_tag(&self.our_ids(), tag)
+            {
+                self.backend
+                    .deliver_demo_event(Event::ChatUpdated(Box::new(row)));
+                self.backend.deliver_demo_event(Event::MemberTagSaved {
+                    chat,
+                    result: Ok(()),
+                });
+            }
+            return;
+        }
+        self.backend.send(Command::SaveMemberTag { chat, tag });
+    }
+
+    fn member_tag_finished(
+        &mut self,
+        chat: &str,
+        result: Result<(), crate::group_admin::MemberTagFailure>,
+    ) {
+        match result {
+            Ok(()) => {
+                if matches!(&self.dialog, Some(Dialog::EditMemberTag { chat: open, .. }) if open == chat)
+                {
+                    self.dialog = None;
+                }
+            }
+            Err(failure) => self.toast_error(failure.message(self.locale).into_owned()),
+        }
+    }
+
     fn close_info(&mut self) {
         // A profile picture was opened from the panel, and goes with it: a
         // locked chat's picture is not left on screen once its panel may no
@@ -6189,6 +6242,9 @@ impl App {
             .is_some_and(PreviewState::stands_alone)
         {
             self.image_preview = None;
+        }
+        if matches!(self.dialog, Some(Dialog::EditMemberTag { .. })) {
+            self.dialog = None;
         }
         self.info = None;
         self.reset_info_media();
@@ -10836,6 +10892,7 @@ impl App {
             Action::CloseGroupName => self.group_name_edit = None,
             Action::EditGroupDescription(text) => self.group_description_edit = Some(text),
             Action::CloseGroupDescription => self.group_description_edit = None,
+            Action::SaveMemberTag { chat, tag } => self.save_member_tag(chat, tag),
             Action::SetGroupDescription { chat, description } => {
                 self.group_description_edit = None;
                 self.backend
