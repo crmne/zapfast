@@ -14690,8 +14690,8 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
             diagnostics.missing_key += 1;
             continue;
         };
-        read_attached_history_pins(info, &id, &mut diagnostics, &mut pins);
         let Some(original) = info.message.as_option() else {
+            read_attached_history_pins(info, &id, &mut diagnostics, &mut pins);
             // A missed call the phone filed as a bare notice.
             if let Some(content) = info.message_stub_type.and_then(calls::missed_call_stub) {
                 let from_me = key.from_me.unwrap_or(false);
@@ -14780,6 +14780,29 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
         });
         let edited = snapshot.is_some() || original.edited_message.is_set();
         diagnostics.edit_snapshots += usize::from(snapshot.is_some());
+        // An edit WhatsApp encrypted with the original's secret: the worker
+        // opens it, and it is filed under the original's id like the plain
+        // snapshots above (#582).
+        let sealed = snapshot
+            .is_none()
+            .then(|| extract_envelope(base))
+            .flatten()
+            .and_then(|envelope| {
+                let target = envelope.target_id().filter(|id| !id.is_empty())?;
+                Some((
+                    target.to_owned(),
+                    SealedEdit {
+                        payload: envelope.enc_payload.to_vec(),
+                        iv: envelope.enc_iv.to_vec(),
+                        entry_secret: info.message_secret.clone(),
+                    },
+                ))
+            });
+        let (id, edited, sealed) = match sealed {
+            Some((target, sealed)) => (target, true, Some(sealed)),
+            None => (id, edited, None),
+        };
+        read_attached_history_pins(info, &id, &mut diagnostics, &mut pins);
         let base = message.get_base_message();
         if let Some(protocol) = base.protocol_message.as_option() {
             if protocol.r#type == Some(wa::message::protocol_message::Type::MESSAGE_EDIT) {
@@ -14881,28 +14904,6 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
             });
             continue;
         }
-        // An edit WhatsApp encrypted with the original's secret: the worker
-        // opens it, and it is filed under the original's id like the plain
-        // snapshots above (#582).
-        let sealed = snapshot
-            .is_none()
-            .then(|| extract_envelope(original.get_base_message()))
-            .flatten()
-            .and_then(|envelope| {
-                let target = envelope.target_id().filter(|id| !id.is_empty())?;
-                Some((
-                    target.to_owned(),
-                    SealedEdit {
-                        payload: envelope.enc_payload.to_vec(),
-                        iv: envelope.enc_iv.to_vec(),
-                        entry_secret: info.message_secret.clone(),
-                    },
-                ))
-            });
-        let (id, edited, sealed) = match sealed {
-            Some((target, sealed)) => (target, true, Some(sealed)),
-            None => (id, edited, None),
-        };
         let content = match classify(message) {
             Some(content) => Some(content),
             // A placeholder the opened edit replaces.
@@ -15095,9 +15096,9 @@ fn pin_action(pin: &wa::message::PinInChatMessage, duration: u32) -> Option<(Str
     Some((id, pinned, duration))
 }
 
-/// A history snapshot can attach a pin to the message it affects. The outer
-/// key identifies that message; the add-on key, when present, names the
-/// action and its author. Keep these even when the parent has no body.
+/// A history snapshot can attach a pin to the message it affects. Use the
+/// message's archive id, which may differ from the outer key for an edit.
+/// The add-on key, when present, names the action and its author.
 fn read_attached_history_pins(
     info: &wa::WebMessageInfo,
     target: &str,
@@ -21624,6 +21625,46 @@ mod receipt_tests {
         worker.archive.unpin(PEER, "target", now).unwrap();
         file_history_entries(&mut worker, vec![entry]);
         assert!(worker.archive.chat_pins(PEER, now).unwrap().is_empty());
+    }
+
+    #[test]
+    fn history_restores_attached_pins_under_an_edited_messages_original_id() {
+        let now = crate::util::now();
+        let mut snapshot = wa::Message::default();
+        let mut edit = wa::message::ProtocolMessage::default();
+        edit.r#type = Some(wa::message::protocol_message::Type::MESSAGE_EDIT);
+        let mut original_key = wa::MessageKey::default();
+        original_key.id = Some("target".into());
+        edit.key = MessageField::some(original_key);
+        edit.edited_message = MessageField::some(wa::Message::text("Edited fixture"));
+        snapshot.protocol_message = MessageField::some(edit);
+
+        for add_on_format in [false, true] {
+            let (mut worker, _, _, _) = worker();
+            let mut entry =
+                history_entry(PEER, "edit-id", true, None, snapshot.clone(), vec![], None);
+            let info = entry.message.get_or_insert_default();
+            if add_on_format {
+                let mut action = wa::Message::default();
+                action.pin_in_chat_message = MessageField::some(target_pin());
+                let mut add_on = wa::MessageAddOn::default();
+                add_on.message_add_on_type = Some(wa::message_add_on::MessageAddOnType::PinInChat);
+                add_on.message_add_on = MessageField::some(action);
+                add_on.server_timestamp_ms = Some(now * 1000);
+                info.message_add_ons.push(add_on);
+            } else {
+                let mut pin = wa::PinInChat::default();
+                pin.r#type = Some(wa::pin_in_chat::Type::PinForAll);
+                pin.server_timestamp_ms = Some(now * 1000);
+                info.pin_in_chat = MessageField::some(pin);
+            }
+
+            file_history_entries(&mut worker, vec![entry]);
+            let pins = worker.archive.chat_pins(PEER, now).unwrap();
+            assert_eq!(pins.len(), 1, "add-on format: {add_on_format}");
+            assert_eq!(pins[0].id, "target");
+            assert_eq!(pins[0].text, "Edited fixture");
+        }
     }
 
     #[test]
