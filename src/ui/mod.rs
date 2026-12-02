@@ -69,7 +69,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         && app.image_preview.is_none()
         && app.picture_edit.is_none()
         && app.sticker_view.is_none()
-        && app.emoji_start.is_none()
+        && !app.emoji_suggestions_open()
         && app.mention_start.is_none()
         // Selection keeps egui's order so Tab can reach message checkboxes.
         && app.selection.is_none()

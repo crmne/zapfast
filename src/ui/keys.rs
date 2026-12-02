@@ -293,7 +293,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             app.chat_search_calendar = false;
         } else if app.chat_search_visible() && !composer_focused {
             actions.push(Action::CloseChatSearch);
-        } else if app.emoji_start.is_some() {
+        } else if app.emoji_suggestions_open() {
             actions.push(Action::CloseEmojiSuggestions);
         } else if app.mention_start.is_some() {
             actions.push(Action::CloseMentions);
@@ -1959,8 +1959,16 @@ mod tests {
         assert!(matches!(app.actions.as_slice(), [Action::CancelReply]));
         assert!(app.info.is_some(), "the panel stays");
         app.actions.clear();
-        app.reply_to = None;
         app.emoji_start = Some(0);
+        app.emoji_list_shown = false;
+        escape(&mut app, &ctx);
+        assert!(
+            matches!(app.actions.as_slice(), [Action::CancelReply]),
+            "a query showing no suggestions (`:D`) leaves Escape to the reply"
+        );
+        app.actions.clear();
+        app.reply_to = None;
+        app.emoji_list_shown = true;
         escape(&mut app, &ctx);
         assert!(matches!(
             app.actions.as_slice(),
@@ -1968,6 +1976,7 @@ mod tests {
         ));
         app.actions.clear();
         app.emoji_start = None;
+        app.emoji_list_shown = false;
         app.stage(crate::app::Pending::File("unsent.png".into()));
         escape(&mut app, &ctx);
         assert!(matches!(app.actions.as_slice(), [Action::ClearPending]));

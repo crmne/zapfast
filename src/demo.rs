@@ -16112,13 +16112,26 @@ mod tests {
         frame_with(&mut app, &ctx, vec![egui::Event::Text("D".into())]);
         render(&mut app, &ctx);
         assert_eq!(app.composer, ":D");
+        assert!(!app.emoji_suggestions_open(), "no suggestions on screen");
+        let chat = app.open_chat.clone().expect("a chat is open");
+        app.backend.take_demo_commands();
 
         frame_with(
             &mut app,
             &ctx,
             vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
         );
-        assert!(app.composer.is_empty(), "Enter sends :D as typed");
+        let sent: Vec<_> = app
+            .backend
+            .take_demo_commands()
+            .into_iter()
+            .filter_map(|command| match command {
+                crate::backend::Command::SendText { chat, text, .. } => Some((chat, text)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, [(chat, ":D".to_owned())], "Enter sends :D as typed");
+        assert!(app.composer.is_empty());
         assert!(app.emoji_start.is_none());
     }
 
@@ -16133,6 +16146,7 @@ mod tests {
         frame_with(&mut app, &ctx, vec![egui::Event::Text("g".into())]);
         frame_with(&mut app, &ctx, vec![egui::Event::Text("r".into())]);
         render(&mut app, &ctx);
+        assert!(app.emoji_suggestions_open(), "`:gr` shows suggestions");
         frame_with(
             &mut app,
             &ctx,
@@ -16141,10 +16155,11 @@ mod tests {
         render(&mut app, &ctx);
 
         assert!(
-            !app.composer.is_empty() && !app.composer.contains(':'),
-            "Enter inserted an emoji, got {:?}",
+            crate::emoji::lookup(&app.composer).is_some(),
+            "Enter replaced `:gr` with one emoji, got {:?}",
             app.composer
         );
+        assert_eq!(app.settings.recent_emoji.first(), Some(&app.composer));
     }
 
     #[test]
