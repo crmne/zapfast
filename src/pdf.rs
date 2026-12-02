@@ -20,7 +20,7 @@ use hayro::hayro_interpret::{
 };
 use hayro::hayro_syntax::object::dict::Dict;
 use hayro::hayro_syntax::object::dict::keys::{CONTENTS, PREV, TYPE, XREF_STM};
-use hayro::hayro_syntax::object::{Array, MaybeRef, Name, Object, ObjectIdentifier, Stream};
+use hayro::hayro_syntax::object::{MaybeRef, Name, Object, ObjectIdentifier, Stream};
 use hayro::hayro_syntax::page::Page;
 use hayro::hayro_syntax::reader::{Reader, ReaderContext, ReaderExt};
 use hayro::hayro_syntax::{Filter, Pdf};
@@ -811,11 +811,31 @@ fn page_content_bytes(
     cancelled: &AtomicBool,
 ) -> Result<u64, &'static str> {
     let too_large = "This PDF has a stream that expands too far.";
-    if let Some(stream) = page.raw().get::<Stream<'_>>(CONTENTS) {
-        return stream_content_bytes(&stream, limit);
-    }
-    let Some(array) = page.raw().get::<Array<'_>>(CONTENTS) else {
+    let Some(raw) = page.raw().get_raw::<Object<'_>>(CONTENTS) else {
         return Ok(0);
+    };
+    let array = match raw {
+        MaybeRef::Ref(obj_ref) => {
+            let key = (obj_ref.obj_number, obj_ref.gen_number);
+            if let Some(&cached) = stream_sizes.get(&key) {
+                return Ok(cached);
+            }
+            let Some(object) = page.xref().get::<Object<'_>>(obj_ref.into()) else {
+                return Ok(0);
+            };
+            match object {
+                Object::Stream(stream) => {
+                    let size = stream_content_bytes(&stream, limit)?;
+                    stream_sizes.insert(key, size);
+                    return Ok(size);
+                }
+                Object::Array(array) => array,
+                _ => return Ok(0),
+            }
+        }
+        MaybeRef::NotRef(Object::Stream(stream)) => return stream_content_bytes(&stream, limit),
+        MaybeRef::NotRef(Object::Array(array)) => array,
+        MaybeRef::NotRef(_) => return Ok(0),
     };
     let mut total = 0u64;
     for item in array.raw_iter() {
@@ -2343,5 +2363,36 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn shared_single_stream_contents_reuses_cached_decoded_size() {
+        let content = b"BT /F1 12 Tf 20 260 Td (Shared) Tj ET\n";
+        let compressed = zlib(content);
+        let bytes = serialize_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 5 0 R /Resources << /Font << /F1 6 0 R >> >> >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 5 0 R /Resources << /Font << /F1 6 0 R >> >> >>".to_vec(),
+            filtered_stream("/FlateDecode", &compressed),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+        ]);
+        let pdf = Pdf::new(bytes).unwrap();
+        let pages = pdf.pages();
+        let cancelled = AtomicBool::new(false);
+        let mut stream_sizes = HashMap::new();
+        let expected = content.len() as u64;
+        assert_eq!(
+            page_content_bytes(&pages[0], 1_024, &mut stream_sizes, &cancelled),
+            Ok(expected)
+        );
+        assert_eq!(stream_sizes.get(&(5, 0)), Some(&expected));
+        // Overwrite the cache entry to confirm page 1 reads the cached size
+        // without inflating the shared stream a second time.
+        stream_sizes.insert((5, 0), expected + 1);
+        assert_eq!(
+            page_content_bytes(&pages[1], 1_024, &mut stream_sizes, &cancelled),
+            Ok(expected + 1)
+        );
     }
 }

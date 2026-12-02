@@ -7980,6 +7980,7 @@ impl App {
                     self.image_preview = None;
                     self.sticker_view = None;
                     self.picture_inspecting = None;
+                    self.scroll_route.owner = None;
                     // egui drops the focus of widgets behind a modal only on
                     // the frame after it first shows. Give up the composer
                     // now, or Enter would still send its draft while the
@@ -18831,8 +18832,13 @@ mod tests {
         );
 
         app.apply(Action::OpenChat("test-chat".into()), &ctx);
+        app.scroll_route.owner = Some(ScrollPane::Messages);
         app.apply(Action::PreviewPdf(file.path().to_owned()), &ctx);
         assert!(app.pdf_preview.is_some());
+        assert_eq!(
+            app.scroll_route.owner, None,
+            "opening the PDF preview drops any active chat scroll gesture owner"
+        );
         app.apply(Action::CloseChat, &ctx);
         assert!(app.pdf_preview.is_none(), "closing the chat drops the PDF");
     }

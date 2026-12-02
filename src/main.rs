@@ -446,12 +446,15 @@ fn run() -> eframe::Result<()> {
         }
     }
     #[cfg(feature = "demo")]
+    let shot_error: std::sync::Arc<std::sync::Mutex<Option<String>>> = Default::default();
+    #[cfg(feature = "demo")]
     let shot = cli.demo_shot.clone().map(|path| Shot {
         path,
         due: std::time::Instant::now() + std::time::Duration::from_millis(cli.demo_shot_delay),
         wait_for_pdf_selection: pdf_selection_demo(cli.demo_page.as_deref()),
         asked: false,
         image: Default::default(),
+        error: std::sync::Arc::clone(&shot_error),
     });
     #[cfg(feature = "demo")]
     let demo_hover = cli.demo_hover.as_deref().and_then(|value| {
@@ -475,7 +478,7 @@ fn run() -> eframe::Result<()> {
         demo,
         update_receipt.is_some(),
     );
-    fastframe_shell::Shell::new(app, &waker)
+    let run_result = fastframe_shell::Shell::new(app, &waker)
         .start_hidden(start_hidden)
         .idle(fastframe_tray::idle)
         .run(|lease| {
@@ -554,8 +557,13 @@ fn run() -> eframe::Result<()> {
                     }))
                 }),
             )
-        })?;
+        });
     drop(instance);
+    run_result?;
+    #[cfg(feature = "demo")]
+    if let Some(message) = shot_error.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        return Err(eframe::Error::AppCreation(message.into()));
+    }
     Ok(())
 }
 
@@ -739,6 +747,8 @@ struct Shot {
     asked: bool,
     /// The picture, once the window has drawn it.
     image: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>,
+    /// Populated when a gated screenshot aborts so `run` exits non-zero.
+    error: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
 #[cfg(feature = "demo")]
@@ -752,14 +762,28 @@ fn pdf_selection_abort_reason(
     selection_pending: bool,
     preview_status: Option<zapfast::pdf_preview::Status>,
 ) -> Option<&'static str> {
-    if !wait_for_pdf_selection || !selection_pending {
+    if !wait_for_pdf_selection {
         return None;
     }
     match preview_status {
-        None => Some("PDF preview closed before selection ran"),
         Some(zapfast::pdf_preview::Status::Failed(message)) => Some(message),
-        Some(zapfast::pdf_preview::Status::Loading | zapfast::pdf_preview::Status::Ready) => None,
+        None if selection_pending => Some("PDF preview closed before selection ran"),
+        None
+        | Some(zapfast::pdf_preview::Status::Loading | zapfast::pdf_preview::Status::Ready) => None,
     }
+}
+
+#[cfg(feature = "demo")]
+fn pdf_selection_capture_pending(
+    wait_for_pdf_selection: bool,
+    demo_pdf_selection: Option<(egui::Pos2, egui::Pos2)>,
+    preview: Option<&zapfast::pdf_preview::PreviewState>,
+) -> bool {
+    wait_for_pdf_selection
+        && (demo_pdf_selection.is_some()
+            || preview.is_some_and(|preview| {
+                preview.texture(0).is_none() && preview.page_error(0).is_none()
+            }))
 }
 
 #[cfg(feature = "demo")]
@@ -776,15 +800,20 @@ impl Shell {
                 .as_ref()
                 .map(|preview| preview.status()),
         ) {
-            log::error!("cannot capture pdf-selection demo: {reason}");
+            let message = format!("cannot capture pdf-selection demo: {reason}");
+            log::error!("{message}");
+            *shot.error.lock().unwrap_or_else(|p| p.into_inner()) = Some(message);
             self.app.demo_pdf_selection = None;
             self.shot = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
         ctx.request_repaint();
-        let selection_pending =
-            shot.wait_for_pdf_selection && self.app.demo_pdf_selection.is_some();
+        let selection_pending = pdf_selection_capture_pending(
+            shot.wait_for_pdf_selection,
+            self.app.demo_pdf_selection,
+            self.app.pdf_preview.as_ref(),
+        );
         if !shot.asked && std::time::Instant::now() >= shot.due && !selection_pending {
             let taken = std::sync::Arc::clone(&shot.image);
             ctx.request_screenshot(move |image| {
@@ -1130,13 +1159,23 @@ mod tests {
         );
         assert_eq!(
             pdf_selection_abort_reason(true, false, Some(Status::Failed("bad pdf"))),
-            None
+            Some("bad pdf")
         );
         assert_eq!(
             pdf_selection_abort_reason(true, true, Some(Status::Failed("bad pdf"))),
             Some("bad pdf")
         );
         assert!(pdf_selection_abort_reason(true, true, None).is_some());
+
+        let preview = zapfast::pdf_preview::PreviewState::new(
+            std::path::PathBuf::from("demo.pdf"),
+            "chat".into(),
+        );
+        assert!(
+            pdf_selection_capture_pending(true, None, Some(&preview)),
+            "consumed selection still waits for page 0 raster or page error"
+        );
+        assert!(!pdf_selection_capture_pending(false, None, Some(&preview)));
     }
 
     #[test]

@@ -96,6 +96,9 @@ pub struct PreviewState {
     zoom: f32,
     jump: Option<(usize, JumpTarget)>,
     jump_generation: u64,
+    /// Zoom queued before this frame's scroll observation should anchor to the
+    /// scrolled position once `observe_scroll` arrives.
+    zoom_from_reading: bool,
     reading: Option<ReadingPosition>,
     requested: Option<(u64, usize, f32)>,
     /// Pages the current viewport may cache. A completion outside this set is
@@ -131,6 +134,7 @@ impl PreviewState {
             zoom: 1.0,
             jump: None,
             jump_generation: 0,
+            zoom_from_reading: false,
             reading: None,
             requested: None,
             candidates: Vec::new(),
@@ -154,6 +158,7 @@ impl PreviewState {
     fn set_jump(&mut self, page: usize, target: JumpTarget) {
         self.jump_generation = self.jump_generation.wrapping_add(1);
         self.jump = Some((page, target));
+        self.zoom_from_reading = false;
     }
 
     /// A page or zoom chosen by the reader takes priority over a first match
@@ -390,6 +395,7 @@ impl PreviewState {
             return;
         }
         self.zoom = zoom;
+        let from_reading = self.jump.is_none() || self.zoom_from_reading;
         let (page, fraction) = match self.jump {
             Some((page, JumpTarget::Zoom(fraction))) => (page, fraction),
             Some((page, _)) => (page, 0.0),
@@ -401,6 +407,7 @@ impl PreviewState {
             ),
         };
         self.set_jump(page, JumpTarget::Zoom(fraction));
+        self.zoom_from_reading = from_reading;
         self.page_errors.clear();
         // A raster still in flight belongs to the old size. Dropping its id
         // makes the matching failure or image arrive as stale.
@@ -462,17 +469,29 @@ impl PreviewState {
             && let Some((page, _)) = self.jump.take()
         {
             self.page = page;
+            self.zoom_from_reading = false;
         }
     }
 
     /// Records the position observed after drawing. Returns whether the page
     /// changed, so the window can wake for the next frame.
     pub fn observe_scroll(&mut self, viewport: egui::Vec2, page: usize, fraction: f32) -> bool {
+        let fraction = fraction.clamp(0.0, 1.0);
         self.reading = Some(ReadingPosition {
             viewport,
             page,
-            fraction: fraction.clamp(0.0, 1.0),
+            fraction,
         });
+        if self.zoom_from_reading
+            && let Some((jump_page, JumpTarget::Zoom(jump_fraction))) = &mut self.jump
+        {
+            *jump_page = page;
+            *jump_fraction = fraction;
+            self.zoom_from_reading = false;
+            let changed = self.page != page;
+            self.page = page;
+            return changed;
+        }
         // An older observation from this same frame must not undo a page the
         // reader just asked for. Keep the reading position for reflow.
         if self.jump.is_some() {
@@ -954,11 +973,13 @@ impl PreviewState {
                 let Some(matched) = owners.get(start..end) else {
                     break;
                 };
-                self.matches.push(SearchMatch {
-                    page,
-                    start,
-                    owners: matched.to_vec(),
-                });
+                if matched.iter().any(|&owner| owner != NO_GLYPH) {
+                    self.matches.push(SearchMatch {
+                        page,
+                        start,
+                        owners: matched.to_vec(),
+                    });
+                }
                 from = end;
             }
         }
@@ -1157,6 +1178,7 @@ mod tests {
             zoom: 1.0,
             jump: None,
             jump_generation: 0,
+            zoom_from_reading: false,
             reading: None,
             requested: None,
             candidates: Vec::new(),
@@ -2326,6 +2348,54 @@ mod tests {
         assert!(
             glyph_distance(&same_line, pointer) < glyph_distance(&other_line, pointer),
             "the pointer lies across the first baseline, not along it"
+        );
+    }
+
+    #[test]
+    fn zoom_in_the_same_frame_as_scroll_anchors_to_the_new_scroll_position() {
+        let mut state = test_state();
+        state.pages = vec![(600.0, 800.0); 3];
+        acknowledge_pending(&mut state);
+        state.observe_scroll(vec2(600.0, 300.0), 0, 0.2);
+
+        state.zoom_by(1.25);
+        state.observe_scroll(vec2(600.0, 300.0), 1, 0.65);
+        assert_eq!(
+            state.pending_jump().map(|(page, target, _)| (page, target)),
+            Some((1, JumpTarget::Zoom(0.65))),
+            "same-frame scroll must update the zoom anchor instead of pulling back"
+        );
+        assert_eq!(state.page(), 1);
+
+        // Explicit page jumps still outrank a stale same-frame scroll.
+        let drawn = state.pending_jump().unwrap().2;
+        state.acknowledge_jump(drawn);
+        state.move_page(1);
+        state.zoom_by(1.25);
+        assert!(!state.observe_scroll(vec2(600.0, 300.0), 0, 0.1));
+        assert_eq!(
+            state.pending_jump().map(|(page, target, _)| (page, target)),
+            Some((2, JumpTarget::Zoom(0.0)))
+        );
+    }
+
+    #[test]
+    fn space_search_ignores_ownerless_inferred_gaps() {
+        let mut state = test_state();
+        let mut dog = glyph(0, 1, "dog", 40.0);
+        dog.inferred_space = true;
+        state.set_text(vec![vec![glyph(0, 0, "cat", 10.0), dog]]);
+        state.set_query(" ".into());
+        assert_eq!(
+            state.match_count(),
+            0,
+            "an inferred gap alone has no glyph rectangle to highlight"
+        );
+        state.set_query("cat dog".into());
+        assert_eq!(
+            state.match_count(),
+            1,
+            "inferred spaces inside real text matches remain searchable"
         );
     }
 }
