@@ -3337,6 +3337,17 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     palette: crate::theme::Palette::messages_light(),
                 });
             }
+            "whatsapp" => {
+                app.settings.theme = ThemeChoice::WhatsApp;
+            }
+            // WhatsApp follows the system; this shows its light side anywhere.
+            "whatsapp-light" => {
+                app.settings.custom_theme = Some("WhatsApp light.json".into());
+                app.settings.custom_theme_cache = Some(crate::theme::CustomTheme {
+                    filename: "WhatsApp light.json".into(),
+                    palette: crate::theme::Palette::whatsapp_light(),
+                });
+            }
             "login" => {
                 unlink(app);
                 app.link = LinkStatus::Unlinked {

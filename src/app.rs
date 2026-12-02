@@ -1573,6 +1573,7 @@ impl App {
             .unwrap_or_else(|| match settings.theme {
                 ThemeChoice::Light => Palette::light(),
                 ThemeChoice::Messages => Palette::messages(),
+                ThemeChoice::WhatsApp => Palette::whatsapp(),
                 _ => Palette::dark(),
             });
         let locale = crate::i18n::resolve(settings.interface_language);
@@ -7283,8 +7284,11 @@ impl App {
             || match self.settings.theme {
                 ThemeChoice::Dark => egui::ThemePreference::Dark,
                 ThemeChoice::Light => egui::ThemePreference::Light,
-                // Messages follows the system's appearance, as Messages does.
-                ThemeChoice::System | ThemeChoice::Messages => egui::ThemePreference::System,
+                // Messages follows the system's appearance, as Messages does,
+                // and WhatsApp as WhatsApp Desktop does.
+                ThemeChoice::System | ThemeChoice::Messages | ThemeChoice::WhatsApp => {
+                    egui::ThemePreference::System
+                }
             },
             |palette| {
                 if palette.dark {
@@ -7333,6 +7337,12 @@ impl App {
                     Palette::messages()
                 } else {
                     Palette::messages_light()
+                }
+            } else if self.settings.theme == ThemeChoice::WhatsApp {
+                if dark {
+                    Palette::whatsapp()
+                } else {
+                    Palette::whatsapp_light()
                 }
             } else if dark {
                 Palette::dark()
