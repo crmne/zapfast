@@ -16102,6 +16102,52 @@ mod tests {
     }
 
     #[test]
+    fn one_letter_after_a_colon_sends_as_an_emoticon() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+
+        frame_with(&mut app, &ctx, vec![egui::Event::Text(":".into())]);
+        frame_with(&mut app, &ctx, vec![egui::Event::Text("D".into())]);
+        render(&mut app, &ctx);
+        assert_eq!(app.composer, ":D");
+
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        assert!(app.composer.is_empty(), "Enter sends :D as typed");
+        assert!(app.emoji_start.is_none());
+    }
+
+    #[test]
+    fn a_second_letter_after_a_colon_brings_suggestions_back() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+
+        frame_with(&mut app, &ctx, vec![egui::Event::Text(":".into())]);
+        frame_with(&mut app, &ctx, vec![egui::Event::Text("g".into())]);
+        frame_with(&mut app, &ctx, vec![egui::Event::Text("r".into())]);
+        render(&mut app, &ctx);
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        render(&mut app, &ctx);
+
+        assert!(
+            !app.composer.is_empty() && !app.composer.contains(':'),
+            "Enter inserted an emoji, got {:?}",
+            app.composer
+        );
+    }
+
+    #[test]
     fn emoji_autocomplete_selects_with_the_keyboard() {
         let mut app = app();
         let ctx = egui::Context::default();

@@ -1233,6 +1233,12 @@ fn emoji_suggestions(app: &mut App, ui: &mut egui::Ui, field: egui::Id) {
         app.emoji_start = None;
         return;
     };
+    // One character after the colon is most often an emoticon (`:D`, `:P`,
+    // `:3`), so it suggests nothing and Enter sends it as typed (#1106). A
+    // second character brings the suggestions back.
+    if query.chars().count() == 1 {
+        return;
+    }
     let start = app.emoji_start.expect("checked above");
     let candidates = emoji_candidates(app, query);
     if candidates.is_empty() {
