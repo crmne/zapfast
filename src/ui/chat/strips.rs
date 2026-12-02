@@ -79,7 +79,7 @@ pub(crate) fn unsent_voice_strip(app: &mut App, ui: &mut egui::Ui, samples: usiz
                 );
                 #[cfg(test)]
                 ui.ctx().data_mut(|data| {
-                    data.insert_temp(egui::Id::new("unsent-voice-discard"), button.rect)
+                    data.insert_temp(egui::Id::unique("unsent-voice-discard"), button.rect)
                 });
                 if button.clicked() {
                     app.actions.push(Action::DiscardUnsentVoice);
@@ -128,7 +128,7 @@ pub(crate) fn upload_strips(app: &mut App, ui: &mut egui::Ui, chat: &str) {
                     );
                     #[cfg(test)]
                     ui.ctx().data_mut(|data| {
-                        data.insert_temp(egui::Id::new(("upload-cancel", upload.id)), button.rect)
+                        data.insert_temp(egui::Id::unique(("upload-cancel", upload.id)), button.rect)
                     });
                     if button.clicked() {
                         cancelled = Some(upload.id);
@@ -148,7 +148,7 @@ pub(crate) fn upload_strips(app: &mut App, ui: &mut egui::Ui, chat: &str) {
         #[cfg(test)]
         ui.ctx().data_mut(|data| {
             data.insert_temp(
-                egui::Id::new(("upload-strip", upload.id)),
+                egui::Id::unique(("upload-strip", upload.id)),
                 _strip.response.rect,
             )
         });
@@ -241,7 +241,7 @@ pub(crate) fn link_preview_strip(app: &mut App, ui: &mut egui::Ui) {
                             );
                             #[cfg(test)]
                             ui.ctx().data_mut(|data| {
-                                data.insert_temp(egui::Id::new("link-preview-dismiss"), button.rect)
+                                data.insert_temp(egui::Id::unique("link-preview-dismiss"), button.rect)
                             });
                             dismiss = button.clicked();
                         },
@@ -268,15 +268,15 @@ pub(crate) fn composer_thumbnail_id(url: &str) -> String {
 
 /// Where the composer's link preview was drawn, for layout tests.
 pub(crate) fn link_preview_strip_id() -> egui::Id {
-    egui::Id::new("link-preview-strip")
+    egui::Id::unique("link-preview-strip")
 }
 
 /// Where the emoji or @mention suggestion list was drawn, for layout tests.
 pub(crate) fn suggestion_list_id() -> egui::Id {
-    egui::Id::new("suggestion-list")
+    egui::Id::unique("suggestion-list")
 }
 
 /// Where the reply strip was drawn, for layout tests.
 pub(crate) fn reply_strip_id() -> egui::Id {
-    egui::Id::new("reply-strip")
+    egui::Id::unique("reply-strip")
 }

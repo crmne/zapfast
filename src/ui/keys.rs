@@ -11,6 +11,27 @@ fn jump_keys_reach_chat(editing_text: bool, composer_focused: bool, composer_emp
     !editing_text || (composer_focused && composer_empty)
 }
 
+/// Takes the quit shortcut, Ctrl+Q (Command+Q on macOS), and reports whether
+/// it was pressed. `consume_key` ignores extra Alt, but Ctrl+Alt+Q / AltGr+Q
+/// types `@`, so Alt-modified presses stay for text input.
+pub(super) fn take_quit(input: &mut egui::InputState) -> bool {
+    let mut quit = false;
+    input.events.retain(|event| {
+        let matched = matches!(
+            event,
+            egui::Event::Key {
+                key: Key::Q,
+                pressed: true,
+                modifiers,
+                ..
+            } if !modifiers.alt && modifiers.matches_logically(Modifiers::COMMAND)
+        );
+        quit |= matched;
+        !matched
+    });
+    quit
+}
+
 /// Routes keyboard commands to actions, respecting overlays and text focus.
 pub fn handle(app: &mut App, ctx: &egui::Context) {
     // A focused menu takes what is typed before any shortcut sees it.
@@ -32,7 +53,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
     let find = find_action(app);
     let archive = archive_action(app);
     let next_account = next_account_action(app);
-    let composer_focused = ctx.memory(|memory| memory.has_focus(egui::Id::new("composer-text")));
+    let composer_focused = ctx.memory(|memory| memory.has_focus(egui::Id::unique("composer-text")));
     // Home/End (and Ctrl+End) move the text cursor in a field with text in
     // it, as in any editor; they scroll the chat only from an empty composer
     // or with no field focused.
@@ -40,6 +61,9 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         jump_keys_reach_chat(editing_text, composer_focused, app.composer.is_empty());
     let mut actions = Vec::new();
     ctx.input_mut(|input| {
+        if take_quit(input) {
+            actions.push(Action::Quit);
+        }
         // The message list's key counts only with its modifier alone:
         // `consume_key` would also take Alt+Shift+2, and on macOS
         // Command+Control+2, which is Command+2's chat.
@@ -107,7 +131,6 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         }
         key(Modifiers::COMMAND, Key::B, Action::ToggleSidebar);
         key(Modifiers::COMMAND, Key::Comma, Action::ToggleSettings);
-        key(Modifiers::COMMAND, Key::Q, Action::Quit);
         key(Modifiers::COMMAND, Key::W, Action::CloseWindow);
         key(
             Modifiers::COMMAND,
@@ -157,7 +180,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
     drop_shortcut_text(ctx);
     // Escape cancels the topmost state. Menus handle Escape themselves.
     let menu_open = egui::Popup::is_any_open(ctx);
-    let search_focused = ctx.memory(|memory| memory.has_focus(egui::Id::new("chat-search")));
+    let search_focused = ctx.memory(|memory| memory.has_focus(egui::Id::unique("chat-search")));
     if app.chat_view()
         && app.selection.as_ref().is_some_and(|(chat, selected)| {
             app.open_chat.as_ref() == Some(chat) && !selected.is_empty()
@@ -333,6 +356,10 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             actions.push(Action::CloseChat);
         } else if app.locked_folder {
             actions.push(Action::CloseLockedFolder);
+        } else if app.show_archived {
+            // As the locked folder above and WhatsApp Web: with no chat open,
+            // Escape goes back from the archive to the chats.
+            actions.push(Action::ShowArchived(false));
         }
     }
     if escape {
@@ -1092,7 +1119,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Enter", "Send (Shift+Enter for a new line)"),
     (
         "Escape",
-        "Dismiss the current action, return from search, Calls or Starred, or close the chat",
+        "Dismiss the current action, close the chat, or return from search, Calls, Starred or Archived",
     ),
     ("Ctrl+N", "New chat or message yourself"),
     ("Ctrl+E", "Archive or unarchive the open chat"),
@@ -1513,7 +1540,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                ui.memory_mut(|memory| memory.request_focus(egui::Id::new("composer-text")));
+                ui.memory_mut(|memory| memory.request_focus(egui::Id::unique("composer-text")));
                 handle(&mut app, ui.ctx());
             },
         );
@@ -1749,8 +1776,8 @@ mod tests {
         let ctx = egui::Context::default();
         let cropper =
             egui::LayerId::new(egui::Order::Foreground, crate::ui::image_editor::area_id());
-        let above = egui::Id::new("fixture-window-button");
-        let under = egui::Id::new("fixture-field-under");
+        let above = egui::Id::unique("fixture-window-button");
+        let under = egui::Id::unique("fixture-field-under");
         let place = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(40.0, 40.0));
         let enter = |app: &mut App, focus: egui::Id| {
             app.actions.clear();
@@ -1777,12 +1804,12 @@ mod tests {
                         }
                         let ctx = ui.ctx().clone();
                         ctx.memory_mut(|memory| memory.set_modal_layer(cropper));
-                        egui::Area::new(egui::Id::new("fixture-under"))
+                        egui::Area::new(egui::Id::unique("fixture-under"))
                             .order(egui::Order::Middle)
                             .show(&ctx, |ui| {
                                 ui.interact(place, under, egui::Sense::click());
                             });
-                        egui::Area::new(egui::Id::new("fixture-above"))
+                        egui::Area::new(egui::Id::unique("fixture-above"))
                             .order(egui::Order::Tooltip)
                             .show(&ctx, |ui| {
                                 ui.interact(place, above, egui::Sense::click());
@@ -1843,6 +1870,36 @@ mod tests {
             app.actions.as_slice(),
             [Action::Open(Page::Chats)]
         ));
+    }
+
+    #[test]
+    fn escape_closes_the_chat_then_leaves_the_archive() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        app.page = Page::Chats;
+        app.show_archived = true;
+        app.open_chat = Some("fixture".into());
+        let ctx = egui::Context::default();
+        escape(&mut app, &ctx);
+        assert!(
+            matches!(app.actions.as_slice(), [Action::CloseChat]),
+            "the open chat closes first"
+        );
+        app.actions.clear();
+        app.open_chat = None;
+        escape(&mut app, &ctx);
+        assert!(matches!(
+            app.actions.as_slice(),
+            [Action::ShowArchived(false)]
+        ));
+        app.actions.clear();
+        app.show_archived = false;
+        escape(&mut app, &ctx);
+        assert!(app.actions.is_empty(), "the chats have nothing to leave");
     }
 
     #[test]
@@ -1917,7 +1974,7 @@ mod tests {
         assert!(matches!(app.actions.as_slice(), [Action::ClearPending]));
         app.actions.clear();
         app.pending.clear();
-        ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("composer-text")));
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("composer-text")));
         escape(&mut app, &ctx);
         assert!(
             matches!(app.actions.as_slice(), [Action::CloseInfo]),
@@ -2096,6 +2153,63 @@ mod tests {
         );
         output.textures_delta.clear();
         survived
+    }
+
+    /// Ctrl+Q (Command+Q on macOS) quits, with or without Shift, while Alt
+    /// (Ctrl+Alt+Q, AltGr+Q) leaves the press for the focused text field.
+    #[test]
+    fn alt_q_never_quits_but_the_quit_shortcut_still_does() {
+        let (_root, mut app, _) = app_with_chats(1);
+        let ctx = egui::Context::default();
+        for command in [
+            Modifiers::COMMAND,
+            Modifiers::CTRL | Modifiers::COMMAND,
+            Modifiers::MAC_CMD | Modifiers::COMMAND,
+        ] {
+            for shift in [Modifiers::NONE, Modifiers::SHIFT] {
+                app.actions.clear();
+                assert!(press(
+                    &mut app,
+                    &ctx,
+                    Key::Q,
+                    command | shift | Modifiers::ALT
+                ));
+                assert!(
+                    !app.actions
+                        .iter()
+                        .any(|action| matches!(action, Action::Quit))
+                );
+                app.actions.clear();
+                assert!(!press(&mut app, &ctx, Key::Q, command | shift));
+                assert!(
+                    app.actions
+                        .iter()
+                        .any(|action| matches!(action, Action::Quit))
+                );
+            }
+        }
+    }
+
+    /// Q without the command key, with or without Shift or Alt (Option+Q on
+    /// macOS), is typing and neither quits nor is taken.
+    #[test]
+    fn q_without_the_command_key_is_left_for_typing() {
+        let (_root, mut app, _) = app_with_chats(1);
+        let ctx = egui::Context::default();
+        for modifiers in [
+            Modifiers::NONE,
+            Modifiers::SHIFT,
+            Modifiers::ALT,
+            Modifiers::ALT | Modifiers::SHIFT,
+        ] {
+            app.actions.clear();
+            assert!(press(&mut app, &ctx, Key::Q, modifiers));
+            assert!(
+                !app.actions
+                    .iter()
+                    .any(|action| matches!(action, Action::Quit))
+            );
+        }
     }
 
     /// The modifiers a real Ctrl+Shift press carries on Linux and Windows,

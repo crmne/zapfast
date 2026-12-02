@@ -113,7 +113,8 @@ impl Archive {
                     name.filter(|name| !name.is_empty())
                         .unwrap_or_else(|| sender.split('@').next().unwrap_or(&sender).to_owned())
                 };
-                let stamp = jiff::Timestamp::from_second(at)?.to_zoned(jiff::tz::TimeZone::UTC);
+                let stamp =
+                    jiff::Timestamp::from_second(at)?.to_zoned_datetime(jiff::tz::TimeZone::UTC);
                 writeln!(
                     transcript,
                     "{} - {}: {}{}",

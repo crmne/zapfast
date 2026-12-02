@@ -2,7 +2,8 @@
 //!
 //! Delivery uses the platform notification service. Each notification runs on
 //! its own thread because delivery and click handling can block. A click hands
-//! back the chat and the message it announced.
+//! back the chat and the message it announced, with the activation token the
+//! notification server sent for the window raised in answer.
 
 use crate::settings::NotificationSound;
 use std::path::PathBuf;
@@ -29,6 +30,72 @@ pub struct NotificationTarget {
     pub account: crate::model::AccountId,
     pub chat: String,
     pub message: Option<String>,
+}
+
+/// The xdg-activation token a notification server sends with a click (GNOME
+/// and KDE do), for the window raised in answer. GNOME shows ZapFast as
+/// starting until a window is activated with it (#1072). Each is single use.
+/// It is never logged: `Debug` leaves it out.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ActivationToken(String);
+
+impl ActivationToken {
+    pub fn new(token: String) -> Self {
+        Self(token)
+    }
+}
+
+impl std::fmt::Debug for ActivationToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ActivationToken(..)")
+    }
+}
+
+/// A clicked notification: what it opens, and the token for the window that
+/// comes up for it, when the server sent one.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Click {
+    pub target: NotificationTarget,
+    pub activation: Option<ActivationToken>,
+}
+
+impl Click {
+    fn new(target: NotificationTarget, activation_token: Option<String>) -> Self {
+        Self {
+            target,
+            activation: activation_token
+                .filter(|token| !token.is_empty())
+                .map(ActivationToken),
+        }
+    }
+}
+
+impl From<NotificationTarget> for Click {
+    fn from(target: NotificationTarget) -> Self {
+        Self::new(target, None)
+    }
+}
+
+/// Hands `token` to the next window eframe creates, which activates itself
+/// with it on Linux (Wayland and X11), ending the desktop's busy cursor.
+///
+/// eframe offers no option for it: the apps' egui fork reads
+/// `XDG_ACTIVATION_TOKEN` (and `DESKTOP_STARTUP_ID`) as it creates each window,
+/// passes it to winit's `with_activation_token`, and clears both. So the token
+/// goes through that variable, set just before the window is made.
+#[cfg(target_os = "linux")]
+pub fn hand_to_next_window(token: ActivationToken) {
+    // SAFETY: not provably sound. Writing the environment races with any
+    // other thread reading it at the same moment, and ZapFast's runtimes,
+    // audio and notification threads keep running while a window is made
+    // (none of ZapFast's own code reads or writes the environment there).
+    // This is called on the UI thread right before `eframe::run_native`, and
+    // eframe itself removes this variable a moment later on the same thread
+    // with the same threads running (egui-winit's call to winit's
+    // `reset_activation_token_env`), so it adds a write of the kind eframe
+    // already makes for every window, not a new hazard. Making it sound needs
+    // a window option for the token in the egui fork.
+    unsafe { std::env::set_var("XDG_ACTIVATION_TOKEN", token.0) };
 }
 
 /// The key a call's notification waits under, apart from the chat's message
@@ -251,7 +318,7 @@ impl Notifications {
         picture: Option<PathBuf>,
         sound: NotificationSound,
         target: NotificationTarget,
-        opened: Arc<Mutex<Vec<NotificationTarget>>>,
+        opened: Arc<Mutex<Vec<Click>>>,
         wake: impl Fn() + Send + 'static,
         limited: bool,
     ) {
@@ -446,7 +513,7 @@ fn deliver(
     picture: Option<&std::path::Path>,
     sound: &NotificationSound,
     target: NotificationTarget,
-    opened: Arc<Mutex<Vec<NotificationTarget>>>,
+    opened: Arc<Mutex<Vec<Click>>>,
     wake: impl Fn() + Send + 'static,
     mut cancelled: tokio::sync::oneshot::Receiver<Stop>,
     failed: impl FnOnce(),
@@ -516,8 +583,8 @@ fn deliver(
                 response = responses.recv() => match response {
                     Some(Event::Shown) if may_wait => {},
                     Some(Event::Shown) => return,
-                    Some(Event::Activated) => {
-                        opened.lock().unwrap_or_else(|p| p.into_inner()).push(target);
+                    Some(Event::Activated { activation_token }) => {
+                        opened.lock().unwrap_or_else(|p| p.into_inner()).push(Click::new(target, activation_token));
                         wake();
                         return;
                     }
@@ -817,6 +884,30 @@ mod tests {
     }
 
     #[test]
+    fn a_click_carries_its_activation_token_without_showing_it() {
+        let target = NotificationTarget {
+            account: crate::model::AccountId::first(),
+            chat: "1@s.whatsapp.net".into(),
+            message: Some("m1".into()),
+        };
+        let click = Click::new(target.clone(), Some("gnome-shell/ZapFast/42".into()));
+        assert_eq!(click.target, target);
+        assert_eq!(
+            click.activation,
+            Some(ActivationToken::new("gnome-shell/ZapFast/42".into()))
+        );
+        assert!(
+            !format!("{click:?}").contains("gnome-shell"),
+            "the token is never logged"
+        );
+        assert_eq!(
+            Click::new(target.clone(), Some(String::new())).activation,
+            None
+        );
+        assert_eq!(Click::from(target).activation, None);
+    }
+
+    #[test]
     fn reading_one_account_leaves_the_same_chat_on_another() {
         let mut notifications = Notifications::default();
         let first = account("1");
@@ -837,6 +928,7 @@ mod tests {
         for (locale, body) in [
             (Locale::English, "New message"),
             (Locale::PortugueseBrazil, "Nova mensagem"),
+            (Locale::PortuguesePortugal, "Nova mensagem"),
             (Locale::German, "Neue Nachricht"),
             (Locale::Spanish, "Mensaje nuevo"),
             (Locale::Italian, "Nuovo messaggio"),

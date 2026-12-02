@@ -1,0 +1,4 @@
+# Takt (takt.now) runs ZapFast's jobs in the image built from the root
+# Dockerfile, which holds the Linux build tools (cmake for libopus, clang for
+# the ALSA and PipeWire bindings), so any machine with Docker can run them.
+# Setting `requires` or `[prepare]` here would send jobs back to the host.

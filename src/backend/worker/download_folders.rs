@@ -131,6 +131,7 @@ fn component(value: &str) -> String {
         // Dots are replaced too: CON.anything is a Windows device name, and a
         // trailing dot is dropped by Windows.
         let character = if character.is_control()
+            || crate::safety::disguises(character)
             || matches!(
                 character,
                 '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '.'

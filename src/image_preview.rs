@@ -334,6 +334,42 @@ pub struct StickerPreview {
     animated: bool,
     /// The content hash, which names the favorite copy of the same sticker.
     hash: Option<String>,
+    /// The pack's name and publisher from the file's metadata, as WhatsApp
+    /// shows them under a sticker.
+    pack_name: Option<String>,
+    publisher: Option<String>,
+}
+
+/// Longest pack name or publisher shown: WhatsApp's own limit for both.
+const STICKER_LABEL_CHARS: usize = 128;
+
+/// A sender's pack name or publisher as it may be shown: without control or
+/// disguising characters, its whitespace runs collapsed, cut to
+/// `STICKER_LABEL_CHARS` at a whole character as a reader sees it (an emoji
+/// sequence is kept or dropped whole, never split into another emoji), and
+/// `None` when nothing is left.
+fn sticker_label(text: &str) -> Option<String> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let label = text
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .map(|word| {
+            word.chars()
+                .filter(|&c| !crate::safety::disguises(c))
+                .collect::<String>()
+        })
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut kept = 0;
+    let label: String = label
+        .graphemes(true)
+        .take_while(|grapheme| {
+            kept += grapheme.chars().count();
+            kept <= STICKER_LABEL_CHARS
+        })
+        .collect();
+    let label = label.trim_end().to_owned();
+    (!label.is_empty()).then_some(label)
 }
 
 impl StickerPreview {
@@ -348,13 +384,29 @@ impl StickerPreview {
         } else {
             std::fs::read(&path).ok()
         };
+        let info = bytes
+            .as_deref()
+            .and_then(crate::sticker_meta::read)
+            .unwrap_or_default();
         Self {
             animated: lottie || bytes.as_deref().is_some_and(crate::animation::webp_moves),
             hash: bytes
                 .as_deref()
                 .map(crate::backend::sticker_store::content_hash),
             path,
+            pack_name: sticker_label(&info.pack_name),
+            publisher: sticker_label(&info.publisher),
         }
+    }
+
+    /// The name of the pack the sticker came from, when its file says.
+    pub fn pack_name(&self) -> Option<&str> {
+        self.pack_name.as_deref()
+    }
+
+    /// Who published the sticker's pack, when its file says.
+    pub fn publisher(&self) -> Option<&str> {
+        self.publisher.as_deref()
     }
 
     pub fn path(&self) -> &Path {
@@ -514,6 +566,73 @@ mod tests {
         moving.extend_from_slice(b"ANIM");
         std::fs::write(&path, &moving).expect("writes");
         assert!(StickerPreview::new(path).animated());
+    }
+
+    /// The pack's name and publisher come from the sticker's own metadata,
+    /// cleaned of anything that could disguise them, and are left out when
+    /// the file names neither.
+    #[test]
+    fn a_sticker_preview_names_its_pack_and_publisher() {
+        let dir = tempfile::tempdir().expect("temp");
+        let picture = image::RgbaImage::from_pixel(8, 8, image::Rgba([10, 20, 30, 255]));
+        let mut webp = Vec::new();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut webp)
+            .encode(&picture, 8, 8, image::ExtendedColorType::Rgba8)
+            .expect("encodes");
+        let tagged = |pack_name: &str, publisher: &str| {
+            crate::sticker_meta::write(
+                &webp,
+                &crate::sticker_meta::StickerInfo {
+                    pack_name: pack_name.into(),
+                    publisher: publisher.into(),
+                    ..Default::default()
+                },
+            )
+            .expect("tags")
+        };
+
+        let named = dir.path().join("named.webp");
+        std::fs::write(&named, tagged("  Good\n dogs 🐶 ", "Ada\u{202E} Lovelace"))
+            .expect("writes");
+        let preview = StickerPreview::new(named);
+        assert_eq!(preview.pack_name(), Some("Good dogs 🐶"));
+        assert_eq!(preview.publisher(), Some("Ada Lovelace"));
+
+        let blank = dir.path().join("blank.webp");
+        std::fs::write(&blank, tagged("", "\u{200B} \t")).expect("writes");
+        let preview = StickerPreview::new(blank);
+        assert_eq!(preview.pack_name(), None);
+        assert_eq!(preview.publisher(), None);
+
+        let plain = dir.path().join("plain.webp");
+        std::fs::write(&plain, &webp).expect("writes");
+        let preview = StickerPreview::new(plain);
+        assert_eq!((preview.pack_name(), preview.publisher()), (None, None));
+    }
+
+    #[test]
+    fn a_long_pack_name_is_cut_and_emoji_sequences_stay_whole() {
+        let long = "ab".repeat(STICKER_LABEL_CHARS);
+        let label = sticker_label(&long).expect("named");
+        assert_eq!(label.chars().count(), STICKER_LABEL_CHARS);
+        // The joiners of an emoji sequence are not disguises.
+        assert_eq!(sticker_label("Família 👨‍👩‍👧"), Some("Família 👨‍👩‍👧".to_owned()));
+        // A sequence across the limit is dropped whole, never cut to its first
+        // person, which would name another emoji.
+        let family = "👨‍👩‍👧";
+        let across = format!("{}{family}", "a".repeat(STICKER_LABEL_CHARS - 1));
+        assert_eq!(
+            sticker_label(&across),
+            Some("a".repeat(STICKER_LABEL_CHARS - 1))
+        );
+        let fits = format!("{}{family}", "a".repeat(STICKER_LABEL_CHARS - 5));
+        assert_eq!(sticker_label(&fits), Some(fits.clone()));
+        // A cut after a space leaves no space at the end.
+        let spaced = format!("{} b", "a".repeat(STICKER_LABEL_CHARS - 1));
+        assert_eq!(
+            sticker_label(&spaced),
+            Some("a".repeat(STICKER_LABEL_CHARS - 1))
+        );
     }
 
     #[test]

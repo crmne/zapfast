@@ -69,7 +69,7 @@ fn show_in_window_overlay(
 ) {
     let screen = ctx.content_rect();
     let screen = screen.with_min_y(screen.top() + theme::titlebar_inset(ctx));
-    egui::Area::new(egui::Id::new(SURFACE))
+    egui::Area::new(egui::Id::unique(SURFACE))
         .order(egui::Order::Foreground)
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
@@ -82,7 +82,7 @@ fn show_in_window_overlay(
             ui.painter().rect_filled(screen, 0.0, backdrop);
             ui.interact(
                 screen,
-                egui::Id::new(SURFACE).with("backdrop"),
+                egui::Id::unique(SURFACE).with("backdrop"),
                 egui::Sense::click_and_drag(),
             );
             super::caption_drag(

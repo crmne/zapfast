@@ -526,10 +526,11 @@ protocol. These notes are for coding agents and new contributors.
   showing without saying so (Hyprland does for a window covered by a
   fullscreen or maximized one, #190), and a vsync swap there blocks the event
   loop and its ping replies, so the compositor calls the app unresponsive.
-  The shared egui fork (crmne/egui apps-0.36.2, emilk/egui#8631) presents
-  without a blocking swap on Wayland, paces frames by frame callbacks, and
-  runs only `App::logic` when a redraw is 250 ms overdue; the winit fork
-  (apps-0.30, rust-windowing/winit#4709) reports `suspended` as `Occluded`.
+  egui 0.37 (emilk/egui#8631) presents without a blocking swap on Wayland,
+  paces frames by frame callbacks, and runs only `App::logic` when a redraw
+  is 250 ms overdue; the shared egui fork (crmne/egui apps-0.37) lets winit
+  commit for an occluded window, and the winit fork (apps-0.30,
+  rust-windowing/winit#4709) reports `suspended` as `Occluded`.
   Vsync stays on elsewhere. Spotifast, RekordFlash and TonePush pin the same
   two revisions; move them together. Repaints are event-driven, so nothing
   spins.
@@ -646,6 +647,10 @@ protocol. These notes are for coding agents and new contributors.
   recipient. Never promote a group from one reader, apply a receipt to earlier
   messages, or infer a historical audience from current membership. History
   trusts the phone's aggregate status, not a partial `user_receipt` list.
+  An edit goes out under a stanza id of its own, and receipts may name only
+  that id: `edit_ids` maps it to the edited message, for edits made here or
+  on another of our devices (live or from history), and moves any receipts
+  that arrived first. Learning an edit's id never gives a message an audience.
 - The app lock (`src/app_lock.rs`, `ui/lock.rs`) is a local screen lock, not
   encryption, and independent of the locked-chats code. Settings keep only a
   salted PBKDF2 verifier, checked and made on a thread. While locked,
@@ -688,9 +693,14 @@ protocol. These notes are for coding agents and new contributors.
   one it cannot open is not filed.
   Count-only diagnostics can distinguish malformed snapshots from storage failures.
 - Scrolling comes from fastframe-scroll: `App::scrolling.apply` runs first
-  in each unlocked frame and sets the wheel step (120 points a notch), and on
-  Linux scales touchpad gestures, glides after the lift, and holds a gesture
-  to its axis (Shift turns it sideways). `App::route_scroll` then keeps a
+  in each unlocked frame and sets the wheel step (Chrome's: 120 points a
+  notch on Linux, 100 on Windows, 40 a line on macOS), and on Linux glides
+  touchpad gestures after the lift and holds them to their axis (Shift turns
+  them sideways). The egui fork scrolls a Wayland touchpad as far as GTK 4
+  (emilk/egui#8985), so fastframe-scroll no longer scales it. egui's own
+  kinetic scrolling and rubber-banding apply only to drags and to macOS
+  trackpads, which report their source; Linux wheels and glides stop at the
+  edge. `App::route_scroll` then keeps a
   gesture, glide included, with the pane it began over (`ScrollRoute`, #274),
   asking `Scrolling::gliding`; the image preview pans with a touchpad and
   zooms with a wheel by `Scrolling::from_trackpad`.

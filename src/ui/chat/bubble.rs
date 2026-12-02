@@ -140,14 +140,39 @@ pub(crate) fn bubble(
                 actions,
             ));
         }
+        // In an album each member's reactions sit on its own tile, as on
+        // the phone, so a reader can tell which photo they belong to
+        // (#1067); any without a tile drawn keep the row under the
+        // bubble.
         let members = album.unwrap_or(std::slice::from_ref(message));
-        if members.iter().any(|member| !member.reactions.is_empty()) {
+        let tiles: Vec<(Rect, String)> = if album.is_some() {
+            ui.ctx()
+                .data(|data| data.get_temp(album_tiles_id(id)))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut below = Vec::new();
+        for member in members.iter().filter(|member| !member.reactions.is_empty()) {
+            match tiles.iter().find(|(_, tile)| *tile == member.id) {
+                Some((tile, _)) => {
+                    let mut on_tile = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(tile.shrink(TILE_REACTION_INSET))
+                            .layout(Layout::left_to_right(Align::Max)),
+                    );
+                    reactions(&mut on_tile, view, member, actions);
+                }
+                None => below.push(member),
+            }
+        }
+        if !below.is_empty() {
             ui.add_space(-7.0);
             ui.horizontal(|ui| {
                 if with_avatar {
                     ui.add_space(SENDER_AVATAR + 8.0);
                 }
-                for member in members.iter().filter(|member| !member.reactions.is_empty()) {
+                for member in below {
                     reactions(ui, view, member, actions);
                 }
             });
@@ -184,7 +209,7 @@ pub(crate) fn speed_pill(
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(
-            egui::WidgetType::Button,
+            egui::Role::Button,
             ui.is_enabled(),
             active,
             format!("Playback speed {label}"),
@@ -308,17 +333,28 @@ pub(crate) fn same_run(message: &Message, next: &Message) -> bool {
         && (message.from_me || message.sender == next.sender)
 }
 
-pub(crate) fn bubble_margin(palette: &Palette, message: &Message, _over_picture: bool) -> Margin {
+pub(crate) fn bubble_margin(palette: &Palette, message: &Message, over_picture: bool) -> Margin {
     if bare_picture(palette, message) {
         Margin::ZERO
     } else if palette.bubbles == theme::BubbleStyle::Messages {
         MESSAGES_BUBBLE_MARGIN
-    } else {
+    } else if over_picture {
         Margin {
             left: 10,
             right: 10,
             top: 6,
             bottom: 6,
+        }
+    } else {
+        // As much room below the text as above it. WhatsApp's point more on
+        // top read as top-heavy: with equal room a capital sits in the middle
+        // of the bubble in Segoe UI and half a point low in Inter, where 6
+        // above and 5 below left it a point low (#947).
+        Margin {
+            left: 10,
+            right: 10,
+            top: 5,
+            bottom: 5,
         }
     }
 }
@@ -373,7 +409,7 @@ pub(crate) fn bubble_frame(
                 let response = ui
                     .interact(
                         response.rect,
-                        ui.id().with(("sender", &message.id)),
+                        ui.scope_id().with(("sender", &message.id)),
                         Sense::CLICK,
                     )
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -405,6 +441,10 @@ pub(crate) fn bubble_frame(
             let settled = album
                 .map(|_| CARD_WIDTH.min(cap))
                 .or_else(|| settled_width(ui, view, message, cap));
+            if ui.input(|input| input.pointer.secondary_clicked()) {
+                ui.ctx()
+                    .data_mut(|data| data.remove::<String>(right_clicked_link_id()));
+            }
             let slot = if let Some(messages) = album {
                 let mut quoted_targets = HashMap::new();
                 let mut quotes: Vec<(&Message, &crate::model::Quoted)> = Vec::new();
@@ -430,6 +470,9 @@ pub(crate) fn bubble_frame(
                     quote_block(ui, view, member, quoted, settled.unwrap_or(cap), actions);
                 }
                 tiles = album_content(ui, view, messages, settled.unwrap_or(cap), actions);
+                // The row puts each member's reactions on its tile.
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(album_tiles_id(bubble_id), tiles.clone()));
                 None
             } else {
                 match settled {
@@ -759,6 +802,23 @@ pub(crate) fn bubble_frame(
     let keys_menu = from_keys.is_some();
     ui.ctx()
         .data_mut(|data| data.insert_temp(keys_menu_id(popup_id), keys_menu));
+    if right_clicked {
+        let link = ui.ctx().data_mut(|data| {
+            let url = data.get_temp::<String>(right_clicked_link_id());
+            data.remove::<String>(right_clicked_link_id());
+            url
+        });
+        ui.ctx().data_mut(|data| {
+            if let Some(url) = link {
+                data.insert_temp(context_link_id(popup_id), url);
+            } else {
+                data.remove::<String>(context_link_id(popup_id));
+            }
+        });
+    } else if force_menu || keyboard_clicked {
+        ui.ctx()
+            .data_mut(|data| data.remove::<String>(context_link_id(popup_id)));
+    }
     let width = if keys_menu {
         let labels: Vec<String> = inner_entries(view, menu_target)
             .into_iter()
@@ -842,7 +902,7 @@ pub(crate) fn bubble_frame(
         });
         widgets::cleanup_menu_anim(
             ui.ctx(),
-            egui::Id::new(("msg-menu-open-time", &menu_target.id)),
+            egui::Id::unique(("msg-menu-open-time", &menu_target.id)),
         );
     }
     if let Some(focus_pending) = from_keys {
@@ -879,6 +939,10 @@ pub(crate) fn bubble_frame(
                     .data_mut(|data| data.insert_temp(from_keys_id, false));
             }
         }
+    }
+    if !open_now {
+        ui.ctx()
+            .data_mut(|data| data.remove::<String>(context_link_id(popup_id)));
     }
     if at_message || was_open {
         ui.ctx().data_mut(|data| {
@@ -1129,7 +1193,7 @@ pub(crate) fn quote_block(
     let response = ui
         .interact(
             response.rect,
-            ui.id().with(("quote", &message.id, &quoted.id)),
+            ui.scope_id().with(("quote", &message.id, &quoted.id)),
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1196,7 +1260,7 @@ pub(crate) fn call_entry(
             Some(detail) => format!("{title}, {detail}"),
             None => title.clone(),
         };
-        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label)
+        egui::WidgetInfo::labeled(egui::Role::Label, true, label)
     });
     let badge = Rect::from_center_size(
         pos2(rect.left() + CALL_BADGE * 0.5, rect.center().y),
@@ -1272,7 +1336,7 @@ pub(crate) fn forwarded_label(
     let width = FORWARDED_ICON + FORWARDED_GAP + galley.size().x;
     let (reserved, response) =
         ui.allocate_exact_size(vec2(width, FORWARDED_HEIGHT), Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Forwarded"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "Forwarded"));
     // Sit closer to what follows than the bubble's usual spacing.
     ui.add_space(-1.0);
     (reserved, galley)
@@ -1467,11 +1531,11 @@ pub(crate) fn footer_over_picture(
         let status = Rect::from_min_max(label.min, pos2(row.right(), label.max.y));
         let response = ui.interact(
             status,
-            ui.id().with(("not-sent", &message.id)),
+            ui.scope_id().with(("not-sent", &message.id)),
             Sense::hover(),
         );
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Label, true, NOT_SENT_HINT)
+            egui::WidgetInfo::labeled(egui::Role::Label, true, NOT_SENT_HINT)
         });
         response.on_hover_text(NOT_SENT_HINT);
     }
@@ -1535,10 +1599,10 @@ pub(crate) fn status_opens_info(
     let label = crate::i18n::gettext(view.locale, "Message info");
     let response = ui.interact(
         status.expand(2.0),
-        ui.id().with(("status", &message.id)),
+        ui.scope_id().with(("status", &message.id)),
         Sense::click(),
     );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(&*label);
@@ -1647,11 +1711,11 @@ pub(crate) fn footer(
         let status = Rect::from_min_max(label.min, pos2(rect.right(), label.max.y));
         let response = ui.interact(
             status,
-            ui.id().with(("not-sent", &message.id)),
+            ui.scope_id().with(("not-sent", &message.id)),
             Sense::hover(),
         );
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Label, true, NOT_SENT_HINT)
+            egui::WidgetInfo::labeled(egui::Role::Label, true, NOT_SENT_HINT)
         });
         response.on_hover_text(NOT_SENT_HINT);
     }
@@ -1687,6 +1751,11 @@ pub(crate) fn reaction_groups(message: &Message) -> Vec<(&str, Vec<&crate::model
     groups
 }
 
+/// Where a message's reactions were drawn, for layout tests.
+pub fn reactions_rect_id(chat: &str, message: &str) -> egui::Id {
+    bubble_id(chat, message).with("reactions-rect")
+}
+
 pub(crate) fn reactions(
     ui: &mut egui::Ui,
     view: &View<'_>,
@@ -1708,6 +1777,8 @@ pub(crate) fn reactions(
     );
     let line = widgets::line(ui, &label, theme::regular(13.0), palette.text, 200.0, 1);
     let (_, rect) = ui.allocate_space(line.size() + vec2(12.0, 6.0));
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(reactions_rect_id(&message.chat, &message.id), rect));
     let response = ui.interact(
         rect,
         bubble_id(&message.chat, &message.id).with("reactions"),
@@ -1753,7 +1824,7 @@ pub(crate) fn reactions(
                 .collect::<Vec<_>>()
                 .join("\n"),
         );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
     egui::Popup::menu(&response)
         .id(bubble_id(&message.chat, &message.id).with("reaction-list"))
         .width(280.0)
@@ -1775,8 +1846,18 @@ pub(crate) fn reactions(
                     });
                 });
             widgets::menu_separator(ui, &palette);
+            // Each row names its emoji only when the list mixes several: with
+            // one, the summary above already says it. The list takes the
+            // popup's width, so its scroll bar runs along the popup's edge
+            // rather than beside the longest name, and the emoji line up at
+            // the right, clear of the bar (#1270).
+            let mixed = groups.len() > 1;
+            let scroll = ui.spacing().scroll;
+            let bar_room = scroll.bar_width + scroll.bar_outer_margin;
+            let mut emoji_rects = Vec::new();
             egui::ScrollArea::vertical()
                 .max_height(300.0)
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
                     for (emoji, people) in &groups {
                         for reaction in people {
@@ -1814,12 +1895,37 @@ pub(crate) fn reactions(
                                 } else {
                                     theme::text(ui, who, theme::regular(13.0), palette.text);
                                 }
-                                widgets::rich_text(ui, emoji, theme::regular(16.0), palette.text);
+                                if mixed {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.add_space(bar_room);
+                                            let drawn = widgets::rich_text(
+                                                ui,
+                                                emoji,
+                                                theme::regular(16.0),
+                                                palette.text,
+                                            );
+                                            emoji_rects.push(drawn.rect);
+                                        },
+                                    );
+                                }
                             });
                         }
                     }
                 });
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(
+                    reaction_list_emoji_id(&message.chat, &message.id),
+                    emoji_rects,
+                )
+            });
         });
+}
+
+/// Where the reaction list drew each row's emoji, for layout tests.
+pub fn reaction_list_emoji_id(chat: &str, message: &str) -> egui::Id {
+    bubble_id(chat, message).with("reaction-list-emoji")
 }
 
 pub(crate) const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];

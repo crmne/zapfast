@@ -2,6 +2,61 @@
 
 use super::*;
 
+/// Paints a picture over `rect` as a photo fills its tile: scaled to cover
+/// it and cut to the middle, never stretched to another shape. A video's
+/// poster can have another shape than the video it stands for (#1191).
+/// Until the picture has loaded and its shape is known, nothing is painted.
+pub(crate) fn paint_cover(ui: &egui::Ui, uri: String, rect: Rect, radius: f32) {
+    let image = egui::Image::new(uri);
+    let Ok(egui::load::TexturePoll::Ready { texture }) = image.load_for_size(ui.ctx(), rect.size())
+    else {
+        return;
+    };
+    image
+        .uv(wallpaper::cover_uv(texture.size, rect.size()))
+        .fit_to_exact_size(rect.size())
+        .corner_radius(radius)
+        .paint_at(ui, rect);
+}
+
+/// Where a tile's notice is laid out: centred, wrapped to the tile less a
+/// margin on each side, so a narrow picture keeps it inside (#1191).
+fn tile_notice(
+    ui: &egui::Ui,
+    rect: Rect,
+    text: impl Into<String>,
+    color: Color32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(
+        text.into(),
+        theme::regular(11.5),
+        color,
+        (rect.width() - 2.0 * TILE_NOTICE_MARGIN).max(1.0),
+    );
+    job.halign = Align::Center;
+    ui.painter().layout_job(job)
+}
+
+/// The room a tile's notice keeps from each side of its tile.
+const TILE_NOTICE_MARGIN: f32 = 8.0;
+
+/// Paints a tile's notice with its first line centred on `line_middle`.
+pub(crate) fn paint_tile_notice(
+    ui: &egui::Ui,
+    rect: Rect,
+    line_middle: f32,
+    text: impl Into<String>,
+    color: Color32,
+) {
+    let galley = tile_notice(ui, rect, text, color);
+    let first = galley.rows.first().map_or(0.0, |row| row.height());
+    ui.painter().galley(
+        pos2(rect.center().x, line_middle - first / 2.0),
+        galley,
+        color,
+    );
+}
+
 pub(crate) fn thumbnail_uri(ctx: &egui::Context, chat: &str, id: &str, bytes: &[u8]) -> String {
     let uri = format!(
         "bytes://thumb-{}-{}",
@@ -128,7 +183,7 @@ pub(crate) fn picture(
                 fit_picture(pixels.x, pixels.y, max_width, max_height)
             }
         };
-        let pixels_id = egui::Id::new(("picture-pixels", path));
+        let pixels_id = egui::Id::unique(("picture-pixels", path));
         let drawn = ui.ctx().data(|data| data.get_temp::<Vec2>(pixels_id));
         let reserved = drawn.map_or_else(|| frame_size(media, None, max_width, max_height), fit);
         let position = ui.next_widget_position();
@@ -209,11 +264,11 @@ pub(crate) fn picture(
                 if ui.is_rect_visible(rect) {
                     ui.painter().rect_filled(rect, radius, palette.surface);
                     theme::paint_icon(ui, Icon::CircleAlert, rect, 24.0, palette.danger);
-                    ui.painter().text(
-                        rect.center() + vec2(0.0, 24.0),
-                        Align2::CENTER_CENTER,
+                    paint_tile_notice(
+                        ui,
+                        rect,
+                        rect.center().y + 24.0,
                         "Could not display this picture. Click to open it.",
-                        theme::regular(11.5),
                         palette.secondary,
                     );
                 }
@@ -234,10 +289,7 @@ pub(crate) fn picture(
             .map(|bytes| thumbnail_uri(ui.ctx(), &message.chat, &message.id, bytes));
         match thumbnail {
             Some(uri) => {
-                egui::Image::new(uri)
-                    .fit_to_exact_size(size)
-                    .corner_radius(radius)
-                    .paint_at(ui, rect);
+                paint_cover(ui, uri, rect, radius);
                 ui.painter()
                     .rect_filled(rect, radius, Color32::from_black_alpha(60));
             }
@@ -262,11 +314,11 @@ pub(crate) fn picture(
                 ui.painter()
                     .circle_filled(disc.center(), 22.0, Color32::from_black_alpha(120));
                 theme::paint_icon(ui, Icon::CircleAlert, disc, 22.0, palette.danger);
-                ui.painter().text(
-                    rect.center() + vec2(0.0, 34.0),
-                    Align2::CENTER_CENTER,
+                paint_tile_notice(
+                    ui,
+                    rect,
+                    rect.center().y + 34.0,
                     crate::i18n::gettext(view.locale, "Download failed. Click to retry."),
-                    theme::regular(11.5),
                     Color32::WHITE,
                 );
             }
@@ -492,10 +544,7 @@ pub(crate) fn video(
             None => match (thumbnail, &media.path) {
                 (Some(thumbnail), _) => {
                     let uri = thumbnail_uri(ui.ctx(), &message.chat, &message.id, thumbnail);
-                    egui::Image::new(uri)
-                        .fit_to_exact_size(size)
-                        .corner_radius(6.0)
-                        .paint_at(ui, rect);
+                    paint_cover(ui, uri, rect, 6.0);
                 }
                 (None, Some(path)) => {
                     ui.painter().rect_filled(rect, 6.0, Color32::BLACK);
@@ -690,7 +739,7 @@ pub(crate) fn video_controls(
         },
         Color32::from_black_alpha(150),
     );
-    let id = ui.id().with(("video-controls", message));
+    let id = ui.scope_id().with(("video-controls", message));
     let toggle = Rect::from_center_size(pos2(bar.left() + 18.0, bar.center().y), Vec2::splat(26.0));
     let playing = status.state == crate::video::State::Playing;
     theme::paint_icon(
@@ -719,7 +768,7 @@ pub(crate) fn video_controls(
     let window =
         Rect::from_center_size(pos2(bar.right() - 18.0, bar.center().y), Vec2::splat(26.0));
     ui.ctx()
-        .data_mut(|data| data.insert_temp(egui::Id::new(("video-window", message)), window));
+        .data_mut(|data| data.insert_temp(egui::Id::unique(("video-window", message)), window));
     theme::paint_icon(
         ui,
         if controls.expanded {
@@ -1104,7 +1153,7 @@ pub(crate) fn attachment(
     let response = ui
         .interact(
             response.rect,
-            ui.id().with(("attachment", &message.id)),
+            ui.scope_id().with(("attachment", &message.id)),
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1180,6 +1229,9 @@ pub(crate) fn voice_player(
         });
     };
     let mut duration = None;
+    // The play button, waveform and speed chip, which keep their clicks
+    // while messages are being selected (#1054).
+    let mut controls = Rect::NOTHING;
     let row = ui.allocate_ui_with_layout(
         vec2(width.max(0.0), button),
         Layout::left_to_right(Align::Center),
@@ -1215,7 +1267,7 @@ pub(crate) fn voice_player(
                         } else {
                             (Icon::Play, "Play")
                         };
-                        if theme::circle_button(
+                        let response = theme::circle_button(
                             ui,
                             icon,
                             button,
@@ -1223,9 +1275,9 @@ pub(crate) fn voice_player(
                             hover,
                             palette.accent,
                             tooltip,
-                        )
-                        .clicked()
-                        {
+                        );
+                        controls = controls.union(response.rect);
+                        if response.clicked() {
                             actions.push(Action::PlayVoice {
                                 message: message.id.clone(),
                                 path: path.clone(),
@@ -1236,6 +1288,12 @@ pub(crate) fn voice_player(
             }
             let mut wave_middle = None;
             ui.vertical(|ui| {
+                // The waveform's column may be narrower than the row: an audio
+                // file keeps room for its music badge on the right. A failure
+                // notice as wide as the row would otherwise push the bubble
+                // past its settled card width, out to the right, and the whole
+                // transcript with it.
+                ui.set_width(wave_width.max(0.0));
                 ui.spacing_mut().item_spacing.y = 2.0;
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(wave_width, bar_height), Sense::click());
@@ -1298,6 +1356,7 @@ pub(crate) fn voice_player(
                     );
                 }
                 if let Some(path) = &media.path {
+                    controls = controls.union(rect);
                     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
                     if response.clicked()
                         && let Some(pointer) = response.interact_pointer_pos()
@@ -1366,7 +1425,7 @@ pub(crate) fn voice_player(
                 theme::paint_icon(ui, Icon::Music, at, 20.0, palette.accent);
                 let label = crate::i18n::gettext(view.locale, "Audio");
                 response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label.as_ref())
+                    egui::WidgetInfo::labeled(egui::Role::Label, true, label.as_ref())
                 });
                 ui.ctx().data_mut(|data| {
                     data.insert_temp(bubble_id(&view.chat.id, &message.id).with("audio-file"), at);
@@ -1389,6 +1448,7 @@ pub(crate) fn voice_player(
                 ui.ctx().data_mut(|data| {
                     data.insert_temp(speed_chip_id(&view.chat.id, &message.id), response.rect);
                 });
+                controls = controls.union(response.rect);
                 if response.clicked() {
                     actions.push(speed_action(
                         view.chat,
@@ -1403,6 +1463,16 @@ pub(crate) fn voice_player(
             }
         },
     );
+    // Only this frame's rect: one left from an earlier frame, before the row
+    // scrolled or the controls went, would keep its clicks from the row.
+    let controls_id = player_controls_id(&view.chat.id, &message.id);
+    ui.ctx().data_mut(|data| {
+        if controls.is_positive() {
+            data.insert_temp(controls_id, controls);
+        } else {
+            data.remove::<Rect>(controls_id);
+        }
+    });
     let auto = media.path.is_none()
         && matches!(media.state, MediaState::Idle)
         && view.auto_download
@@ -1434,5 +1504,5 @@ pub(crate) fn attachment_name(content: &Content, path: &Path) -> String {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "attachment".to_owned()),
     };
-    name.replace(['/', '\\'], "_")
+    crate::safety::plain_file_name(&name).replace(['/', '\\'], "_")
 }

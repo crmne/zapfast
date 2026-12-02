@@ -26,7 +26,7 @@ const STRIP_PAD: f32 = 4.0;
 
 /// The viewer's `Modal`, the layer it is drawn on.
 pub(crate) fn modal_id() -> egui::Id {
-    egui::Id::new("image-preview")
+    egui::Id::unique("image-preview")
 }
 
 /// Draws the open viewer for this frame: the header, the stage with the
@@ -42,7 +42,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         // Nothing on screen: the strip centres on the current item again the
         // next time the viewer opens, whatever it was left on.
         ctx.data_mut(|data| {
-            data.remove::<(String, String, Option<usize>)>(egui::Id::new("viewer-strip-centred"))
+            data.remove::<(String, String, Option<usize>)>(egui::Id::unique("viewer-strip-centred"))
         });
         return;
     };
@@ -123,6 +123,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 preview.path()
             }
             .map(Path::to_path_buf);
+            // The picture on screen, and the part of the stage a click beside
+            // it closes the viewer from.
             let drawn = if clip {
                 video(
                     app,
@@ -134,6 +136,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     &message,
                     &mut actions,
                 )
+                .map(|drawn| (drawn, stage))
             } else {
                 still(
                     app,
@@ -148,9 +151,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     &mut actions,
                 )
             };
-            // Zoomed, the stage's scrollbars sit in the field and take its clicks.
-            if let Some(drawn) = drawn.filter(|_| clip || preview.is_fit()) {
-                field_click(ui, stage, drawn, &mut actions);
+            if let Some((drawn, field)) = drawn {
+                field_click(ui, field, drawn, &mut actions);
             }
             if strip {
                 navigation_overlay(ui, stage, &palette, app.locale, clip, &mut actions);
@@ -195,13 +197,15 @@ fn panes(window: Rect, strip: bool) -> (Rect, Rect, Rect) {
 /// Closes the viewer on a click on the field the picture leaves uncovered:
 /// the pan area under it holds the whole stage, so the strip beside a picture
 /// would otherwise swallow the click. The controls laid over the picture are
-/// added after this, so they keep their own clicks.
-fn field_click(ui: &mut egui::Ui, stage: Rect, drawn: Rect, actions: &mut Vec<Action>) {
-    for (index, panel) in field_panels(stage, drawn).into_iter().enumerate() {
+/// added after this, so they keep their own clicks. `field` is the stage less
+/// the scroll bars a zoomed picture shows, which keep theirs (#1268); the
+/// panels only take clicks, so a drag on them still pans the picture.
+fn field_click(ui: &mut egui::Ui, field: Rect, drawn: Rect, actions: &mut Vec<Action>) {
+    for (index, panel) in field_panels(field, drawn).into_iter().enumerate() {
         if ui
             .interact(
                 panel,
-                egui::Id::new(("image-preview-field", index)),
+                egui::Id::unique(("image-preview-field", index)),
                 // Not a stop in the modal's Tab order.
                 Sense::CLICK,
             )
@@ -210,6 +214,24 @@ fn field_click(ui: &mut egui::Ui, stage: Rect, drawn: Rect, actions: &mut Vec<Ac
             actions.push(Action::CloseImagePreview);
         }
     }
+}
+
+/// The stage less the strips along its right and bottom edges where the
+/// scroll area draws a bar: one for each axis its content overflows.
+fn without_scroll_bars(
+    stage: Rect,
+    overflows: [bool; 2],
+    style: &egui::style::ScrollStyle,
+) -> Rect {
+    let bar = style.bar_width + style.bar_outer_margin;
+    let mut field = stage;
+    if overflows[0] {
+        field.max.y = (field.max.y - bar).max(field.min.y);
+    }
+    if overflows[1] {
+        field.max.x = (field.max.x - bar).max(field.min.x);
+    }
+    field
 }
 
 /// The four parts of the stage around the picture, empty where it covers them.
@@ -572,7 +594,7 @@ fn still(
     message: &str,
     stage: Rect,
     actions: &mut Vec<Action>,
-) -> Option<Rect> {
+) -> Option<(Rect, Rect)> {
     let palette = app.palette;
     let canvas = stage.size();
     // An item whose attachment is not here yet is shown for what it is, with
@@ -605,7 +627,7 @@ fn still(
                 let zoomed = display_size(texture.size, canvas, preview.is_fit(), preview.zoom());
                 (pointer, zoomed)
             });
-            let output = egui::ScrollArea::both()
+            let area = egui::ScrollArea::both()
                 .id_salt("image-preview-scroll")
                 .auto_shrink([false, false])
                 // egui drags only on touch screens by default.
@@ -614,90 +636,92 @@ fn still(
                     ..Default::default()
                 })
                 .on_hover_cursor(egui::CursorIcon::Grab)
-                .on_drag_cursor(egui::CursorIcon::Grabbing)
-                .show(ui, |ui| {
-                    ui.allocate_ui_with_layout(
-                        canvas.max(size),
-                        Layout::centered_and_justified(egui::Direction::TopDown),
-                        |ui| {
-                            let image_response =
-                                ui.add(image.fit_to_exact_size(size).sense(egui::Sense::click()));
-                            // The same three actions the header offers, on the
-                            // picture itself: copy it, save it, or hand it to
-                            // another app.
-                            let copy_label = crate::i18n::gettext(app.locale, "Copy image");
-                            let save_label = crate::i18n::gettext(app.locale, "Save as…");
-                            let open_label =
-                                crate::i18n::gettext(app.locale, "Open in another app");
-                            let menu_width = crate::ui::widgets::menu_width(
-                                ui,
-                                &[&copy_label, &save_label, &open_label],
-                                true,
-                            )
-                            .max(180.0);
-                            egui::Popup::context_menu(&image_response)
-                                .width(menu_width)
-                                .frame(crate::ui::widgets::menu_frame(&palette))
-                                .show(|ui| {
-                                    if crate::ui::widgets::menu_item(
-                                        ui,
-                                        &palette,
-                                        Some(Icon::Copy),
-                                        &copy_label,
-                                    ) {
-                                        app.actions.push(Action::CopyImage(path.to_owned()));
-                                    }
-                                    if crate::ui::widgets::menu_item(
-                                        ui,
-                                        &palette,
-                                        Some(Icon::Download),
-                                        &save_label,
-                                    ) {
-                                        let name = path
-                                            .file_name()
-                                            .and_then(|name| name.to_str())
-                                            .unwrap_or("image.png")
-                                            .to_owned();
-                                        app.actions.push(Action::SaveAttachmentAs {
-                                            path: path.to_owned(),
-                                            name,
-                                        });
-                                    }
-                                    if crate::ui::widgets::menu_item(
-                                        ui,
-                                        &palette,
-                                        Some(Icon::ExternalLink),
-                                        &open_label,
-                                    ) {
-                                        app.actions.push(Action::OpenFile(path.to_owned()));
-                                    }
-                                });
-                            (
-                                ui.layout()
-                                    .align_size_within_rect(size, image_response.rect),
-                                image_response
-                                    .interact_pointer_pos()
-                                    .filter(|_| image_response.double_clicked()),
-                            )
-                        },
-                    )
-                    .inner
-                });
+                .on_drag_cursor(egui::CursorIcon::Grabbing);
+            // A zoom or double click last frame keeps its point in place.
+            let area = match crate::ui::widgets::take_scroll_offset(ui.ctx(), scroll_id) {
+                Some(anchored) => area.scroll_offset(anchored),
+                None => area,
+            };
+            let output = area.show(ui, |ui| {
+                ui.allocate_ui_with_layout(
+                    canvas.max(size),
+                    Layout::centered_and_justified(egui::Direction::TopDown),
+                    |ui| {
+                        let image_response =
+                            ui.add(image.fit_to_exact_size(size).sense(egui::Sense::click()));
+                        // The same three actions the header offers, on the
+                        // picture itself: copy it, save it, or hand it to
+                        // another app.
+                        let copy_label = crate::i18n::gettext(app.locale, "Copy image");
+                        let save_label = crate::i18n::gettext(app.locale, "Save as…");
+                        let open_label = crate::i18n::gettext(app.locale, "Open in another app");
+                        let menu_width = crate::ui::widgets::menu_width(
+                            ui,
+                            &[&copy_label, &save_label, &open_label],
+                            true,
+                        )
+                        .max(180.0);
+                        egui::Popup::context_menu(&image_response)
+                            .width(menu_width)
+                            .frame(crate::ui::widgets::menu_frame(&palette))
+                            .show(|ui| {
+                                if crate::ui::widgets::menu_item(
+                                    ui,
+                                    &palette,
+                                    Some(Icon::Copy),
+                                    &copy_label,
+                                ) {
+                                    app.actions.push(Action::CopyImage(path.to_owned()));
+                                }
+                                if crate::ui::widgets::menu_item(
+                                    ui,
+                                    &palette,
+                                    Some(Icon::Download),
+                                    &save_label,
+                                ) {
+                                    let name = path
+                                        .file_name()
+                                        .and_then(|name| name.to_str())
+                                        .unwrap_or("image.png")
+                                        .to_owned();
+                                    app.actions.push(Action::SaveAttachmentAs {
+                                        path: path.to_owned(),
+                                        name,
+                                    });
+                                }
+                                if crate::ui::widgets::menu_item(
+                                    ui,
+                                    &palette,
+                                    Some(Icon::ExternalLink),
+                                    &open_label,
+                                ) {
+                                    app.actions.push(Action::OpenFile(path.to_owned()));
+                                }
+                            });
+                        (
+                            ui.layout()
+                                .align_size_within_rect(size, image_response.rect),
+                            image_response
+                                .interact_pointer_pos()
+                                .filter(|_| image_response.double_clicked()),
+                        )
+                    },
+                )
+                .inner
+            });
             let (picture, double_clicked) = output.inner;
-            // Stored after the scroll area, which clamps its offset to this
-            // frame's size; the next frame lays out the zoomed size with the
-            // pointed-at pixel still under the pointer.
+            // Handed to the next frame's scroll area, which lays out the
+            // zoomed size with the pointed-at pixel still under the pointer.
             if let Some((pointer, zoomed)) = zoom {
-                let mut scroll = output.state;
-                scroll.offset = crate::image_preview::anchored_offset(
+                let anchored = crate::image_preview::anchored_offset(
                     canvas,
                     size,
                     zoomed,
-                    output.state.offset,
+                    output.state.clamped_offset(),
                     pointer,
                     pointer,
                 );
-                scroll.store(ui.ctx(), scroll_id);
+                crate::ui::widgets::scroll_offset_later(ui.ctx(), scroll_id, anchored);
             }
             // A double click switches between fitting the window and the
             // original size. The original size opens with the clicked point in
@@ -705,23 +729,28 @@ fn still(
             // out the new size.
             if let Some(pos) = double_clicked {
                 if preview.is_fit() {
-                    let mut scroll = output.state;
-                    scroll.offset = crate::image_preview::anchored_offset(
+                    let anchored = crate::image_preview::anchored_offset(
                         canvas,
                         size,
                         texture.size,
-                        output.state.offset,
+                        output.state.clamped_offset(),
                         pos - stage.min,
                         canvas / 2.0,
                     );
-                    scroll.store(ui.ctx(), scroll_id);
+                    crate::ui::widgets::scroll_offset_later(ui.ctx(), scroll_id, anchored);
                     preview.actual_size();
                 } else {
                     preview.fit();
                 }
             }
-            // The part of the picture the scroll area leaves on screen.
-            Some(picture.intersect(output.inner_rect))
+            // The part of the picture the scroll area leaves on screen, and the
+            // field around it that is not a scroll bar.
+            let overflows = [
+                output.content_size.x > output.inner_rect.width(),
+                output.content_size.y > output.inner_rect.height(),
+            ];
+            let field = without_scroll_bars(stage, overflows, &ui.spacing().scroll);
+            Some((picture.intersect(output.inner_rect), field))
         }
         Ok(egui::load::TexturePoll::Pending { .. }) => {
             theme::paint_spinner(ui, stage, 28.0, palette.accent);
@@ -804,7 +833,7 @@ fn pending(
     let response = ui
         .interact(
             button,
-            egui::Id::new("viewer-pending-download"),
+            egui::Id::unique("viewer-pending-download"),
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -818,7 +847,7 @@ fn pending(
     );
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
-            egui::WidgetType::Button,
+            egui::Role::Button,
             ui.is_enabled(),
             crate::i18n::gettext(app.locale, "Download").as_ref(),
         )
@@ -888,7 +917,7 @@ fn video(
     // Clicking the frame plays or pauses, as in the bubble. A clip that is not
     // here yet is offered for download instead.
     let response = ui
-        .interact(media, egui::Id::new("viewer-video"), Sense::click())
+        .interact(media, egui::Id::unique("viewer-video"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let downloading = path.is_none()
         && matches!(
@@ -905,7 +934,7 @@ fn video(
         crate::i18n::gettext(app.locale, "Download")
     };
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label.as_ref())
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label.as_ref())
     });
     theme::reveal_focus(&response);
     if response.clicked() && !downloading {
@@ -1005,7 +1034,7 @@ fn strip_bar(
     // The key carries the chat as well as the message: ids are scoped to a
     // chat, so the same id in another chat is another item and has to be
     // centred on its own.
-    let centred = egui::Id::new("viewer-strip-centred");
+    let centred = egui::Id::unique("viewer-strip-centred");
     let last: Option<(String, String, Option<usize>)> =
         ui.ctx().data(|data| data.get_temp(centred));
     let key = (chat.to_owned(), current.0.to_owned(), current.1);
@@ -1063,7 +1092,7 @@ fn strip_bar(
                     let label = format!("{} {}", kind, index + 1);
                     response.widget_info(|| {
                         egui::WidgetInfo::selected(
-                            egui::WidgetType::Button,
+                            egui::Role::Button,
                             ui.is_enabled(),
                             is_current(item),
                             &label,
@@ -1447,6 +1476,13 @@ fn navigation_overlay(
 
 /// Height kept below a sticker for its favorite button and the card margins.
 const STICKER_BUTTON_ROOM: f32 = 110.0;
+/// Height kept for each line naming the sticker's pack or publisher, the gap
+/// after them included.
+const STICKER_LINE_ROOM: f32 = 26.0;
+/// The smallest side a sticker is shrunk to on a short window.
+const STICKER_MIN_SIDE: f32 = 64.0;
+/// Space between the pack's lines and the favorite button.
+const STICKER_LABEL_GAP: f32 = 12.0;
 /// A sticker's side in the viewer, as in WhatsApp's: a card, not the window.
 /// Animated frames are decoded at most 320 pixels wide, so this stays sharp.
 const STICKER_VIEW_SIDE: f32 = 300.0;
@@ -1459,7 +1495,23 @@ pub fn show_sticker(app: &mut App, ctx: &egui::Context) {
     };
     let palette = app.palette;
     let favorite = preview.favorite(&app.stickers_saved).cloned();
-    let side = sticker_side(ctx.content_rect().size());
+    // The pack's name and publisher, as WhatsApp shows them under a sticker.
+    let mut labels: Vec<_> = [
+        preview
+            .pack_name()
+            .map(|text| (text, theme::medium(14.5), palette.text)),
+        preview
+            .publisher()
+            .map(|text| (text, theme::regular(13.0), palette.secondary)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let viewport = ctx.content_rect().size();
+    // The publisher goes first, then the name, before the button would leave
+    // a very short window.
+    labels.truncate(sticker_lines(viewport, labels.len()));
+    let side = sticker_side(viewport, labels.len());
     let card = Frame::new()
         .fill(palette.overlay)
         .stroke(Stroke::new(1.0, palette.outline))
@@ -1485,6 +1537,14 @@ pub fn show_sticker(app: &mut App, ctx: &egui::Context) {
                     app.actions.push(Action::CloseStickerPreview);
                 }
                 ui.add_space(16.0);
+                for (text, font, color) in &labels {
+                    let line = crate::ui::widgets::line(ui, text, font.clone(), *color, side, 1);
+                    let (_, rect) = ui.allocate_space(line.size());
+                    line.paint(ui, rect.min, *color);
+                }
+                if !labels.is_empty() {
+                    ui.add_space(STICKER_LABEL_GAP);
+                }
                 // Favorites sync still assumes WebP media. Never advertise
                 // it for native .was stickers until that protocol path exists.
                 if preview
@@ -1522,18 +1582,32 @@ pub fn show_sticker(app: &mut App, ctx: &egui::Context) {
 
 /// The sticker view's `Modal`, the layer it is drawn on.
 pub(crate) fn sticker_modal_id() -> egui::Id {
-    egui::Id::new("sticker-preview")
+    egui::Id::unique("sticker-preview")
 }
 
 /// Where the sticker preview's favorite button was drawn, for tests.
 pub fn sticker_favorite_id() -> egui::Id {
-    egui::Id::new("sticker-preview-favorite")
+    egui::Id::unique("sticker-preview-favorite")
 }
 
 /// Side of the square a sticker is shown in, shrunk only when the window
 /// cannot fit the card.
-fn sticker_side(viewport: Vec2) -> f32 {
-    ((viewport.y - STICKER_BUTTON_ROOM).min(viewport.x - 48.0)).clamp(64.0, STICKER_VIEW_SIDE)
+fn sticker_side(viewport: Vec2, lines: usize) -> f32 {
+    let room = STICKER_BUTTON_ROOM + lines as f32 * STICKER_LINE_ROOM;
+    ((viewport.y - room).min(viewport.x - 48.0)).clamp(STICKER_MIN_SIDE, STICKER_VIEW_SIDE)
+}
+
+/// How many of `wanted` lines naming the pack fit above the favorite button
+/// while the sticker keeps its smallest side. A small window at a large
+/// interface zoom leaves too little height for all of them, and the card
+/// cannot scroll, so lines go rather than the button.
+fn sticker_lines(viewport: Vec2, wanted: usize) -> usize {
+    (0..=wanted)
+        .rev()
+        .find(|&lines| {
+            viewport.y >= STICKER_MIN_SIDE + STICKER_BUTTON_ROOM + lines as f32 * STICKER_LINE_ROOM
+        })
+        .unwrap_or(0)
 }
 
 fn paint_sticker(
@@ -1664,12 +1738,37 @@ mod tests {
 
     #[test]
     fn stickers_show_on_a_card_that_fits_small_windows() {
-        assert_eq!(sticker_side(vec2(1180.0, 780.0)), STICKER_VIEW_SIDE);
+        assert_eq!(sticker_side(vec2(1180.0, 780.0), 0), STICKER_VIEW_SIDE);
+        assert_eq!(sticker_side(vec2(1180.0, 780.0), 2), STICKER_VIEW_SIDE);
         assert_eq!(
-            sticker_side(vec2(1180.0, 300.0)),
+            sticker_side(vec2(1180.0, 300.0), 0),
             300.0 - STICKER_BUTTON_ROOM
         );
-        assert_eq!(sticker_side(vec2(10.0, 10.0)), 64.0);
+        // The pack's name and publisher take their room from the sticker.
+        assert_eq!(
+            sticker_side(vec2(1180.0, 300.0), 2),
+            300.0 - STICKER_BUTTON_ROOM - 2.0 * STICKER_LINE_ROOM
+        );
+        assert_eq!(sticker_side(vec2(10.0, 10.0), 2), 64.0);
+        // A window too short for every line (the smallest window at a large
+        // interface zoom) drops the publisher, then the name, so the card
+        // never grows past what fitted without them.
+        assert_eq!(sticker_lines(vec2(1180.0, 780.0), 2), 2);
+        assert_eq!(sticker_lines(vec2(1180.0, 226.0), 2), 2);
+        assert_eq!(sticker_lines(vec2(1180.0, 225.0), 2), 1);
+        assert_eq!(sticker_lines(vec2(1180.0, 200.0), 2), 1);
+        assert_eq!(sticker_lines(vec2(1180.0, 199.0), 2), 0);
+        assert_eq!(sticker_lines(vec2(1180.0, 174.0), 1), 0);
+        assert_eq!(sticker_lines(vec2(1180.0, 100.0), 2), 0);
+        for height in [150.0, 174.0, 180.0, 200.0, 226.0, 300.0] {
+            let viewport = vec2(1180.0, height);
+            let lines = sticker_lines(viewport, 2);
+            let card = sticker_side(viewport, lines)
+                + STICKER_BUTTON_ROOM
+                + lines as f32 * STICKER_LINE_ROOM;
+            let without = sticker_side(viewport, 0) + STICKER_BUTTON_ROOM;
+            assert!(card <= height.max(without), "{height}: {card}");
+        }
         let square = Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(600.0));
         assert_eq!(fit_within(vec2(512.0, 512.0), square), square);
         assert_eq!(
@@ -1735,6 +1834,21 @@ mod tests {
         // because the row is wider than the strip.
         assert_eq!(pad(40), 0.0);
         assert!(row(40) > inner.width());
+    }
+
+    /// A zoomed picture's scroll bars keep their clicks: the field stops
+    /// short of the edge each overflowing axis draws its bar along.
+    #[test]
+    fn the_field_leaves_the_scroll_bars_their_clicks() {
+        let stage = Rect::from_min_size(pos2(0.0, 56.0), vec2(800.0, 400.0));
+        let style = egui::style::ScrollStyle::default();
+        let bar = style.bar_width + style.bar_outer_margin;
+        assert_eq!(without_scroll_bars(stage, [false, false], &style), stage);
+        let tall = without_scroll_bars(stage, [false, true], &style);
+        assert_eq!(tall.max, pos2(800.0 - bar, 456.0));
+        let wide = without_scroll_bars(stage, [true, false], &style);
+        assert_eq!(wide.max, pos2(800.0, 456.0 - bar));
+        assert_eq!(tall.min, stage.min);
     }
 
     /// The parts of the stage the picture leaves uncovered are the viewer's:

@@ -435,6 +435,13 @@ pub enum Command {
         text: String,
         mentions: Vec<String>,
     },
+    /// Internal: the id an edit sent from here went out under.
+    EditSent {
+        chat: ChatId,
+        id: String,
+        edit: String,
+        session: u64,
+    },
     /// Internal: WhatsApp's answer to an edit sent from here. The archive
     /// takes the new text only once WhatsApp accepts it.
     EditSettled {
@@ -448,6 +455,21 @@ pub enum Command {
     Revoke {
         chat: ChatId,
         id: String,
+    },
+    /// Internal: WhatsApp accepted our revoke of `id`, so its cached `files`
+    /// and original protobuf may go.
+    RevokeAccepted {
+        chat: ChatId,
+        id: String,
+        files: Vec<std::path::PathBuf>,
+    },
+    /// Internal: WhatsApp refused our revoke of `id`; `restore` is the
+    /// content (and edited flag) it showed before.
+    RevokeFailed {
+        chat: ChatId,
+        id: String,
+        restore: Option<(crate::model::Content, bool)>,
+        error: String,
     },
     DeleteLocal {
         chat: ChatId,
@@ -592,6 +614,13 @@ pub enum Command {
     /// names saved before ZapFast kept them, finished.
     FirstNamesRecovered {
         complete: bool,
+    },
+    /// Internal: the names of bot chats, from their profiles; `failed` when
+    /// the query failed and should be asked again on the next connection.
+    BotNames {
+        generation: u64,
+        names: Vec<(String, String)>,
+        failed: bool,
     },
     /// Internal: the one-time replay of the phone's stars, for those made
     /// before ZapFast followed them, finished.

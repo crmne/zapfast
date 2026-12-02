@@ -15,23 +15,23 @@ pub(crate) fn ink_middle(ui: &egui::Ui, line_height: f32) -> f32 {
 }
 
 pub(crate) fn composer_id() -> egui::Id {
-    egui::Id::new("composer-text")
+    egui::Id::unique("composer-text")
 }
 
 pub(crate) fn composer_text_id() -> egui::Id {
-    egui::Id::new("composer-text-rect")
+    egui::Id::unique("composer-text-rect")
 }
 
 pub(crate) fn composer_pill_id() -> egui::Id {
-    egui::Id::new("composer-pill")
+    egui::Id::unique("composer-pill")
 }
 
 pub(crate) fn scroll_metrics_id(chat: &ChatId) -> egui::Id {
-    egui::Id::new(("message-scroll-metrics", chat))
+    egui::Id::unique(("message-scroll-metrics", chat))
 }
 
 pub(crate) fn recording_wave_id() -> egui::Id {
-    egui::Id::new("recording-wave")
+    egui::Id::unique("recording-wave")
 }
 
 pub(crate) fn last_line<R>(
@@ -122,7 +122,7 @@ impl Composer {
                 let is_animating_reply =
                     reply_drawer.progress > 0.0 && reply_drawer.progress < 1.0;
                 ui.ctx().data_mut(|data| {
-                    data.insert_temp(egui::Id::new("reply-drawer-animating"), is_animating_reply)
+                    data.insert_temp(egui::Id::unique("reply-drawer-animating"), is_animating_reply)
                 });
 
                 if app.pending.is_empty() && app.recording.is_none() {
@@ -223,10 +223,10 @@ impl Composer {
 
         let is_animating = ui
             .ctx()
-            .data(|data| data.get_temp::<bool>(egui::Id::new("reply-drawer-animating")))
+            .data(|data| data.get_temp::<bool>(egui::Id::unique("reply-drawer-animating")))
             .unwrap_or(false);
         let height = shown.response.rect.height();
-        let height_id = egui::Id::new("composer-panel-height");
+        let height_id = egui::Id::unique("composer-panel-height");
         let previous = ui.ctx().data_mut(|data| {
             let previous = data.get_temp::<f32>(height_id);
             data.insert_temp(height_id, height);
@@ -306,7 +306,7 @@ impl ReplyDrawer {
 
     pub fn prepare(app: &mut App, ui: &egui::Ui, chat: &Chat) -> Self {
         let account_id = app.account().id.clone();
-        let anim_id = egui::Id::new("composer-reply-tween");
+        let anim_id = egui::Id::unique("composer-reply-tween");
         let cache_id = anim_id.with("cached-quoted");
 
         let live_content = if app.editing.is_some() {
@@ -610,11 +610,14 @@ impl ComposerPill {
                 (height, rows)
             })
             .unwrap_or((line_height, 1));
-        let max_composer_height = line_height * 5.0;
+        let min_text_height = ui
+            .fonts_mut(|fonts| fonts.row_height(&theme::regular(BODY_SIZE)))
+            .max(line_height);
+        let max_composer_height = min_text_height * 5.0;
         let text_height = if rows > 5 {
             max_composer_height
         } else {
-            measured_height.clamp(line_height, max_composer_height)
+            measured_height.clamp(min_text_height, max_composer_height)
         };
         let row_height = (text_height + 2.0 * field_margin).max(line);
 
@@ -782,6 +785,7 @@ impl ComposerInputRow {
                                 };
                             let wrap = ui.available_width();
                             ui.ctx().data_mut(|data| data.insert_temp(wrap_id, wrap));
+                            ui.spacing_mut().interact_size.y = 0.0;
                             let selection_before = egui::TextEdit::load_state(ui.ctx(), id)
                                 .and_then(|state| state.cursor.char_range())
                                 .filter(|range| !range.is_empty());
@@ -804,11 +808,14 @@ impl ComposerInputRow {
                                 .text_color(palette.text)
                                 .desired_rows(1)
                                 .desired_width(f32::INFINITY)
-                                .horizontal_align(if composer_rtl {
-                                    Align::RIGHT
-                                } else {
-                                    Align::LEFT
-                                })
+                                .align(egui::Align2([
+                                    if composer_rtl {
+                                        Align::RIGHT
+                                    } else {
+                                        Align::LEFT
+                                    },
+                                    Align::TOP,
+                                ]))
                                 .return_key(if enter_sends {
                                     Some(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
                                 } else {
@@ -1181,7 +1188,7 @@ impl ComposerInputRow {
         theme::focus_outline(ui, response.id, rect, COMPOSER_CONTROL * 0.5);
         response.widget_info(|| {
             egui::WidgetInfo::selected(
-                egui::WidgetType::Checkbox,
+                egui::Role::CheckBox,
                 ui.is_enabled(),
                 selected,
                 crate::i18n::gettext(app.locale, "View once"),

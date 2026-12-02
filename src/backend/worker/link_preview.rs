@@ -434,6 +434,7 @@ fn proxy_url_for_preview(url: &str) -> String {
 }
 
 fn client(url: &reqwest::Url) -> Option<reqwest::Client> {
+    crate::proxy::https_ready();
     let mut builder = reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .redirect(reqwest::redirect::Policy::custom(|attempt| {

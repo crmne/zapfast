@@ -154,12 +154,7 @@ pub(crate) fn content(
             pages,
         } => {
             let mut detail = Vec::new();
-            if let Some(pages) = pages {
-                detail.push(format!(
-                    "{pages} page{}",
-                    if *pages == 1 { "" } else { "s" }
-                ));
-            }
+            detail.extend(page_count(view.locale, *pages));
             detail.push(crate::util::bytes(media.size));
             attachment(
                 ui,
@@ -293,57 +288,55 @@ pub(crate) fn content(
                         .as_ref()
                         .map_or(display_name.as_str(), |contact| contact.name.as_str());
                     widgets::rich_text(ui, name, theme::medium(14.0), palette.text);
-                    match details.as_ref() {
-                        Some(SharedContact {
-                            account: Some(account),
-                            first_name,
-                            ..
-                        }) => {
-                            let id = format!("{account}@s.whatsapp.net");
-                            ui.horizontal(|ui| {
-                                if theme::pill_button(
+                    if let Some(contact) = details.as_ref() {
+                        theme::text(
+                            ui,
+                            shared_contact_number(contact),
+                            theme::regular(12.5),
+                            palette.secondary,
+                        );
+                    }
+                    if let Some(SharedContact {
+                        account: Some(account),
+                        first_name,
+                        ..
+                    }) = details.as_ref()
+                    {
+                        let id = format!("{account}@s.whatsapp.net");
+                        ui.horizontal(|ui| {
+                            if theme::pill_button(
+                                ui,
+                                &palette,
+                                crate::i18n::gettext(view.locale, "Chat").as_ref(),
+                                true,
+                            )
+                            .clicked()
+                            {
+                                actions.push(Action::StartChat {
+                                    id: id.clone(),
+                                    name: name.to_owned(),
+                                    dismiss_dialog: true,
+                                });
+                            }
+                            if !view.contacts.contains_key(&id)
+                                && theme::pill_button(
                                     ui,
                                     &palette,
-                                    crate::i18n::gettext(view.locale, "Chat").as_ref(),
-                                    true,
+                                    crate::i18n::gettext(view.locale, "Add").as_ref(),
+                                    false,
                                 )
                                 .clicked()
-                                {
-                                    actions.push(Action::StartChat {
-                                        id: id.clone(),
-                                        name: name.to_owned(),
-                                        dismiss_dialog: true,
-                                    });
-                                }
-                                if !view.contacts.contains_key(&id)
-                                    && theme::pill_button(
-                                        ui,
-                                        &palette,
-                                        crate::i18n::gettext(view.locale, "Add").as_ref(),
-                                        false,
-                                    )
-                                    .clicked()
-                                {
-                                    let (first, last) =
-                                        crate::util::editor_names(name, first_name.as_deref());
-                                    actions.push(Action::NewContact {
-                                        phone: account.clone(),
-                                        first,
-                                        last,
-                                        to_phone: None,
-                                    });
-                                }
-                            });
-                        }
-                        Some(contact) => {
-                            theme::text(
-                                ui,
-                                &contact.number,
-                                theme::regular(12.5),
-                                palette.secondary,
-                            );
-                        }
-                        None => {}
+                            {
+                                let (first, last) =
+                                    crate::util::editor_names(name, first_name.as_deref());
+                                actions.push(Action::NewContact {
+                                    phone: format!("+{account}"),
+                                    first,
+                                    last,
+                                    to_phone: None,
+                                });
+                            }
+                        });
                     }
                 });
             });
@@ -715,7 +708,7 @@ pub(crate) fn carousel_arrow(
         "Next card"
     };
     let response = ui.interact(rect, id, Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     ui.ctx().data_mut(|data| data.insert_temp(id, rect));
     theme::reveal_focus(&response);
     if ui.is_rect_visible(rect) {
@@ -902,7 +895,7 @@ pub(crate) fn album_tile(
         (None, MediaState::Idle) => "Download".to_owned(),
     };
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{kind}, {state}"))
+        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{kind}, {state}"))
     });
     theme::reveal_focus(&response);
     if ui.is_rect_visible(rect) {
@@ -1040,6 +1033,15 @@ pub fn album_tile_id(chat: &str, message: &str) -> egui::Id {
     bubble_id(chat, message).with("album-tile")
 }
 
+/// This frame's tiles of the album drawn in the bubble `bubble`, each with
+/// its member's id.
+pub(crate) fn album_tiles_id(bubble: egui::Id) -> egui::Id {
+    bubble.with("album-tiles")
+}
+
+/// How far a member's reactions sit inside its album tile's corner.
+pub(crate) const TILE_REACTION_INSET: f32 = 6.0;
+
 /// A carousel uses a short image preview; opening it shows the full picture.
 pub(crate) fn carousel_picture(
     ui: &mut egui::Ui,
@@ -1059,7 +1061,7 @@ pub(crate) fn carousel_picture(
         (None, MediaState::Downloading) => "Downloading card image",
         (None, MediaState::Idle) => "Download card image",
     };
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     // Tab can land on a card scrolled out of the carousel's viewport.
     theme::reveal_focus(&response);
     let visible = ui.is_rect_visible(rect);
@@ -1108,11 +1110,11 @@ pub(crate) fn carousel_picture(
                     .paint_at(ui, rect);
             } else if media.path.is_some() {
                 theme::paint_icon(ui, Icon::CircleAlert, rect, 24.0, view.palette.danger);
-                ui.painter().text(
-                    rect.center() + vec2(0.0, 24.0),
-                    Align2::CENTER_CENTER,
+                paint_tile_notice(
+                    ui,
+                    rect,
+                    rect.center().y + 24.0,
                     "Could not display this picture. Click to open it.",
-                    theme::regular(11.5),
                     view.palette.secondary,
                 );
             }
@@ -1125,11 +1127,11 @@ pub(crate) fn carousel_picture(
                 MediaState::Downloading => theme::paint_spinner(ui, disc, 20.0, Color32::WHITE),
                 MediaState::Failed(_) => {
                     theme::paint_icon(ui, Icon::CircleAlert, disc, 20.0, Color32::WHITE);
-                    ui.painter().text(
-                        rect.center() + vec2(0.0, 34.0),
-                        Align2::CENTER_CENTER,
+                    paint_tile_notice(
+                        ui,
+                        rect,
+                        rect.center().y + 34.0,
                         crate::i18n::gettext(view.locale, "Download failed. Click to retry."),
-                        theme::regular(11.5),
                         Color32::WHITE,
                     );
                 }
@@ -1365,7 +1367,7 @@ pub(crate) fn interactive_buttons(
             sense,
         );
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &button.label)
+            egui::WidgetInfo::labeled(egui::Role::Button, enabled, &button.label)
         });
         theme::reveal_focus(&response);
         ui.ctx().data_mut(|data| {
@@ -1629,7 +1631,7 @@ pub(crate) fn rich_body(
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             link.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), number)
+                egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), number)
             });
             theme::reveal_focus(&link);
             let link = focus::phone_link(link);
@@ -1650,7 +1652,7 @@ pub(crate) fn rich_body(
                     });
                     if message_clicked {
                         actions.push(Action::NewContact {
-                            phone: number.to_owned(),
+                            phone: phone.to_owned(),
                             first: String::new(),
                             last: String::new(),
                             to_phone: None,
@@ -1675,27 +1677,38 @@ pub(crate) fn rich_body(
                 });
         }
     }
-    if !laid.links.is_empty()
-        && let Some(pos) = response.hover_pos()
-        && laid
-            .galley
-            .rows
-            .iter()
-            .any(|row| Rect::from_min_size(origin + row.pos.to_vec2(), row.row.size).contains(pos))
+    if let Some(pos) = response.hover_pos()
+        && let Some(url) = link_at_pos(&laid, origin, pos)
     {
-        let cursor = laid.galley.cursor_from_pos(pos - origin);
-        if let Some(url) = laid.link_at(cursor.index.0) {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            if !url.starts_with("tel:") && response.clicked() {
-                actions.push(Action::OpenUrl(url.to_owned()));
-            }
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        if !url.starts_with("tel:") && response.clicked() {
+            actions.push(Action::OpenUrl(url.to_owned()));
         }
+    }
+    if ui.input(|input| input.pointer.secondary_clicked())
+        && let Some(pos) = ui.input(|input| input.pointer.interact_pos())
+        && ui.clip_rect().contains(pos)
+        && let Some(url) = link_at_pos(&laid, origin, pos).and_then(copyable_link)
+    {
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(right_clicked_link_id(), url.to_owned());
+        });
     }
     inline.map(|reserve| {
         Rect::from_min_max(
             pos2(rect.right() - reserve, rect.bottom() - 15.0),
             rect.right_bottom(),
         )
+    })
+}
+
+/// A document's page count as its bubble and the media panel show it. Files
+/// without pages, such as archives, arrive from some phones with a count of 0
+/// and show none, as on the phone.
+pub(crate) fn page_count(locale: crate::i18n::Locale, pages: Option<u32>) -> Option<String> {
+    pages.filter(|&pages| pages > 0).map(|pages| {
+        crate::i18n::ngettext(locale, "{} page", "{} pages", pages)
+            .replace("{}", &pages.to_string())
     })
 }
 
@@ -1733,12 +1746,22 @@ pub(crate) fn preview_card(
     let response = ui
         .interact(
             response.rect,
-            ui.id().with(("preview", &message.id)),
+            ui.scope_id().with(("preview", &message.id)),
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     if response.clicked() {
         actions.push(Action::OpenUrl(preview.url.clone()));
+    }
+    if ui.input(|input| input.pointer.secondary_clicked())
+        && let Some(pos) = ui.input(|input| input.pointer.interact_pos())
+        && ui.clip_rect().contains(pos)
+        && response.rect.contains(pos)
+        && let Some(url) = copyable_link(&preview.url)
+    {
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(right_clicked_link_id(), url.to_owned());
+        });
     }
 }
 

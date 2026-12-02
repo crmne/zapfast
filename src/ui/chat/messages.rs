@@ -211,10 +211,10 @@ pub(crate) fn sticky_date<R>(
     output: &egui::scroll_area::ScrollAreaOutput<R>,
     visible_day: Option<(i64, f32)>,
 ) {
-    let id = egui::Id::new(("visible-message-date", &chat.id));
+    let id = egui::Id::unique(("visible-message-date", &chat.id));
     let ctx = ui.ctx().clone();
     let now = ui.input(|input| input.time);
-    let offset = output.state.offset.y;
+    let offset = output.state.clamped_offset().y;
     let viewport = output.inner_rect;
     let at_bottom = offset + viewport.height() >= output.content_size.y - 24.0;
     let (last_offset, was_at_bottom, mut moved_at) = ctx
@@ -294,6 +294,10 @@ pub(crate) fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32
     let mut reveal = std::mem::take(&mut app.reveal_cursor);
     // Check out the conversation while drawing rows and collecting actions.
     let mut conversation = app.conversations.remove(&chat.id).unwrap_or_default();
+    // The row the reader was looking at when older history was asked for, and
+    // whether that page is still on its way.
+    let keep_place = conversation.keep_place.clone();
+    let awaiting_older = conversation.loading_older || conversation.fetching_phone;
     // The list's items are its rows: an album is one.
     let starts = row_starts(&conversation.messages, app.selecting_in(&chat.id));
     let total = starts.len();
@@ -509,10 +513,31 @@ pub(crate) fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32
         rows.retain(|id, _| ids.contains(id.as_str()));
     }
     let mut grew_above = 0.0;
+    // The first row's top this frame, and the row named by `keep_place`, kept
+    // so older history inserted above the reader can be compensated exactly.
+    let mut first_row_top: Option<(String, f32)> = None;
+    let mut keep_top = None;
+    let mut keep_drawn_top = None;
+    // Whether this pass put the reader back on the row older history pushed
+    // down, so the stale offset below must not ask for the next page again.
+    let mut held_place = false;
     let scroll_id = ui.make_persistent_id(egui::IdSalt::new(("messages", &chat.id)));
     let scroll_state = egui::scroll_area::State::load(ui.ctx(), scroll_id);
+    // Where the list's first row was drawn last frame, before any older page
+    // this frame put new rows above it.
+    let first_top_id = scroll_id.with("first-row-top");
+    let first_top = ui
+        .ctx()
+        .data(|data| data.get_temp::<(String, f32)>(first_top_id));
+    // Where the row the reader is looking at was drawn last frame. A bubble
+    // is the steadier reference: a day chip above it may come or go with the
+    // page.
+    let keep_before = keep_place.as_ref().and_then(|id| {
+        ui.ctx()
+            .data(|data| data.get_temp::<egui::Rect>(bubble_id(&chat.id, id).with("rect")))
+    });
     let first_show = scroll_state.is_none();
-    let offset = scroll_state.map_or(0.0, |state| state.offset.y);
+    let offset = scroll_state.map_or(0.0, |state| state.clamped_offset().y);
     let mut key_scroll = conversation.key_scroll.take();
     let list = ui.available_rect_before_wrap();
     if focus_list {
@@ -570,6 +595,10 @@ pub(crate) fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32
         })
         .flatten();
     let scroll = egui::ScrollArea::vertical();
+    let scroll = match super::widgets::take_scroll_offset(ui.ctx(), scroll_id) {
+        Some(kept) => scroll.vertical_scroll_offset(kept.y),
+        None => scroll,
+    };
     let scroll = if let Some(offset) = selection_offset {
         scroll.vertical_scroll_offset(offset)
     } else {
@@ -602,7 +631,7 @@ pub(crate) fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32
             }
             let background = ui.interact(
                 viewport,
-                ui.id().with(("message-background", &chat.id)),
+                ui.scope_id().with(("message-background", &chat.id)),
                 Sense::click(),
             );
             let held_inside = ui.input(|input| {
@@ -688,6 +717,12 @@ pub(crate) fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32
                         };
                         let row_is_anchor = view.anchor.is_some_and(row_contains);
                         let before = ui.cursor().top();
+                        if previous.is_none() {
+                            first_row_top = Some((message.id.clone(), before));
+                        }
+                        if keep_place.as_deref() == Some(message.id.as_str()) {
+                            keep_top = Some(before);
+                        }
                         let new_day = previous.is_none_or(|previous| {
                             crate::util::day_key(previous.timestamp)
                                 != crate::util::day_key(message.timestamp)
@@ -871,6 +906,15 @@ pub(crate) fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32
                                         &mut actions,
                                     )
                                 };
+                                if keep_place.as_deref() == Some(message.id.as_str())
+                                    && let Some(rect) = ui.ctx().data(|data| {
+                                        data.get_temp::<egui::Rect>(
+                                            bubble_id(&chat.id, &message.id).with("rect"),
+                                        )
+                                    })
+                                {
+                                    keep_drawn_top = Some(rect.top());
+                                }
                                 if let Some((slot, top)) = flash {
                                     if row_is_anchor && response.is_some() {
                                         jump_since.set(Some(time));
@@ -906,15 +950,60 @@ pub(crate) fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32
                                         top..=ui.min_rect().bottom(),
                                     )
                                     .expand2(vec2(0.0, ui.spacing().item_spacing.y / 2.0));
-                                    let pick = ui.interact(
-                                        row,
-                                        bubble_id(&chat.id, &message.id).with("pick"),
-                                        if selectable {
-                                            Sense::click_and_drag()
-                                        } else {
-                                            Sense::hover()
-                                        },
-                                    );
+                                    // A voice message's player keeps working, so
+                                    // one can be heard without losing the
+                                    // selection (#1054): the row picks around its
+                                    // controls, never over them. The player drew
+                                    // them earlier this frame and left their rect,
+                                    // so where the pick reaches never depends on
+                                    // where the pointer was a frame ago, and a
+                                    // press arriving with the move onto the
+                                    // controls still reaches them.
+                                    let controls = ui
+                                        .ctx()
+                                        .data(|data| {
+                                            data.get_temp::<Rect>(player_controls_id(
+                                                &chat.id,
+                                                &message.id,
+                                            ))
+                                        })
+                                        .map(|controls| controls.intersect(row))
+                                        .filter(|controls| selectable && controls.is_positive());
+                                    let pick_id = bubble_id(&chat.id, &message.id).with("pick");
+                                    let sense = if selectable {
+                                        Sense::click_and_drag()
+                                    } else {
+                                        Sense::hover()
+                                    };
+                                    let pick = match controls {
+                                        None => ui.interact(row, pick_id, sense),
+                                        Some(controls) => {
+                                            let (left, rest) =
+                                                row.split_left_right_at_x(controls.left());
+                                            let (middle, right) =
+                                                rest.split_left_right_at_x(controls.right());
+                                            let (above, rest) =
+                                                middle.split_top_bottom_at_y(controls.top());
+                                            let (_, below) =
+                                                rest.split_top_bottom_at_y(controls.bottom());
+                                            // The left piece keeps the row's id, so focus,
+                                            // the keyboard and the menu stay on it.
+                                            [right, above, below]
+                                                .into_iter()
+                                                .enumerate()
+                                                .filter(|(_, piece)| piece.is_positive())
+                                                .fold(
+                                                    ui.interact(left, pick_id, sense),
+                                                    |pick, (i, piece)| {
+                                                        pick | ui.interact(
+                                                            piece,
+                                                            pick_id.with(i),
+                                                            sense,
+                                                        )
+                                                    },
+                                                )
+                                        }
+                                    };
                                     let fill = if checked {
                                         palette.accent.gamma_multiply(0.16)
                                     } else if pick.hovered() {
@@ -982,7 +1071,7 @@ pub(crate) fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32
                                             )
                                             .replace("{summary}", &summary);
                                             egui::WidgetInfo::selected(
-                                                egui::WidgetType::Checkbox,
+                                                egui::Role::CheckBox,
                                                 pick.enabled(),
                                                 checked,
                                                 label,
@@ -1322,11 +1411,11 @@ pub(crate) fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32
     });
     sticky_date(ui, &palette, app.locale, chat, &output, visible_day);
     let at_bottom =
-        output.state.offset.y + output.inner_rect.height() >= output.content_size.y - 24.0;
+        output.state.clamped_offset().y + output.inner_rect.height() >= output.content_size.y - 24.0;
     ui.ctx().data_mut(|data| {
         data.insert_temp(
             scroll_metrics_id(&chat.id),
-            (output.state.offset.y, output.inner_rect.height()),
+            (output.state.clamped_offset().y, output.inner_rect.height()),
         );
         #[cfg(test)]
         data.insert_temp(
@@ -1359,6 +1448,37 @@ pub(crate) fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32
     let fetching = conversation.fetching_phone;
     let fetching_explicit = conversation.phone_explicit;
     let exhausted = conversation.phone_exhausted;
+    // Older history that landed above the transcript keeps the reader's
+    // place: the page pushed the message they were reading down, so the
+    // offset follows it by the same height. Its bubble is the reference, so
+    // the day chip above it may come or go with the page without moving it;
+    // a row skipped far from the view falls back to its row top, which its
+    // space still places.
+    if app.scroll_anchor.is_some() {
+        // A jump of the reader's own wins over holding the previous place.
+        conversation.keep_place = None;
+    } else if let Some(id) = &keep_place {
+        // The page landed once something came before the row that was first
+        // last frame: a still-waiting request leaves it first.
+        let landed = first_top
+            .as_ref()
+            .is_some_and(|(first_id, _)| first_id == id)
+            && first_row_top
+                .as_ref()
+                .is_some_and(|(first_id, _)| first_id != id);
+        if landed {
+            if let (Some(before), Some(now)) = (keep_before, keep_drawn_top) {
+                grew_above = now - before.top();
+            } else if let (Some((_, was)), Some(now)) = (&first_top, keep_top) {
+                grew_above = now - was;
+            }
+            held_place = grew_above.abs() >= 0.5;
+            conversation.keep_place = None;
+        } else if complete && !awaiting_older {
+            // At the very start of the history there is nothing left to hold.
+            conversation.keep_place = None;
+        }
+    }
     conversation.rows = rows;
     if grew_above.abs() >= 0.5
         && !lay_out_all
@@ -1366,14 +1486,24 @@ pub(crate) fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32
         && !at_bottom
         && key_scroll.is_none_or(|scroll| scroll.kind != Scroll::Top)
     {
-        let mut state = output.state;
         let max_offset = (output.content_size.y - output.inner_rect.height()).max(0.0);
-        state.offset.y = (state.offset.y + grew_above).clamp(0.0, max_offset);
-        state.store(ui.ctx(), output.id);
+        let kept = output.state.clamped_offset();
+        let moved = vec2(kept.x, (kept.y + grew_above).clamp(0.0, max_offset));
+        super::widgets::scroll_offset_later(ui.ctx(), output.id, moved);
         ui.ctx()
             .request_discard("transcript rows above the viewport changed height");
     }
-    if first_show && pinned && !redo && (output.state.offset.y - offset).abs() >= 0.5 {
+    // Where the first row drew this frame, for the frame older history lands
+    // in: the row the reader was looking at is the one to hold in place.
+    ui.ctx().data_mut(|data| match first_row_top {
+        Some((id, top)) => {
+            data.insert_temp(first_top_id, (id, top));
+        }
+        None => {
+            data.remove::<(String, f32)>(first_top_id);
+        }
+    });
+    if first_show && pinned && !redo && (output.state.clamped_offset().y - offset).abs() >= 0.5 {
         ui.ctx().request_discard("scrolled to the end");
     }
     if reader_scrolled {
@@ -1452,11 +1582,12 @@ pub(crate) fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32
             .request_discard("lay out the current message far from the view");
     }
     let fits = output.content_size.y <= output.inner_rect.height() + 1.0;
-    let near_top = output.state.offset.y < 80.0;
+    let near_top = output.state.clamped_offset().y < 80.0;
     let explicit = near_top && !fits && !scroll_to_bottom;
     // A reader reaching the top while an automatic request waits claims it.
     let claim = fetching && explicit && !fetching_explicit;
-    if (near_top || fits)
+    if !held_place
+        && (near_top || fits)
         && ((!complete && !loading) || (complete && (!fetching || claim) && !exhausted))
     {
         actions.push(Action::LoadOlder {
@@ -1617,17 +1748,27 @@ pub(crate) fn typing_bubble(
                 let typing = typers
                     .iter()
                     .any(|(_, _, activity)| *activity == ChatActivity::Typing);
-                ui.horizontal(|ui| {
-                    if recording {
-                        theme::icon(ui, Icon::Mic, 18.0, palette.secondary);
-                    }
-                    if typing {
-                        typing_dots(ui, &palette);
-                    }
-                });
+                // Only as tall as the icon or the dots: `ui.horizontal` would
+                // stretch the row to a control's height and the bubble to
+                // twice a message's (#830).
+                let height = if recording { MIC_ICON } else { TYPING_DOTS.y };
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), height),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        if recording {
+                            theme::icon(ui, Icon::Mic, MIC_ICON, palette.secondary);
+                        }
+                        if typing {
+                            typing_dots(ui, &palette);
+                        }
+                    },
+                );
             })
             .response
             .rect;
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(typing_bubble_id(&view.chat.id), rect));
         ui.painter().set(
             backdrop,
             widgets::bubble_shape(
@@ -1642,18 +1783,35 @@ pub(crate) fn typing_bubble(
     });
 }
 
+/// The typing bubble's rect, recorded each frame it is drawn.
+pub fn typing_bubble_id(chat: &str) -> egui::Id {
+    egui::Id::unique(("typing-bubble", chat))
+}
+
+/// The recording icon's size in the typing bubble.
+const MIC_ICON: f32 = 18.0;
+/// The three dots' radius, the gap between them, and how far each lifts.
+const DOT_RADIUS: f32 = 3.0;
+const DOT_GAP: f32 = 5.0;
+const DOT_LIFT: f32 = 3.0;
+/// The space the typing dots take.
+const TYPING_DOTS: Vec2 = vec2(
+    DOT_RADIUS * 6.0 + DOT_GAP * 2.0,
+    DOT_RADIUS * 2.0 + DOT_LIFT,
+);
+
 pub(crate) fn typing_dots(ui: &mut egui::Ui, palette: &Palette) {
-    let radius = 3.0;
-    let gap = 5.0;
-    let lift = 3.0;
-    let (rect, _) = ui.allocate_exact_size(
-        vec2(radius * 6.0 + gap * 2.0, radius * 2.0 + lift),
-        Sense::hover(),
-    );
+    let radius = DOT_RADIUS;
+    let gap = DOT_GAP;
+    let lift = DOT_LIFT;
+    let (rect, _) = ui.allocate_exact_size(TYPING_DOTS, Sense::hover());
     if !ui.is_rect_visible(rect) {
         return;
     }
-    crate::motion::request_frame(ui.ctx());
+    // About 30 frames a second whatever the display's rate (#1149); drawn
+    // only while visible, and a hidden window gets no frames at all.
+    // Stepped while a screen reader is attached: see `motion`.
+    crate::motion::request_loop_frame(ui.ctx());
     let time = ui.input(|input| input.time);
     for index in 0..3 {
         let wave = ((time * std::f64::consts::TAU / 1.2) - f64::from(index) * 0.9).sin() as f32;
@@ -2228,26 +2386,32 @@ pub(crate) fn album_label(view: &View<'_>, members: &[Message]) -> String {
 }
 
 pub fn message_row_id(chat: &str, message: &str) -> egui::Id {
-    egui::Id::new(("message-row", chat, message))
+    egui::Id::unique(("message-row", chat, message))
 }
 
 /// The open chat's message list: its one Tab stop and its ListBox node.
 pub fn messages_list_id(chat: &str) -> egui::Id {
-    egui::Id::new(("messages-list", chat))
+    egui::Id::unique(("messages-list", chat))
+}
+
+/// Where a voice or audio player keeps the rect around its controls this
+/// frame, so a selecting row leaves them their clicks and drags (#1054).
+pub(crate) fn player_controls_id(chat: &str, message: &str) -> egui::Id {
+    bubble_id(chat, message).with("player-controls")
 }
 
 /// Stable message-bubble id used by interaction tests.
 pub fn bubble_id(chat: &str, message: &str) -> egui::Id {
-    egui::Id::new(("bubble", chat, message))
+    egui::Id::unique(("bubble", chat, message))
 }
 
 /// Where a voice message's speed chip was drawn, for interaction tests.
 pub fn speed_chip_id(chat: &str, message: &str) -> egui::Id {
-    egui::Id::new(("speed-chip", chat, message))
+    egui::Id::unique(("speed-chip", chat, message))
 }
 
 pub fn speed_button_id(chat: &str, message: &str, speed: f32) -> egui::Id {
-    egui::Id::new(("speed", chat, message, speed.to_bits()))
+    egui::Id::unique(("speed", chat, message, speed.to_bits()))
 }
 
 /// A selecting row's check box: an outline, or ticked in the accent.

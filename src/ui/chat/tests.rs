@@ -296,6 +296,43 @@ mod tests {
     }
 
     #[test]
+    fn a_contact_card_shows_the_number_its_buttons_use() {
+        let shown = |card: &str| {
+            shared_contact_number(&shared_contact_details(card, "Fallback").expect("a contact"))
+        };
+        // A card whose waid is not its written number shows the waid one,
+        // since Chat and Add go there.
+        assert_eq!(
+            shown(
+                "BEGIN:VCARD
+FN:Bank Support
+TEL;waid=447700900123:+1 800 555 0100
+END:VCARD"
+            ),
+            crate::util::phone("447700900123")
+        );
+        assert_eq!(
+            shown(
+                "BEGIN:VCARD
+FN:Alice
+TEL:+15550101234
+END:VCARD"
+            ),
+            crate::util::phone("15550101234")
+        );
+        // Without an account the card's own number is all there is.
+        assert_eq!(
+            shown(
+                "BEGIN:VCARD
+FN:Local
+TEL:555 0101
+END:VCARD"
+            ),
+            "555 0101"
+        );
+    }
+
+    #[test]
     fn a_local_number_names_no_account_and_stays_readable() {
         // Without a country code the digits are not a WhatsApp account.
         assert_eq!(
@@ -344,7 +381,45 @@ mod tests {
             attachment_name(&document("../../.bashrc"), cached),
             ".._.._.bashrc"
         );
+        assert_eq!(
+            attachment_name(&document("invoice\u{202E}fdp.scr"), cached),
+            "invoice_fdp.scr"
+        );
         assert_eq!(attachment_name(&document("  "), cached), "abc123.pdf");
+    }
+
+    #[test]
+    fn documents_without_pages_show_no_page_count() {
+        let locale = crate::i18n::Locale::English;
+        assert_eq!(page_count(locale, Some(0)), None, "an archive has no pages");
+        assert_eq!(page_count(locale, None), None);
+        assert_eq!(page_count(locale, Some(1)).as_deref(), Some("1 page"));
+        assert_eq!(page_count(locale, Some(12)).as_deref(), Some("12 pages"));
+    }
+
+    /// #947: a capital's ink sits in the middle of a one-line bubble, to
+    /// half a point. With 6 above and 5 below it sat a point low.
+    #[test]
+    fn a_capital_is_centred_in_a_text_bubble() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let margin = bubble_margin(&Palette::dark(), &message(Content::text("H")), false);
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            "H",
+            0.0,
+            egui::TextFormat::simple(theme::regular(BODY_SIZE), Color32::WHITE),
+        );
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let galley = ui.painter().layout_job(job.clone());
+            let ink = margin.top as f32 + widgets::cap_middle(&galley).expect("H has ink");
+            let bubble = (margin.top + margin.bottom) as f32 / 2.0 + galley.rect.height() / 2.0;
+            assert!(
+                (ink - bubble).abs() <= 0.5,
+                "the ink centres at {ink}, the bubble at {bubble}"
+            );
+        });
+        output.textures_delta.clear();
     }
 
     /// Builds synthetic attachment metadata for media-state and album regression tests.
@@ -1216,15 +1291,25 @@ mod tests {
         assert_eq!(state(&over, false).as_deref(), Some("not downloaded"));
     }
 
-    /// The typing dots animate at the display's rate, not a fixed timer.
+    /// The typing dots animate at a fixed rate, not every frame of a
+    /// high-refresh display (#1149).
     #[test]
-    fn typing_dots_repaint_every_frame() {
-        let ctx = egui::Context::default();
+    fn typing_dots_repaint_at_a_fixed_rate() {
+        let ctx = crate::motion::tests::reading(false);
         let palette = crate::theme::Palette::dark();
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| typing_dots(ui, &palette));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                predicted_dt: 1.0 / 144.0,
+                ..Default::default()
+            },
+            |ui| typing_dots(ui, &palette),
+        );
         output.textures_delta.clear();
         let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
-        assert_eq!(delay, std::time::Duration::ZERO);
+        assert!(
+            delay.abs_diff(crate::motion::LOOP_FRAME) < std::time::Duration::from_millis(1),
+            "{delay:?}"
+        );
     }
 
     /// With a screen reader attached the dots ask for a frame a step later,
@@ -1259,7 +1344,11 @@ mod tests {
             let time = 5.0 + f64::from(step) * 0.1;
             let (plain_delay, plain) = draw(false, time);
             let (stepped_delay, stepped) = draw(true, time);
-            assert_eq!(plain_delay, std::time::Duration::ZERO);
+            assert!(
+                plain_delay.abs_diff(crate::motion::LOOP_FRAME)
+                    < std::time::Duration::from_millis(1),
+                "{plain_delay:?}"
+            );
             assert!(
                 stepped_delay > std::time::Duration::from_millis(75)
                     && stepped_delay <= crate::motion::STEP,
@@ -1283,6 +1372,18 @@ mod tests {
         assert_eq!(standalone_trigger("hello @", 7, '@'), Some(6));
         assert_eq!(standalone_trigger("19:30", 3, ':'), None);
         assert_eq!(standalone_trigger("mail@example.com", 5, '@'), None);
+    }
+
+    #[test]
+    fn keys_scroll_the_mention_list_to_the_chosen_member() {
+        // Up from the first of eight members wraps to the last, below the
+        // five rows in view.
+        assert_eq!(reveal_row(7, 5, 38.0, 0.0), 3.0 * 38.0);
+        // Down from the last wraps to the first, above them.
+        assert_eq!(reveal_row(0, 5, 38.0, 3.0 * 38.0), 0.0);
+        // A row already in view leaves the list where it is.
+        assert_eq!(reveal_row(4, 5, 38.0, 2.0 * 38.0), 2.0 * 38.0);
+        assert_eq!(reveal_row(2, 5, 38.0, 0.0), 0.0);
     }
 
     #[test]
@@ -1735,13 +1836,14 @@ mod reaction_tests {
             assert!(measured.contains(label), "menu width leaves out {label}");
         }
         // The fixtures reach every entry a list row's menu can show. A private
-        // reply starts from the group on screen, so only the chat offers it.
+        // reply starts from the group on screen, and Copy link only appears
+        // when right-clicking a link inside a chat bubble.
         let undrawn: Vec<&str> = measured
             .iter()
             .map(String::as_str)
             .filter(|label| !labels.iter().any(|drawn| drawn == label))
             .collect();
-        assert_eq!(undrawn, ["Reply privately"]);
+        assert_eq!(undrawn, ["Reply privately", "Copy link"]);
         // Hover texts are not in the accessibility tree (React with any
         // emoji is, as its button's name).
         labels.extend(["React with any emoji".into(), "Remove your reaction".into()]);

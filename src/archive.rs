@@ -219,6 +219,18 @@ END;
 -- One person can be both a privacy id and a phone number; merging the two
 -- looks receipts up by recipient, and the primary key cannot serve that.
 CREATE INDEX IF NOT EXISTS group_receipts_by_recipient ON group_receipts (recipient);
+-- An edit goes out under an id of its own, which its receipts may name.
+CREATE TABLE IF NOT EXISTS edit_ids (
+    chat TEXT NOT NULL,
+    edit TEXT NOT NULL,
+    id TEXT NOT NULL,
+    PRIMARY KEY (chat, edit)
+);
+-- Deleting a message looks its edits up by the message.
+CREATE INDEX IF NOT EXISTS edit_ids_by_message ON edit_ids (chat, id);
+CREATE TRIGGER IF NOT EXISTS delete_edit_ids AFTER DELETE ON messages BEGIN
+    DELETE FROM edit_ids WHERE chat = OLD.chat AND id = OLD.id;
+END;
 ";
 
 const CHAT_COLUMNS: &str =
@@ -554,9 +566,14 @@ impl Archive {
         Ok(())
     }
 
+    /// Whether writes made now may still roll back with an open batch.
+    pub fn in_batch(&self) -> bool {
+        !self.connection.is_autocommit()
+    }
+
     #[cfg(test)]
     pub(crate) fn in_batch_for_test(&self) -> bool {
-        !self.connection.is_autocommit()
+        self.in_batch()
     }
 
     #[cfg(test)]
@@ -876,9 +893,20 @@ impl Archive {
 
     /// Applies disappearing-message metadata unless a newer setting is stored.
     pub fn set_ephemeral(&self, id: &str, expiration: u32, setting_timestamp: i64) -> Result<bool> {
+        // The phone can report the setting time in milliseconds. Compare in
+        // seconds, including a millisecond time an older build stored, or that
+        // value outranks every later change.
+        let setting_timestamp = if setting_timestamp > 100_000_000_000 {
+            setting_timestamp / 1000
+        } else {
+            setting_timestamp
+        };
         Ok(self.connection.execute(
             "UPDATE chats SET ephemeral_expiration = ?2, ephemeral_setting_timestamp = ?3
-             WHERE id = ?1 AND (ephemeral_setting_timestamp IS NULL OR ephemeral_setting_timestamp <= ?3)",
+             WHERE id = ?1 AND (ephemeral_setting_timestamp IS NULL
+                 OR CASE WHEN ephemeral_setting_timestamp > 100000000000
+                     THEN ephemeral_setting_timestamp / 1000
+                     ELSE ephemeral_setting_timestamp END <= ?3)",
             params![id, expiration, setting_timestamp],
         )? > 0)
     }
@@ -1422,12 +1450,13 @@ impl Archive {
                     ELSE MAX(pending_unread, (SELECT pending_unread FROM chats WHERE id = ?1)) END,
                 ephemeral_expiration = CASE
                     WHEN (SELECT ephemeral_setting_timestamp FROM chats WHERE id = ?1) IS NOT NULL
-                        AND (ephemeral_setting_timestamp IS NULL OR (SELECT ephemeral_setting_timestamp FROM chats WHERE id = ?1) >= ephemeral_setting_timestamp)
+                        AND (ephemeral_setting_timestamp IS NULL OR (SELECT CASE WHEN ephemeral_setting_timestamp > 100000000000 THEN ephemeral_setting_timestamp / 1000 ELSE ephemeral_setting_timestamp END FROM chats WHERE id = ?1)
+                            >= CASE WHEN ephemeral_setting_timestamp > 100000000000 THEN ephemeral_setting_timestamp / 1000 ELSE ephemeral_setting_timestamp END)
                     THEN (SELECT ephemeral_expiration FROM chats WHERE id = ?1)
                     ELSE ephemeral_expiration END,
-                ephemeral_setting_timestamp = CASE WHEN ephemeral_setting_timestamp IS NULL THEN (SELECT ephemeral_setting_timestamp FROM chats WHERE id = ?1)
-                    WHEN (SELECT ephemeral_setting_timestamp FROM chats WHERE id = ?1) IS NULL THEN ephemeral_setting_timestamp
-                    ELSE MAX(ephemeral_setting_timestamp, (SELECT ephemeral_setting_timestamp FROM chats WHERE id = ?1)) END,
+                ephemeral_setting_timestamp = CASE WHEN ephemeral_setting_timestamp IS NULL THEN (SELECT CASE WHEN ephemeral_setting_timestamp > 100000000000 THEN ephemeral_setting_timestamp / 1000 ELSE ephemeral_setting_timestamp END FROM chats WHERE id = ?1)
+                    WHEN (SELECT ephemeral_setting_timestamp FROM chats WHERE id = ?1) IS NULL THEN CASE WHEN ephemeral_setting_timestamp > 100000000000 THEN ephemeral_setting_timestamp / 1000 ELSE ephemeral_setting_timestamp END
+                    ELSE MAX(CASE WHEN ephemeral_setting_timestamp > 100000000000 THEN ephemeral_setting_timestamp / 1000 ELSE ephemeral_setting_timestamp END, (SELECT CASE WHEN ephemeral_setting_timestamp > 100000000000 THEN ephemeral_setting_timestamp / 1000 ELSE ephemeral_setting_timestamp END FROM chats WHERE id = ?1)) END,
                 notification_sound = COALESCE(notification_sound, (SELECT notification_sound FROM chats WHERE id = ?1)),
                 voice_speed = COALESCE(voice_speed, (SELECT voice_speed FROM chats WHERE id = ?1)),
                 history_start = MAX(history_start, COALESCE((SELECT history_start FROM chats WHERE id = ?1), 0))
@@ -2311,6 +2340,7 @@ impl Archive {
             "messages",
             "motion_clips",
             "group_receipts",
+            "edit_ids",
             "polls",
             "poll_history",
             "local_chat_labels",
@@ -2460,6 +2490,48 @@ impl Archive {
     /// Attachment paths of one chat.
     fn chat_media(&self, chat: &str) -> Result<Vec<PathBuf>> {
         self.cached_media("m.chat = ?1", params![chat])
+    }
+
+    /// Attachment paths of message `id` in any of `chats` (one chat, or its
+    /// phone-number and privacy-id aliases) that no other message uses. Read
+    /// before the message is deleted or revoked, so its files can go too.
+    pub fn files_only_in(&self, chats: &[String], id: &str) -> Result<Vec<PathBuf>> {
+        let chats = serde_json::to_string(chats).unwrap_or_default();
+        let mut files = self.cached_media(
+            "m.id = ?2 AND m.chat IN (SELECT value FROM json_each(?1))",
+            params![chats, id],
+        )?;
+        files.sort();
+        files.dedup();
+        let mut only = Vec::new();
+        for file in files {
+            if !self.file_used_outside(&chats, id, &file)? {
+                only.push(file);
+            }
+        }
+        Ok(only)
+    }
+
+    /// Whether any message points at `file`, such as a forward made here of
+    /// the message a late download belonged to.
+    pub fn file_in_use(&self, file: &Path) -> Result<bool> {
+        self.file_used_outside("[]", "", file)
+    }
+
+    /// Whether a message other than `id` in the JSON list `chats` points at
+    /// `file`, as an attachment, a card or carousel picture, or a motion clip.
+    fn file_used_outside(&self, chats: &str, id: &str, file: &Path) -> Result<bool> {
+        self.connection
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM messages
+                     WHERE NOT (id = ?2 AND chat IN (SELECT value FROM json_each(?1)))
+                       AND (json_extract(content, '$.media.path') = ?3
+                            OR json_extract(content, '$.card.image.path') = ?3
+                            OR json_extract(content, '$.motion.path') = ?3
+                            OR EXISTS (SELECT 1 FROM json_each(content, '$.card.carousel') c
+                                       WHERE json_extract(c.value, '$.image.path') = ?3)))",
+            )?
+            .query_row(params![chats, id, file.to_string_lossy()], |row| row.get(0))
     }
 
     /// Attachment paths of the messages matching `filter` (over `messages m`),
@@ -2740,6 +2812,49 @@ impl Archive {
         content: &Content,
         edited: bool,
     ) -> Result<bool> {
+        // A revoke's writes land together, or a failed one leaves the row
+        // as it was for a retry.
+        let batch = Batch::begin(&self.connection)?;
+        let changed = self.write_content(chat, id, content, edited)?;
+        if matches!(content, Content::Revoked) {
+            self.forget_revoked(chat, id)?;
+        }
+        batch.commit()?;
+        Ok(changed)
+    }
+
+    /// Shows a message we are deleting for everyone as deleted, keeping its
+    /// original protobuf, preview picture, pin and motion clip until
+    /// WhatsApp accepts the revoke ([`Archive::forget_revoked`]): should the
+    /// send fail, [`Archive::set_content`] with the old content restores it.
+    pub fn mark_revoking(&self, chat: &str, id: &str) -> Result<bool> {
+        self.write_content(chat, id, &Content::Revoked, false)
+    }
+
+    /// Lets go of what a message deleted for everyone has nothing left to
+    /// serve: the original protobuf (body, media keys), the preview picture,
+    /// its pin, and a motion photo's clip with the keys to fetch it. Only a
+    /// row still shown as revoked is touched; false when there was none.
+    pub fn forget_revoked(&self, chat: &str, id: &str) -> Result<bool> {
+        let batch = Batch::begin(&self.connection)?;
+        let changed = batch.execute(
+            "UPDATE messages SET raw = NULL, thumbnail = NULL
+             WHERE chat = ?1 AND id = ?2 AND json_valid(content)
+               AND json_extract(content, '$.kind') = 'revoked'",
+            params![chat, id],
+        )?;
+        if changed > 0 {
+            self.delete_pin(chat, id)?;
+            batch.execute(
+                "DELETE FROM motion_clips WHERE chat = ?1 AND parent = ?2",
+                params![chat, id],
+            )?;
+        }
+        batch.commit()?;
+        Ok(changed > 0)
+    }
+
+    fn write_content(&self, chat: &str, id: &str, content: &Content, edited: bool) -> Result<bool> {
         let changed = self.connection.execute(
             "UPDATE messages SET content = ?3, edited = ?4 WHERE chat = ?1 AND id = ?2",
             params![
@@ -2749,10 +2864,6 @@ impl Archive {
                 edited
             ],
         )?;
-        if matches!(content, Content::Revoked) {
-            // Deleted for everyone: the message is gone, so its pin is too.
-            self.delete_pin(chat, id)?;
-        }
         Ok(changed > 0)
     }
 
@@ -2836,7 +2947,7 @@ impl Archive {
                 |row| {
                     Ok(Contact {
                         id: row.get(0)?,
-                        full_name: row.get(1)?,
+                        full_name: saved_name(row.get(1)?),
                         first_name: row.get(2)?,
                         push_name: row.get(3)?,
                     })
@@ -2852,7 +2963,7 @@ impl Archive {
         let rows = statement.query_map([], |row| {
             Ok(Contact {
                 id: row.get(0)?,
-                full_name: row.get(1)?,
+                full_name: saved_name(row.get(1)?),
                 first_name: row.get(2)?,
                 push_name: row.get(3)?,
             })
@@ -2958,9 +3069,15 @@ impl Archive {
     /// Clears all archived data during unlinking.
     pub fn clear(&self) -> Result<()> {
         self.connection.execute_batch(
-            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
+            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
         )
     }
+}
+
+/// A stored saved name, unless it is only a phone number: history once filed
+/// WhatsApp's masked number (`+55∙∙∙∙∙∙∙∙12`) as one, hiding the profile name.
+fn saved_name(name: Option<String>) -> Option<String> {
+    name.filter(|name| !crate::model::is_number_only(name))
 }
 
 #[cfg(test)]
@@ -4053,6 +4170,104 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn ephemeral_setting_in_milliseconds_does_not_block_later_changes() {
+        let archive = Archive::in_memory().expect("opens");
+        let chat = "1@s.whatsapp.net";
+        archive.ensure_chat(chat, "Ada").expect("chat");
+
+        // The phone can report the setting time in milliseconds.
+        assert!(
+            archive
+                .set_ephemeral(chat, 604_800, 1_795_455_896_000)
+                .expect("ms")
+        );
+        assert!(
+            archive
+                .set_ephemeral(chat, 0, 1_795_466_124)
+                .expect("newer")
+        );
+        assert_eq!(
+            archive.ephemeral_expiration(chat).expect("expiration"),
+            Some(0)
+        );
+        assert!(
+            !archive
+                .set_ephemeral(chat, 86_400, 1_795_455_000_000)
+                .expect("older ms")
+        );
+        assert_eq!(
+            archive.ephemeral_expiration(chat).expect("expiration"),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn merging_a_privacy_id_keeps_its_newer_timer_over_a_millisecond_one() {
+        let archive = Archive::in_memory().expect("opens");
+        let phone = "1@s.whatsapp.net";
+        let lid = "9@lid";
+        archive.ensure_chat(phone, "Ada").expect("phone chat");
+        archive.ensure_chat(lid, "Ada").expect("lid chat");
+        // The phone-number row holds an older time in milliseconds.
+        archive
+            .connection
+            .execute(
+                "UPDATE chats SET ephemeral_expiration = 604800,
+                 ephemeral_setting_timestamp = 1795455896000 WHERE id = ?1",
+                params![phone],
+            )
+            .expect("seed");
+        assert!(archive.set_ephemeral(lid, 0, 1_795_466_124).expect("newer"));
+
+        archive.put_lid("9", "1").expect("merge");
+
+        assert_eq!(
+            archive.ephemeral_expiration(phone).expect("expiration"),
+            Some(0)
+        );
+        let stored: Option<i64> = archive
+            .connection
+            .query_row(
+                "SELECT ephemeral_setting_timestamp FROM chats WHERE id = ?1",
+                params![phone],
+                |row| row.get(0),
+            )
+            .expect("timestamp");
+        assert_eq!(stored, Some(1_795_466_124));
+    }
+
+    #[test]
+    fn a_stored_millisecond_setting_does_not_block_later_changes() {
+        let archive = Archive::in_memory().expect("opens");
+        let chat = "1@s.whatsapp.net";
+        archive.ensure_chat(chat, "Ada").expect("chat");
+        // Archives written before the fix may hold a millisecond time.
+        archive
+            .connection
+            .execute(
+                "UPDATE chats SET ephemeral_expiration = 604800,
+                 ephemeral_setting_timestamp = 1795455896000 WHERE id = ?1",
+                params![chat],
+            )
+            .expect("seed");
+
+        assert!(
+            !archive
+                .set_ephemeral(chat, 86_400, 1_795_455_000)
+                .expect("older")
+        );
+        assert!(
+            archive
+                .set_ephemeral(chat, 0, 1_795_466_124)
+                .expect("newer")
+        );
+        assert_eq!(
+            archive.ephemeral_expiration(chat).expect("expiration"),
+            Some(0)
+        );
+    }
+
+    #[test]
     fn live_location_round_trips_and_upserts_in_place() {
         let archive = Archive::in_memory().expect("opens");
         let chat = "1@s.whatsapp.net";
@@ -4584,6 +4799,96 @@ pub(crate) mod tests {
         chat.to_owned()
     }
 
+    #[test]
+    fn a_revoked_message_lets_go_of_its_protobuf_and_its_own_files() {
+        let archive = Archive::in_memory().expect("archive");
+        let chat = "peer@s.whatsapp.net";
+        archive.ensure_chat(chat, "Somebody").expect("chat");
+        let image = |id: &str, file: &str| {
+            let mut row = message(chat, id, 100, false);
+            row.content = Content::Image {
+                motion: None,
+                caption: None,
+                media: crate::model::Media {
+                    mime: "image/jpeg".into(),
+                    size: 1,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path: None,
+                    state: crate::model::MediaState::Idle,
+                },
+            };
+            row.thumbnail = Some(vec![1, 2, 3]);
+            archive.insert_message(&row, Some(b"raw")).expect("insert");
+            archive
+                .set_media_path(chat, id, Path::new(file))
+                .expect("media path");
+        };
+        image("own", "own.jpg");
+        archive
+            .put_motion_clip(chat, "own", chat, b"clip")
+            .expect("motion clip");
+        // A forward made here points at the file its original downloaded.
+        image("original", "shared.jpg");
+        image("forward", "shared.jpg");
+        let here = [chat.to_owned()];
+        assert_eq!(
+            archive.files_only_in(&here, "own").unwrap(),
+            vec![PathBuf::from("own.jpg")]
+        );
+        assert!(archive.files_only_in(&here, "original").unwrap().is_empty());
+
+        assert!(
+            archive
+                .set_content(chat, "own", &Content::Revoked, false)
+                .unwrap()
+        );
+        assert_eq!(archive.raw(chat, "own").unwrap(), None);
+        assert_eq!(archive.motion_clip(chat, "own").unwrap(), None);
+        let revoked = archive.message(chat, "own").unwrap().unwrap();
+        assert!(matches!(revoked.content, Content::Revoked));
+        assert_eq!(revoked.thumbnail, None);
+        assert!(archive.files_only_in(&here, "own").unwrap().is_empty());
+        // An edit keeps them.
+        let edited = Content::text("edited".to_owned());
+        assert!(archive.set_content(chat, "forward", &edited, true).unwrap());
+        assert_eq!(
+            archive.raw(chat, "forward").unwrap().as_deref(),
+            Some(&b"raw"[..])
+        );
+        assert!(
+            archive
+                .message(chat, "forward")
+                .unwrap()
+                .unwrap()
+                .thumbnail
+                .is_some()
+        );
+
+        archive.delete_message(chat, "forward").expect("delete");
+        assert_eq!(
+            archive.files_only_in(&here, "original").unwrap(),
+            vec![PathBuf::from("shared.jpg")]
+        );
+        // A carousel card's picture counts as a use too.
+        archive
+            .insert_message(&message(chat, "carousel", 300, false), None)
+            .expect("insert");
+        archive
+            .connection
+            .execute(
+                "UPDATE messages SET content = json_set(content, '$.card',
+                     json('{\"carousel\": [{\"image\": {\"path\": \"shared.jpg\"}}]}'))
+                 WHERE chat = ?1 AND id = 'carousel'",
+                params![chat],
+            )
+            .expect("carousel card");
+        assert!(archive.files_only_in(&here, "original").unwrap().is_empty());
+        assert!(archive.file_in_use(Path::new("shared.jpg")).unwrap());
+        assert!(!archive.file_in_use(Path::new("own.jpg")).unwrap());
+    }
+
     /// Every table keyed by chat besides `chats` itself.
     const CHAT_TABLES: [&str; 8] = [
         "messages",
@@ -5080,6 +5385,27 @@ pub(crate) mod tests {
                 .expect("reads")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_masked_number_is_no_saved_name() {
+        let archive = Archive::in_memory().expect("opens");
+        let id = "554100000046@s.whatsapp.net";
+        archive
+            .upsert_contact(&Contact {
+                id: id.into(),
+                full_name: Some(
+                    "+55\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}\u{2219}46".into(),
+                ),
+                first_name: None,
+                push_name: Some("Janderson".into()),
+            })
+            .expect("stores");
+        let stored = archive.contact(id).expect("reads").expect("exists");
+        assert_eq!(stored.full_name, None);
+        assert_eq!(stored.display_name(), Some("Janderson"));
+        let listed = archive.contacts().expect("lists");
+        assert_eq!(listed[0].full_name, None);
     }
 
     #[test]

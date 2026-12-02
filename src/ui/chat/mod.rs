@@ -125,7 +125,7 @@ impl ChatView {
             wallpaper::paint(ui, &app.wallpaper());
         }
         if app.palette.vibrant() {
-            let layer = egui::LayerId::new(egui::Order::Middle, ui.id().with("chat-header"));
+            let layer = egui::LayerId::new(egui::Order::Middle, ui.scope_id().with("chat-header"));
             let bar = ui
                 .scope_builder(egui::UiBuilder::new().layer_id(layer), |ui| {
                     let glass = ui.painter().add(egui::Shape::Noop);

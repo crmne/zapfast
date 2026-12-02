@@ -519,7 +519,14 @@ impl fastframe_theme::Palette for Palette {
         }
         if given.contains("accent") {
             if !given.contains("bubble_out") {
-                self.bubble_out = self.surface.lerp_to_gamma(self.accent, 0.24);
+                // Less of the accent where that much would leave the text
+                // under 4.5:1 (Catppuccin Frappe's mauve).
+                let mut tint = 0.24;
+                self.bubble_out = self.surface.lerp_to_gamma(self.accent, tint);
+                while tint > 0.1 && contrast(self.text, self.bubble_out) < 4.5 {
+                    tint -= 0.02;
+                    self.bubble_out = self.surface.lerp_to_gamma(self.accent, tint);
+                }
             }
             if !given.contains("link") {
                 self.link = self.accent;
@@ -657,7 +664,10 @@ fn tabular_family(weight: fastframe_fonts::Weight) -> egui::FontFamily {
 /// Installs fonts, icons, and base style.
 pub fn install(ctx: &egui::Context) {
     install_fonts(ctx);
-    egui_extras::install_image_loaders(ctx);
+    // A size-bounded image loader on top of egui_extras', so a received
+    // thumbnail or photo declaring absurd dimensions cannot allocate past a
+    // ceiling (a zero-click DoS otherwise); see `crate::bounded_image`.
+    crate::bounded_image::install(ctx);
     // Served by a loader that never forgets them, so `reduce_texture_memory`
     // below cannot leave an icon drawn at two sizes without bytes.
     fastframe_icons::install::<Icon>(ctx);
@@ -1011,9 +1021,8 @@ pub fn icon_button(
     let edge = size + ICON_BUTTON_PAD;
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(edge), Sense::click());
     reveal_focus(&response);
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tooltip)
-    });
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tooltip));
     if ui.is_rect_visible(rect) {
         let tint = if response.hovered() || response.has_focus() {
             hover
@@ -1050,9 +1059,8 @@ pub fn circle_button(
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::click());
     reveal_focus(&response);
     focus_outline_on_fill(ui, response.id, rect, diameter / 2.0, fill);
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tooltip)
-    });
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tooltip));
     if ui.is_rect_visible(rect) {
         let hovered = response.hovered();
         let grow = if hovered { 1.05 } else { 1.0 };
@@ -1078,7 +1086,7 @@ pub fn circle_button(
 pub fn mark(ui: &egui::Ui, center: egui::Pos2, diameter: f32) {
     let ctx = ui.ctx();
     let pixels = (diameter * ctx.pixels_per_point()).round().max(1.0) as usize;
-    let id = egui::Id::new(("zapfast-mark", pixels));
+    let id = egui::Id::unique(("zapfast-mark", pixels));
     let texture = match ctx.data_mut(|data| data.get_temp::<egui::TextureHandle>(id)) {
         Some(texture) => texture,
         None => {
@@ -1154,9 +1162,7 @@ pub fn pill_button(ui: &mut egui::Ui, palette: &Palette, label: &str, primary: b
             Color32::TRANSPARENT
         },
     );
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
-    });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     // A disabled Ui already fades the painter; it must not react to hover.
     let enabled = ui.is_enabled();
     if ui.is_rect_visible(rect) {
@@ -1206,7 +1212,7 @@ pub fn soft_button(
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     reveal_focus(&response);
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), active, label)
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, label)
     });
     focus_outline(ui, response.id, rect, rect.height() / 2.0);
     if ui.is_rect_visible(rect) {
@@ -1246,7 +1252,7 @@ pub fn soft_button_width(ui: &egui::Ui, label: &str, icon: bool) -> f32 {
 
 /// Whether focus last moved by keyboard, like the web's `:focus-visible`.
 pub fn keyboard_focus_id() -> egui::Id {
-    egui::Id::new("keyboard-focus")
+    egui::Id::unique("keyboard-focus")
 }
 
 /// The visible control may be larger than its text editor, or circular rather
@@ -1494,7 +1500,7 @@ pub fn readable_on(background: Color32, color: Color32, toward: Color32, target:
 pub fn macos_chrome(ctx: &egui::Context) -> bool {
     #[cfg(any(test, feature = "demo"))]
     if ctx.data(|data| {
-        data.get_temp::<bool>(egui::Id::new("macos-preview"))
+        data.get_temp::<bool>(egui::Id::unique("macos-preview"))
             .unwrap_or(false)
     }) {
         return true;
@@ -1505,7 +1511,7 @@ pub fn macos_chrome(ctx: &egui::Context) -> bool {
 
 #[cfg(any(test, feature = "demo"))]
 pub fn preview_macos(ctx: &egui::Context) {
-    ctx.data_mut(|data| data.insert_temp(egui::Id::new("macos-preview"), true));
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("macos-preview"), true));
 }
 
 /// Horizontal clearance for the window's buttons at the left of its top
@@ -1569,7 +1575,7 @@ pub fn caption_footprint(ctx: &egui::Context) -> fastframe_titlebar::Footprint {
 
 #[cfg(any(test, feature = "demo"))]
 fn titlebar_preview_id() -> egui::Id {
-    egui::Id::new("titlebar-preview")
+    egui::Id::unique("titlebar-preview")
 }
 
 /// Lays the window out around drawn caption buttons taking `footprint`, for
@@ -1884,7 +1890,7 @@ mod tests {
     #[test]
     fn spotifast_palettes_also_colour_the_conversation() {
         let themes: Vec<_> = presets().collect();
-        assert_eq!(themes.len(), 8);
+        assert_eq!(themes.len(), 10);
         for theme in themes {
             let palette = theme.palette;
             assert_eq!(palette.chat, palette.window);

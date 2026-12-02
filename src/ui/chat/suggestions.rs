@@ -282,6 +282,30 @@ pub(crate) fn emoji_suggestions(app: &mut App, ui: &mut egui::Ui, field: egui::I
     }
 }
 
+/// Where the chosen member's row was drawn, for interaction tests.
+#[cfg(test)]
+pub fn mention_row_test_id() -> egui::Id {
+    egui::Id::unique("mention-selected-row")
+}
+
+/// How many members the mention list shows before it scrolls.
+const MENTION_ROWS: usize = 5;
+
+/// The scroll offset that brings row `selected` into a list showing `visible`
+/// rows of `row_height`, moving as little as it can from `offset`.
+pub(crate) fn reveal_row(selected: usize, visible: usize, row_height: f32, offset: f32) -> f32 {
+    let top = selected as f32 * row_height;
+    let bottom = top + row_height;
+    let height = visible as f32 * row_height;
+    if top < offset {
+        top
+    } else if bottom > offset + height {
+        bottom - height
+    } else {
+        offset
+    }
+}
+
 /// Group-member suggestions above the composer.
 pub(crate) fn mention_picker(app: &mut App, ui: &mut egui::Ui, chat: &Chat, field: egui::Id) {
     let cursor = egui::TextEdit::load_state(ui.ctx(), field)
@@ -311,27 +335,47 @@ pub(crate) fn mention_picker(app: &mut App, ui: &mut egui::Ui, chat: &Chat, fiel
     let palette = app.palette;
     let everyone_alias = crate::mentions::everyone_alias(app.locale);
 
+    // The list draws only the rows in view, so a row the keys pick off screen
+    // cannot scroll itself in: the list scrolls to it instead.
+    let offset_id = egui::Id::unique("mention-members-offset");
+    let pointer_moved = ui.input(|input| input.pointer.is_moving());
+
     let list = widgets::raised(ui, &palette, suggestion_frame(&palette), |ui| {
         let row_height = 38.0;
-        egui::ScrollArea::vertical()
+        // `show_rows` places the rows with the spacing from outside its
+        // closure: with any gap there, the rows it scrolls to sit lower than
+        // the ones it draws.
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let visible = candidates.len().min(MENTION_ROWS);
+        let mut area = egui::ScrollArea::vertical()
             .id_salt("mention-members")
-            .max_height(row_height * candidates.len().min(5) as f32)
-            .auto_shrink([false, true])
-            .show_rows(ui, row_height, candidates.len(), |ui, range| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for index in range {
-                    let (id, label) = &candidates[index];
-                    let (rect, response) = ui.allocate_exact_size(
-                        vec2(ui.available_width(), row_height),
-                        Sense::click(),
-                    );
-                    if index == app.mention_selected || response.hovered() {
-                        ui.painter().rect_filled(
-                            rect,
-                            SUGGESTION_ROW_RADIUS,
-                            palette.surface_hover,
-                        );
-                    }
+            .max_height(row_height * visible as f32)
+            .auto_shrink([false, true]);
+        if down || up {
+            let offset = ui
+                .ctx()
+                .data(|data| data.get_temp::<f32>(offset_id))
+                .unwrap_or(0.0);
+            area = area.vertical_scroll_offset(reveal_row(
+                app.mention_selected,
+                visible,
+                row_height,
+                offset,
+            ));
+        }
+        let output = area.show_rows(ui, row_height, candidates.len(), |ui, range| {
+            for index in range {
+                let (id, label) = &candidates[index];
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::click());
+                #[cfg(test)]
+                if index == app.mention_selected {
+                    ui.data_mut(|data| data.insert_temp(mention_row_test_id(), rect));
+                }
+                if index == app.mention_selected {
+                    ui.painter()
+                        .rect_filled(rect, SUGGESTION_ROW_RADIUS, palette.surface_hover);
+                }
                     let avatar = Rect::from_center_size(
                         pos2(rect.left() + 19.0, rect.center().y),
                         Vec2::splat(28.0),
@@ -399,20 +443,20 @@ pub(crate) fn mention_picker(app: &mut App, ui: &mut egui::Ui, chat: &Chat, fiel
                         ),
                         palette.secondary,
                     );
-                    if response.hovered() {
-                        app.mention_selected = index;
-                    }
-                    if (down || up) && index == app.mention_selected {
-                        response.scroll_to_me(Some(Align::Center));
-                    }
-                    if response
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        picked = Some((id.clone(), label.clone()));
-                    }
+                // Only a moving pointer takes the choice: one resting
+                // over the list would take it back from the keys.
+                if response.hovered() && pointer_moved {
+                    app.mention_selected = index;
                 }
-            });
+                if response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    picked = Some((id.clone(), label.clone()));
+                }
+            }
+        });
+        ui.data_mut(|data| data.insert_temp(offset_id, output.state.clamped_offset().y));
     });
     ui.ctx()
         .data_mut(|data| data.insert_temp(suggestion_list_id(), list.response.rect));

@@ -65,7 +65,7 @@ pub fn idle_text_cursor(ui: &mut egui::Ui, user_input: bool) -> Option<CursorSty
     } else {
         None
     };
-    let id = egui::Id::new("idle-text-cursor");
+    let id = egui::Id::unique("idle-text-cursor");
     let mut activity = ctx.data_mut(|data| data.get_temp::<CursorActivity>(id).unwrap_or_default());
     let blink = activity.blinking(now, focus, user_input);
     ctx.data_mut(|data| data.insert_temp(id, activity));
@@ -98,6 +98,20 @@ pub fn request_frame(ctx: &egui::Context) {
     }
 }
 
+/// The wait between frames of a decorative animation that loops for as long
+/// as its state lasts, such as the typing dots: about 30 frames a second
+/// whatever the display's refresh rate. Every frame relays out the whole
+/// window, and at 144 Hz a contact typing kept half a core busy (#1149).
+pub const LOOP_FRAME: Duration = Duration::from_micros(33_333);
+
+/// Asks for the next frame of a looping decorative animation a
+/// [`LOOP_FRAME`] after this one, or a [`STEP`] while a screen reader is
+/// attached.
+#[track_caller]
+pub fn request_loop_frame(ctx: &egui::Context) {
+    request_frame_after(ctx, LOOP_FRAME);
+}
+
 /// Like [`request_frame`], for an animation that already waits `delay`
 /// between frames: at least a [`STEP`] while a screen reader is attached.
 #[track_caller]
@@ -123,7 +137,7 @@ pub fn egui_spinner(ui: &mut egui::Ui) -> egui::Response {
     // The same size, node and stroke as `egui::Spinner`, but stepped.
     let size = ui.style().spacing.interact_size.y;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::new(egui::WidgetType::ProgressIndicator));
+    response.widget_info(|| egui::WidgetInfo::new(egui::Role::ProgressIndicator));
     if ui.is_rect_visible(rect) {
         request_frame(ui.ctx());
         let color = ui.visuals().strong_text_color();
@@ -154,8 +168,8 @@ pub(crate) mod tests {
 
     #[test]
     fn idle_cursor_stays_visible_and_resumes_on_input_or_focus_change() {
-        let first = egui::Id::new("first");
-        let second = egui::Id::new("second");
+        let first = egui::Id::unique("first");
+        let second = egui::Id::unique("second");
         let mut activity = CursorActivity::default();
         assert!(!activity.blinking(0.0, None, false));
         assert!(activity.blinking(1.0, Some(first), false));
@@ -171,14 +185,17 @@ pub(crate) mod tests {
     #[test]
     fn idle_text_field_does_not_keep_requesting_cursor_repaints() {
         let ctx = reading(false);
-        let field = egui::Id::new("idle-field");
+        let field = egui::Id::unique("idle-field");
         ctx.memory_mut(|memory| memory.request_focus(field));
         let mut text = String::new();
         let mut draw = |ui: &mut egui::Ui| {
             let _cursor_style = idle_text_cursor(ui, false);
             ui.add(egui::TextEdit::singleline(&mut text).id(field));
         };
+        // egui styles a widget it has not seen before by its default state
+        // and asks for another pass to style it right.
         let _ = delay_after(&ctx, 1.0, &mut draw);
+        let _ = delay_after(&ctx, 1.1, &mut draw);
         let (idle, _) = delay_after(&ctx, 7.0, &mut draw);
         assert!(idle > Duration::from_secs(1), "idle redraw in {idle:?}");
 
@@ -192,11 +209,11 @@ pub(crate) mod tests {
     #[test]
     fn idle_modal_field_stops_blinking_and_restores_the_context_style() {
         let ctx = reading(false);
-        let field = egui::Id::new("modal-field");
+        let field = egui::Id::unique("modal-field");
         let mut text = String::new();
         let mut draw = |ui: &mut egui::Ui| {
             let _cursor_style = idle_text_cursor(ui, false);
-            egui::Modal::new(egui::Id::new("modal")).show(ui.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("modal")).show(ui.ctx(), |ui| {
                 ui.add(egui::TextEdit::singleline(&mut text).id(field));
             });
         };
@@ -252,10 +269,9 @@ pub(crate) mod tests {
         panic!("egui kept asking for frames");
     }
 
-    /// egui subtracts its predicted frame time, 1/60 s by default, from
-    /// every delay: a step is asked for as about 83 ms.
+    /// A delay of one step: egui waits as long as it is asked to.
     fn is_a_step(delay: Duration) -> bool {
-        delay > Duration::from_millis(75) && delay <= STEP
+        delay == STEP
     }
 
     #[test]
@@ -299,13 +315,12 @@ pub(crate) mod tests {
             })
             .0
         };
-        let predicted = Duration::from_secs_f32(1.0 / 60.0);
         // Without a reader every delay is what was asked for.
-        assert_eq!(timed(false, 33), Duration::from_millis(33) - predicted);
-        assert_eq!(timed(false, 150), Duration::from_millis(150) - predicted);
+        assert_eq!(timed(false, 33), Duration::from_millis(33));
+        assert_eq!(timed(false, 150), Duration::from_millis(150));
         assert!(is_a_step(timed(true, 33)), "{:?}", timed(true, 33));
         // A slower animation keeps its own pace.
-        assert_eq!(timed(true, 150), Duration::from_millis(150) - predicted);
+        assert_eq!(timed(true, 150), Duration::from_millis(150));
     }
 
     /// Schedules passes the way eframe does, the next one `repaint_delay`
@@ -323,6 +338,28 @@ pub(crate) mod tests {
             time += cost + delay.as_secs_f64().max(1.0 / 60.0 - cost);
         }
         frames
+    }
+
+    #[test]
+    fn looping_animations_wait_a_loop_frame_whatever_the_refresh_rate() {
+        for predicted_dt in [1.0 / 60.0, 1.0 / 144.0] {
+            let ctx = reading(false);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    predicted_dt,
+                    ..Default::default()
+                },
+                |ui| request_loop_frame(ui.ctx()),
+            );
+            output.textures_delta.clear();
+            let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            assert!(
+                delay.abs_diff(LOOP_FRAME) < Duration::from_millis(1),
+                "{delay:?} at {predicted_dt}"
+            );
+        }
+        let (stepped, _) = delay_after(&reading(true), 0.0, |ui| request_loop_frame(ui.ctx()));
+        assert!(is_a_step(stepped), "{stepped:?}");
     }
 
     #[test]

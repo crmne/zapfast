@@ -340,6 +340,7 @@ fn run() -> eframe::Result<()> {
         icon: Some("zapfast".into()),
     });
     let settings = settings::Settings::load(&dirs.settings_file());
+    zapfast::util::prepare_phone_formats();
     // The drawn title bar (Windows and Linux): GNOME's button layout and
     // icons, read once, and the choice every window is made with.
     fastframe_titlebar::init();
@@ -370,6 +371,9 @@ fn run() -> eframe::Result<()> {
         app.toast_error(error);
     }
     if let Some(guard) = &instance {
+        if let Some(error) = guard.legacy_unavailable() {
+            log::info!("not answering launches from 0.15 and earlier: {error}");
+        }
         app.set_remote_control(guard);
     }
     // The first launch owns the slot, so no verb reached a running copy and
@@ -405,6 +409,7 @@ fn run() -> eframe::Result<()> {
         path,
         due: std::time::Instant::now() + std::time::Duration::from_millis(cli.demo_shot_delay),
         asked: false,
+        image: Default::default(),
     });
     #[cfg(feature = "demo")]
     let demo_hover = cli.demo_hover.as_deref().and_then(|value| {
@@ -467,6 +472,17 @@ fn run() -> eframe::Result<()> {
                         }),
                 )
             });
+            // A window made for a clicked notification activates itself with
+            // the token the click brought, which ends GNOME's busy cursor
+            // (#1072). Taken everywhere, so a token never waits for a later
+            // window; only Linux has any.
+            let activation = lease.peek(app::App::take_window_activation);
+            #[cfg(target_os = "linux")]
+            if let Some(token) = activation {
+                zapfast::notify::hand_to_next_window(token);
+            }
+            #[cfg(not(target_os = "linux"))]
+            drop(activation);
             eframe::run_native(
                 "ZapFast",
                 native_options(demo_persistence.clone(), geometry, transparent),
@@ -482,8 +498,9 @@ fn run() -> eframe::Result<()> {
                     // Registered here rather than in `attach`, which headless
                     // tests call too: they must never start a browser.
                     #[cfg(all(unix, not(target_os = "macos")))]
-                    cc.egui_ctx
-                        .add_plugin(zapfast::opener::DetachedLinks::default());
+                    let links = zapfast::opener::Links::default();
+                    #[cfg(all(unix, not(target_os = "macos")))]
+                    cc.egui_ctx.add_plugin(links.plugin());
                     #[cfg(feature = "demo")]
                     if cli.demo_macos {
                         zapfast::theme::preview_macos(&cc.egui_ctx);
@@ -491,6 +508,8 @@ fn run() -> eframe::Result<()> {
                     Ok(Box::new(Shell {
                         app,
                         window_recovery_checked: false,
+                        #[cfg(all(unix, not(target_os = "macos")))]
+                        links,
                         stalls: Default::default(),
                         transparent,
                         update_receipt: receipt,
@@ -661,6 +680,9 @@ fn native_options(
 struct Shell {
     /// Whether this window's first frame checked that a monitor shows it.
     window_recovery_checked: bool,
+    /// Opens this window's links with an activation token.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    links: zapfast::opener::Links,
     /// Logs an update that froze the window for a moment.
     stalls: fastframe_shell::StallWatch,
     /// Whether this window was made transparent, for the Messages theme.
@@ -687,6 +709,8 @@ struct Shot {
     path: std::path::PathBuf,
     due: std::time::Instant,
     asked: bool,
+    /// The picture, once the window has drawn it.
+    image: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>,
 }
 
 #[cfg(feature = "demo")]
@@ -697,15 +721,13 @@ impl Shell {
         };
         ctx.request_repaint();
         if !shot.asked && std::time::Instant::now() >= shot.due {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+            let taken = std::sync::Arc::clone(&shot.image);
+            ctx.request_screenshot(move |image| {
+                *taken.lock().unwrap_or_else(|p| p.into_inner()) = Some(image);
+            });
             shot.asked = true;
         }
-        let image = ctx.input(|input| {
-            input.events.iter().find_map(|event| match event {
-                egui::Event::Screenshot { image, .. } => Some(image.clone()),
-                _ => None,
-            })
-        });
+        let image = shot.image.lock().unwrap_or_else(|p| p.into_inner()).take();
         let Some(image) = image else {
             return;
         };
@@ -790,6 +812,8 @@ impl Shell {
         }
         app.background_frame(ctx);
         app.window_logic(ctx);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.links.drive(ctx, frame);
         #[cfg(target_os = "windows")]
         if let (Some(window), Some(count)) = (frame.winit_window(), app.taskbar_badge_count())
             && let Some(at) = self.taskbar.show(

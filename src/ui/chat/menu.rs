@@ -17,7 +17,7 @@ const REACTION_PILL_HEIGHT: f32 = 44.0;
 const REACTION_PILL_GAP: f32 = 6.0;
 
 pub(crate) fn menu_card_width(ui: &egui::Ui, locale: crate::i18n::Locale) -> f32 {
-    let cache_id = egui::Id::new(("chat-menu-card-width", locale as u8));
+    let cache_id = egui::Id::unique(("chat-menu-card-width", locale as u8));
     if let Some(cached) = ui.ctx().data(|data| data.get_temp::<f32>(cache_id)) {
         return cached;
     }
@@ -120,6 +120,7 @@ pub(crate) fn message_menu_labels(locale: crate::i18n::Locale) -> Vec<String> {
         gettext(locale, "Forward"),
         gettext(locale, "Open in the viewer"),
         gettext(locale, "Select"),
+        gettext(locale, "Copy link"),
         gettext(locale, "Copy text"),
         gettext(locale, "Edit"),
         gettext(locale, "Delete for everyone"),
@@ -336,7 +337,7 @@ pub(crate) fn draw_context_row(
     theme::reveal_focus(&response);
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
-            egui::WidgetType::Button,
+            egui::Role::Button,
             enabled && ui.is_enabled(),
             accessible,
         )
@@ -455,7 +456,7 @@ pub(crate) fn context_menu(
         MenuOrigin::List => true,
     };
 
-    let anim_id = egui::Id::new(("msg-menu-open-time", &message.id));
+    let anim_id = egui::Id::unique(("msg-menu-open-time", &message.id));
     let first = widgets::show_animated_menu(ui, anim_id, opens_down, |ui, stretch| {
         let row_height = MENU_ROW_HEIGHT * stretch;
         let sep_height = MENU_SEPARATOR_HEIGHT * stretch;
@@ -481,7 +482,7 @@ pub(crate) fn context_menu(
                     let (rect, response) =
                         ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
                     response.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), emoji)
+                        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), emoji)
                     });
                     theme::focus_outline(ui, response.id, rect, 17.0);
                     let hovered = response.hovered();
@@ -520,7 +521,7 @@ pub(crate) fn context_menu(
                 let (rect, response) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
                 let more = crate::i18n::gettext(view.locale, "React with any emoji").into_owned();
                 response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &more)
+                    egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &more)
                 });
                 theme::focus_outline(ui, response.id, rect, 17.0);
                 if ui.is_rect_visible(rect) {
@@ -618,6 +619,20 @@ pub(crate) fn context_menu(
                             chat: chat.clone(),
                             message: message.id.clone(),
                         });
+                    }
+                    let context_link = ui
+                        .ctx()
+                        .data(|data| data.get_temp::<String>(context_link_id(ui.layer_id().id)));
+                    if let Some(url) = context_link
+                        && draw_item(
+                            ui,
+                            Icon::Copy,
+                            &crate::i18n::gettext(view.locale, "Copy link"),
+                            true,
+                            &mut first,
+                        )
+                    {
+                        actions.push(Action::CopyText(url));
                     }
                     if let Some(text) = copyable_text(&message.content)
                         && draw_item(
@@ -1005,6 +1020,45 @@ pub(crate) fn keys_menu_id(popup: egui::Id) -> egui::Id {
     popup.with("opened-by-keys")
 }
 
+/// Where a message menu's popup records the link that was right-clicked.
+pub(crate) fn context_link_id(popup: egui::Id) -> egui::Id {
+    popup.with("context-link")
+}
+
+/// Where the bubble currently being drawn records a right-clicked link.
+/// Cleared before each bubble draws its contents so nested bodies (album
+/// member captions, carousel cards) report to their enclosing bubble.
+pub(crate) fn right_clicked_link_id() -> egui::Id {
+    egui::Id::unique("bubble-right-clicked-link")
+}
+
+/// The address copied by "Copy link". Phone links already have "Copy number";
+/// email links drop their `mailto:` scheme.
+pub(crate) fn copyable_link(url: &str) -> Option<&str> {
+    if url.len() >= 4 && url[..4].eq_ignore_ascii_case("tel:") {
+        None
+    } else if url.len() >= 7 && url[..7].eq_ignore_ascii_case("mailto:") {
+        Some(&url[7..])
+    } else {
+        Some(url)
+    }
+}
+
+/// Returns the link under `pos` inside laid-out message text at `origin`.
+pub(crate) fn link_at_pos(laid: &markup::Text, origin: egui::Pos2, pos: egui::Pos2) -> Option<&str> {
+    if laid.links.is_empty()
+        || !laid
+            .galley
+            .rows
+            .iter()
+            .any(|row| Rect::from_min_size(origin + row.pos.to_vec2(), row.row.size).contains(pos))
+    {
+        return None;
+    }
+    let cursor = laid.galley.cursor_from_pos(pos - origin);
+    laid.link_at(cursor.index.0)
+}
+
 /// What clicking a group sender's name or picture does: their info.
 pub(crate) fn sender_info_action(message: &Message) -> Action {
     Action::OpenInfo(message.sender.clone())
@@ -1245,6 +1299,16 @@ pub(crate) fn vcard_tel_account(property: &str, value: &str) -> Option<String> {
     });
     waid.or_else(|| value.trim().starts_with('+').then(|| digits(value)))
         .filter(|account| account.len() >= 7)
+}
+
+/// The number a contact card shows under its name: the WhatsApp account that
+/// **Chat** and **Add** act on when there is one, even where the card's own
+/// telephone number differs, so the name cannot stand in for someone else.
+pub(crate) fn shared_contact_number(contact: &SharedContact) -> String {
+    contact
+        .account
+        .as_deref()
+        .map_or_else(|| contact.number.clone(), crate::util::phone)
 }
 
 pub(crate) fn shared_contact_details(vcard: &str, fallback_name: &str) -> Option<SharedContact> {

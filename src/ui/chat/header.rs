@@ -132,7 +132,7 @@ pub(crate) fn pin_banner(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
         .replace("{count}", &rows.len().to_string())
         .replace("{text}", &row.text);
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &described)
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &described)
     });
     if response.clicked() {
         app.actions.push(Action::OpenMessage {
@@ -146,7 +146,7 @@ pub(crate) fn pin_banner(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
 
 /// Where the pin line keeps the id of the pin it shows, per chat.
 pub(crate) fn pin_cursor_id(chat: &str) -> egui::Id {
-    egui::Id::new(("pin-cursor", chat))
+    egui::Id::unique(("pin-cursor", chat))
 }
 
 pub(crate) fn empty(app: &mut App, ui: &mut egui::Ui) {
@@ -485,7 +485,7 @@ pub(crate) fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                         .set(name_pill, glass(&palette, glass_rect, NAME_GLASS_RADIUS));
                 }
                 let block = ui
-                    .interact(block.rect, ui.id().with("chat-header-info"), Sense::click())
+                    .interact(block.rect, ui.scope_id().with("chat-header-info"), Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 if block.clicked() {
                     app.actions.push(Action::OpenInfo(chat.id.clone()));
@@ -752,17 +752,17 @@ pub(crate) fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
 
 /// Where the chat header was last laid out, for the panes beside it.
 pub(crate) fn header_rect_id() -> egui::Id {
-    egui::Id::new("conversation-header")
+    egui::Id::unique("conversation-header")
 }
 
 /// Where a narrow window's Back was laid out, for interaction tests.
 pub(crate) fn back_button_id() -> egui::Id {
-    egui::Id::new("conversation-back")
+    egui::Id::unique("conversation-back")
 }
 
 /// Where the conversation header's row was laid out, for layout tests.
 pub(crate) fn header_row_id() -> egui::Id {
-    egui::Id::new("conversation-header-row")
+    egui::Id::unique("conversation-header-row")
 }
 
 /// Chat-header subtitle.
