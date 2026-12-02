@@ -23769,6 +23769,136 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_menu_offers_edit_for_an_own_captioned_photo() {
+        fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+                _ => {}
+            }
+        }
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let chat = sample_ids()[0].to_owned();
+        let now = crate::util::now();
+        {
+            let photo = app
+                .conversations
+                .get_mut(&chat)
+                .and_then(|conversation| {
+                    conversation
+                        .messages
+                        .iter_mut()
+                        .find(|message| message.id == "ada-photo")
+                })
+                .expect("the demo photo");
+            photo.from_me = true;
+            photo.timestamp = now - 60;
+        }
+        app.scroll_anchor = Some("ada-photo".into());
+        app.scroll_to_bottom = false;
+        for _ in 0..3 {
+            render(&mut app, &ctx);
+        }
+        let id = crate::ui::conversation::bubble_id(&chat, "ada-photo");
+        let rect = ctx
+            .read_response(id)
+            .expect("the captioned photo is on screen")
+            .rect;
+        let center = rect.center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(center), button(true)],
+        );
+        frame_with(&mut app, &ctx, vec![button(false)]);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1180.0, 780.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let ctx = ui.ctx().clone();
+                app.background_frame(&ctx);
+                app.frame_ui(ui);
+            },
+        );
+        output.textures_delta.clear();
+        let mut labels = Vec::new();
+        for clipped in &output.shapes {
+            texts(&clipped.shape, &mut labels);
+        }
+        assert!(
+            labels.iter().any(|label| label == "Edit"),
+            "the menu for a recent own captioned photo offers Edit: {labels:?}"
+        );
+    }
+
+    #[test]
+    fn an_edit_with_staged_files_submits_the_edit_and_keeps_the_files() {
+        let mut app = app();
+        let (backend, mut commands) = crate::backend::Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        let chat = sample_ids()[0].to_owned();
+        let own = app.conversations[&chat]
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.from_me && message.content.editable_text().is_some())
+            .map(|message| message.id.clone())
+            .expect("an own editable message");
+        app.actions.push(crate::model::Action::SendFiles(vec![
+            std::path::PathBuf::from("/synthetic/staged.png"),
+        ]));
+        render(&mut app, &ctx);
+        assert_eq!(app.pending.len(), 1, "the file is staged before editing");
+        app.actions.push(crate::model::Action::Edit(own.clone()));
+        render(&mut app, &ctx);
+        assert_eq!(app.editing.as_deref(), Some(own.as_str()));
+        app.composer = "Updated text".into();
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        render(&mut app, &ctx);
+        assert!(app.editing.is_none());
+        assert_eq!(
+            app.pending.len(),
+            1,
+            "the staged attachment stays queued after submitting the edit"
+        );
+        let sent: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+        assert!(
+            sent.iter().any(|cmd| matches!(
+                cmd,
+                crate::backend::Command::EditText { id, text, .. }
+                    if id == &own && text == "Updated text"
+            )),
+            "expected EditText command, got {sent:?}"
+        );
+        assert!(
+            !sent
+                .iter()
+                .any(|cmd| matches!(cmd, crate::backend::Command::SendFiles { .. })),
+            "staged files must not be sent instead of the edit: {sent:?}"
+        );
+    }
+
     fn focused_stop(ctx: &egui::Context) -> Option<crate::ui::focus::Stop> {
         let focused = ctx.memory(|memory| memory.focused());
         crate::ui::focus::stops(ctx)

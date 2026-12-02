@@ -1559,6 +1559,55 @@ impl Content {
         }
     }
 
+    /// The text body or media caption that can be edited after sending.
+    ///
+    /// WhatsApp allows editing text messages and captions already present on
+    /// photos, ordinary videos (not round video notes), and documents. Media
+    /// sent without a caption cannot gain one.
+    pub fn editable_text(&self) -> Option<&str> {
+        match self {
+            Self::Text { text, .. } => Some(text.as_str()),
+            Self::Image {
+                caption: Some(text),
+                ..
+            }
+            | Self::Video {
+                caption: Some(text),
+                note: false,
+                ..
+            }
+            | Self::Document {
+                caption: Some(text),
+                ..
+            } if !text.is_empty() => Some(text.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Replaces the editable text or caption in place, keeping any attachment.
+    /// Returns `false` when this content cannot be edited.
+    pub fn set_edited_text(&mut self, edited: String) -> bool {
+        match self {
+            Self::Text { .. } => {
+                *self = Self::text(edited);
+                true
+            }
+            Self::Image { caption, .. }
+            | Self::Video {
+                caption,
+                note: false,
+                ..
+            }
+            | Self::Document { caption, .. }
+                if caption.as_deref().is_some_and(|text| !text.is_empty()) =>
+            {
+                *caption = Some(edited);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Carries downloaded file paths over from `old` when rederiving content
     /// from the raw protobuf: the main attachment and each carousel card's image.
     pub fn keep_local_paths(&mut self, old: &Content) {
