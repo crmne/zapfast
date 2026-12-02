@@ -3339,6 +3339,9 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             }
             "whatsapp" => {
                 app.settings.theme = ThemeChoice::WhatsApp;
+                // An earlier `whatsapp-light` must not pin its light palette.
+                app.settings.custom_theme = None;
+                app.settings.custom_theme_cache = None;
             }
             // WhatsApp follows the system; this shows its light side anywhere.
             "whatsapp-light" => {

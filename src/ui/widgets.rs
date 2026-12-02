@@ -2651,6 +2651,29 @@ mod tests {
         );
     }
 
+    /// The WhatsApp theme's bubbles are a shadow and a radius-8 fill, with no
+    /// tail on any side.
+    #[test]
+    fn plain_bubbles_have_no_tail() {
+        let rect = Rect::from_min_size(pos2(100.0, 50.0), vec2(200.0, 40.0));
+        for palette in [Palette::whatsapp(), Palette::whatsapp_light()] {
+            for tail in [None, Some(Side::Left), Some(Side::Right)] {
+                let egui::Shape::Vec(shapes) =
+                    bubble_shape(&palette, rect, palette.bubble_out, tail, 2.0, SCREEN)
+                else {
+                    panic!("a bubble is a list of shapes");
+                };
+                let [egui::Shape::Rect(_shadow), egui::Shape::Rect(fill)] = shapes.as_slice()
+                else {
+                    panic!("a plain bubble is its shadow and its fill: {shapes:?}");
+                };
+                assert_eq!(fill.rect, rect);
+                assert_eq!(fill.corner_radius, CornerRadius::same(8));
+                assert_eq!(fill.fill, palette.bubble_out);
+            }
+        }
+    }
+
     /// WhatsApp's bubbles are drawn exactly as before the Messages balloon
     /// was rebuilt: every shape, point and colour of a tailed and a tailless
     /// bubble, in both palettes, hashes to the value recorded then.
