@@ -1675,7 +1675,6 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
                 1,
             )
         } else if let Some(draft) = app.draft_preview(&chat.id) {
-            // Unsent text waits here as in WhatsApp, marked in the accent.
             let label = format!("{} ", crate::i18n::gettext(app.locale, "Draft:"));
             let label = widgets::line(
                 ui,
@@ -1688,9 +1687,33 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             let width = label.size().x;
             label.paint(ui, pos2(x, line_y), palette.accent);
             x += width;
+            use crate::app::DraftPreview;
+            let (text, icon) = match &draft {
+                DraftPreview::Text(text) => (std::borrow::Cow::Borrowed(text.as_str()), None),
+                DraftPreview::Photo => {
+                    (crate::i18n::gettext(app.locale, "Photo"), Some(Icon::Image))
+                }
+                DraftPreview::Video => {
+                    (crate::i18n::gettext(app.locale, "Video"), Some(Icon::Video))
+                }
+                DraftPreview::Audio => {
+                    (crate::i18n::gettext(app.locale, "Audio"), Some(Icon::Music))
+                }
+                DraftPreview::Document => (
+                    crate::i18n::gettext(app.locale, "Document"),
+                    Some(Icon::FileText),
+                ),
+            };
+            if let Some(icon) = icon
+                && badge_right - x > 18.0
+            {
+                let bounds = Rect::from_min_size(pos2(x, line_y + 1.0), Vec2::splat(14.0));
+                theme::paint_icon(ui, icon, bounds, 14.0, preview_color);
+                x += 18.0;
+            }
             widgets::line(
                 ui,
-                &draft,
+                &text,
                 theme::regular(13.0),
                 preview_color,
                 (badge_right - x).max(0.0),
