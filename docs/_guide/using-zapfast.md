@@ -873,6 +873,13 @@ pencil beside its name and click its photo to change it. Clicking a
 `chat.whatsapp.com` invite link shows the group and joins it without leaving
 ZapFast.
 
+Members who have set a WhatsApp member tag have it beside their name in group
+messages and in the group's member list. Tags describe your role in that group,
+so the same person can show a different tag in another group. To add or edit
+yours, click your own row under **Members** in **Group Info**, enter a tag, and
+choose **Save**. Choose **Remove tag** in the same editor to clear it. Current
+and future members of the group can see your tag.
+
 The details of a group you run (as one of its admins) also let you manage it,
 as WhatsApp's own apps do:
 
