@@ -1914,6 +1914,9 @@ struct HistoryDiagnostics {
     encrypted_edits: usize,
     other_protocol: usize,
     unclassified: usize,
+    standalone_pins: usize,
+    pin_metadata: usize,
+    pin_add_ons: usize,
 }
 
 struct HistoryPollUpdate {
@@ -6418,6 +6421,22 @@ impl Worker {
         let parsed = tokio::task::spawn_blocking(move || parse_history(&compressed)).await;
         match parsed {
             Ok(Ok(parsed)) => {
+                let (standalone, metadata, add_ons, parsed_pins) = parsed.chats.iter().fold(
+                    (0, 0, 0, 0),
+                    |(standalone, metadata, add_ons, pins), chat| {
+                        (
+                            standalone + chat.diagnostics.standalone_pins,
+                            metadata + chat.diagnostics.pin_metadata,
+                            add_ons + chat.diagnostics.pin_add_ons,
+                            pins + chat.pins.len(),
+                        )
+                    },
+                );
+                if history || standalone + metadata + add_ons > 0 {
+                    log::info!(
+                        "history pins: standalone={standalone}, metadata={metadata}, add_ons={add_ons}, parsed={parsed_pins}"
+                    );
+                }
                 if on_demand {
                     log::info!(
                         "poll recovery: on-demand history received; chats={}, messages={}, standalone_votes={}",
@@ -7159,6 +7178,7 @@ impl Worker {
             // the reader made reports the silence, once per chat; later
             // retries back off quietly.
             if explicit && self.older_warned.insert(chat) {
+                log::info!("older history: no matching reply before timeout");
                 self.emit(Event::Error(
                     "Your phone did not send older messages. Check that it is online".to_owned(),
                 ));
@@ -14670,6 +14690,7 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
             diagnostics.missing_key += 1;
             continue;
         };
+        read_attached_history_pins(info, &id, &mut diagnostics, &mut pins);
         let Some(original) = info.message.as_option() else {
             // A missed call the phone filed as a bare notice.
             if let Some(content) = info.message_stub_type.and_then(calls::missed_call_stub) {
@@ -14821,6 +14842,7 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
             continue;
         }
         if let Some(pin) = base.pin_in_chat_message.as_option() {
+            diagnostics.standalone_pins += 1;
             let duration = base
                 .message_context_info
                 .as_option()
@@ -15071,6 +15093,110 @@ fn pin_action(pin: &wa::message::PinInChatMessage, duration: u32) -> Option<(Str
         Some(wa::message::pin_in_chat_message::Type::UnpinForAll)
     );
     Some((id, pinned, duration))
+}
+
+/// A history snapshot can attach a pin to the message it affects. The outer
+/// key identifies that message; the add-on key, when present, names the
+/// action and its author. Keep these even when the parent has no body.
+fn read_attached_history_pins(
+    info: &wa::WebMessageInfo,
+    target: &str,
+    diagnostics: &mut HistoryDiagnostics,
+    pins: &mut Vec<HistoryPin>,
+) {
+    let snapshot_pin = |pinned, server_ms, sender_ms, duration, actor: Option<&wa::MessageKey>| {
+        // Use the action's time to order replays and calculate expiry. The
+        // parent may be months older than its pin and cannot supply this time.
+        let at = [server_ms, sender_ms]
+            .into_iter()
+            .flatten()
+            .map(|ms: i64| ms / 1000)
+            .find(|&at| at > 0)?;
+        let actor = actor.filter(|key| {
+            key.id
+                .as_deref()
+                .is_some_and(|id| !id.is_empty() && id != target)
+        });
+        Some(HistoryPin {
+            target: target.to_owned(),
+            pinned,
+            duration_secs: duration,
+            at,
+            pinner: crate::archive::Pinner {
+                by_me: actor.and_then(|key| key.from_me).unwrap_or(false),
+                sender: actor
+                    .and_then(|key| key.participant.clone().or_else(|| key.remote_jid.clone()))
+                    .unwrap_or_default(),
+            },
+        })
+    };
+    let duration_of =
+        |context: &wa::MessageAddOnContextInfo| context.message_add_on_duration_in_secs;
+
+    if let Some(pin) = info.pin_in_chat.as_option() {
+        diagnostics.pin_metadata += 1;
+        use wa::pin_in_chat::Type;
+        let pinned = match pin.r#type {
+            Some(Type::PinForAll) => Some(true),
+            Some(Type::UnpinForAll) => Some(false),
+            _ => None,
+        };
+        if let Some(pinned) = pinned {
+            pins.extend(snapshot_pin(
+                pinned,
+                pin.server_timestamp_ms,
+                pin.sender_timestamp_ms,
+                pin.message_add_on_context_info
+                    .as_option()
+                    .and_then(duration_of)
+                    .unwrap_or(0),
+                pin.key.as_option(),
+            ));
+        }
+    }
+    for add_on in &info.message_add_ons {
+        if add_on.message_add_on_type != Some(wa::message_add_on::MessageAddOnType::PinInChat) {
+            continue;
+        }
+        diagnostics.pin_add_ons += 1;
+        let Some(message) = add_on
+            .message_add_on
+            .as_option()
+            .map(wa::Message::get_base_message)
+        else {
+            continue;
+        };
+        let Some(pin) = message.pin_in_chat_message.as_option() else {
+            continue;
+        };
+        use wa::message::pin_in_chat_message::Type;
+        let pinned = match pin.r#type {
+            Some(Type::PinForAll) => true,
+            Some(Type::UnpinForAll) => false,
+            _ => continue,
+        };
+        if pin.key.as_option().and_then(|key| key.id.as_deref()) != Some(target) {
+            continue;
+        }
+        let duration = add_on
+            .add_on_context_info
+            .as_option()
+            .and_then(duration_of)
+            .or_else(|| {
+                message
+                    .message_context_info
+                    .as_option()
+                    .and_then(|context| context.message_add_on_duration_in_secs)
+            })
+            .unwrap_or(0);
+        pins.extend(snapshot_pin(
+            pinned,
+            add_on.server_timestamp_ms,
+            add_on.sender_timestamp_ms.or(pin.sender_timestamp_ms),
+            duration,
+            add_on.message_add_on_key.as_option(),
+        ));
+    }
 }
 
 /// Displayed emoji for a reaction: `text`, else `groupingKey` when text is empty.
@@ -21465,6 +21591,70 @@ mod receipt_tests {
             parsed.pins[0].pinner.by_me,
             "the notice says who pinned it, and this one is ours"
         );
+    }
+
+    #[test]
+    fn history_restores_a_pin_attached_to_an_older_message() {
+        let (mut worker, _, _, _) = worker();
+        let now = crate::util::now();
+        let mut body = wa::Message::default();
+        body.conversation = Some("A pinned message".into());
+        let mut entry = history_entry(PEER, "target", false, None, body, vec![], None);
+        let mut pin = wa::PinInChat::default();
+        pin.r#type = Some(wa::pin_in_chat::Type::PinForAll);
+        pin.server_timestamp_ms = Some((now - 120) * 1000);
+        let mut context = wa::MessageAddOnContextInfo::default();
+        context.message_add_on_duration_in_secs = Some(86_400);
+        pin.message_add_on_context_info = MessageField::some(context);
+        let mut actor = wa::MessageKey::default();
+        actor.id = Some("pin-action".into());
+        actor.from_me = Some(true);
+        pin.key = MessageField::some(actor);
+        entry.message.get_or_insert_default().pin_in_chat = MessageField::some(pin);
+
+        file_history_entries(&mut worker, vec![entry.clone()]);
+        let pins = worker.archive.chat_pins(PEER, now).unwrap();
+        assert_eq!(pins.len(), 1);
+        assert_eq!(pins[0].id, "target");
+        assert_eq!(pins[0].text, "A pinned message");
+        assert_eq!(pins[0].pinned_at, now - 120);
+        assert_eq!(pins[0].expires_at, now - 120 + 86_400);
+        assert!(pins[0].pinner.by_me);
+
+        worker.archive.unpin(PEER, "target", now).unwrap();
+        file_history_entries(&mut worker, vec![entry]);
+        assert!(worker.archive.chat_pins(PEER, now).unwrap().is_empty());
+    }
+
+    #[test]
+    fn history_applies_a_pin_add_on_when_the_entry_has_no_body() {
+        let (mut worker, _, _, _) = worker();
+        let now = crate::util::now();
+        let mut body = wa::Message::default();
+        body.conversation = Some("Already archived".into());
+        let original = history_entry(PEER, "target", true, None, body, vec![], None);
+        file_history_entries(&mut worker, vec![original.clone()]);
+        worker
+            .archive
+            .pin(PEER, "target", now - 60, now + 60)
+            .unwrap();
+
+        let mut unpin = target_pin();
+        unpin.r#type = Some(wa::message::pin_in_chat_message::Type::UnpinForAll);
+        let mut action = wa::Message::default();
+        action.pin_in_chat_message = MessageField::some(unpin);
+        let mut add_on = wa::MessageAddOn::default();
+        add_on.message_add_on_type = Some(wa::message_add_on::MessageAddOnType::PinInChat);
+        add_on.message_add_on = MessageField::some(action);
+        add_on.sender_timestamp_ms = Some(now * 1000);
+        let mut entry = original;
+        let envelope = entry.message.get_or_insert_default();
+        envelope.message = MessageField::none();
+        envelope.message_add_ons.push(add_on);
+        file_history_entries(&mut worker, vec![entry]);
+
+        assert!(worker.archive.chat_pins(PEER, now).unwrap().is_empty());
+        assert!(worker.archive.message(PEER, "target").unwrap().is_some());
     }
 
     #[test]
