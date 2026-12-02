@@ -625,10 +625,10 @@ fn object_streams_within_bounds(
             stream_reader.jump(start);
             if let Some(stream) = stream_reader.read_with_context::<Stream<'_>>(&context) {
                 data_stream_within_bounds(&stream, &stream.filters(), limit)?;
-                pos = stream_reader.offset().max(start + 2);
-            } else {
-                pos = start + 2;
             }
+            // Advance past the dictionary only, not past `endstream`: Hayro's
+            // fallback scanner resumes right after `>>` and scans the payload.
+            pos = reader.offset().max(start + 2);
         } else {
             pos = start + 2;
         }
@@ -1455,6 +1455,36 @@ mod tests {
             object_streams_within_bounds(&bytes, 64, &cancelled),
             Err("This PDF has a stream that expands too far."),
             "the fallback scan must not inflate an object stream past the bound"
+        );
+    }
+
+    #[test]
+    fn nested_object_stream_inside_another_object_stream_is_bounded() {
+        let compressed = zlib(&vec![b'x'; 4_096]);
+        let mut inner = format!(
+            "2 0 obj\n<< /Type /ObjStm /N 1 /First 8 /Length {} /Filter /FlateDecode >>\nstream\n",
+            compressed.len()
+        )
+        .into_bytes();
+        inner.extend_from_slice(&compressed);
+        inner.extend_from_slice(b"\nendstream\nendobj\n");
+
+        let mut bytes = b"%PDF-1.5\n".to_vec();
+        bytes.extend_from_slice(
+            format!(
+                "1 0 obj\n<< /Type /ObjStm /N 1 /First 0 /Length {} >>\nstream\n",
+                inner.len()
+            )
+            .as_bytes(),
+        );
+        bytes.extend_from_slice(&inner);
+        bytes.extend_from_slice(b"\nendstream\nendobj\n");
+        let cancelled = AtomicBool::new(false);
+        let limit = (inner.len() + 64) as u64;
+        assert_eq!(
+            object_streams_within_bounds(&bytes, limit, &cancelled),
+            Err("This PDF has a stream that expands too far."),
+            "nested object streams inside an outer stream payload must still be bounded"
         );
     }
 
