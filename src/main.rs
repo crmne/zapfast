@@ -747,11 +747,41 @@ fn pdf_selection_demo(page: Option<&str>) -> bool {
 }
 
 #[cfg(feature = "demo")]
+fn pdf_selection_abort_reason(
+    wait_for_pdf_selection: bool,
+    selection_pending: bool,
+    preview_status: Option<zapfast::pdf_preview::Status>,
+) -> Option<&'static str> {
+    if !wait_for_pdf_selection || !selection_pending {
+        return None;
+    }
+    match preview_status {
+        None => Some("PDF preview closed before selection ran"),
+        Some(zapfast::pdf_preview::Status::Failed(message)) => Some(message),
+        Some(zapfast::pdf_preview::Status::Loading | zapfast::pdf_preview::Status::Ready) => None,
+    }
+}
+
+#[cfg(feature = "demo")]
 impl Shell {
     fn drive_shot(&mut self, ctx: &egui::Context) {
         let Some(shot) = self.shot.as_mut() else {
             return;
         };
+        if let Some(reason) = pdf_selection_abort_reason(
+            shot.wait_for_pdf_selection,
+            self.app.demo_pdf_selection.is_some(),
+            self.app
+                .pdf_preview
+                .as_ref()
+                .map(|preview| preview.status()),
+        ) {
+            log::error!("cannot capture pdf-selection demo: {reason}");
+            self.app.demo_pdf_selection = None;
+            self.shot = None;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         ctx.request_repaint();
         let selection_pending =
             shot.wait_for_pdf_selection && self.app.demo_pdf_selection.is_some();
@@ -1084,6 +1114,29 @@ mod tests {
         assert!(pdf_selection_demo(Some("pdf-preview,pdf-selection")));
         assert!(!pdf_selection_demo(Some("pdf-preview")));
         assert!(!pdf_selection_demo(None));
+    }
+
+    #[test]
+    fn demo_shot_aborts_pdf_selection_wait_on_preview_failure() {
+        use zapfast::pdf_preview::Status;
+
+        assert_eq!(
+            pdf_selection_abort_reason(true, true, Some(Status::Loading)),
+            None
+        );
+        assert_eq!(
+            pdf_selection_abort_reason(true, true, Some(Status::Ready)),
+            None
+        );
+        assert_eq!(
+            pdf_selection_abort_reason(true, false, Some(Status::Failed("bad pdf"))),
+            None
+        );
+        assert_eq!(
+            pdf_selection_abort_reason(true, true, Some(Status::Failed("bad pdf"))),
+            Some("bad pdf")
+        );
+        assert!(pdf_selection_abort_reason(true, true, None).is_some());
     }
 
     #[test]

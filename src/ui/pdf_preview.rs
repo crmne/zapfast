@@ -408,6 +408,52 @@ fn search_widgets(
     );
 }
 
+fn translate_pdf_message(
+    locale: crate::i18n::Locale,
+    message: &str,
+) -> std::borrow::Cow<'static, str> {
+    match message {
+        "This PDF could not be read." => {
+            crate::i18n::gettext(locale, "This PDF could not be read.")
+        }
+        "This PDF has no pages." => crate::i18n::gettext(locale, "This PDF has no pages."),
+        "This PDF has too many pages to preview." => {
+            crate::i18n::gettext(locale, "This PDF has too many pages to preview.")
+        }
+        "This PDF has an invalid page size." => {
+            crate::i18n::gettext(locale, "This PDF has an invalid page size.")
+        }
+        "This PDF page could not be rendered." => {
+            crate::i18n::gettext(locale, "This PDF page could not be rendered.")
+        }
+        "This PDF is no longer available." => {
+            crate::i18n::gettext(locale, "This PDF is no longer available.")
+        }
+        "This PDF is too large to preview." => {
+            crate::i18n::gettext(locale, "This PDF is too large to preview.")
+        }
+        "This file is not a readable PDF." => {
+            crate::i18n::gettext(locale, "This file is not a readable PDF.")
+        }
+        "This PDF is too complex to preview." => {
+            crate::i18n::gettext(locale, "This PDF is too complex to preview.")
+        }
+        "This PDF has a stream that expands too far." => {
+            crate::i18n::gettext(locale, "This PDF has a stream that expands too far.")
+        }
+        "The PDF viewer could not be started." => {
+            crate::i18n::gettext(locale, "The PDF viewer could not be started.")
+        }
+        "The PDF preview stopped unexpectedly." => {
+            crate::i18n::gettext(locale, "The PDF preview stopped unexpectedly.")
+        }
+        "This PDF page is too large for this display." => {
+            crate::i18n::gettext(locale, "This PDF page is too large for this display.")
+        }
+        _ => crate::i18n::gettext(locale, "This PDF could not be read."),
+    }
+}
+
 fn page(
     ui: &mut egui::Ui,
     preview: &mut PreviewState,
@@ -422,7 +468,7 @@ fn page(
     }
     let message = match preview.status() {
         Status::Loading => Some(crate::i18n::gettext(locale, "Opening PDF…").into_owned()),
-        Status::Failed(message) => Some(crate::i18n::gettext(locale, message).into_owned()),
+        Status::Failed(message) => Some(translate_pdf_message(locale, message).into_owned()),
         Status::Ready => None,
     };
     if let Some(message) = message {
@@ -515,11 +561,14 @@ fn page(
                 if let Some(texture) = preview.texture(index) {
                     egui::Image::from_texture(texture).paint_at(ui, image);
                 } else {
-                    let message = preview.page_error(index).unwrap_or("Rendering page…");
+                    let message = match preview.page_error(index) {
+                        Some(error) => translate_pdf_message(locale, error),
+                        None => crate::i18n::gettext(locale, "Rendering page…"),
+                    };
                     painter.text(
                         image.center(),
                         egui::Align2::CENTER_CENTER,
-                        crate::i18n::gettext(locale, message),
+                        message,
                         theme::regular(14.0),
                         egui::Color32::DARK_GRAY,
                     );
@@ -559,7 +608,7 @@ fn page(
                     egui::StrokeKind::Inside,
                 );
             }
-            if content.clicked() || content.drag_started() {
+            if content.clicked_by(egui::PointerButton::Primary) || content.drag_started() {
                 ui.memory_mut(|memory| memory.request_focus(PreviewState::document_id()));
             }
             if content.drag_started() {
@@ -591,7 +640,7 @@ fn page(
                     geometry: geometry.clone(),
                     extend: true,
                 });
-            } else if content.clicked() {
+            } else if primary_canvas_clicked(&content) {
                 actions.push(Action::PdfClearSelection);
             }
             if content.hovered()
@@ -680,6 +729,10 @@ fn jump_scroll_offset(
     let max_x = (width - view.x).max(0.0);
     offset.x = (matched.center().x + centring - view.x * 0.35).clamp(0.0, max_x);
     offset
+}
+
+fn primary_canvas_clicked(content: &egui::Response) -> bool {
+    content.clicked_by(egui::PointerButton::Primary)
 }
 
 fn alpha(color: egui::Color32, opacity: u8) -> egui::Color32 {
@@ -791,5 +844,105 @@ mod tests {
             600.0,
             "the scroll stops at the document's right edge"
         );
+    }
+
+    #[test]
+    fn pdf_failure_and_loading_messages_are_literal_gettext_calls() {
+        const SOURCE: &str = include_str!("pdf_preview.rs");
+        let locale = crate::i18n::Locale::German;
+        for message in [
+            "This PDF could not be read.",
+            "This PDF has no pages.",
+            "This PDF has too many pages to preview.",
+            "This PDF has an invalid page size.",
+            "This PDF page could not be rendered.",
+            "This PDF is no longer available.",
+            "This PDF is too large to preview.",
+            "This file is not a readable PDF.",
+            "This PDF is too complex to preview.",
+            "This PDF has a stream that expands too far.",
+            "The PDF viewer could not be started.",
+            "The PDF preview stopped unexpectedly.",
+            "This PDF page is too large for this display.",
+        ] {
+            assert_eq!(
+                translate_pdf_message(locale, message),
+                crate::i18n::gettext(locale, message)
+            );
+            assert!(
+                SOURCE.contains(&format!("gettext(locale, \"{message}\")")),
+                "{message:?} must reach gettext as a literal"
+            );
+        }
+        assert!(SOURCE.contains("gettext(locale, \"Rendering page…\")"));
+    }
+
+    #[test]
+    fn keyboard_activation_on_focused_canvas_does_not_clear_selection() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(200.0, 200.0));
+        let run_canvas = |events: Vec<egui::Event>, focus: bool| -> (bool, bool) {
+            let input = egui::RawInput {
+                screen_rect: Some(rect),
+                events,
+                ..Default::default()
+            };
+            let mut clicked = false;
+            let mut primary = false;
+            let mut output = ctx.run_ui(input, |ui| {
+                let response =
+                    ui.interact(rect, PreviewState::document_id(), Sense::click_and_drag());
+                if focus {
+                    ui.memory_mut(|memory| memory.request_focus(PreviewState::document_id()));
+                }
+                clicked = response.clicked();
+                primary = primary_canvas_clicked(&response);
+            });
+            output.textures_delta.clear();
+            (clicked, primary)
+        };
+        let _ = run_canvas(Vec::new(), true);
+
+        for key in [egui::Key::Space, egui::Key::Enter] {
+            let (clicked, primary) = run_canvas(
+                vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                false,
+            );
+            assert!(clicked, "{key:?} activates the focused canvas");
+            assert!(!primary, "{key:?} must not clear the text selection");
+        }
+
+        let pos = egui::pos2(40.0, 40.0);
+        let (_, _) = run_canvas(
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            false,
+        );
+        let (_, primary) = run_canvas(
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            false,
+        );
+        assert!(primary, "primary mouse click clears the selection");
     }
 }

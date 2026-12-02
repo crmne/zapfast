@@ -1,5 +1,6 @@
 //! Bounded, off-thread rendering of downloaded PDF attachments.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
@@ -18,8 +19,9 @@ use hayro::hayro_interpret::{
     InterpreterSettings, SoftMask, TransformExt, interpret_page,
 };
 use hayro::hayro_syntax::object::dict::Dict;
-use hayro::hayro_syntax::object::dict::keys::{PREV, TYPE, XREF_STM};
-use hayro::hayro_syntax::object::{Name, Object, ObjectIdentifier, Stream};
+use hayro::hayro_syntax::object::dict::keys::{CONTENTS, PREV, TYPE, XREF_STM};
+use hayro::hayro_syntax::object::{Array, MaybeRef, Name, Object, ObjectIdentifier, Stream};
+use hayro::hayro_syntax::page::Page;
 use hayro::hayro_syntax::reader::{Reader, ReaderContext, ReaderExt};
 use hayro::hayro_syntax::{Filter, Pdf};
 use hayro::kurbo::{Point, Rect as KurboRect};
@@ -30,6 +32,9 @@ pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 /// Hayro inflates Flate streams into memory without a size setting. Refuse a
 /// stream that would expand past this bound before it reaches the interpreter.
 pub const MAX_DECODED_STREAM_BYTES: u64 = 256 * 1024 * 1024;
+/// Hayro caches decoded page contents on `Pdf` for its lifetime. Stop indexing
+/// and reset `Pdf` before retained page buffers pass this budget.
+const MAX_RETAINED_PAGE_BYTES: u64 = MAX_DECODED_STREAM_BYTES;
 pub const MAX_PAGES: usize = 2_000;
 pub const MAX_OBJECTS: usize = 100_000;
 pub const MAX_RENDER_SIDE: f32 = 4096.0;
@@ -235,6 +240,159 @@ fn word_gap(previous: &TextGlyph, extent: f32, origin: (f64, f64)) -> f32 {
     advance - extent
 }
 
+struct RetainedPageBudget {
+    retained: Vec<bool>,
+    bytes: u64,
+    limit: u64,
+}
+
+impl RetainedPageBudget {
+    fn new(pages: usize, limit: u64) -> Self {
+        Self {
+            retained: vec![false; pages],
+            bytes: 0,
+            limit,
+        }
+    }
+
+    fn can_retain(&self, page: usize, page_bytes: &[u64]) -> bool {
+        let Some(&already) = self.retained.get(page) else {
+            return false;
+        };
+        already
+            || page_bytes
+                .get(page)
+                .is_some_and(|&size| self.bytes.saturating_add(size) <= self.limit)
+    }
+
+    fn mark(&mut self, page: usize, page_bytes: &[u64]) {
+        if let Some(slot) = self.retained.get_mut(page)
+            && !*slot
+        {
+            *slot = true;
+            self.bytes = self
+                .bytes
+                .saturating_add(page_bytes.get(page).copied().unwrap_or(0));
+        }
+    }
+
+    fn clear(&mut self) {
+        self.retained.fill(false);
+        self.bytes = 0;
+    }
+}
+
+struct WorkerTarget<'a> {
+    events: &'a SyncSender<Event>,
+    context: &'a SharedContext,
+    cancelled: &'a AtomicBool,
+}
+
+struct WorkerDocument {
+    pdf: Pdf,
+    retained: RetainedPageBudget,
+    page_bytes: Vec<u64>,
+}
+
+impl WorkerDocument {
+    fn new(pdf: Pdf, page_bytes: Vec<u64>, limit: u64) -> Self {
+        let retained = RetainedPageBudget::new(page_bytes.len(), limit);
+        Self {
+            pdf,
+            retained,
+            page_bytes,
+        }
+    }
+
+    fn extract_page_within_budget(
+        &mut self,
+        page: usize,
+        remaining: usize,
+    ) -> (Vec<TextGlyph>, bool) {
+        if !self.retained.can_retain(page, &self.page_bytes) {
+            return (Vec::new(), true);
+        }
+        self.retained.mark(page, &self.page_bytes);
+        extraction_outcome(guarded(|| {
+            extract_page(&self.pdf.pages()[page], page, remaining)
+        }))
+    }
+
+    fn serve_request(
+        &mut self,
+        request: Request,
+        interpreter: &InterpreterSettings,
+        settings: &RenderSettings,
+        target: &WorkerTarget<'_>,
+    ) -> bool {
+        if stopped(target.cancelled) {
+            return false;
+        }
+        if request.page >= self.page_bytes.len() {
+            return true;
+        }
+        if !self.retained.can_retain(request.page, &self.page_bytes) {
+            let Ok(fresh) = Pdf::new(self.pdf.data().clone()) else {
+                let outcome = target.events.send(Event::Failed {
+                    request: Some(request.id),
+                    message: "This PDF page could not be rendered.",
+                });
+                if outcome.is_err() {
+                    return false;
+                }
+                repaint(target.context);
+                return true;
+            };
+            self.pdf = fresh;
+            self.retained.clear();
+        }
+        self.retained.mark(request.page, &self.page_bytes);
+        let rendered = guarded(|| {
+            self.pdf.pages().get(request.page).and_then(|page| {
+                render_page(
+                    page,
+                    // Hayro cannot clear its cache. Don't retain resources from every page read.
+                    &RenderCache::new(),
+                    interpreter,
+                    settings,
+                    request.scale,
+                )
+            })
+        });
+        let outcome = match rendered {
+            Ok(Some(image)) => target.events.send(Event::Rendered {
+                request: request.id,
+                page: request.page,
+                image,
+            }),
+            Ok(None) | Err(_) => target.events.send(Event::Failed {
+                request: Some(request.id),
+                message: "This PDF page could not be rendered.",
+            }),
+        };
+        if outcome.is_err() {
+            return false;
+        }
+        repaint(target.context);
+        true
+    }
+
+    fn drain_requests(
+        &mut self,
+        requests: &Receiver<Request>,
+        interpreter: &InterpreterSettings,
+        settings: &RenderSettings,
+        target: &WorkerTarget<'_>,
+    ) -> bool {
+        while let Ok(request) = requests.try_recv() {
+            if !self.serve_request(request, interpreter, settings, target) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 fn run(
     path: std::path::PathBuf,
     requests: Receiver<Request>,
@@ -247,9 +405,9 @@ fn run(
     if stopped(&cancelled) {
         return;
     }
-    let loaded = guarded(|| load(&path, &cancelled));
-    let pdf = match loaded {
-        Ok(Ok(pdf)) => pdf,
+    let loaded = guarded(|| load_with_page_bounds(&path, &cancelled));
+    let (pdf, page_bytes) = match loaded {
+        Ok(Ok(loaded)) => loaded,
         Ok(Err(message)) => {
             let _ = events.send(Event::Failed {
                 request: None,
@@ -271,8 +429,11 @@ fn run(
         return;
     }
 
-    let pages = pdf.pages();
-    let dimensions: Vec<_> = pages.iter().map(|page| page.render_dimensions()).collect();
+    let dimensions: Vec<_> = pdf
+        .pages()
+        .iter()
+        .map(|page| page.render_dimensions())
+        .collect();
     if dimensions.is_empty() {
         let _ = events.send(Event::Failed {
             request: None,
@@ -307,30 +468,27 @@ fn run(
 
     let interpreter = InterpreterSettings::default();
     let settings = RenderSettings::default();
+    let target = WorkerTarget {
+        events: &events,
+        context: &context,
+        cancelled: &cancelled,
+    };
+    let page_count = page_bytes.len();
+    let mut doc = WorkerDocument::new(pdf, page_bytes, MAX_RETAINED_PAGE_BYTES);
     // Index in short runs. A visible page can render between them, so a long
     // appendix never holds the cover on "Rendering page". Search gets each
     // run as it arrives, with `complete` telling the viewer if it may finish.
     let mut first = 0usize;
     let mut remaining = MAX_GLYPHS_TOTAL;
     let mut partial = false;
-    while first < pages.len() {
+    while first < page_count {
         if stopped(&cancelled) {
             return;
         }
-        while let Ok(request) = requests.try_recv() {
-            if !serve_request(
-                request,
-                pages,
-                &interpreter,
-                &settings,
-                &events,
-                &context,
-                &cancelled,
-            ) {
-                return;
-            }
+        if !doc.drain_requests(&requests, &interpreter, &settings, &target) {
+            return;
         }
-        let end = (first + TEXT_BATCH).min(pages.len());
+        let end = (first + TEXT_BATCH).min(page_count);
         let mut batch = Vec::with_capacity(end - first);
         for page in first..end {
             if stopped(&cancelled) {
@@ -339,33 +497,22 @@ fn run(
             // A visible page can be requested while a slow page is being
             // indexed. Serve it before starting the next one, without sending
             // a separate text event for every page in the batch.
-            while let Ok(request) = requests.try_recv() {
-                if !serve_request(
-                    request,
-                    pages,
-                    &interpreter,
-                    &settings,
-                    &events,
-                    &context,
-                    &cancelled,
-                ) {
-                    return;
-                }
+            if !doc.drain_requests(&requests, &interpreter, &settings, &target) {
+                return;
             }
             if remaining == 0 {
                 partial = true;
                 batch.push(Vec::new());
                 continue;
             }
-            let (extracted, incomplete) =
-                extraction_outcome(guarded(|| extract_page(&pages[page], page, remaining)));
-            // A panic is not an empty page. Keep indexing the rest, but do
-            // not present the result as complete.
+            let (extracted, incomplete) = doc.extract_page_within_budget(page, remaining);
+            // A panic or retained-buffer cap is not an empty page. Keep
+            // indexing the rest, but do not present the result as complete.
             partial |= incomplete;
             remaining = remaining.saturating_sub(extracted.len());
             batch.push(extracted);
         }
-        let complete = end == pages.len();
+        let complete = end == page_count;
         if events
             .send(Event::Text {
                 first_page: first,
@@ -381,64 +528,21 @@ fn run(
         first = end;
     }
     while let Ok(request) = requests.recv() {
-        if !serve_request(
-            request,
-            pages,
-            &interpreter,
-            &settings,
-            &events,
-            &context,
-            &cancelled,
-        ) {
+        if !doc.serve_request(request, &interpreter, &settings, &target) {
             return;
         }
     }
 }
 
-fn serve_request<'a>(
-    request: Request,
-    pages: &[hayro::hayro_syntax::page::Page<'a>],
-    interpreter: &InterpreterSettings,
-    settings: &RenderSettings,
-    events: &SyncSender<Event>,
-    context: &SharedContext,
-    cancelled: &AtomicBool,
-) -> bool {
-    if stopped(cancelled) {
-        return false;
-    }
-    if request.page >= pages.len() {
-        return true;
-    }
-    let rendered = guarded(|| {
-        render_page(
-            &pages[request.page],
-            // Hayro cannot clear its cache. Don't retain resources from every page read.
-            &RenderCache::new(),
-            interpreter,
-            settings,
-            request.scale,
-        )
-    });
-    let outcome = match rendered {
-        Ok(Some(image)) => events.send(Event::Rendered {
-            request: request.id,
-            page: request.page,
-            image,
-        }),
-        Ok(None) | Err(_) => events.send(Event::Failed {
-            request: Some(request.id),
-            message: "This PDF page could not be rendered.",
-        }),
-    };
-    if outcome.is_err() {
-        return false;
-    }
-    repaint(context);
-    true
+#[cfg(test)]
+fn load(path: &Path, cancelled: &AtomicBool) -> Result<Pdf, &'static str> {
+    load_with_page_bounds(path, cancelled).map(|(pdf, _)| pdf)
 }
 
-fn load(path: &Path, cancelled: &AtomicBool) -> Result<Pdf, &'static str> {
+fn load_with_page_bounds(
+    path: &Path,
+    cancelled: &AtomicBool,
+) -> Result<(Pdf, Vec<u64>), &'static str> {
     if stopped(cancelled) {
         return Err("This PDF is no longer available.");
     }
@@ -470,7 +574,8 @@ fn load(path: &Path, cancelled: &AtomicBool) -> Result<Pdf, &'static str> {
         return Err("This PDF is too complex to preview.");
     }
     streams_within_bounds(&pdf, cancelled)?;
-    Ok(pdf)
+    let page_bytes = page_contents_within_bounds(&pdf, MAX_DECODED_STREAM_BYTES, cancelled)?;
+    Ok((pdf, page_bytes))
 }
 
 enum FlateError {
@@ -588,7 +693,7 @@ fn cross_reference_streams_within_bounds(
             else {
                 continue;
             };
-            data_stream_within_bounds(&stream, &stream.filters(), limit)?;
+            let _ = data_stream_within_bounds(&stream, &stream.filters(), limit)?;
             pending.extend(xref_predecessors(stream.dict()));
         } else if let Some(trailer) = xref_table_trailer(&mut reader, &context) {
             pending.extend(xref_predecessors(&trailer));
@@ -624,7 +729,7 @@ fn object_streams_within_bounds(
             let mut stream_reader = Reader::new(data);
             stream_reader.jump(start);
             if let Some(stream) = stream_reader.read_with_context::<Stream<'_>>(&context) {
-                data_stream_within_bounds(&stream, &stream.filters(), limit)?;
+                let _ = data_stream_within_bounds(&stream, &stream.filters(), limit)?;
             }
             // Advance past the dictionary only, not past `endstream`: Hayro's
             // fallback scanner resumes right after `>>` and scans the payload.
@@ -636,6 +741,13 @@ fn object_streams_within_bounds(
     Ok(())
 }
 
+fn is_image_only_filter(filters: &[Filter]) -> bool {
+    matches!(
+        filters,
+        [Filter::DctDecode | Filter::JpxDecode | Filter::Jbig2Decode | Filter::CcittFaxDecode]
+    )
+}
+
 /// Check data filters before Hayro can apply them. Reject chains: bounding one
 /// stage does not bound the next buffer Hayro allocates. Leave unsupported
 /// encodings to the system viewer instead of asking Hayro to try them.
@@ -643,7 +755,7 @@ fn data_stream_within_bounds(
     stream: &Stream<'_>,
     filters: &[Filter],
     limit: u64,
-) -> Result<(), &'static str> {
+) -> Result<u64, &'static str> {
     let too_large = "This PDF has a stream that expands too far.";
     let unsupported = "This PDF is too complex to preview.";
     let max_size = match filters {
@@ -661,7 +773,7 @@ fn data_stream_within_bounds(
     if max_size > limit {
         Err(too_large)
     } else {
-        Ok(())
+        Ok(max_size)
     }
 }
 
@@ -676,20 +788,92 @@ fn streams_within_bounds(pdf: &Pdf, cancelled: &AtomicBool) -> Result<(), &'stat
         let filters = stream.filters();
         // Hayro will not use an image codec to decode a data stream. Keep
         // ordinary photos on its image path, but never skip a filter chain.
-        if matches!(
-            filters.as_slice(),
-            [
-                Filter::DctDecode
-                    | Filter::JpxDecode
-                    | Filter::Jbig2Decode
-                    | Filter::CcittFaxDecode
-            ]
-        ) {
+        if is_image_only_filter(&filters) {
             continue;
         }
-        data_stream_within_bounds(&stream, &filters, MAX_DECODED_STREAM_BYTES)?;
+        let _ = data_stream_within_bounds(&stream, &filters, MAX_DECODED_STREAM_BYTES)?;
     }
     Ok(())
+}
+
+fn stream_content_bytes(stream: &Stream<'_>, limit: u64) -> Result<u64, &'static str> {
+    let filters = stream.filters();
+    if is_image_only_filter(&filters) {
+        return Ok(0);
+    }
+    data_stream_within_bounds(stream, &filters, limit)
+}
+
+fn page_content_bytes(
+    page: &Page<'_>,
+    limit: u64,
+    stream_sizes: &mut HashMap<(u32, i32), u64>,
+    cancelled: &AtomicBool,
+) -> Result<u64, &'static str> {
+    let too_large = "This PDF has a stream that expands too far.";
+    if let Some(stream) = page.raw().get::<Stream<'_>>(CONTENTS) {
+        return stream_content_bytes(&stream, limit);
+    }
+    let Some(array) = page.raw().get::<Array<'_>>(CONTENTS) else {
+        return Ok(0);
+    };
+    let mut total = 0u64;
+    for item in array.raw_iter() {
+        if stopped(cancelled) {
+            return Err("This PDF is no longer available.");
+        }
+        let size = match item {
+            MaybeRef::Ref(obj_ref) => {
+                let key = (obj_ref.obj_number, obj_ref.gen_number);
+                if let Some(&cached) = stream_sizes.get(&key) {
+                    cached
+                } else if let Some(stream) = page.xref().get::<Stream<'_>>(obj_ref.into()) {
+                    let size = stream_content_bytes(&stream, limit)?;
+                    stream_sizes.insert(key, size);
+                    size
+                } else {
+                    continue;
+                }
+            }
+            MaybeRef::NotRef(object) => {
+                let Some(stream) = object.into_stream() else {
+                    continue;
+                };
+                stream_content_bytes(&stream, limit)?
+            }
+        };
+        // Hayro inserts one separator byte between concatenated page streams.
+        total = total.saturating_add(size).saturating_add(1);
+        if total > limit {
+            return Err(too_large);
+        }
+    }
+    Ok(total)
+}
+
+fn page_contents_within_bounds(
+    pdf: &Pdf,
+    limit: u64,
+    cancelled: &AtomicBool,
+) -> Result<Vec<u64>, &'static str> {
+    let pages = pdf.pages();
+    if pages.len() > MAX_PAGES {
+        return Err("This PDF has too many pages to preview.");
+    }
+    let mut stream_sizes = HashMap::new();
+    let mut per_page = Vec::with_capacity(pages.len());
+    for page in pages.iter() {
+        if stopped(cancelled) {
+            return Err("This PDF is no longer available.");
+        }
+        per_page.push(page_content_bytes(
+            page,
+            limit,
+            &mut stream_sizes,
+            cancelled,
+        )?);
+    }
+    Ok(per_page)
 }
 
 fn valid_dimensions(width: f32, height: f32) -> bool {
@@ -2057,6 +2241,107 @@ mod tests {
         assert!(matches!(
             load(path.path(), &AtomicBool::new(false)),
             Err("This file is not a readable PDF.")
+        ));
+    }
+
+    #[test]
+    fn page_contents_preflight_bounds_combined_and_repeated_streams() {
+        let padding = "% ".to_string() + &"a".repeat(80) + "\n";
+        let part = format!("{padding}BT /F1 12 Tf 20 260 Td (Hi) Tj ET\n");
+        let part_len = part.len() as u64;
+        let part_stream = stream(part.as_bytes());
+        let repeated = serialize_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents [4 0 R 4 0 R 4 0 R] /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+            part_stream.clone(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+        ]);
+        let pdf_repeated = Pdf::new(repeated).unwrap();
+        let cancelled = AtomicBool::new(false);
+        let two_stream_limit = (part_len + 1) * 2 + 10;
+        assert!(two_stream_limit > part_len);
+        assert_eq!(
+            page_contents_within_bounds(&pdf_repeated, two_stream_limit, &cancelled),
+            Err("This PDF has a stream that expands too far."),
+            "repeated /Contents references must still count toward the page budget"
+        );
+
+        let pair = serialize_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents [4 0 R 5 0 R] /Resources << /Font << /F1 6 0 R >> >> >>".to_vec(),
+            part_stream.clone(),
+            part_stream,
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+        ]);
+        let pdf_pair = Pdf::new(pair).unwrap();
+        assert_eq!(
+            page_contents_within_bounds(&pdf_pair, two_stream_limit, &cancelled),
+            Ok(vec![(part_len + 1) * 2]),
+            "multi-stream pages within the combined budget remain previewable"
+        );
+    }
+
+    #[test]
+    fn retained_page_budget_bounds_document_buffers_across_pages() {
+        let padding = "% ".to_string() + &"a".repeat(120) + "\n";
+        let page_one = format!("{padding}BT /F1 12 Tf 20 260 Td (First) Tj ET\n");
+        let page_two = format!("{padding}BT /F1 12 Tf 20 260 Td (Second) Tj ET\n");
+        let bytes = serialize_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 5 0 R /Resources << /Font << /F1 7 0 R >> >> >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 6 0 R /Resources << /Font << /F1 7 0 R >> >> >>".to_vec(),
+            stream(page_one.as_bytes()),
+            stream(page_two.as_bytes()),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+        ]);
+        let pdf = Pdf::new(bytes).unwrap();
+        let cancelled = AtomicBool::new(false);
+        let single_page_limit = (page_one.len().max(page_two.len()) + 16) as u64;
+        let page_bytes = page_contents_within_bounds(&pdf, single_page_limit, &cancelled).unwrap();
+        assert!(page_bytes[0] + page_bytes[1] > single_page_limit);
+
+        let mut doc = WorkerDocument::new(pdf, page_bytes.clone(), single_page_limit);
+        let (first_glyphs, first_incomplete) =
+            doc.extract_page_within_budget(0, MAX_GLYPHS_PER_PAGE);
+        assert!(!first_glyphs.is_empty());
+        assert!(!first_incomplete);
+        assert_eq!(doc.retained.bytes, page_bytes[0]);
+
+        let (second_glyphs, second_incomplete) =
+            doc.extract_page_within_budget(1, MAX_GLYPHS_PER_PAGE);
+        assert!(second_glyphs.is_empty());
+        assert!(second_incomplete);
+        assert!(doc.retained.bytes <= single_page_limit);
+
+        let (event_tx, event_rx) = sync_channel(1);
+        let context = Arc::new(RwLock::new(egui::Context::default()));
+        let target = WorkerTarget {
+            events: &event_tx,
+            context: &context,
+            cancelled: &cancelled,
+        };
+        assert!(doc.serve_request(
+            Request {
+                id: 7,
+                page: 1,
+                scale: 1.0,
+            },
+            &InterpreterSettings::default(),
+            &RenderSettings::default(),
+            &target,
+        ));
+        assert_eq!(doc.retained.bytes, page_bytes[1]);
+        assert!(doc.retained.bytes <= single_page_limit);
+        assert!(matches!(
+            event_rx.try_recv(),
+            Ok(Event::Rendered {
+                request: 7,
+                page: 1,
+                ..
+            })
         ));
     }
 }
