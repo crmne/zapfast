@@ -85,6 +85,13 @@ pub enum Status {
     Failed(&'static str),
 }
 
+#[derive(Clone, Copy, Debug)]
+struct PageError {
+    raster: [usize; 2],
+    message: &'static str,
+    display_limit: Option<usize>,
+}
+
 pub struct PreviewState {
     path: PathBuf,
     chat: ChatId,
@@ -96,6 +103,9 @@ pub struct PreviewState {
     zoom: f32,
     jump: Option<(usize, JumpTarget)>,
     jump_generation: u64,
+    /// An automatic first-match jump awaits acknowledgement but must not shift
+    /// the current page if the reader steps manually before that frame draws.
+    auto_search_jump: bool,
     /// Zoom queued before this frame's scroll observation should anchor to the
     /// scrolled position once `observe_scroll` arrives.
     zoom_from_reading: bool,
@@ -109,7 +119,7 @@ pub struct PreviewState {
     /// A render error belongs to the raster it produced. A narrower viewport
     /// can round a page down to zero rows within a 5% scale step, so the
     /// failed raster size must decide whether a retry is the same attempt.
-    page_errors: HashMap<usize, ([usize; 2], &'static str)>,
+    page_errors: HashMap<usize, PageError>,
     next_request: u64,
     text: Vec<Vec<TextGlyph>>,
     index_complete: bool,
@@ -134,6 +144,7 @@ impl PreviewState {
             zoom: 1.0,
             jump: None,
             jump_generation: 0,
+            auto_search_jump: false,
             zoom_from_reading: false,
             reading: None,
             requested: None,
@@ -158,6 +169,7 @@ impl PreviewState {
     fn set_jump(&mut self, page: usize, target: JumpTarget) {
         self.jump_generation = self.jump_generation.wrapping_add(1);
         self.jump = Some((page, target));
+        self.auto_search_jump = false;
         self.zoom_from_reading = false;
     }
 
@@ -168,6 +180,7 @@ impl PreviewState {
             && let Some(first) = self.matches.first()
         {
             self.set_jump(first.page, JumpTarget::Search);
+            self.auto_search_jump = true;
         }
     }
 
@@ -248,9 +261,15 @@ impl PreviewState {
                         .get(page)
                         .copied()
                         .map_or([0, 0], |page| raster_size(page, scale));
+                    let display_limit =
+                        (image.size[0] > max_side || image.size[1] > max_side).then_some(max_side);
                     self.page_errors.insert(
                         page,
-                        (raster, "This PDF page is too large for this display."),
+                        PageError {
+                            raster,
+                            message: "This PDF page is too large for this display.",
+                            display_limit,
+                        },
                     );
                     return true;
                 }
@@ -289,7 +308,14 @@ impl PreviewState {
                         .get(page)
                         .copied()
                         .map_or([0, 0], |page| raster_size(page, scale));
-                    self.page_errors.insert(page, (raster, message));
+                    self.page_errors.insert(
+                        page,
+                        PageError {
+                            raster,
+                            message,
+                            display_limit: None,
+                        },
+                    );
                 }
             }
         }
@@ -333,10 +359,12 @@ impl PreviewState {
                 fit_scale((width, height), viewport) * self.zoom * pixels_per_point,
                 max_texture_side,
             )?;
-            let same_error = self
-                .page_errors
-                .get(&page)
-                .is_some_and(|(failed, _)| *failed == raster_size((width, height), scale));
+            let same_error = self.page_errors.get(&page).is_some_and(|error| {
+                error.raster == raster_size((width, height), scale)
+                    && error
+                        .display_limit
+                        .is_none_or(|limit| max_texture_side <= limit)
+            });
             (!same_error
                 && !self.rendered.iter().any(|(cached, rendered_scale, _)| {
                     *cached == page && (scale - rendered_scale).abs() < scale * 0.05
@@ -368,7 +396,11 @@ impl PreviewState {
     }
 
     pub fn move_page(&mut self, step: i8) {
-        let from = self.jump.map_or(self.page, |(page, _)| page);
+        let from = if self.auto_search_jump {
+            self.page
+        } else {
+            self.jump.map_or(self.page, |(page, _)| page)
+        };
         let Some(next) = from.checked_add_signed(isize::from(step)) else {
             return;
         };
@@ -395,8 +427,9 @@ impl PreviewState {
             return;
         }
         self.zoom = zoom;
-        let from_reading = self.jump.is_none() || self.zoom_from_reading;
-        let (page, fraction) = match self.jump {
+        let active_jump = (!self.auto_search_jump).then_some(self.jump).flatten();
+        let from_reading = active_jump.is_none() || self.zoom_from_reading;
+        let (page, fraction) = match active_jump {
             Some((page, JumpTarget::Zoom(fraction))) => (page, fraction),
             Some((page, _)) => (page, 0.0),
             None => (
@@ -469,6 +502,7 @@ impl PreviewState {
             && let Some((page, _)) = self.jump.take()
         {
             self.page = page;
+            self.auto_search_jump = false;
             self.zoom_from_reading = false;
         }
     }
@@ -531,7 +565,7 @@ impl PreviewState {
     }
 
     pub fn page_error(&self, page: usize) -> Option<&'static str> {
-        self.page_errors.get(&page).map(|(_, message)| *message)
+        self.page_errors.get(&page).map(|error| error.message)
     }
 
     /// Rebinds a surviving preview to a newly created window. Its document and
@@ -539,6 +573,8 @@ impl PreviewState {
     /// the worker must wake the live one when a page finishes.
     pub fn attach(&mut self, ctx: &egui::Context) {
         self.clear_textures();
+        self.page_errors
+            .retain(|_, error| error.display_limit.is_none());
         if let Some(worker) = &self.worker {
             worker.set_context(ctx.clone());
         }
@@ -682,6 +718,7 @@ impl PreviewState {
     fn clear_search_jump(&mut self) {
         if matches!(self.jump, Some((_, JumpTarget::Search))) {
             self.jump = None;
+            self.auto_search_jump = false;
         }
     }
 
@@ -1178,6 +1215,7 @@ mod tests {
             zoom: 1.0,
             jump: None,
             jump_generation: 0,
+            auto_search_jump: false,
             zoom_from_reading: false,
             reading: None,
             requested: None,
@@ -1889,9 +1927,14 @@ mod tests {
         let mut state = test_state();
         state.pages = vec![(200.0, 300.0)];
         state.worker = Some(Worker::spawn(file.path(), egui::Context::default()).unwrap());
-        state
-            .page_errors
-            .insert(0, (raster_size((200.0, 300.0), 1.0), "too small"));
+        state.page_errors.insert(
+            0,
+            PageError {
+                raster: raster_size((200.0, 300.0), 1.0),
+                message: "too small",
+                display_limit: None,
+            },
+        );
         state.request_visible(vec2(400.0, 600.0), 1.0, 4_096, 0..1);
         assert!(state.requested.is_some(), "the larger viewport is tried");
         assert_eq!(
@@ -1903,9 +1946,14 @@ mod tests {
         let mut blocked = test_state();
         blocked.pages = vec![(200.0, 300.0)];
         blocked.worker = Some(Worker::spawn(file.path(), egui::Context::default()).unwrap());
-        blocked
-            .page_errors
-            .insert(0, (raster_size((200.0, 300.0), 2.0), "too small"));
+        blocked.page_errors.insert(
+            0,
+            PageError {
+                raster: raster_size((200.0, 300.0), 2.0),
+                message: "too small",
+                display_limit: None,
+            },
+        );
         blocked.request_visible(vec2(400.0, 600.0), 1.0, 4_096, 0..1);
         assert!(blocked.requested.is_none(), "the same retry stays blocked");
     }
@@ -1917,7 +1965,14 @@ mod tests {
         let mut state = test_state();
         state.pages = vec![(2_000.0, 2.0)];
         state.worker = Some(Worker::spawn(file.path(), egui::Context::default()).unwrap());
-        state.page_errors.insert(0, ([990, 0], "too small"));
+        state.page_errors.insert(
+            0,
+            PageError {
+                raster: [990, 0],
+                message: "too small",
+                display_limit: None,
+            },
+        );
         state.request_visible(vec2(1_010.0, 1_010.0), 1.0, 4_096, 0..1);
         let (_, page, scale) = state.requested.expect("the taller raster is retried");
         assert_eq!(page, 0);
@@ -2396,6 +2451,96 @@ mod tests {
             state.match_count(),
             1,
             "inferred spaces inside real text matches remain searchable"
+        );
+    }
+
+    #[test]
+    fn a_page_step_ignores_an_undrawn_automatic_search_jump_in_either_order() {
+        for query_first in [false, true] {
+            let mut state = test_state();
+            state.pages = vec![(200.0, 300.0); 4];
+            acknowledge_pending(&mut state);
+            state.set_text(vec![
+                Vec::new(),
+                Vec::new(),
+                vec![glyph(2, 0, "needle", 0.0)],
+                Vec::new(),
+            ]);
+            if query_first {
+                state.set_query("needle".into());
+                state.move_page(1);
+            } else {
+                state.move_page(1);
+                state.set_query("needle".into());
+            }
+            assert_eq!(
+                state.pending_jump().map(|(page, target, _)| (page, target)),
+                Some((1, JumpTarget::Page)),
+                "stepping from page 1 must land on page 2 regardless of action order"
+            );
+            state.move_page(1);
+            assert_eq!(
+                state.pending_jump().map(|(page, target, _)| (page, target)),
+                Some((2, JumpTarget::Page)),
+                "explicit page steps continue to chain"
+            );
+        }
+    }
+
+    #[test]
+    fn attaching_to_a_larger_display_retries_display_rejected_rasters_only() {
+        let file = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
+        std::fs::write(file.path(), crate::pdf::demo_pdf()).unwrap();
+        let mut state = test_state();
+        state.pages = vec![(3_000.0, 1_000.0), (200.0, 300.0)];
+        state.worker = Some(Worker::spawn(file.path(), egui::Context::default()).unwrap());
+        state.page_errors.insert(
+            1,
+            PageError {
+                raster: raster_size((200.0, 300.0), 1.0),
+                message: "This PDF page could not be rendered.",
+                display_limit: None,
+            },
+        );
+        state.candidates = vec![0];
+        state.requested = Some((1, 0, 1.0));
+        let request_id = 1;
+
+        let restricted = egui::Context::default();
+        let mut output = restricted.run_ui(
+            egui::RawInput {
+                max_texture_side: Some(2_048),
+                ..Default::default()
+            },
+            |_| {},
+        );
+        output.textures_delta.clear();
+        let oversized =
+            egui::ColorImage::new([3_000, 1_000], vec![egui::Color32::WHITE; 3_000 * 1_000]);
+        assert!(state.handle_event(
+            &restricted,
+            Event::Rendered {
+                request: request_id,
+                page: 0,
+                image: oversized,
+            },
+        ));
+        assert!(state.page_error(0).is_some());
+
+        // Reattaching to a new window clears the display-specific rejection so
+        // the original size retries, while worker failures stay suppressed.
+        let new_ctx = egui::Context::default();
+        state.attach(&new_ctx);
+        assert_eq!(state.page_error(0), None);
+        assert!(state.page_error(1).is_some());
+        state.request_visible(vec2(3_000.0, 1_000.0), 1.0, 4_096, 0..1);
+        assert!(state.requested.is_some());
+
+        state.requested = None;
+        state.request_visible(vec2(200.0, 300.0), 1.0, 4_096, 1..2);
+        assert!(
+            state.requested.is_none(),
+            "worker render failure stays suppressed after attach"
         );
     }
 }

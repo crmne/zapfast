@@ -759,17 +759,24 @@ fn pdf_selection_demo(page: Option<&str>) -> bool {
 #[cfg(feature = "demo")]
 fn pdf_selection_abort_reason(
     wait_for_pdf_selection: bool,
-    selection_pending: bool,
-    preview_status: Option<zapfast::pdf_preview::Status>,
+    asked: bool,
+    preview: Option<(zapfast::pdf_preview::Status, bool, Option<&'static str>)>,
 ) -> Option<&'static str> {
-    if !wait_for_pdf_selection {
+    if !wait_for_pdf_selection || asked {
         return None;
     }
-    match preview_status {
-        Some(zapfast::pdf_preview::Status::Failed(message)) => Some(message),
-        None if selection_pending => Some("PDF preview closed before selection ran"),
-        None
-        | Some(zapfast::pdf_preview::Status::Loading | zapfast::pdf_preview::Status::Ready) => None,
+    let Some((status, has_page_zero_texture, page_zero_error)) = preview else {
+        return Some("PDF preview closed before screenshot");
+    };
+    match status {
+        zapfast::pdf_preview::Status::Failed(message) => Some(message),
+        zapfast::pdf_preview::Status::Loading | zapfast::pdf_preview::Status::Ready => {
+            if !has_page_zero_texture {
+                page_zero_error
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -777,13 +784,9 @@ fn pdf_selection_abort_reason(
 fn pdf_selection_capture_pending(
     wait_for_pdf_selection: bool,
     demo_pdf_selection: Option<(egui::Pos2, egui::Pos2)>,
-    preview: Option<&zapfast::pdf_preview::PreviewState>,
+    preview_ready: Option<bool>,
 ) -> bool {
-    wait_for_pdf_selection
-        && (demo_pdf_selection.is_some()
-            || preview.is_some_and(|preview| {
-                preview.texture(0).is_none() && preview.page_error(0).is_none()
-            }))
+    wait_for_pdf_selection && (demo_pdf_selection.is_some() || !preview_ready.unwrap_or(false))
 }
 
 #[cfg(feature = "demo")]
@@ -792,14 +795,16 @@ impl Shell {
         let Some(shot) = self.shot.as_mut() else {
             return;
         };
-        if let Some(reason) = pdf_selection_abort_reason(
-            shot.wait_for_pdf_selection,
-            self.app.demo_pdf_selection.is_some(),
-            self.app
-                .pdf_preview
-                .as_ref()
-                .map(|preview| preview.status()),
-        ) {
+        let preview_snapshot = self.app.pdf_preview.as_ref().map(|preview| {
+            (
+                preview.status(),
+                preview.texture(0).is_some(),
+                preview.page_error(0),
+            )
+        });
+        if let Some(reason) =
+            pdf_selection_abort_reason(shot.wait_for_pdf_selection, shot.asked, preview_snapshot)
+        {
             let message = format!("cannot capture pdf-selection demo: {reason}");
             log::error!("{message}");
             *shot.error.lock().unwrap_or_else(|p| p.into_inner()) = Some(message);
@@ -812,7 +817,10 @@ impl Shell {
         let selection_pending = pdf_selection_capture_pending(
             shot.wait_for_pdf_selection,
             self.app.demo_pdf_selection,
-            self.app.pdf_preview.as_ref(),
+            self.app
+                .pdf_preview
+                .as_ref()
+                .map(|preview| preview.texture(0).is_some()),
         );
         if !shot.asked && std::time::Instant::now() >= shot.due && !selection_pending {
             let taken = std::sync::Arc::clone(&shot.image);
@@ -1149,33 +1157,59 @@ mod tests {
     fn demo_shot_aborts_pdf_selection_wait_on_preview_failure() {
         use zapfast::pdf_preview::Status;
 
-        assert_eq!(
-            pdf_selection_abort_reason(true, true, Some(Status::Loading)),
-            None
-        );
-        assert_eq!(
-            pdf_selection_abort_reason(true, true, Some(Status::Ready)),
-            None
-        );
-        assert_eq!(
-            pdf_selection_abort_reason(true, false, Some(Status::Failed("bad pdf"))),
-            Some("bad pdf")
-        );
-        assert_eq!(
-            pdf_selection_abort_reason(true, true, Some(Status::Failed("bad pdf"))),
-            Some("bad pdf")
-        );
-        assert!(pdf_selection_abort_reason(true, true, None).is_some());
-
-        let preview = zapfast::pdf_preview::PreviewState::new(
+        let loading = zapfast::pdf_preview::PreviewState::new(
             std::path::PathBuf::from("demo.pdf"),
             "chat".into(),
         );
-        assert!(
-            pdf_selection_capture_pending(true, None, Some(&preview)),
-            "consumed selection still waits for page 0 raster or page error"
+        assert_eq!(
+            pdf_selection_abort_reason(
+                true,
+                false,
+                Some((
+                    loading.status(),
+                    loading.texture(0).is_some(),
+                    loading.page_error(0),
+                )),
+            ),
+            None
         );
-        assert!(!pdf_selection_capture_pending(false, None, Some(&preview)));
+        assert!(
+            pdf_selection_abort_reason(true, false, None).is_some(),
+            "missing preview before screenshot request must abort even after seed consumption"
+        );
+        assert_eq!(
+            pdf_selection_abort_reason(true, true, None),
+            None,
+            "closing the preview after the screenshot was requested keeps the pending image"
+        );
+        assert!(
+            pdf_selection_capture_pending(true, None, None),
+            "consumed selection without a preview must not capture the chat"
+        );
+
+        assert_eq!(
+            pdf_selection_abort_reason(true, false, Some((Status::Ready, true, None))),
+            None
+        );
+        assert!(!pdf_selection_capture_pending(true, None, Some(true)));
+
+        assert_eq!(
+            pdf_selection_abort_reason(
+                true,
+                false,
+                Some((
+                    Status::Ready,
+                    false,
+                    Some("This PDF page could not be rendered.")
+                )),
+            ),
+            Some("This PDF page could not be rendered.")
+        );
+        assert!(
+            pdf_selection_capture_pending(true, None, Some(false)),
+            "a page 0 raster error without a texture must block capture"
+        );
+        assert!(!pdf_selection_capture_pending(false, None, Some(false)));
     }
 
     #[test]

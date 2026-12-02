@@ -32,6 +32,8 @@ pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 /// Hayro inflates Flate streams into memory without a size setting. Refuse a
 /// stream that would expand past this bound before it reaches the interpreter.
 pub const MAX_DECODED_STREAM_BYTES: u64 = 256 * 1024 * 1024;
+/// Total decoded bytes checked across all streams before sending `Ready`.
+const MAX_TOTAL_STREAM_BYTES: u64 = MAX_DECODED_STREAM_BYTES;
 /// Hayro caches decoded page contents on `Pdf` for its lifetime. Stop indexing
 /// and reset `Pdf` before retained page buffers pass this budget.
 const MAX_RETAINED_PAGE_BYTES: u64 = MAX_DECODED_STREAM_BYTES;
@@ -113,14 +115,31 @@ fn retired_workers() -> std::sync::MutexGuard<'static, Vec<Arc<AtomicBool>>> {
 /// Held by the decoding thread itself, including while `run` unwinds. No
 /// second thread needs to be created to announce its exit.
 #[derive(Default)]
-struct SignalOnExit(Arc<AtomicBool>);
+struct SignalOnExit {
+    finished: Arc<AtomicBool>,
+    context: Option<SharedContext>,
+}
+
+impl SignalOnExit {
+    fn with_context(context: SharedContext) -> Self {
+        Self {
+            finished: Arc::new(AtomicBool::new(false)),
+            context: Some(context),
+        }
+    }
+}
 
 impl Drop for SignalOnExit {
     fn drop(&mut self) {
-        let mut retired = retired_workers();
-        self.0.store(true, Ordering::Relaxed);
-        retired.retain(|done| !Arc::ptr_eq(done, &self.0));
-        CLEANUP_DONE.notify_all();
+        {
+            let mut retired = retired_workers();
+            self.finished.store(true, Ordering::Relaxed);
+            retired.retain(|done| !Arc::ptr_eq(done, &self.finished));
+            CLEANUP_DONE.notify_all();
+        }
+        if let Some(context) = &self.context {
+            repaint(context);
+        }
     }
 }
 
@@ -168,11 +187,13 @@ impl Worker {
         let context = Arc::new(RwLock::new(ctx));
         let worker_context = Arc::clone(&context);
         let predecessors = retired_workers().clone();
-        let signal = SignalOnExit::default();
-        let finished = Arc::clone(&signal.0);
+        let signal = SignalOnExit::with_context(Arc::clone(&context));
+        let finished = Arc::clone(&signal.finished);
         let _worker = thread::Builder::new()
             .name(WORKER_THREAD_NAME.into())
             .spawn(move || {
+                // `_signal` must outlive `event_tx` moved into `run`, so its
+                // exit repaint runs only after the event channel disconnects.
                 let _signal = signal;
                 run(
                     path,
@@ -778,6 +799,21 @@ fn data_stream_within_bounds(
 }
 
 fn streams_within_bounds(pdf: &Pdf, cancelled: &AtomicBool) -> Result<(), &'static str> {
+    streams_within_limits(
+        pdf,
+        MAX_DECODED_STREAM_BYTES,
+        MAX_TOTAL_STREAM_BYTES,
+        cancelled,
+    )
+}
+
+fn streams_within_limits(
+    pdf: &Pdf,
+    stream_limit: u64,
+    total_limit: u64,
+    cancelled: &AtomicBool,
+) -> Result<(), &'static str> {
+    let mut remaining = total_limit;
     for object in pdf.objects() {
         if stopped(cancelled) {
             return Err("This PDF is no longer available.");
@@ -791,7 +827,15 @@ fn streams_within_bounds(pdf: &Pdf, cancelled: &AtomicBool) -> Result<(), &'stat
         if is_image_only_filter(&filters) {
             continue;
         }
-        let _ = data_stream_within_bounds(&stream, &filters, MAX_DECODED_STREAM_BYTES)?;
+        let limit = remaining.min(stream_limit);
+        let size = match data_stream_within_bounds(&stream, &filters, limit) {
+            Ok(size) => size,
+            Err("This PDF has a stream that expands too far.") if remaining < stream_limit => {
+                return Err("This PDF is too complex to preview.");
+            }
+            Err(message) => return Err(message),
+        };
+        remaining = remaining.saturating_sub(size);
     }
     Ok(())
 }
@@ -1497,7 +1541,7 @@ mod tests {
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancelled);
         let signal = SignalOnExit::default();
-        let finished = Arc::clone(&signal.0);
+        let finished = Arc::clone(&signal.finished);
         let join = thread::spawn(move || {
             let _signal = signal;
             release_rx
@@ -1548,14 +1592,14 @@ mod tests {
     #[test]
     fn a_worker_does_not_wait_for_its_own_cleanup() {
         let own = SignalOnExit::default();
-        retired_workers().push(Arc::clone(&own.0));
+        retired_workers().push(Arc::clone(&own.finished));
         wait_for_previous_cleanups(&[], &AtomicBool::new(false));
     }
 
     #[test]
     fn a_cancelled_worker_leaves_the_predecessor_wait() {
         let previous = SignalOnExit::default();
-        let predecessor = Arc::clone(&previous.0);
+        let predecessor = Arc::clone(&previous.finished);
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancelled);
         let join =
@@ -1566,7 +1610,7 @@ mod tests {
             CLEANUP_DONE.notify_all();
         }
         join.join().unwrap();
-        assert!(!previous.0.load(Ordering::Relaxed));
+        assert!(!previous.finished.load(Ordering::Relaxed));
     }
 
     #[test]
@@ -2393,6 +2437,61 @@ mod tests {
         assert_eq!(
             page_content_bytes(&pages[1], 1_024, &mut stream_sizes, &cancelled),
             Ok(expected + 1)
+        );
+    }
+
+    #[test]
+    fn worker_exit_wakes_rebound_window_after_channel_disconnects() {
+        let (event_tx, event_rx) = sync_channel::<Event>(1);
+        let events = Arc::new(Mutex::new(event_rx));
+        let context = Arc::new(RwLock::new(egui::Context::default()));
+        let new_ctx = egui::Context::default();
+        let disconnected_on_wake = Arc::new(AtomicBool::new(false));
+        let observed = Arc::clone(&disconnected_on_wake);
+        let rx_on_wake = Arc::clone(&events);
+        new_ctx.set_request_repaint_callback(move |_| {
+            let disconnected = matches!(
+                rx_on_wake.lock().unwrap().try_recv(),
+                Err(TryRecvError::Disconnected)
+            );
+            observed.store(disconnected, Ordering::SeqCst);
+        });
+        *context.write().unwrap() = new_ctx;
+
+        let signal = SignalOnExit::with_context(Arc::clone(&context));
+        let join = thread::spawn(move || {
+            let _signal = signal;
+            let _sender = event_tx;
+            panic!("unexpected worker unwind");
+        });
+        assert!(join.join().is_err());
+        assert!(
+            disconnected_on_wake.load(Ordering::SeqCst),
+            "exit wakeup must fire after the event sender disconnects"
+        );
+    }
+
+    #[test]
+    fn streams_within_bounds_stops_at_the_cumulative_startup_budget() {
+        let compressed = zlib(b"thirty-byte-flate-stream-chunk");
+        let bytes = serialize_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 4 0 R /Resources << /XObject << /X1 5 0 R >> >> >>".to_vec(),
+            filtered_stream("/FlateDecode", &compressed),
+            filtered_stream("/FlateDecode", &compressed),
+        ]);
+        let pdf = Pdf::new(bytes).unwrap();
+        let cancelled = AtomicBool::new(false);
+        assert_eq!(streams_within_limits(&pdf, 40, 60, &cancelled), Ok(()));
+        assert_eq!(
+            streams_within_limits(&pdf, 40, 50, &cancelled),
+            Err("This PDF is too complex to preview."),
+            "distinct streams under the per-stream cap still stop at the cumulative budget"
+        );
+        assert_eq!(
+            streams_within_limits(&pdf, 20, 100, &cancelled),
+            Err("This PDF has a stream that expands too far.")
         );
     }
 }
