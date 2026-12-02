@@ -354,6 +354,29 @@ pub struct GroupSettings {
     pub member_tag_aliases: BTreeMap<ChatId, ChatId>,
 }
 
+impl GroupSettings {
+    /// Moves a tag to a newly learned phone-number id, keeping older ids
+    /// usable by messages and by the cached member list.
+    pub(crate) fn rekey_member_tag(&mut self, lid: &str, phone: &str) -> bool {
+        let Some(tags) = &mut self.member_tags else {
+            return false;
+        };
+        let Some(tag) = tags.remove(lid) else {
+            return false;
+        };
+        tags.entry(phone.to_owned()).or_insert(tag);
+        self.member_tag_aliases.remove(phone);
+        for target in self.member_tag_aliases.values_mut() {
+            if target == lid {
+                *target = phone.to_owned();
+            }
+        }
+        self.member_tag_aliases
+            .insert(lid.to_owned(), phone.to_owned());
+        true
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct LastMessage {
     pub from_me: bool,
@@ -470,9 +493,18 @@ impl Chat {
         };
         let tags = settings.member_tags.get_or_insert_with(BTreeMap::new);
         tags.retain(|id, _| !ours.contains(&id.as_str()));
-        settings
-            .member_tag_aliases
-            .retain(|id, target| !ours.contains(&id.as_str()) && !ours.contains(&target.as_str()));
+        settings.member_tag_aliases.retain(|id, target| {
+            if id == &owner {
+                return false;
+            }
+            if ours.contains(&id.as_str()) || ours.contains(&target.as_str()) {
+                if tag.is_empty() {
+                    return false;
+                }
+                target.clone_from(&owner);
+            }
+            true
+        });
         if !tag.is_empty() {
             for alias in ours.iter().copied().filter(|id| *id != owner) {
                 settings

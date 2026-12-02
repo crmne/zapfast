@@ -244,9 +244,20 @@ mod tests {
         assert_eq!(row(&worker).member_tag(ME), Some("Treasurer"));
         assert_eq!(worker.settings_generation[GROUP], 1);
 
-        mark_sent(&mut worker, "reject", "Captain");
+        const OLDER_LID: &str = "201@lid";
+        let mut settings = row(&worker).group_settings.unwrap();
+        settings
+            .member_tag_aliases
+            .insert(OLDER_LID.into(), LID.into());
+        worker.archive.set_group_settings(GROUP, &settings).unwrap();
+        mark_sent(&mut worker, "edit", "Captain");
+        worker.server_ack(&ack("edit", false));
+        assert_eq!(row(&worker).member_tag(OLDER_LID), Some("Captain"));
+        assert_eq!(row(&worker).member_tag(ME), Some("Captain"));
+
+        mark_sent(&mut worker, "reject", "Organiser");
         worker.server_ack(&ack("reject", true));
-        assert_eq!(row(&worker).member_tag(LID), Some("Treasurer"));
+        assert_eq!(row(&worker).member_tag(LID), Some("Captain"));
         assert!(events.try_iter().any(|event| matches!(event,
             Event::MemberTagSaved { chat, result: Err(MemberTagFailure::Rejected) } if chat == GROUP
         )));
@@ -255,7 +266,70 @@ mod tests {
         mark_sent(&mut worker, "remove", "");
         assert_eq!(row(&worker).member_tag(LID), None);
         assert_eq!(row(&worker).member_tag(ME), None);
+        assert!(
+            !row(&worker)
+                .group_settings
+                .unwrap()
+                .member_tag_aliases
+                .contains_key(OLDER_LID)
+        );
         assert_eq!(row(&worker).member_tag(PEER), Some("Coach"));
         assert!(worker.member_tag_sends.is_empty());
+    }
+
+    #[test]
+    fn learning_a_phone_number_keeps_the_member_tag_on_both_ids() {
+        const CLUB: &str = "120363000000000012@g.us";
+        const TEAM: &str = "120363000000000013@g.us";
+        const LID: &str = "200@lid";
+        const PHONE: &str = "15550000001@s.whatsapp.net";
+        let (mut worker, events, _commands, _wa) = super::super::receipt_tests::worker();
+        let snapshot = |tag: &str| crate::model::GroupSettings {
+            member_tags: Some([(LID.into(), tag.into())].into()),
+            ..Default::default()
+        };
+        for (group, tag) in [(CLUB, "Treasurer"), (TEAM, "Goalkeeper")] {
+            worker.archive.ensure_chat(group, "Fixture").unwrap();
+            worker
+                .archive
+                .set_group_settings(group, &snapshot(tag))
+                .unwrap();
+        }
+        worker.learn_lid("200", "15550000001");
+        let check = |row: &Chat, tag: &str| {
+            assert_eq!(row.member_tag(LID), Some(tag));
+            assert_eq!(row.member_tag(PHONE), Some(tag));
+            let tags = row
+                .group_settings
+                .as_ref()
+                .unwrap()
+                .member_tags
+                .as_ref()
+                .unwrap();
+            assert!(tags.contains_key(PHONE));
+            assert!(!tags.contains_key(LID));
+        };
+        for (group, tag) in [(CLUB, "Treasurer"), (TEAM, "Goalkeeper")] {
+            check(&worker.archive.chat(group).unwrap().unwrap(), tag);
+        }
+        let chats = events
+            .try_iter()
+            .find_map(|event| match event {
+                Event::BlocklistMapped { chats, .. } => Some(chats),
+                _ => None,
+            })
+            .expect("a mapping updates the open window even without a direct chat");
+        check(
+            chats.iter().find(|row| row.id == CLUB).unwrap(),
+            "Treasurer",
+        );
+
+        // This metadata request started before the mapping was learned.
+        worker
+            .archive
+            .set_group_settings(CLUB, &snapshot("Captain"))
+            .unwrap();
+        check(&worker.archive.chat(CLUB).unwrap().unwrap(), "Captain");
+        check(&worker.archive.chat(TEAM).unwrap().unwrap(), "Goalkeeper");
     }
 }

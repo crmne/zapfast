@@ -11597,6 +11597,25 @@ mod tests {
         assert!(app.dialog.is_none());
         let edit = button(&mut app, "Edit member tag");
         click(&mut app, edit);
+        render(&mut app, &ctx);
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![
+                key(egui::Key::A, egui::Modifiers::COMMAND),
+                egui::Event::Text("Captain".into()),
+            ],
+        );
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        render(&mut app, &ctx);
+        assert_eq!(app.chat(group).unwrap().member_tag(ME), Some("Captain"));
+        assert!(app.dialog.is_none());
+        let edit = button(&mut app, "Edit member tag");
+        click(&mut app, edit);
         let remove = button(&mut app, "Remove tag");
         click(&mut app, remove);
         render(&mut app, &ctx);
@@ -11606,8 +11625,59 @@ mod tests {
     }
 
     #[test]
+    fn member_tag_undo_stays_in_the_editor_that_created_it() {
+        use crate::model::Action;
+
+        let mut app = app();
+        apply_flags(&mut app, Some("group-info-tags"));
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let group = SAMPLES[1].id;
+        let family = SAMPLES
+            .iter()
+            .find(|sample| sample.name == "Family")
+            .unwrap()
+            .id;
+        let open = |app: &mut App, chat: &str, draft: &str| {
+            app.actions.push(Action::ShowDialog(Dialog::EditMemberTag {
+                chat: chat.into(),
+                draft: draft.into(),
+            }));
+            render(app, &ctx);
+            render(app, &ctx);
+        };
+        let expect_draft = |app: &App, expected: &str| {
+            assert!(
+                matches!(&app.dialog, Some(Dialog::EditMemberTag { draft, .. }) if draft == expected)
+            );
+        };
+        let undo = |app: &mut App| {
+            frame_with(app, &ctx, vec![key(egui::Key::Z, egui::Modifiers::COMMAND)]);
+        };
+        open(&mut app, group, "Treasurer");
+        frame_with(&mut app, &ctx, vec![egui::Event::Text("!".into())]);
+        expect_draft(&app, "Treasurer!");
+        undo(&mut app);
+        expect_draft(&app, "Treasurer");
+
+        for (chat, tag) in [(family, "Goalkeeper"), (group, "Captain")] {
+            app.actions.push(Action::CloseDialog);
+            render(&mut app, &ctx);
+            open(&mut app, chat, tag);
+            undo(&mut app);
+            expect_draft(&app, tag);
+        }
+    }
+
+    #[test]
     fn group_chat_shows_member_tags_beside_the_sender_once_per_run() {
         use egui::accesskit::Role;
+        let _clock = crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+            // 14:00 UTC on Wednesday 11 March 2026.
+            now: 1_773_237_600,
+            zone: jiff::tz::TimeZone::UTC,
+            twelve_hour: false,
+        });
         for screen_width in [1180.0, 360.0] {
             let mut app = app();
             apply_flags(&mut app, Some("group-chat-tags"));

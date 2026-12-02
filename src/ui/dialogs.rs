@@ -11,6 +11,10 @@ pub(crate) fn modal_id() -> egui::Id {
     egui::Id::unique("dialog")
 }
 
+pub(crate) fn member_tag_field_id() -> egui::Id {
+    egui::Id::unique("member-tag-field")
+}
+
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let Some(dialog) = app.dialog.clone() else {
         return;
@@ -195,13 +199,14 @@ fn edit_member_tag(app: &mut App, ui: &mut egui::Ui, chat: &str, mut draft: Stri
     let field = ui.add_enabled(
         !saving,
         egui::TextEdit::singleline(&mut draft)
-            .id(egui::Id::unique("member-tag-field"))
+            .id(member_tag_field_id())
             .hint_text(hint.as_ref())
             .font(theme::regular(14.0))
             .desired_width(f32::INFINITY),
     );
     ui.ctx()
         .accesskit_node_builder(field.id, |node| node.set_label(hint.as_ref()));
+    let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
     if !saving && ui.memory(|memory| memory.focused().is_none()) {
         field.request_focus();
     }
@@ -221,7 +226,6 @@ fn edit_member_tag(app: &mut App, ui: &mut egui::Ui, chat: &str, mut draft: Stri
     theme::paragraph(ui, note, theme::regular(12.5), palette.secondary);
     let ready = connected && available && !saving;
     let can_save = ready && valid && !tag.is_empty() && tag != current;
-    let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
     ui.with_layout(
         Layout::right_to_left(Align::Center).with_main_wrap(true),
         |ui| {
