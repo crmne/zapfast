@@ -1078,6 +1078,7 @@ pub enum Command {
     AvatarFailed {
         id: String,
         full: bool,
+        force: bool,
     },
     /// Internal account about-text result.
     MeInfo {

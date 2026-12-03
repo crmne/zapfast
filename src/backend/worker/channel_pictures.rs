@@ -68,7 +68,7 @@ impl Worker {
 
     /// Fetches a channel's picture from its metadata. `fetch_avatar` has
     /// already found no fresh copy on disk.
-    pub(super) fn fetch_channel_avatar(&mut self, id: String, full: bool) {
+    pub(super) fn fetch_channel_avatar(&mut self, id: String, full: bool, force: bool) {
         let known = self.channel_pictures.known.get(&id).cloned();
         let connected = self
             .client
@@ -78,7 +78,8 @@ impl Worker {
         let Some(client) = client.filter(|_| known.is_some() || self.channel_pictures.listed)
         else {
             // Wait for the connection and the list of followed channels.
-            self.pending_avatars.entry((id, full)).or_insert(0);
+            let pending = self.pending_avatars.entry((id, full)).or_default();
+            pending.force |= force;
             return;
         };
         let Some(jid) = Self::jid_of(&id) else {
@@ -116,7 +117,7 @@ impl Worker {
                 }
                 Err(error) => {
                     log::debug!("no channel picture yet: {error}");
-                    let _ = commands.send(Command::AvatarFailed { id, full });
+                    let _ = commands.send(Command::AvatarFailed { id, full, force });
                 }
             }
         });

@@ -1508,6 +1508,16 @@ enum AwaitingAck {
     Timer(disappearing::TimerAck),
 }
 
+/// A profile-picture lookup waiting for the connection, and how it must be
+/// retried.
+#[derive(Clone, Copy, Default)]
+struct PendingAvatar {
+    /// Failures since the picture was last asked for.
+    attempts: u32,
+    /// Whether the lookup must ask WhatsApp even for a fresh cached copy.
+    force: bool,
+}
+
 struct Worker {
     /// Cached files whose removal waits for the open archive batch to
     /// commit: should it roll back, their messages still point at them.
@@ -1685,8 +1695,8 @@ struct Worker {
     /// Chats already told that the phone did not answer; cleared when the
     /// phone sends that chat's history or the link reconnects.
     older_warned: HashSet<ChatId>,
-    /// Deferred profile-picture requests and retry counts.
-    pending_avatars: HashMap<(String, bool), u32>,
+    /// Deferred profile-picture requests and how to retry them.
+    pending_avatars: HashMap<(String, bool), PendingAvatar>,
     /// Followed channels' pictures, which no profile-picture lookup finds.
     channel_pictures: channel_pictures::ChannelPictures,
     /// Active recent-sticker downloads by hash.
@@ -9269,8 +9279,10 @@ impl Worker {
             Command::AvatarFetched { id, full, path } => {
                 self.emit(Event::Avatar { id, full, path })
             }
-            Command::AvatarFailed { id, full } => {
-                *self.pending_avatars.entry((id, full)).or_insert(0) += 1;
+            Command::AvatarFailed { id, full, force } => {
+                let pending = self.pending_avatars.entry((id, full)).or_default();
+                pending.attempts += 1;
+                pending.force |= force;
             }
             Command::LearnNumbers(numbers) => {
                 for (lid, pn) in numbers {
@@ -11058,7 +11070,7 @@ impl Worker {
             });
         }
         if id.ends_with("@newsletter") {
-            self.fetch_channel_avatar(id, full);
+            self.fetch_channel_avatar(id, full, force);
             return;
         }
         // Try both of our ids for our profile picture.
@@ -11081,8 +11093,10 @@ impl Worker {
             .as_ref()
             .is_some_and(|client| client.is_socket_connected());
         let Some(client) = self.client.clone().filter(|_| connected) else {
-            // Defer profile-picture lookup until connected.
-            self.pending_avatars.entry((id, full)).or_insert(0);
+            // Defer profile-picture lookup until connected, keeping a forced
+            // lookup forced across the wait.
+            let pending = self.pending_avatars.entry((id, full)).or_default();
+            pending.force |= force;
             return;
         };
         let commands = self.commands.clone();
@@ -11137,7 +11151,7 @@ impl Worker {
                 }
                 Err(error) => {
                     log::debug!("no picture for {id} yet: {error}");
-                    let _ = commands.send(Command::AvatarFailed { id, full });
+                    let _ = commands.send(Command::AvatarFailed { id, full, force });
                 }
             }
         });
@@ -11152,18 +11166,24 @@ impl Worker {
         {
             return;
         }
+        self.retry_pending_avatars();
+    }
+
+    /// Asks again for every picture held for the connection, once the link
+    /// is up.
+    fn retry_pending_avatars(&mut self) {
         let due: Vec<(String, bool)> = self.pending_avatars.keys().cloned().collect();
         for (id, full) in due {
-            let attempts = self
+            let pending = self
                 .pending_avatars
                 .remove(&(id.clone(), full))
-                .unwrap_or(0);
-            if attempts >= 3 {
+                .unwrap_or_default();
+            if pending.attempts >= 3 {
                 let path = last_avatar(&self.avatar_file(&id, full));
                 self.emit(Event::Avatar { id, full, path });
                 continue;
             }
-            self.fetch_avatar(id, full, false);
+            self.fetch_avatar(id, full, pending.force);
         }
     }
 
@@ -25101,6 +25121,41 @@ mod receipt_tests {
         assert!(
             avatar_lookup_due(None, false),
             "an unknown age is looked up"
+        );
+    }
+
+    /// A forced lookup waiting for the connection asks WhatsApp when the
+    /// retry runs, even with a cached copy an hour old.
+    #[test]
+    fn a_forced_avatar_lookup_keeps_its_intent_until_it_is_retried() {
+        let (mut worker, _events, _, _) = worker();
+        let path = worker.avatar_file(PEER, false);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"picture").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(60 * 60))
+            .unwrap();
+        worker.fetch_avatar(PEER.to_owned(), false, true);
+        let pending = |worker: &Worker| {
+            worker
+                .pending_avatars
+                .get(&(PEER.to_owned(), false))
+                .copied()
+        };
+        assert!(
+            pending(&worker).is_some_and(|pending| pending.force),
+            "an offline forced lookup waits with its intent"
+        );
+        // The retry runs once the link is up. Still offline here, a lookup
+        // that keeps the intent queues itself again instead of returning the
+        // hour-old picture.
+        worker.retry_pending_avatars();
+        assert!(
+            pending(&worker).is_some_and(|pending| pending.force),
+            "the retry stays forced"
         );
     }
 
