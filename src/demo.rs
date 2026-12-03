@@ -5,6 +5,8 @@ pub mod tour;
 
 #[cfg(test)]
 mod focus_trace;
+#[cfg(test)]
+mod perf;
 
 use std::collections::HashMap;
 
