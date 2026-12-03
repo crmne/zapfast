@@ -336,11 +336,7 @@ pub(crate) fn draw_context_row(
     );
     theme::reveal_focus(&response);
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::Role::Button,
-            enabled && ui.is_enabled(),
-            accessible,
-        )
+        egui::WidgetInfo::labeled(egui::Role::Button, enabled && ui.is_enabled(), accessible)
     });
     if focusable {
         widgets::note_menu_row(ui, response.id, label);
@@ -1045,7 +1041,11 @@ pub(crate) fn copyable_link(url: &str) -> Option<&str> {
 }
 
 /// Returns the link under `pos` inside laid-out message text at `origin`.
-pub(crate) fn link_at_pos(laid: &markup::Text, origin: egui::Pos2, pos: egui::Pos2) -> Option<&str> {
+pub(crate) fn link_at_pos(
+    laid: &markup::Text,
+    origin: egui::Pos2,
+    pos: egui::Pos2,
+) -> Option<&str> {
     if laid.links.is_empty()
         || !laid
             .galley

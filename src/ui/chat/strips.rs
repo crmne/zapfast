@@ -128,7 +128,10 @@ pub(crate) fn upload_strips(app: &mut App, ui: &mut egui::Ui, chat: &str) {
                     );
                     #[cfg(test)]
                     ui.ctx().data_mut(|data| {
-                        data.insert_temp(egui::Id::unique(("upload-cancel", upload.id)), button.rect)
+                        data.insert_temp(
+                            egui::Id::unique(("upload-cancel", upload.id)),
+                            button.rect,
+                        )
                     });
                     if button.clicked() {
                         cancelled = Some(upload.id);
@@ -241,7 +244,10 @@ pub(crate) fn link_preview_strip(app: &mut App, ui: &mut egui::Ui) {
                             );
                             #[cfg(test)]
                             ui.ctx().data_mut(|data| {
-                                data.insert_temp(egui::Id::unique("link-preview-dismiss"), button.rect)
+                                data.insert_temp(
+                                    egui::Id::unique("link-preview-dismiss"),
+                                    button.rect,
+                                )
                             });
                             dismiss = button.clicked();
                         },

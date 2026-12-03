@@ -131,9 +131,8 @@ pub(crate) fn pin_banner(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
         .replace("{index}", &(shown + 1).to_string())
         .replace("{count}", &rows.len().to_string())
         .replace("{text}", &row.text);
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &described)
-    });
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &described));
     if response.clicked() {
         app.actions.push(Action::OpenMessage {
             chat: chat.id.clone(),
@@ -485,7 +484,11 @@ pub(crate) fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                         .set(name_pill, glass(&palette, glass_rect, NAME_GLASS_RADIUS));
                 }
                 let block = ui
-                    .interact(block.rect, ui.scope_id().with("chat-header-info"), Sense::click())
+                    .interact(
+                        block.rect,
+                        ui.scope_id().with("chat-header-info"),
+                        Sense::click(),
+                    )
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 if block.clicked() {
                     app.actions.push(Action::OpenInfo(chat.id.clone()));

@@ -1410,8 +1410,8 @@ pub(crate) fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32
         }
     });
     sticky_date(ui, &palette, app.locale, chat, &output, visible_day);
-    let at_bottom =
-        output.state.clamped_offset().y + output.inner_rect.height() >= output.content_size.y - 24.0;
+    let at_bottom = output.state.clamped_offset().y + output.inner_rect.height()
+        >= output.content_size.y - 24.0;
     ui.ctx().data_mut(|data| {
         data.insert_temp(
             scroll_metrics_id(&chat.id),

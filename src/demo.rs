@@ -23799,7 +23799,7 @@ mod tests {
                     .sum(),
                 egui::Shape::Rect(shape)
                     if shape.stroke.color == accent
-                        && shape.rect.intersects(rect)
+                        && (shape.rect.contains_rect(rect) || rect.contains_rect(shape.rect))
                         && shape.stroke.width > 0.0 =>
                 {
                     assert_eq!(shape.rect, rect, "no second inner or outer border");

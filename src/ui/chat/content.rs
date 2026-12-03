@@ -1366,9 +1366,8 @@ pub(crate) fn interactive_buttons(
             bubble_id(&message.chat, &message.id).with(("interactive-action", index)),
             sense,
         );
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, enabled, &button.label)
-        });
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &button.label));
         theme::reveal_focus(&response);
         ui.ctx().data_mut(|data| {
             data.insert_temp(

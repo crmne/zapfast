@@ -376,73 +376,73 @@ pub(crate) fn mention_picker(app: &mut App, ui: &mut egui::Ui, chat: &Chat, fiel
                     ui.painter()
                         .rect_filled(rect, SUGGESTION_ROW_RADIUS, palette.surface_hover);
                 }
-                    let avatar = Rect::from_center_size(
-                        pos2(rect.left() + 19.0, rect.center().y),
-                        Vec2::splat(28.0),
+                let avatar = Rect::from_center_size(
+                    pos2(rect.left() + 19.0, rect.center().y),
+                    Vec2::splat(28.0),
+                );
+                let everyone = id == crate::mentions::ALL_ID;
+                if everyone {
+                    ui.painter().circle_filled(
+                        avatar.center(),
+                        avatar.width() / 2.0,
+                        palette.avatar(crate::util::hue(id)),
                     );
-                    let everyone = id == crate::mentions::ALL_ID;
-                    if everyone {
-                        ui.painter().circle_filled(
-                            avatar.center(),
-                            avatar.width() / 2.0,
-                            palette.avatar(crate::util::hue(id)),
-                        );
-                        theme::paint_icon(
-                            ui,
-                            Icon::Users,
-                            avatar,
-                            avatar.width() * 0.5,
-                            Color32::WHITE,
-                        );
-                    } else {
-                        let picture = app.avatar(id);
-                        widgets::paint_avatar(
-                            ui,
-                            &palette,
-                            avatar,
-                            label.trim_start_matches('~'),
-                            id,
-                            picture.as_deref(),
-                        );
-                    }
-                    let detail = if everyone
-                        && !everyone_alias.eq_ignore_ascii_case(crate::mentions::ALL_USER)
-                    {
-                        everyone_alias.clone()
-                    } else {
-                        crate::model::phone_of(id)
-                            .map(crate::util::phone)
-                            .unwrap_or_default()
-                    };
-                    let detail = widgets::line(
+                    theme::paint_icon(
                         ui,
-                        &detail,
-                        theme::regular(11.5),
-                        palette.secondary,
-                        (rect.width() * 0.36).min(150.0),
-                        1,
+                        Icon::Users,
+                        avatar,
+                        avatar.width() * 0.5,
+                        Color32::WHITE,
                     );
-                    let name = widgets::line(
+                } else {
+                    let picture = app.avatar(id);
+                    widgets::paint_avatar(
                         ui,
-                        label,
-                        theme::medium(13.5),
-                        palette.text,
-                        rect.width() - detail.size().x - 62.0,
-                        1,
+                        &palette,
+                        avatar,
+                        label.trim_start_matches('~'),
+                        id,
+                        picture.as_deref(),
                     );
-                    name.paint(
-                        ui,
-                        pos2(rect.left() + 40.0, rect.center().y - name.size().y / 2.0),
-                        palette.text,
-                    );
-                    detail.paint(
-                        ui,
-                        pos2(
-                            rect.right() - detail.size().x - 8.0,
-                            rect.center().y - detail.size().y / 2.0,
-                        ),
-                        palette.secondary,
-                    );
+                }
+                let detail = if everyone
+                    && !everyone_alias.eq_ignore_ascii_case(crate::mentions::ALL_USER)
+                {
+                    everyone_alias.clone()
+                } else {
+                    crate::model::phone_of(id)
+                        .map(crate::util::phone)
+                        .unwrap_or_default()
+                };
+                let detail = widgets::line(
+                    ui,
+                    &detail,
+                    theme::regular(11.5),
+                    palette.secondary,
+                    (rect.width() * 0.36).min(150.0),
+                    1,
+                );
+                let name = widgets::line(
+                    ui,
+                    label,
+                    theme::medium(13.5),
+                    palette.text,
+                    rect.width() - detail.size().x - 62.0,
+                    1,
+                );
+                name.paint(
+                    ui,
+                    pos2(rect.left() + 40.0, rect.center().y - name.size().y / 2.0),
+                    palette.text,
+                );
+                detail.paint(
+                    ui,
+                    pos2(
+                        rect.right() - detail.size().x - 8.0,
+                        rect.center().y - detail.size().y / 2.0,
+                    ),
+                    palette.secondary,
+                );
                 // Only a moving pointer takes the choice: one resting
                 // over the list would take it back from the keys.
                 if response.hovered() && pointer_moved {

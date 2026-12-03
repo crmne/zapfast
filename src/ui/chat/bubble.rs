@@ -1534,9 +1534,7 @@ pub(crate) fn footer_over_picture(
             ui.scope_id().with(("not-sent", &message.id)),
             Sense::hover(),
         );
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Label, true, NOT_SENT_HINT)
-        });
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, NOT_SENT_HINT));
         response.on_hover_text(NOT_SENT_HINT);
     }
     if pinned {
@@ -1714,9 +1712,7 @@ pub(crate) fn footer(
             ui.scope_id().with(("not-sent", &message.id)),
             Sense::hover(),
         );
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Label, true, NOT_SENT_HINT)
-        });
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, NOT_SENT_HINT));
         response.on_hover_text(NOT_SENT_HINT);
     }
     if starred {
