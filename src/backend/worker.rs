@@ -10305,7 +10305,7 @@ impl Worker {
                 info_locked,
                 admin,
                 subject_generation,
-                settings,
+                mut settings,
                 settings_generation,
             } => {
                 if self.group_info_inflight.get(&chat) == Some(&request_generation) {
@@ -10351,6 +10351,7 @@ impl Worker {
                         .set_group_info(&chat, name.as_deref(), &participants, read_only);
                 if current {
                     let _ = self.archive.set_group_rights(&chat, info_locked, admin);
+                    group_admin::add_member_aliases(&mut settings, &self.lid_to_pn);
                     let _ = self.archive.set_group_settings(&chat, &settings);
                 } else {
                     // Keep our accepted changes, then recover peer updates
