@@ -39,7 +39,7 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::Poll;
 
@@ -109,8 +109,7 @@ struct Slot {
 
 type Cache = Arc<Mutex<HashMap<String, Slot>>>;
 
-/// Image work started on threads of its own, kept by URI until it is
-/// forgotten.
+/// Image work started on threads, kept by URI until it is forgotten.
 #[derive(Default)]
 struct Work {
     cache: Cache,
@@ -128,6 +127,16 @@ impl Work {
         name: String,
         work: impl FnOnce() -> Result<ColorImage, String> + Send + 'static,
     ) -> std::thread::JoinHandle<()> {
+        let request = self.begin(ctx, uri);
+        std::thread::Builder::new()
+            .name(name)
+            .spawn(move || request.finish(work()))
+            .expect("failed to spawn image thread")
+    }
+
+    /// Takes a place for a new request for the URI, which answers `Pending`
+    /// until the request is finished.
+    fn begin(&self, ctx: &egui::Context, uri: &str) -> Request {
         let request = self.next_request.fetch_add(1, Ordering::Relaxed);
         self.locked().insert(
             uri.to_owned(),
@@ -136,31 +145,12 @@ impl Work {
                 answer: Poll::Pending,
             },
         );
-        let ctx = ctx.clone();
-        let cache = Arc::clone(&self.cache);
-        let uri = uri.to_owned();
-        std::thread::Builder::new()
-            .name(name)
-            .spawn(move || {
-                let result = work().map(Arc::new);
-                // The draw site may have forgotten the image while it worked,
-                // or asked for it again and started a newer worker: only the
-                // place this request still holds is waiting for the result.
-                let repaint = {
-                    let mut cache = cache.lock().unwrap_or_else(|poison| poison.into_inner());
-                    match cache.entry(uri) {
-                        Entry::Occupied(mut entry) if entry.get().request == request => {
-                            entry.get_mut().answer = Poll::Ready(result);
-                            true
-                        }
-                        _ => false,
-                    }
-                };
-                if repaint {
-                    ctx.request_repaint();
-                }
-            })
-            .expect("failed to spawn image thread")
+        Request {
+            ctx: ctx.clone(),
+            cache: Arc::clone(&self.cache),
+            uri: uri.to_owned(),
+            request,
+        }
     }
 
     /// What the URI answers now, if its work has been started.
@@ -194,6 +184,40 @@ impl Work {
 
     fn has_pending(&self) -> bool {
         self.locked().values().any(|slot| slot.answer.is_pending())
+    }
+}
+
+/// A request [`Work::begin`] took a place for, to be finished on whichever
+/// thread does the work.
+struct Request {
+    ctx: egui::Context,
+    cache: Cache,
+    uri: String,
+    request: u64,
+}
+
+impl Request {
+    fn finish(self, result: Result<ColorImage, String>) {
+        let result = result.map(Arc::new);
+        // The draw site may have forgotten the image while it worked, or
+        // asked for it again and started a newer worker: only the place this
+        // request still holds is waiting for the result.
+        let repaint = {
+            let mut cache = self
+                .cache
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            match cache.entry(self.uri) {
+                Entry::Occupied(mut entry) if entry.get().request == self.request => {
+                    entry.get_mut().answer = Poll::Ready(result);
+                    true
+                }
+                _ => false,
+            }
+        };
+        if repaint {
+            self.ctx.request_repaint();
+        }
     }
 }
 
@@ -284,19 +308,86 @@ impl BoundedImageLoader {
         side: u32,
     ) {
         let bytes = bytes.clone();
-        let sized = (ctx.clone(), uri.to_owned());
-        self.work.start(
-            ctx,
-            uri,
-            format!("zapfast::bounded_image::load({uri:?})"),
-            move || {
-                let image = decode_bounded(&bytes, bound, cover, side)?;
-                let (ctx, uri) = sized;
+        let request = self.work.begin(ctx, uri);
+        let ctx = ctx.clone();
+        let uri = uri.to_owned();
+        decode_later(Box::new(move |scratch| {
+            let result = decode_into(&bytes, bound, cover, side, scratch);
+            if let Ok(image) = &result {
                 crate::image_cache::sized(&ctx, &uri, std::mem::size_of_val(image.pixels()));
-                Ok(image)
-            },
-        );
+            }
+            request.finish(result);
+        }));
     }
+}
+
+/// A decode waiting for a worker, given the worker's scratch buffer.
+type Job = Box<dyn FnOnce(&mut Vec<u8>) + Send>;
+
+/// Threads that decode pictures. A thread per picture gave each picture its
+/// own short-lived buffers of full-size pixels, which glibc's heap kept once
+/// freed: 200 photos scrolled past left 35 MB of free heap held. Two
+/// long-lived workers decode into a buffer each that they reuse while
+/// pictures keep coming, and let go once none is waiting.
+const DECODERS: usize = 2;
+
+/// The most scratch a decoder keeps between pictures: a 12-megapixel photo's
+/// pixels. A larger one is decoded into a buffer let go afterwards.
+const SCRATCH_KEPT: usize = 4096 * 3072 * 4;
+
+/// Pictures waiting for a decoder.
+static QUEUED: AtomicUsize = AtomicUsize::new(0);
+
+fn decode_later(job: Job) {
+    static QUEUE: std::sync::OnceLock<Mutex<std::sync::mpsc::Sender<Job>>> =
+        std::sync::OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (send, receive) = std::sync::mpsc::channel::<Job>();
+        let receive = Arc::new(Mutex::new(receive));
+        for index in 0..DECODERS {
+            let receive = Arc::clone(&receive);
+            std::thread::Builder::new()
+                .name(format!("zapfast::bounded_image::decoder-{index}"))
+                .spawn(move || {
+                    let mut scratch = Vec::new();
+                    loop {
+                        let job = receive
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .recv();
+                        let Ok(job) = job else { return };
+                        QUEUED.fetch_sub(1, Ordering::AcqRel);
+                        job(&mut scratch);
+                        // Once no picture is left for it, nothing holds a
+                        // photo's pixels until the next one. (The other
+                        // worker waits for a picture holding the queue's
+                        // lock, so the queue itself cannot be asked.)
+                        if QUEUED.load(Ordering::Acquire) == 0 || scratch.capacity() > SCRATCH_KEPT
+                        {
+                            scratch = Vec::new();
+                        }
+                    }
+                })
+                .expect("failed to spawn a picture decoder");
+        }
+        Mutex::new(send)
+    });
+    QUEUED.fetch_add(1, Ordering::AcqRel);
+    let _ = queue
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .send(job);
+}
+
+/// [`decode_into`] with a scratch buffer of its own.
+#[cfg(test)]
+fn decode_bounded(
+    bytes: &[u8],
+    bound: Bound,
+    cover: Option<[u32; 2]>,
+    texture_side: u32,
+) -> Result<ColorImage, String> {
+    decode_into(bytes, bound, cover, texture_side, &mut Vec::new())
 }
 
 /// Decodes a still raster image, rejecting one that would allocate past the
@@ -307,12 +398,15 @@ impl BoundedImageLoader {
 /// allowance.
 ///
 /// With `cover`, a larger picture is scaled down to the smallest size that
-/// still covers that box, keeping its own size as the source size.
-fn decode_bounded(
+/// still covers that box, keeping its own size as the source size: decoded
+/// into `scratch`, which it leaves for the next picture, and scaled straight
+/// into the result.
+fn decode_into(
     bytes: &[u8],
     bound: Bound,
     cover: Option<[u32; 2]>,
     texture_side: u32,
+    scratch: &mut Vec<u8>,
 ) -> Result<ColorImage, String> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -325,9 +419,34 @@ fn decode_bounded(
         .reserve(decoder.total_bytes())
         .map_err(|err| err.to_string())?;
     decoder.set_limits(limits).map_err(|err| err.to_string())?;
+    let channels = match decoder.color_type() {
+        image::ColorType::L8 => Some(1),
+        image::ColorType::La8 => Some(2),
+        image::ColorType::Rgb8 => Some(3),
+        image::ColorType::Rgba8 => Some(4),
+        _ => None,
+    };
+    if let (Some(cover), Some(channels)) = (cover, channels) {
+        let (width, height) = decoder.dimensions();
+        let total = usize::try_from(decoder.total_bytes()).map_err(|err| err.to_string())?;
+        scratch.clear();
+        scratch.resize(total, 0);
+        decoder
+            .read_image(&mut scratch[..total])
+            .map_err(|err| err.to_string())?;
+        let decoded = scaled(
+            &scratch[..total],
+            [width, height],
+            channels,
+            cover,
+            orientation,
+        );
+        return Ok(fitted(decoded, texture_side));
+    }
     let mut image = image::DynamicImage::from_decoder(decoder).map_err(|err| err.to_string())?;
     image.apply_orientation(orientation);
     let source = egui::vec2(image.width() as f32, image.height() as f32);
+    // Only pictures of more than 8 bits a channel get here to be scaled.
     if let Some([width, height]) = cover {
         let scale = (width as f32 / source.x).max(height as f32 / source.y);
         if scale < 1.0 {
@@ -341,14 +460,21 @@ fn decode_bounded(
     let size = [image.width() as usize, image.height() as usize];
     // `into_rgba8` reuses an RGBA buffer instead of copying it.
     let buffer = image.into_rgba8();
-    let mut decoded = ColorImage::from_rgba_unmultiplied(size, buffer.as_flat_samples().as_slice())
+    let decoded = ColorImage::from_rgba_unmultiplied(size, buffer.as_flat_samples().as_slice())
         .with_source_size(source);
-    // Turned first, so a picture stored on its side is fitted as it shows;
-    // scaled to its box too, which on its own can still pass the side.
+    Ok(fitted(decoded, texture_side))
+}
+
+/// `decoded`, turned and scaled to its box already, scaled down further if a
+/// side is still past `texture_side`: turned first, so a picture stored on
+/// its side is fitted as it shows, and a box can still ask for more than the
+/// GPU takes.
+fn fitted(decoded: ColorImage, texture_side: u32) -> ColorImage {
     if exceeds(&decoded, texture_side) {
-        decoded = fit(&decoded, texture_side);
+        fit(&decoded, texture_side)
+    } else {
+        decoded
     }
-    Ok(decoded)
 }
 
 /// `image` scaled down to `side` on a side, keeping its proportions and the
@@ -374,6 +500,88 @@ fn fit(image: &ColorImage, side: u32) -> ColorImage {
         scaled.as_raw(),
     )
     .with_source_size(image.source_size())
+}
+
+/// Scales decoded 8-bit pixels down to the smallest size that covers
+/// `cover` once oriented (never up), averaging each output pixel's area of
+/// the source with its alpha weighted, then orients the result. The source
+/// size is the oriented picture's own.
+fn scaled(
+    pixels: &[u8],
+    [width, height]: [u32; 2],
+    channels: usize,
+    [cover_width, cover_height]: [u32; 2],
+    orientation: image::metadata::Orientation,
+) -> ColorImage {
+    use image::metadata::Orientation;
+    let turned = matches!(
+        orientation,
+        Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH
+    );
+    let (shown_width, shown_height) = if turned {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    let scale = (cover_width as f32 / shown_width as f32)
+        .max(cover_height as f32 / shown_height as f32)
+        .min(1.0);
+    let out_width = ((width as f32 * scale).round() as usize).clamp(1, width as usize);
+    let out_height = ((height as f32 * scale).round() as usize).clamp(1, height as usize);
+    let (width, height) = (width as usize, height as usize);
+    let span = |index: usize, out: usize, source: usize| {
+        let start = index * source / out;
+        let end = ((index + 1) * source / out).max(start + 1);
+        start..end
+    };
+    let columns: Vec<_> = (0..out_width).map(|x| span(x, out_width, width)).collect();
+    let mut rgba = vec![0_u8; out_width * out_height * 4];
+    for out_y in 0..out_height {
+        let rows = span(out_y, out_height, height);
+        for (out_x, columns) in columns.iter().enumerate() {
+            let mut sum = [0_u64; 4];
+            let mut count = 0_u64;
+            for y in rows.clone() {
+                let row =
+                    &pixels[(y * width + columns.start) * channels..][..columns.len() * channels];
+                for pixel in row.chunks_exact(channels) {
+                    let (r, g, b, a) = match *pixel {
+                        [l] => (l, l, l, 255),
+                        [l, a] => (l, l, l, a),
+                        [r, g, b] => (r, g, b, 255),
+                        [r, g, b, a] => (r, g, b, a),
+                        _ => unreachable!("1 to 4 channels"),
+                    };
+                    let a64 = u64::from(a);
+                    sum[0] += u64::from(r) * a64;
+                    sum[1] += u64::from(g) * a64;
+                    sum[2] += u64::from(b) * a64;
+                    sum[3] += a64;
+                    count += 1;
+                }
+            }
+            let out = &mut rgba[(out_y * out_width + out_x) * 4..][..4];
+            // A wholly transparent area keeps no colour.
+            for (out, colour) in out[..3].iter_mut().zip(&sum[..3]) {
+                if let Some(value) = (colour + sum[3] / 2).checked_div(sum[3]) {
+                    *out = value as u8;
+                }
+            }
+            out[3] = ((sum[3] + count / 2) / count) as u8;
+        }
+    }
+    let mut image = image::DynamicImage::ImageRgba8(
+        image::RgbaImage::from_raw(out_width as u32, out_height as u32, rgba)
+            .expect("a buffer of the image's size"),
+    );
+    image.apply_orientation(orientation);
+    let size = [image.width() as usize, image.height() as usize];
+    let buffer = image.into_rgba8();
+    ColorImage::from_rgba_unmultiplied(size, buffer.as_flat_samples().as_slice())
+        .with_source_size(egui::vec2(shown_width as f32, shown_height as f32))
 }
 
 /// Whether to leave these bytes to egui_extras' own loaders, decided by the
@@ -987,6 +1195,49 @@ mod tests {
             .expect("a photo decodes");
         assert_eq!(image.resolution(), [1024, 256]);
         assert_eq!(image.source_size(), egui::vec2(4000.0, 1000.0));
+    }
+
+    /// Scaling averages each output pixel's area, weighting colour by alpha
+    /// so a transparent neighbour does not darken it, and a turned picture
+    /// covers its box and reports its size as shown.
+    #[test]
+    fn scaling_averages_by_area_and_follows_orientation() {
+        use image::metadata::Orientation;
+        // 4 x 2 RGBA: a red pair, a transparent pair, then two grey columns.
+        let pixels: Vec<u8> = [
+            [255, 0, 0, 255],
+            [0, 0, 0, 0],
+            [100, 100, 100, 255],
+            [200, 200, 200, 255],
+        ]
+        .iter()
+        .cycle()
+        .take(8)
+        .flatten()
+        .copied()
+        .collect();
+        let image = scaled(&pixels, [4, 2], 4, [2, 1], Orientation::NoTransforms);
+        assert_eq!(image.resolution(), [2, 1]);
+        assert_eq!(
+            image.pixels()[0],
+            egui::Color32::from_rgba_unmultiplied(255, 0, 0, 128),
+            "red stays red beside transparency"
+        );
+        assert_eq!(image.pixels()[1], egui::Color32::from_gray(150));
+
+        let turned = scaled(
+            &vec![9; 400 * 200 * 3],
+            [400, 200],
+            3,
+            [50, 50],
+            Orientation::Rotate90,
+        );
+        assert_eq!(turned.source_size(), egui::vec2(200.0, 400.0));
+        assert_eq!(
+            turned.resolution(),
+            [50, 100],
+            "the shown width covers the box"
+        );
     }
 
     #[test]
