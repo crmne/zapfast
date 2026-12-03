@@ -55,6 +55,44 @@ pub(super) fn rss_kib() -> u64 {
         .unwrap_or(0)
 }
 
+/// glibc's heap: bytes in use, and bytes held from the system but free
+/// (what an arena keeps after its thread frees). Zero elsewhere.
+pub(super) fn heap_kib() -> (u64, u64) {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: mallinfo2 only reads the allocator's counters.
+        let info = unsafe { libc::mallinfo2() };
+        ((info.uordblks / 1024) as u64, (info.fordblks / 1024) as u64)
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    {
+        (0, 0)
+    }
+}
+
+/// Prints RSS and the heap's use, and with `ZAPFAST_PERF_TRIM` set, the same
+/// again after glibc returns its free memory to the system.
+fn memory_line(label: &str, h: &Harness) {
+    let (used, free) = heap_kib();
+    println!(
+        "MEM\t{label}\trss_kib={}\theap_used_kib={used}\theap_free_kib={free}\ttextures_kib={}\ttextures={}\tarena_max={}",
+        rss_kib(),
+        h.texture_bytes() / 1024,
+        h.textures.len(),
+        std::env::var("MALLOC_ARENA_MAX").unwrap_or_default(),
+    );
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if std::env::var_os("ZAPFAST_PERF_TRIM").is_some() {
+        // SAFETY: malloc_trim only returns free heap memory to the system.
+        unsafe { libc::malloc_trim(0) };
+        let (used, free) = heap_kib();
+        println!(
+            "MEM\t{label}_trimmed\trss_kib={}\theap_used_kib={used}\theap_free_kib={free}",
+            rss_kib()
+        );
+    }
+}
+
 fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
@@ -838,6 +876,7 @@ fn perf_phone_photos() {
     ));
     let mut h = Harness::with_app(app, true);
     h.settle();
+    memory_line("phone_photos_opened", &h);
     let mut frames = Vec::new();
     for i in 0..600 {
         if h.ctx.has_pending_images() {
@@ -857,11 +896,6 @@ fn perf_phone_photos() {
     );
     h.settle();
     h.idle("phone-photos/after-scroll", 10.0, None);
-    println!(
-        "MEM\tphone_photos_after_idle\trss_kib={}\ttextures_kib={}\ttextures={}",
-        rss_kib(),
-        h.texture_bytes() / 1024,
-        h.textures.len()
-    );
+    memory_line("phone_photos_after_idle", &h);
     println!("PERF-END phone-photos");
 }
