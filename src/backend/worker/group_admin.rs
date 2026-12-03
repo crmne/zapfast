@@ -490,10 +490,18 @@ pub(super) fn settings_of(
             settings.admins.push(id);
         }
     }
-    // A PN-only metadata entry can also have older messages under a LID
-    // we learned from another conversation or the phone's history.
-    let member_numbers: HashSet<&str> = identities
-        .keys()
+    settings.member_tags = Some(tags);
+    settings.member_identities = Some(identities);
+    settings
+}
+
+/// Includes privacy IDs learned by the time the snapshot is filed.
+pub(super) fn add_member_aliases(settings: &mut GroupSettings, lids: &HashMap<String, String>) {
+    let member_numbers: HashSet<&str> = settings
+        .member_identities
+        .iter()
+        .flat_map(|members| members.keys())
+        .chain(settings.member_tags.iter().flat_map(|tags| tags.keys()))
         .filter_map(|id| id.strip_suffix("@s.whatsapp.net"))
         .collect();
     if !member_numbers.is_empty() {
@@ -506,9 +514,6 @@ pub(super) fn settings_of(
             }
         }
     }
-    settings.member_tags = Some(tags);
-    settings.member_identities = Some(identities);
-    settings
 }
 
 /// WhatsApp's per-person answers, under canonical chat ids.
@@ -744,20 +749,18 @@ mod tests {
 
         let snapshot = |chat: &str, request_generation, tag: &str| {
             let mut metadata = GroupMetadata::new(chat.parse().unwrap());
-            let (mut member, lids) = if chat == OTHER {
-                (
-                    GroupParticipant::new(ADA.parse().unwrap()),
-                    HashMap::from([("200".to_owned(), "15550000001".to_owned())]),
-                )
+            let mut member = if chat == OTHER {
+                GroupParticipant::new(ADA.parse().unwrap())
             } else {
                 let mut member = GroupParticipant::new("200@lid".parse().unwrap());
                 member.phone_number = Some(ADA.parse().unwrap());
-                (member, HashMap::new())
+                member
             };
             let mut details = Box::<GroupParticipantDetails>::default();
             details.participant_label = Some(tag.into());
             member.details = Some(details);
             metadata.participants = vec![member, GroupParticipant::new(GRACE.parse().unwrap())];
+            let lids = HashMap::new();
             let (participants, admin) =
                 new_group::group_members(&metadata.participants, &[], &lids);
             Command::GroupInfo {
@@ -790,9 +793,11 @@ mod tests {
                 .unwrap()
         };
         worker.handle_command(snapshot(GROUP, 0, "Treasurer")).await;
-        worker
-            .handle_command(snapshot(OTHER, 0, "Goalkeeper"))
-            .await;
+        // The group's phone-keyed snapshot can be in flight when another
+        // conversation gives us the member's privacy ID.
+        let pending = snapshot(OTHER, 0, "Goalkeeper");
+        worker.learn_lid("200", "15550000001");
+        worker.handle_command(pending).await;
         assert_eq!(
             tags(&worker, GROUP),
             std::collections::BTreeMap::from([(ADA.into(), "Treasurer".into())])

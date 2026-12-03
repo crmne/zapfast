@@ -25,18 +25,18 @@ impl Worker {
             .into_iter()
             .flatten()
             .collect();
-        let row = self.archive.chat(&chat).ok().flatten();
-        let Some(current) = row.as_ref().and_then(|row| {
-            row.editable_member_tag_owner(&ours)
-                .map(|owner| row.member_tag(owner).unwrap_or_default())
-        }) else {
+        if !self
+            .archive
+            .chat(&chat)
+            .ok()
+            .flatten()
+            .is_some_and(|row| row.editable_member_tag_owner(&ours).is_some())
+        {
             self.finish_member_tag(chat, Err(MemberTagFailure::Unavailable));
             return;
-        };
-        if current == tag {
-            self.finish_member_tag(chat, Ok(()));
-            return;
         }
+        // The last send may have reached WhatsApp without an ack. Even a tag
+        // equal to the cached value has to be confirmed by the server.
         let (Some(client), Some(jid)) = (self.connected_client(), Self::jid_of(&chat)) else {
             self.finish_member_tag(chat, Err(MemberTagFailure::Offline));
             return;
@@ -187,6 +187,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retrying_a_cached_tag_after_an_uncertain_send_requires_the_server() {
+        const GROUP: &str = "120363000000000012@g.us";
+        const ME: &str = "15550000001@s.whatsapp.net";
+        let (mut worker, events, _commands, _wa) = super::super::receipt_tests::worker();
+        worker.me_pn = Some(ME.into());
+        worker.archive.ensure_chat(GROUP, "Club").unwrap();
+        worker
+            .archive
+            .set_group_info(GROUP, Some("Club"), &[ME.into()], false)
+            .unwrap();
+        worker
+            .archive
+            .set_group_settings(
+                GROUP,
+                &crate::model::GroupSettings {
+                    member_tags_enabled: Some(true),
+                    member_tags: Some(Default::default()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        worker.finish_member_tag(GROUP.into(), Err(MemberTagFailure::Unconfirmed));
+        assert_eq!(
+            worker.group_info_queue.front().map(String::as_str),
+            Some(GROUP)
+        );
+        worker.save_member_tag(GROUP.into(), String::new());
+        let outcomes: Vec<_> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::MemberTagSaved { chat, result } if chat == GROUP => Some(result),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            outcomes,
+            [
+                Err(MemberTagFailure::Unconfirmed),
+                Err(MemberTagFailure::Offline)
+            ]
+        );
+    }
+
+    #[test]
     fn our_member_tag_changes_only_after_a_matching_ack() {
         const GROUP: &str = "120363000000000012@g.us";
         const ME: &str = "15550000001@s.whatsapp.net";
@@ -282,30 +326,38 @@ mod tests {
         const LID: &str = "200@lid";
         const PHONE: &str = "15550000001@s.whatsapp.net";
         let (mut worker, events, _commands, _wa) = super::super::receipt_tests::worker();
-        let snapshot = |tag: &str| crate::model::GroupSettings {
-            member_tags: Some([(LID.into(), tag.into())].into()),
+        let snapshot = |id: &str, tag: &str| crate::model::GroupSettings {
+            member_tags: Some([(id.into(), tag.into())].into()),
+            member_identities: Some(
+                [(
+                    id.into(),
+                    crate::model::GroupMemberIdentity {
+                        username: Some("@example".into()),
+                        phone_visible: false,
+                    },
+                )]
+                .into(),
+            ),
             ..Default::default()
         };
-        for (group, tag) in [(CLUB, "Treasurer"), (TEAM, "Goalkeeper")] {
+        for (group, id, tag) in [(CLUB, LID, "Treasurer"), (TEAM, PHONE, "Goalkeeper")] {
             worker.archive.ensure_chat(group, "Fixture").unwrap();
             worker
                 .archive
-                .set_group_settings(group, &snapshot(tag))
+                .set_group_settings(group, &snapshot(id, tag))
                 .unwrap();
         }
         worker.learn_lid("200", "15550000001");
         let check = |row: &Chat, tag: &str| {
             assert_eq!(row.member_tag(LID), Some(tag));
             assert_eq!(row.member_tag(PHONE), Some(tag));
-            let tags = row
-                .group_settings
-                .as_ref()
-                .unwrap()
-                .member_tags
-                .as_ref()
-                .unwrap();
+            let settings = row.group_settings.as_ref().unwrap();
+            let tags = settings.member_tags.as_ref().unwrap();
             assert!(tags.contains_key(PHONE));
             assert!(!tags.contains_key(LID));
+            let identity = &settings.member_identities.as_ref().unwrap()[settings.member_id(LID)];
+            assert_eq!(identity.username.as_deref(), Some("@example"));
+            assert!(!identity.phone_visible);
         };
         for (group, tag) in [(CLUB, "Treasurer"), (TEAM, "Goalkeeper")] {
             check(&worker.archive.chat(group).unwrap().unwrap(), tag);
@@ -325,7 +377,7 @@ mod tests {
         // This metadata request started before the mapping was learned.
         worker
             .archive
-            .set_group_settings(CLUB, &snapshot("Captain"))
+            .set_group_settings(CLUB, &snapshot(LID, "Captain"))
             .unwrap();
         check(&worker.archive.chat(CLUB).unwrap().unwrap(), "Captain");
         check(&worker.archive.chat(TEAM).unwrap().unwrap(), "Goalkeeper");

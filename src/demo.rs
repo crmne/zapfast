@@ -11636,7 +11636,7 @@ mod tests {
     }
 
     #[test]
-    fn the_member_tag_editor_uses_our_own_group_row_and_removes_the_tag() {
+    fn group_info_can_set_edit_and_remove_our_own_member_tag() {
         let mut app = app();
         apply_flags(&mut app, Some("group-info-tags"));
         let group = SAMPLES[1].id;
@@ -11711,6 +11711,37 @@ mod tests {
         let chat = app.chat(group).unwrap();
         assert_eq!(chat.member_tag(ME), None);
         assert_eq!(chat.member_tag(JONAS), Some("Treasurer"));
+    }
+
+    #[test]
+    fn the_member_tag_editor_is_a_tab_stop_when_our_group_row_is_offscreen() {
+        use crate::ui::focus::{self, Stop};
+        let mut app = app();
+        apply_flags(&mut app, Some("group-info-tags"));
+        let group = SAMPLES[1].id;
+        app.chat_mut(group)
+            .unwrap()
+            .participants
+            .extend((0..20).map(|index| format!("15550100{index:02}@s.whatsapp.net")));
+        let members = app.participant_list(app.chat(group).unwrap());
+        assert!(members.len() > 20);
+        assert_eq!(members.last().map(|(id, _)| id.as_str()), Some(ME));
+
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        let close = focus::control(&ctx, Stop::InfoClose).unwrap();
+        ctx.memory_mut(|memory| memory.request_focus(close));
+        let tag = Stop::InfoControl(crate::ui::info::MEMBER_TAG_STOP);
+        for _ in 0..focus::stops(&ctx).len() {
+            press_key(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::NONE);
+            if focused_stop(&ctx) == Some(tag) {
+                break;
+            }
+        }
+        assert_eq!(focused_stop(&ctx), Some(tag));
+        press_key(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(matches!(app.dialog, Some(Dialog::EditMemberTag { chat, .. }) if chat == group));
     }
 
     #[test]

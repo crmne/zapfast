@@ -9320,7 +9320,7 @@ impl Worker {
                 info_locked,
                 admin,
                 subject_generation,
-                settings,
+                mut settings,
                 settings_generation,
             } => {
                 if request_generation != self.group_info_generation.get(&chat).copied().unwrap_or(0)
@@ -9357,6 +9357,7 @@ impl Worker {
                         .set_group_info(&chat, name.as_deref(), &participants, read_only);
                 if current {
                     let _ = self.archive.set_group_rights(&chat, info_locked, admin);
+                    group_admin::add_member_aliases(&mut settings, &self.lid_to_pn);
                     let _ = self.archive.set_group_settings(&chat, &settings);
                 }
                 if description_generation

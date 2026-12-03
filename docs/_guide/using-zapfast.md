@@ -879,9 +879,10 @@ an unsaved sender's WhatsApp username appears as `@username` beside their
 profile name. A sender without a profile name is identified by their username
 or a masked number when available. When a profile name is available, ZapFast
 can show the phone number WhatsApp shares with the group. Tags describe your
-role in that group, so the same person can show a different tag in another group. If WhatsApp
-enables tags for the group, click your own row under **Members** in
-**Group Info**, enter a tag, and choose **Save**. Choose **Remove tag** in
+role in that group, so the same person can show a different tag in another group.
+If WhatsApp enables tags for the group, choose **Add member tag** or **Edit
+member tag** under **Members** in **Group Info**, enter a tag, and choose
+**Save**. Choose **Remove tag** in
 the same editor to clear it. Current and future members of the group can see
 your tag.
 

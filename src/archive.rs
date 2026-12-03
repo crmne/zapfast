@@ -742,10 +742,11 @@ impl Archive {
     /// Reconciles cached group member details inside the same batch as the mapping.
     fn rekey_group_members(&self, lid: &str, phone: &str) -> Result<bool> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT id, group_settings FROM chats WHERE instr(group_settings, ?1) > 0",
+            "SELECT id, group_settings FROM chats
+             WHERE instr(group_settings, ?1) > 0 OR instr(group_settings, ?2) > 0",
         )?;
         let candidates = statement
-            .query_map([lid], |row| {
+            .query_map([lid, phone], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?
             .collect::<Result<Vec<_>>>()?;

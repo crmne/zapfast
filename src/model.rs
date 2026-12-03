@@ -377,7 +377,19 @@ impl GroupSettings {
         let tag = move_member_detail(self.member_tags.as_mut(), lid, phone);
         let identity = move_member_detail(self.member_identities.as_mut(), lid, phone);
         if !tag && !identity {
-            return false;
+            // A phone-keyed snapshot predating the mapping may still
+            // have messages under the LID.
+            let has_phone_details = self
+                .member_tags
+                .as_ref()
+                .is_some_and(|tags| tags.contains_key(phone))
+                || self
+                    .member_identities
+                    .as_ref()
+                    .is_some_and(|members| members.contains_key(phone));
+            if !has_phone_details || self.member_id(lid) == phone {
+                return false;
+            }
         }
         self.member_aliases.remove(phone);
         for target in self.member_aliases.values_mut() {

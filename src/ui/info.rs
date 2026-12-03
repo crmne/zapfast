@@ -38,11 +38,11 @@ const PERMISSIONS_STOP: u8 = 11;
 const ADD_MEMBERS_STOP: u8 = 12;
 const COPY_LINK_STOP: u8 = 13;
 const RESET_LINK_STOP: u8 = 14;
+pub(crate) const MEMBER_TAG_STOP: u8 = 15;
 const TAB_STOP: u8 = 20;
 const LEAVE_STOP: u8 = 30;
 const RETRY_STOP: u8 = 31;
 const TIMER_STOP: u8 = 32;
-const MEMBER_TAG_STOP: u8 = 33;
 const GROUPS_STOP: u8 = 40;
 
 /// The media view's title, and the overview row that opens it.
@@ -969,13 +969,34 @@ fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: 
         .map(str::to_owned);
     let tag_saving = app.member_tag_saving.contains(id);
     let locale = app.locale;
+    let mut open = None;
+    // Our member row can be outside the virtualized list.
+    if let Some(owner) = &tag_owner {
+        let has_tag = app
+            .chat(id)
+            .and_then(|chat| chat.member_tag(owner))
+            .is_some();
+        let label = if has_tag {
+            crate::i18n::gettext(locale, "Edit member tag")
+        } else {
+            crate::i18n::gettext(locale, "Add member tag")
+        };
+        if ui
+            .add_enabled_ui(!tag_saving, |ui| {
+                nav_row(app, ui, Icon::Pencil, &label, MEMBER_TAG_STOP)
+            })
+            .inner
+            .clicked()
+        {
+            open = Some(owner.clone());
+        }
+    }
     let mut chosen: Option<(String, crate::group_admin::MemberChange)> = None;
     // Limit the visible rows because groups can have thousands of members.
     let row_height = 30.0;
     let rows = ((window - photo - 300.0) / row_height)
         .floor()
         .clamp(2.0, 8.0);
-    let mut open = None;
     // `show_rows` reads the spacing from outside its closure.
     ui.spacing_mut().item_spacing.y = 0.0;
     egui::ScrollArea::vertical()
@@ -984,7 +1005,6 @@ fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: 
         .auto_shrink([false, true])
         .show_rows(ui, row_height, members.len(), |ui, range| {
             for (member, name) in &members[range] {
-                let own_tag_row = tag_owner.as_deref() == Some(member.as_str());
                 let (rect, response) = ui.allocate_exact_size(
                     egui::vec2(ui.available_width(), row_height),
                     egui::Sense::click(),
@@ -1040,40 +1060,6 @@ fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: 
                     let tag = app.chat(id).and_then(|chat| chat.member_tag(member));
                     // The admin badge sits before the row's button.
                     let mut end = rect.right() - 4.0;
-                    if own_tag_row {
-                        let label = if tag.is_some() {
-                            crate::i18n::gettext(locale, "Edit member tag")
-                        } else {
-                            crate::i18n::gettext(locale, "Add member tag")
-                        };
-                        let edge = 15.0 + theme::ICON_BUTTON_PAD;
-                        let spot = Rect::from_center_size(
-                            pos2(end - 10.0, rect.center().y),
-                            Vec2::splat(edge),
-                        );
-                        let mut edit = ui.new_child(
-                            egui::UiBuilder::new()
-                                .id_salt(("edit-member-tag", member))
-                                .max_rect(spot),
-                        );
-                        if tag_saving {
-                            edit.disable();
-                        }
-                        let button = theme::icon_button(
-                            &mut edit,
-                            Icon::Pencil,
-                            15.0,
-                            palette.secondary,
-                            palette.text,
-                            &label,
-                        )
-                        .tab_stop(Stop::InfoControl(MEMBER_TAG_STOP));
-                        theme::focus_outline(&edit, button.id, button.rect, 6.0);
-                        if button.clicked() {
-                            open = Some(member.clone());
-                        }
-                        end = spot.left() - 4.0;
-                    }
                     if let Some(more) = &more {
                         let color = if more.hovered() {
                             palette.text
