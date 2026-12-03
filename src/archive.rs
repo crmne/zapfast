@@ -176,7 +176,9 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 CREATE TABLE IF NOT EXISTS chat_removals (
     chat TEXT PRIMARY KEY,
-    through INTEGER NOT NULL
+    through INTEGER NOT NULL,
+    muted_until INTEGER,
+    mute_updated_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS message_removals (
     account TEXT NOT NULL DEFAULT '',
@@ -255,6 +257,9 @@ const MIGRATIONS: &[(&str, &str, &str)] = &[
         "account",
         "TEXT NOT NULL DEFAULT ''",
     ),
+    // A removed chat keeps its mute so it stays quiet when someone writes again.
+    ("chat_removals", "muted_until", "INTEGER"),
+    ("chat_removals", "mute_updated_at", "INTEGER"),
     ("messages", "history_order", "INTEGER"),
     ("messages", "thumbnail", "BLOB"),
     ("messages", "mentions", "TEXT NOT NULL DEFAULT '[]'"),
@@ -613,11 +618,19 @@ impl Archive {
         Ok(Self { connection })
     }
 
-    /// Creates a chat or replaces a phone-number title with a better name.
+    /// Creates a chat or replaces a phone-number title with a better name. A
+    /// chat removed while muted takes that mute back when its row returns,
+    /// unless the arriving snapshot carries a newer state of its own.
     pub fn upsert_chat(&self, chat: &Chat) -> Result<()> {
         self.connection.execute(
-            "INSERT INTO chats (id, name, kind, last_activity, unread, archived, pinned, muted_until, pinned_at, group_subject_known)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            "INSERT INTO chats (id, name, kind, last_activity, unread, archived, pinned,
+                muted_until, pinned_at, group_subject_known, mute_updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
+                CASE WHEN (SELECT mute_updated_at FROM chat_removals WHERE chat = ?1) IS NOT NULL
+                    THEN (SELECT muted_until FROM chat_removals WHERE chat = ?1)
+                    ELSE ?8 END,
+                ?9, ?10,
+                (SELECT mute_updated_at FROM chat_removals WHERE chat = ?1))
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 group_subject_known = excluded.group_subject_known,
@@ -642,10 +655,14 @@ impl Archive {
         Ok(())
     }
 
-    /// Inserts a chat row only when missing.
+    /// Inserts a chat row only when missing, muted as it was before its
+    /// removal if it was.
     pub fn ensure_chat(&self, id: &str, name: &str) -> Result<()> {
         self.connection.execute(
-            "INSERT OR IGNORE INTO chats (id, name, kind) VALUES (?1, ?2, ?3)",
+            "INSERT OR IGNORE INTO chats (id, name, kind, muted_until, mute_updated_at)
+             VALUES (?1, ?2, ?3,
+                (SELECT muted_until FROM chat_removals WHERE chat = ?1),
+                (SELECT mute_updated_at FROM chat_removals WHERE chat = ?1))",
             params![id, name, kind_name(ChatKind::from_id(id))],
         )?;
         Ok(())
@@ -2305,12 +2322,26 @@ impl Archive {
         Ok(removed)
     }
 
-    /// Removes a chat with everything stored for it.
+    /// Removes a chat with everything stored for it. Its mute outlives the
+    /// row, so a chat that comes back stays quiet until it is unmuted.
     ///
     /// `existed` reports whether a chat row was actually there, so a replayed
     /// sync action does not announce a removal twice.
     pub fn delete_chat(&self, chat: &str) -> Result<Removed> {
         let media = self.chat_media(chat)?;
+        self.connection.execute(
+            "INSERT INTO chat_removals (chat, through, muted_until, mute_updated_at)
+             SELECT id, COALESCE((SELECT through FROM chat_removals WHERE chat = ?1), 0),
+                 muted_until, mute_updated_at
+             FROM chats WHERE id = ?1
+                 AND (muted_until IS NOT NULL OR mute_updated_at IS NOT NULL)
+             ON CONFLICT(chat) DO UPDATE SET
+                 muted_until = excluded.muted_until,
+                 mute_updated_at = excluded.mute_updated_at
+             WHERE COALESCE(excluded.mute_updated_at, -1)
+                 >= COALESCE(chat_removals.mute_updated_at, -1)",
+            params![chat],
+        )?;
         let existed = self
             .connection
             .execute("DELETE FROM chats WHERE id = ?1", params![chat])?
@@ -4675,6 +4706,58 @@ pub(crate) mod tests {
         assert_eq!(chat.muted_until, None);
         assert!(!chat.pinned);
         assert_eq!(chat.pinned_at, 0);
+    }
+
+    #[test]
+    fn a_deleted_chats_mute_survives_its_return() {
+        let archive = Archive::in_memory().unwrap();
+        let id = "1@s.whatsapp.net";
+        archive.ensure_chat(id, "Fixture").unwrap();
+        archive.set_muted_at(id, Some(0), 200).unwrap();
+        archive.delete_chat(id).unwrap();
+        assert!(archive.chat(id).unwrap().is_none());
+        // Writing again recreates the row, still muted.
+        archive.ensure_chat(id, "Fixture").unwrap();
+        assert_eq!(archive.chat(id).unwrap().unwrap().muted_until, Some(0));
+        // A newer unmute still wins over the restored mute, and that unmute
+        // survives a deletion of its own.
+        archive.set_muted_at(id, None, 300).unwrap();
+        assert_eq!(archive.chat(id).unwrap().unwrap().muted_until, None);
+        archive.delete_chat(id).unwrap();
+        archive.ensure_chat(id, "Fixture").unwrap();
+        assert_eq!(archive.chat(id).unwrap().unwrap().muted_until, None);
+    }
+
+    #[test]
+    fn a_recreated_chat_takes_its_stored_mute_over_stale_history() {
+        let archive = Archive::in_memory().unwrap();
+        let id = "1@s.whatsapp.net";
+        archive.ensure_chat(id, "Fixture").unwrap();
+        archive.set_muted_at(id, Some(0), 200).unwrap();
+        archive.delete_chat(id).unwrap();
+        // History replay creates the row without a mute of its own.
+        archive
+            .upsert_chat(&Chat::new(id.into(), "History name".into()))
+            .unwrap();
+        assert_eq!(archive.chat(id).unwrap().unwrap().muted_until, Some(0));
+        // An unmute newer than the restored mute survives a deletion, and a
+        // versionless history snapshot does not bring the old mute back.
+        archive.set_muted_at(id, None, 300).unwrap();
+        archive.delete_chat(id).unwrap();
+        let mut history = Chat::new(id.into(), "History name".into());
+        history.muted_until = Some(0);
+        archive.upsert_chat(&history).unwrap();
+        assert_eq!(archive.chat(id).unwrap().unwrap().muted_until, None);
+    }
+
+    #[test]
+    fn clearing_a_chat_keeps_it_muted() {
+        let archive = Archive::in_memory().unwrap();
+        let id = "1@s.whatsapp.net";
+        archive.ensure_chat(id, "Fixture").unwrap();
+        archive.set_muted_at(id, Some(0), 200).unwrap();
+        archive.clear_chat(id).unwrap();
+        assert_eq!(archive.chat(id).unwrap().unwrap().muted_until, Some(0));
     }
 
     /// Builds a chat with rows in every chat-scoped table: a text message, a
