@@ -197,6 +197,54 @@ impl Work {
     }
 }
 
+/// The scheme of a picture decoded at the size it is shown at
+/// ([`scaled_uri`]): `zapfast-scaled://<width>x<height>/<file URI>`.
+const SCALED: &str = "zapfast-scaled://";
+
+/// Scaled boxes round up to this many pixels a side, so a window resized by a
+/// few points reuses the texture it has.
+const SCALE_STEP: u32 = 64;
+
+/// The URI of the picture at `path`, decoded no larger than it takes to cover
+/// `size` points at `pixels_per_point` on both sides (as a crop that fills
+/// the box needs) instead of at full resolution: a phone photo is 48 MB of
+/// pixels decoded whole, and a bubble shows a few hundred thousand of them.
+/// The texture still reports the picture's own size, so layout is unchanged.
+///
+/// GIF, WebP and SVG files keep their plain URI: egui animates the first two
+/// by their extension, and only egui_extras' loader draws the third.
+pub fn scaled_uri(path: &std::path::Path, size: egui::Vec2, pixels_per_point: f32) -> String {
+    let file = crate::util::image_uri(path);
+    let keep = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            ["gif", "webp", "svg"]
+                .iter()
+                .any(|kept| extension.eq_ignore_ascii_case(kept))
+        });
+    if keep {
+        return file;
+    }
+    let side = |points: f32| {
+        let pixels = (points * pixels_per_point).ceil().clamp(1.0, 65_536.0) as u32;
+        pixels.div_ceil(SCALE_STEP) * SCALE_STEP
+    };
+    format!("{SCALED}{}x{}/{file}", side(size.x), side(size.y))
+}
+
+/// The file URI an image URI reads: itself, or the file of a [`scaled_uri`].
+pub fn file_of(uri: &str) -> &str {
+    parse_scaled(uri).map_or(uri, |(_, file)| file)
+}
+
+/// The box and the file URI of a [`scaled_uri`].
+fn parse_scaled(uri: &str) -> Option<([u32; 2], &str)> {
+    let (size, file) = uri.strip_prefix(SCALED)?.split_once('/')?;
+    let (width, height) = size.split_once('x')?;
+    Some(([width.parse().ok()?, height.parse().ok()?], file))
+}
+
 /// Installs egui_extras' loaders, the bounded loader on top of them, and a
 /// loader on top of both that keeps what they decode inside the largest
 /// texture the backend takes.
@@ -226,13 +274,27 @@ struct BoundedImageLoader {
 impl BoundedImageLoader {
     const ID: &'static str = concat!(module_path!(), "::BoundedImageLoader");
 
-    fn spawn_decode(&self, ctx: &egui::Context, uri: &str, bound: Bound, bytes: &Bytes, side: u32) {
+    fn spawn_decode(
+        &self,
+        ctx: &egui::Context,
+        uri: &str,
+        bound: Bound,
+        cover: Option<[u32; 2]>,
+        bytes: &Bytes,
+        side: u32,
+    ) {
         let bytes = bytes.clone();
+        let sized = (ctx.clone(), uri.to_owned());
         self.work.start(
             ctx,
             uri,
             format!("zapfast::bounded_image::load({uri:?})"),
-            move || decode_bounded(&bytes, bound, side),
+            move || {
+                let image = decode_bounded(&bytes, bound, cover, side)?;
+                let (ctx, uri) = sized;
+                crate::image_cache::sized(&ctx, &uri, std::mem::size_of_val(image.pixels()));
+                Ok(image)
+            },
         );
     }
 }
@@ -243,7 +305,15 @@ impl BoundedImageLoader {
 /// [`crate::animation`]'s poster decode: bound the reader (which rejects an
 /// oversized header before pixels), then reserve the decoded size against the
 /// allowance.
-fn decode_bounded(bytes: &[u8], bound: Bound, texture_side: u32) -> Result<ColorImage, String> {
+///
+/// With `cover`, a larger picture is scaled down to the smallest size that
+/// still covers that box, keeping its own size as the source size.
+fn decode_bounded(
+    bytes: &[u8],
+    bound: Bound,
+    cover: Option<[u32; 2]>,
+    texture_side: u32,
+) -> Result<ColorImage, String> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|err| err.to_string())?;
@@ -257,11 +327,24 @@ fn decode_bounded(bytes: &[u8], bound: Bound, texture_side: u32) -> Result<Color
     decoder.set_limits(limits).map_err(|err| err.to_string())?;
     let mut image = image::DynamicImage::from_decoder(decoder).map_err(|err| err.to_string())?;
     image.apply_orientation(orientation);
+    let source = egui::vec2(image.width() as f32, image.height() as f32);
+    if let Some([width, height]) = cover {
+        let scale = (width as f32 / source.x).max(height as f32 / source.y);
+        if scale < 1.0 {
+            image = image.resize_exact(
+                ((source.x * scale).round() as u32).max(1),
+                ((source.y * scale).round() as u32).max(1),
+                image::imageops::FilterType::Triangle,
+            );
+        }
+    }
     let size = [image.width() as usize, image.height() as usize];
     // `into_rgba8` reuses an RGBA buffer instead of copying it.
     let buffer = image.into_rgba8();
-    let mut decoded = ColorImage::from_rgba_unmultiplied(size, buffer.as_flat_samples().as_slice());
-    // Turned first, so a picture stored on its side is fitted as it shows.
+    let mut decoded = ColorImage::from_rgba_unmultiplied(size, buffer.as_flat_samples().as_slice())
+        .with_source_size(source);
+    // Turned first, so a picture stored on its side is fitted as it shows;
+    // scaled to its box too, which on its own can still pass the side.
     if exceeds(&decoded, texture_side) {
         decoded = fit(&decoded, texture_side);
     }
@@ -323,12 +406,26 @@ impl ImageLoader for BoundedImageLoader {
             return result;
         }
 
-        match ctx.try_load_bytes(uri) {
+        let (cover, file) = match parse_scaled(uri) {
+            Some((cover, file)) => (Some(cover), file),
+            None => (None, uri),
+        };
+        match ctx.try_load_bytes(file) {
             Ok(BytesPoll::Ready { bytes, .. }) => {
-                if deferred(&bytes) {
+                // Only this loader reads a scaled URI, and the image crate
+                // decodes a still frame of any format it recognises.
+                if cover.is_none() && deferred(&bytes) {
                     return Err(LoadError::NotSupported);
                 }
-                self.spawn_decode(ctx, uri, bound_for(uri), &bytes, texture_side(ctx));
+                self.spawn_decode(ctx, uri, bound_for(file), cover, &bytes, texture_side(ctx));
+                if cover.is_some() {
+                    // The file's bytes are read for this decode alone: the
+                    // texture is made from the scaled pixels, and a full-size
+                    // view reads the file again under its own URI.
+                    for loader in ctx.loaders().bytes.lock().iter() {
+                        loader.forget(file);
+                    }
+                }
                 Ok(ImagePoll::Pending { size: None })
             }
             Ok(BytesPoll::Pending { size }) => Ok(ImagePoll::Pending { size }),
@@ -569,18 +666,18 @@ mod tests {
             "a valid oversized header"
         );
         assert!(
-            decode_bounded(&bomb, THUMBNAIL, LARGE).is_err(),
+            decode_bounded(&bomb, THUMBNAIL, None, LARGE).is_err(),
             "the pixel bomb must be rejected under the thumbnail bound"
         );
         assert!(
-            decode_bounded(&bomb, PHOTO, LARGE).is_err(),
+            decode_bounded(&bomb, PHOTO, None, LARGE).is_err(),
             "the pixel bomb must be rejected under the photo bound too"
         );
     }
 
     #[test]
     fn a_normal_thumbnail_still_decodes() {
-        let image = decode_bounded(&encode_png(64, 48), THUMBNAIL, LARGE)
+        let image = decode_bounded(&encode_png(64, 48), THUMBNAIL, None, LARGE)
             .expect("a real thumbnail decodes");
         assert_eq!(image.resolution(), [64, 48]);
     }
@@ -593,13 +690,13 @@ mod tests {
             (216, 640, [138, 409]),
             (640, 640, [409, 409]),
         ] {
-            let image = decode_bounded(&encode_png(width, height), PHOTO, 409)
+            let image = decode_bounded(&encode_png(width, height), PHOTO, None, 409)
                 .expect("a picture within the bound decodes");
             assert_eq!(image.resolution(), fitted, "{width}x{height}");
             assert_eq!(image.source_size(), egui::vec2(width as f32, height as f32));
         }
         // Up to the side, a picture keeps its own pixels.
-        let image = decode_bounded(&encode_png(409, 138), PHOTO, 409).unwrap();
+        let image = decode_bounded(&encode_png(409, 138), PHOTO, None, 409).unwrap();
         assert_eq!(image.resolution(), [409, 138]);
         assert_eq!(image.source_size(), egui::vec2(409.0, 138.0));
     }
@@ -617,7 +714,7 @@ mod tests {
         picture
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
-        let image = decode_bounded(&png, PHOTO, 1).expect("a picture decodes");
+        let image = decode_bounded(&png, PHOTO, None, 1).expect("a picture decodes");
         assert_eq!(image.resolution(), [1, 1]);
         let [pixel] = image.pixels()[..] else {
             panic!("one pixel fits a side of one");
@@ -859,6 +956,83 @@ mod tests {
         let mut tagged = pixel_bomb_png(50_000);
         tagged.extend_from_slice(b"<?xml <svg");
         assert!(!deferred(&tagged), "text inside a PNG does not defer it");
+    }
+
+    /// A bubble's photo is decoded only as large as it is drawn: scaled to
+    /// cover its box on both sides, never up, and reporting its own size.
+    #[test]
+    fn a_scaled_picture_decodes_to_cover_its_box() {
+        let image = decode_bounded(&encode_png(4000, 3000), PHOTO, Some([448, 448]), LARGE)
+            .expect("a photo decodes");
+        assert_eq!(
+            image.resolution(),
+            [597, 448],
+            "the shorter side covers the box"
+        );
+        assert_eq!(image.source_size(), egui::vec2(4000.0, 3000.0));
+
+        let small = decode_bounded(&encode_png(200, 100), PHOTO, Some([448, 448]), LARGE).unwrap();
+        assert_eq!(
+            small.resolution(),
+            [200, 100],
+            "a small picture is never enlarged"
+        );
+    }
+
+    /// A box can ask for more than the GPU takes, as a long panorama drawn
+    /// to cover a tall bubble does: the picture still fits the texture side.
+    #[test]
+    fn a_scaled_picture_still_fits_the_texture_side() {
+        let image = decode_bounded(&encode_png(4000, 1000), PHOTO, Some([2048, 2048]), 1024)
+            .expect("a photo decodes");
+        assert_eq!(image.resolution(), [1024, 256]);
+        assert_eq!(image.source_size(), egui::vec2(4000.0, 1000.0));
+    }
+
+    #[test]
+    fn a_scaled_uri_names_its_box_and_file() {
+        let path = std::path::Path::new("/media/photo.jpg");
+        let uri = scaled_uri(path, egui::vec2(330.0, 440.0), 2.0);
+        assert_eq!(
+            parse_scaled(&uri),
+            Some(([704, 896], crate::util::image_uri(path).as_str())),
+            "{uri}"
+        );
+        assert_eq!(
+            scaled_uri(path, egui::vec2(331.0, 440.0), 2.0),
+            uri,
+            "a few points more reuse the same texture"
+        );
+        for kept in ["/media/a.gif", "/media/a.WEBP", "/media/a.svg"] {
+            let path = std::path::Path::new(kept);
+            assert_eq!(
+                scaled_uri(path, egui::vec2(100.0, 100.0), 1.0),
+                crate::util::image_uri(path),
+                "{kept} keeps its own loader"
+            );
+        }
+    }
+
+    #[test]
+    fn the_loader_decodes_a_scaled_uri_small_and_drops_the_file_bytes() {
+        let ctx = egui::Context::default();
+        let loader = BoundedImageLoader::default();
+        let path = std::path::Path::new("/media/big.png");
+        let file = crate::util::image_uri(path);
+        ctx.include_bytes(file.clone(), encode_png(2000, 1000));
+        let uri = scaled_uri(path, egui::vec2(100.0, 100.0), 1.0);
+        match resolve(&loader, &ctx, &uri) {
+            Ok(ImagePoll::Ready { image }) => {
+                assert_eq!(image.resolution(), [256, 128]);
+                assert_eq!(image.source_size(), egui::vec2(2000.0, 1000.0));
+            }
+            Ok(ImagePoll::Pending { .. }) => panic!("the scaled picture timed out decoding"),
+            Err(err) => panic!("the scaled picture should decode, got error: {err}"),
+        }
+        assert!(
+            ctx.try_load_bytes(&file).is_err(),
+            "the file's bytes are not kept once read"
+        );
     }
 
     #[test]

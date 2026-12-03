@@ -26809,8 +26809,16 @@ mod picture_edge_tests {
                 .collect::<Vec<_>>()
         };
         // Wait for the actual decode before measuring stability. A fixed
-        // sleep can expire before the loader runs on a busy CI host.
-        let uri = crate::util::image_uri(&photo);
+        // sleep can expire before the loader runs on a busy CI host. The
+        // bubble draws the picture decoded at its size, so wait for that.
+        let uri = crate::bounded_image::scaled_uri(
+            &photo,
+            egui::vec2(
+                crate::ui::conversation::PICTURE_WIDTH,
+                crate::ui::conversation::PICTURE_HEIGHT,
+            ),
+            ctx.pixels_per_point(),
+        );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             frame(&mut app);

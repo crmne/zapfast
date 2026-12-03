@@ -9624,7 +9624,7 @@ fn album_tile(
             .as_ref()
             .filter(|_| matches!(message.content, Content::Image { .. }))
             .map(|path| {
-                let uri = crate::util::image_uri(path);
+                let uri = crate::bounded_image::scaled_uri(path, size, ui.ctx().pixels_per_point());
                 crate::image_cache::touch(ui.ctx(), &uri);
                 uri
             })
@@ -9801,7 +9801,7 @@ fn carousel_picture(
             .path
             .as_ref()
             .map(|path| {
-                let uri = crate::util::image_uri(path);
+                let uri = crate::bounded_image::scaled_uri(path, size, ui.ctx().pixels_per_point());
                 crate::image_cache::touch(ui.ctx(), &uri);
                 uri
             })
@@ -10743,8 +10743,8 @@ pub(crate) fn thumbnail_uri(ctx: &egui::Context, chat: &str, id: &str, bytes: &[
 }
 
 /// Default image bounds based on [`CARD_WIDTH`].
-const PICTURE_WIDTH: f32 = CARD_WIDTH;
-const PICTURE_HEIGHT: f32 = 440.0;
+pub(crate) const PICTURE_WIDTH: f32 = CARD_WIDTH;
+pub(crate) const PICTURE_HEIGHT: f32 = 440.0;
 const STICKER_SIDE: f32 = 180.0;
 /// Height of a header row, the chat list's and the conversation's alike, so
 /// their titles share a centre line.
@@ -10877,7 +10877,12 @@ fn picture(
         if !ui.is_rect_visible(Rect::from_min_size(position, reserved)) {
             return ui.allocate_exact_size(reserved, Sense::hover()).0;
         }
-        let image = widgets::file_image(ui, path);
+        // A photo decodes at the bubble's largest size, whatever the window's
+        // width, so a resize keeps its texture; a sticker keeps its own.
+        let image = match sticker {
+            Some(_) => widgets::file_image(ui, path),
+            None => widgets::scaled_image(ui, path, vec2(PICTURE_WIDTH, PICTURE_HEIGHT)),
+        };
         return match image.load_for_size(ui.ctx(), vec2(max_width, max_height)) {
             Ok(egui::load::TexturePoll::Ready { texture }) => {
                 if drawn != Some(texture.size) {
