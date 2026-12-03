@@ -790,6 +790,7 @@ fn install_fonts(ctx: &egui::Context) {
     add_tabular(&mut fonts);
     text_rendering().apply_to(&mut fonts);
     ctx.set_fonts(fonts);
+    crate::markup::fonts_changed(ctx);
 }
 
 /// Registers Inter at each weight as the [`tabular`] families, each falling
