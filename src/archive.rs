@@ -1492,6 +1492,21 @@ impl Archive {
              WHERE id = ?4 AND EXISTS(SELECT 1 FROM chats WHERE id = ?1)",
             params![lid_chat, pn, phone_chat, phone_chat],
         )?;
+        // A mute saved for the removed chat outlives the merge. The privacy id
+        // may have recreated the row unmuted, so restore it unless the merged
+        // row carries a newer explicit state of its own.
+        transaction.execute(
+            "UPDATE chats SET
+                muted_until = (SELECT muted_until FROM chat_removals WHERE chat = ?1),
+                mute_updated_at = (SELECT mute_updated_at FROM chat_removals WHERE chat = ?1)
+             WHERE id = ?1
+               AND EXISTS (SELECT 1 FROM chat_removals WHERE chat = ?1
+                   AND (muted_until IS NOT NULL OR mute_updated_at IS NOT NULL))
+               AND NOT (mute_updated_at IS NOT NULL
+                   AND mute_updated_at > COALESCE(
+                       (SELECT mute_updated_at FROM chat_removals WHERE chat = ?1), -1))",
+            params![phone_chat],
+        )?;
         self.purge_chat_rows(&lid_chat)?;
         transaction.execute("DELETE FROM chats WHERE id = ?1", params![lid_chat])?;
         transaction.commit()?;
@@ -4796,14 +4811,17 @@ pub(crate) mod tests {
         let archive = Archive::in_memory().unwrap();
         let lid = "42@lid";
         let phone = "15550000000@s.whatsapp.net";
-        archive.ensure_chat(lid, "Fixture").unwrap();
-        archive.set_muted_at(lid, Some(0), 200).unwrap();
-        archive.delete_chat(lid).unwrap();
-        archive.put_lid("42", "15550000000").unwrap();
+        // The chat is muted and deleted under its phone number.
         archive.ensure_chat(phone, "Fixture").unwrap();
+        archive.set_muted_at(phone, Some(0), 200).unwrap();
+        archive.delete_chat(phone).unwrap();
+        // A message arrives under its privacy id before the mapping is known,
+        // which files that id as a new, unmuted chat.
+        archive.ensure_chat(lid, "Fixture").unwrap();
+        archive.put_lid("42", "15550000000").unwrap();
         assert_eq!(archive.chat(phone).unwrap().unwrap().muted_until, Some(0));
-        // A newer explicit unmute under the phone number wins over the
-        // privacy id's saved mute when both removal rows exist.
+        // A newer explicit unmute under the phone number wins over the saved
+        // mute when the merge meets it again.
         archive.set_muted_at(phone, None, 300).unwrap();
         archive.delete_chat(phone).unwrap();
         archive.put_lid("42", "15550000000").unwrap();
