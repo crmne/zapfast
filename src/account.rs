@@ -83,7 +83,7 @@ pub struct Account {
     pub(crate) avatars_full: HashMap<String, Option<PathBuf>>,
     pub(crate) avatar_full_requests: HashSet<String>,
     /// When each picture was last revalidated, by id and size, so opening a
-    /// chat again within [`AVATAR_REVALIDATE`] does not ask WhatsApp again.
+    /// chat again within `AVATAR_REVALIDATE` does not ask WhatsApp again.
     pub(crate) avatar_revalidations: HashMap<(String, bool), Instant>,
     pub(crate) played_told: HashSet<String>,
     /// How far each downloading attachment has got, by chat and message, as
@@ -369,7 +369,7 @@ impl Account {
     /// Asks WhatsApp for a chat's picture again when the remembered copy is
     /// old, so a picture changed on the phone shows without waiting out the
     /// cache. A forced lookup shows the cached picture first, and opening the
-    /// chat again within [`AVATAR_REVALIDATE`] does not ask again (#1062).
+    /// chat again within `AVATAR_REVALIDATE` does not ask again (#1062).
     pub fn revalidate_avatar(&mut self, id: &str, full: bool, now: Instant) {
         let remembered = if full {
             &self.avatars_full
