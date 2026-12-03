@@ -1848,7 +1848,8 @@ struct PendingAvatar {
 enum GroupInfoRequest {
     Pending,
     Complete,
-    Stopped,
+    RetriesExhausted,
+    PermanentFailure,
 }
 
 struct Worker {
@@ -1949,8 +1950,8 @@ struct Worker {
     qr: Option<String>,
     syncing: bool,
     sync_deadline: Option<Instant>,
-    /// Requests made this session. Only a first open can refresh a completed
-    /// background request without an explicit update from WhatsApp.
+    /// Requests made this session. The first open can refresh completed or
+    /// exhausted background requests.
     group_info_requested: HashMap<String, GroupInfoRequest>,
     /// Groups whose first opening already requested or reused a refresh.
     group_info_opened: HashSet<String>,
@@ -4635,7 +4636,7 @@ impl Worker {
         if permanent {
             self.group_info_tries.remove(&chat);
             self.group_info_requested
-                .insert(chat, GroupInfoRequest::Stopped);
+                .insert(chat, GroupInfoRequest::PermanentFailure);
         } else {
             let tries = self.group_info_tries.entry(chat.clone()).or_insert(0);
             *tries += 1;
@@ -4644,7 +4645,7 @@ impl Worker {
                     .push((Instant::now() + Self::group_retry_delay(*tries), chat));
             } else {
                 self.group_info_requested
-                    .insert(chat, GroupInfoRequest::Stopped);
+                    .insert(chat, GroupInfoRequest::RetriesExhausted);
             }
         }
     }
@@ -11545,13 +11546,13 @@ impl Worker {
                 .flatten()
                 .is_some_and(|row| !row.left)
         {
-            // Refresh once when this worker first opens the group. A member
-            // can change their username after a background fetch. Keep an
-            // outstanding request or its backoff rather than replace it.
+            // The first open refreshes usernames after a background fetch or
+            // starts a new retry budget if that fetch exhausted its attempts.
+            // Preserve outstanding requests, backoff, and permanent failures.
             self.group_info_opened.insert(chat.clone());
             if matches!(
                 self.group_info_requested.get(&chat),
-                None | Some(GroupInfoRequest::Complete)
+                None | Some(GroupInfoRequest::Complete | GroupInfoRequest::RetriesExhausted)
             ) && !self.group_info_retry.iter().any(|(_, id)| id == &chat)
             {
                 self.request_group_info(&chat, true);
@@ -21630,6 +21631,39 @@ mod receipt_tests {
             worker.group_info_queue.is_empty(),
             "reopening does not queue another refresh"
         );
+    }
+
+    #[test]
+    fn first_group_open_restarts_exhausted_metadata_retries() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        let chat = "fixture@g.us";
+        worker.archive.ensure_chat(chat, "Club").unwrap();
+        for _ in 0..8 {
+            worker.handle_failed_group(chat.into(), false);
+        }
+        assert!(worker.group_info_retry.is_empty());
+        worker.request_group_info(chat, false);
+        assert!(worker.group_info_queue.is_empty());
+
+        worker.load_chat(chat.into(), None);
+        assert_eq!(worker.group_info_queue.pop_front().as_deref(), Some(chat));
+        assert!(!worker.group_info_tries.contains_key(chat));
+        for _ in 0..8 {
+            worker.handle_failed_group(chat.into(), false);
+        }
+        worker.load_chat(chat.into(), None);
+        assert!(worker.group_info_queue.is_empty());
+    }
+
+    #[test]
+    fn first_group_open_preserves_permanent_metadata_failure() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        let chat = "fixture@g.us";
+        worker.archive.ensure_chat(chat, "Club").unwrap();
+        worker.handle_failed_group(chat.into(), true);
+
+        worker.load_chat(chat.into(), None);
+        assert!(worker.group_info_queue.is_empty());
     }
 
     /// WhatsApp's lock and unlock notices change who may edit at once.
