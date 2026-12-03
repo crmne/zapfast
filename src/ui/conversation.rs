@@ -3485,6 +3485,19 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                 ui.scope_id().with(("message-background", &chat.id)),
                 Sense::click(),
             );
+            // The empty space around the messages closes the chat from a
+            // right-click menu. The message rows register after this
+            // background, so a right-click on or beside a message still
+            // opens that message's own menu.
+            egui::Popup::context_menu(&background)
+                .frame(widgets::menu_frame(&palette))
+                .show(|ui| {
+                    let close_label = crate::i18n::gettext(view.locale, "Close chat");
+                    if widgets::menu_item(ui, &palette, Some(Icon::X), close_label.as_ref()) {
+                        actions.push(Action::CloseChat);
+                        ui.close();
+                    }
+                });
             // Only a drag that has moved past a click, such as selecting
             // text, scrolls; a click near an edge does not.
             let held_inside = ui.input(|input| {

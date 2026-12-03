@@ -16405,6 +16405,85 @@ mod tests {
         }
     }
 
+    /// #983: a right-click on the conversation's empty space offers Close
+    /// chat, while a right-click on a message keeps opening that message's
+    /// own menu.
+    #[test]
+    fn right_click_on_the_empty_conversation_space_closes_the_chat() {
+        let click =
+            |app: &mut App, ctx: &egui::Context, pos: egui::Pos2, button: egui::PointerButton| {
+                let event = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame_with(app, ctx, vec![egui::Event::PointerMoved(pos), event(true)]);
+                frame_with(app, ctx, vec![event(false)]);
+            };
+        {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            app.attach(&ctx);
+            // A sparse chat leaves empty background above its first message.
+            app.actions
+                .push(crate::model::Action::OpenChat(sample_ids()[3].to_owned()));
+            render(&mut app, &ctx);
+            let viewport = app
+                .selection_view
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .expect("the message viewport is on screen");
+            // The sample chat sits at the bottom, so the space above its
+            // first message is empty conversation background.
+            let empty = egui::pos2(viewport.center().x, viewport.top() + 40.0);
+            click(&mut app, &ctx, empty, egui::PointerButton::Secondary);
+            let nodes = accessible_nodes(&mut app, &ctx, Vec::new());
+            let close = nodes
+                .iter()
+                .find(|(label, role, _)| {
+                    label == "Close chat" && *role == egui::accesskit::Role::Button
+                })
+                .unwrap_or_else(|| {
+                    panic!("the empty conversation space offers Close chat: {nodes:?}")
+                })
+                .2;
+            click(&mut app, &ctx, close, egui::PointerButton::Primary);
+            assert!(
+                app.open_chat.is_none(),
+                "Close chat closes the conversation"
+            );
+        }
+
+        // A right-click on a message still opens the message's own menu.
+        let mut message_app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        message_app.attach(&ctx);
+        render(&mut message_app, &ctx);
+        let chat = message_app.open_chat.clone().unwrap();
+        let id = crate::ui::conversation::bubble_id(&chat, "ada-link");
+        let rect = ctx
+            .data(|data| data.get_temp::<egui::Rect>(id.with("rect")))
+            .expect("the link message is on screen");
+        click(
+            &mut message_app,
+            &ctx,
+            rect.center(),
+            egui::PointerButton::Secondary,
+        );
+        assert!(
+            egui::Popup::is_id_open(&ctx, id.with("popup")),
+            "the message's own menu opened"
+        );
+        let nodes = accessible_nodes(&mut message_app, &ctx, Vec::new());
+        assert!(
+            nodes.iter().all(|(label, _, _)| label != "Close chat"),
+            "a right-click on a message does not open the background menu: {nodes:?}"
+        );
+    }
+
     #[test]
     fn ctrl_click_selects_messages_and_shift_click_takes_the_ones_between() {
         let mut app = app();
