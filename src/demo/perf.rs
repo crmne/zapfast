@@ -801,3 +801,67 @@ fn perf_worker_tick_queries() {
         );
     }
 }
+
+/// Photos at the size WhatsApp sends them (1600 x 1200), 200 of them in one
+/// chat, scrolled down and back: the textures they hold while and after.
+#[test]
+#[ignore = "performance measurement, run by hand"]
+fn perf_phone_photos() {
+    println!("PERF-BEGIN phone-photos");
+    let mut app = app();
+    grow(&mut app, 1, 1, 600, true);
+    let mut jpeg = Vec::new();
+    image::RgbImage::from_fn(1600, 1200, |x, y| {
+        image::Rgb([(x / 7) as u8, (y / 5) as u8, ((x + y) / 11) as u8])
+    })
+    .write_to(
+        &mut std::io::Cursor::new(&mut jpeg),
+        image::ImageFormat::Jpeg,
+    )
+    .expect("a synthetic photo encodes");
+    let mut files = 0;
+    for message in &mut app
+        .conversations
+        .get_mut("491500000000@s.whatsapp.net")
+        .unwrap()
+        .messages
+    {
+        if let Content::Image { media, .. } = &mut message.content {
+            std::fs::write(media.path.as_ref().unwrap(), &jpeg).unwrap();
+            media.width = Some(1600);
+            media.height = Some(1200);
+            files += 1;
+        }
+    }
+    app.actions.push(crate::model::Action::OpenChat(
+        "491500000000@s.whatsapp.net".into(),
+    ));
+    let mut h = Harness::with_app(app, true);
+    h.settle();
+    let mut frames = Vec::new();
+    for i in 0..600 {
+        if h.ctx.has_pending_images() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let dy = if i < 300 { 120.0 } else { -120.0 };
+        frames.push(h.frame(wheel(OVER_CHAT, dy)));
+        h.time += VSYNC;
+    }
+    stats("phone-photos/scroll", &frames);
+    println!(
+        "MEM\tphone_photos_after_scroll\tphotos={files}\trss_kib={}\ttextures_kib={}\tpeak_textures_kib={}\ttextures={}",
+        rss_kib(),
+        h.texture_bytes() / 1024,
+        h.peak_texture_bytes / 1024,
+        h.textures.len()
+    );
+    h.settle();
+    h.idle("phone-photos/after-scroll", 10.0, None);
+    println!(
+        "MEM\tphone_photos_after_idle\trss_kib={}\ttextures_kib={}\ttextures={}",
+        rss_kib(),
+        h.texture_bytes() / 1024,
+        h.textures.len()
+    );
+    println!("PERF-END phone-photos");
+}
