@@ -1313,11 +1313,26 @@ impl Archive {
              SELECT ?2, through, muted_until, mute_updated_at FROM chat_removals WHERE chat = ?1
              ON CONFLICT(chat) DO UPDATE SET
                 through = MAX(through, excluded.through),
-                muted_until = excluded.muted_until,
-                mute_updated_at = excluded.mute_updated_at
-             WHERE (excluded.muted_until IS NOT NULL OR excluded.mute_updated_at IS NOT NULL)
-                AND COALESCE(excluded.mute_updated_at, -1)
-                    >= COALESCE(chat_removals.mute_updated_at, -1)",
+                muted_until = CASE
+                    WHEN (excluded.muted_until IS NOT NULL OR excluded.mute_updated_at IS NOT NULL)
+                     AND ((chat_removals.muted_until IS NULL
+                           AND chat_removals.mute_updated_at IS NULL)
+                          OR (excluded.mute_updated_at IS NOT NULL
+                              AND (chat_removals.mute_updated_at IS NULL
+                                   OR excluded.mute_updated_at
+                                       > chat_removals.mute_updated_at)))
+                    THEN excluded.muted_until
+                    ELSE chat_removals.muted_until END,
+                mute_updated_at = CASE
+                    WHEN (excluded.muted_until IS NOT NULL OR excluded.mute_updated_at IS NOT NULL)
+                     AND ((chat_removals.muted_until IS NULL
+                           AND chat_removals.mute_updated_at IS NULL)
+                          OR (excluded.mute_updated_at IS NOT NULL
+                              AND (chat_removals.mute_updated_at IS NULL
+                                   OR excluded.mute_updated_at
+                                       > chat_removals.mute_updated_at)))
+                    THEN excluded.mute_updated_at
+                    ELSE chat_removals.mute_updated_at END",
             params![lid_chat, phone_chat],
         )?;
         self.connection.execute(
@@ -1494,23 +1509,23 @@ impl Archive {
         )?;
         // A mute saved for the removed chat outlives the merge. The privacy id
         // may have recreated the row unmuted, so restore it unless the merged
-        // row carries a newer explicit state of its own.
-        transaction.execute(
+        // row carries a state of its own at the same or a later timestamp.
+        let restored = transaction.execute(
             "UPDATE chats SET
                 muted_until = (SELECT muted_until FROM chat_removals WHERE chat = ?1),
                 mute_updated_at = (SELECT mute_updated_at FROM chat_removals WHERE chat = ?1)
              WHERE id = ?1
                AND EXISTS (SELECT 1 FROM chat_removals WHERE chat = ?1
                    AND (muted_until IS NOT NULL OR mute_updated_at IS NOT NULL))
-               AND NOT (mute_updated_at IS NOT NULL
-                   AND mute_updated_at > COALESCE(
+               AND (mute_updated_at IS NULL
+                   OR mute_updated_at < COALESCE(
                        (SELECT mute_updated_at FROM chat_removals WHERE chat = ?1), -1))",
             params![phone_chat],
         )?;
         self.purge_chat_rows(&lid_chat)?;
         transaction.execute("DELETE FROM chats WHERE id = ?1", params![lid_chat])?;
         transaction.commit()?;
-        Ok(changed > 0 || favorite || removed > 0 || had_lid_chat)
+        Ok(changed > 0 || favorite || removed > 0 || had_lid_chat || restored > 0)
     }
 
     /// Both copies of each message that merging `from` into `to` meets and
@@ -4826,6 +4841,49 @@ pub(crate) mod tests {
         archive.delete_chat(phone).unwrap();
         archive.put_lid("42", "15550000000").unwrap();
         archive.ensure_chat(phone, "Fixture").unwrap();
+        assert_eq!(archive.chat(phone).unwrap().unwrap().muted_until, None);
+    }
+
+    #[test]
+    fn a_privacy_id_merge_keeps_the_newer_removal_cutoff() {
+        let archive = Archive::in_memory().unwrap();
+        let phone = "15550000000@s.whatsapp.net";
+        archive.remove_chat_through(phone, 100, false).unwrap();
+        archive.remove_chat_through("42@lid", 200, false).unwrap();
+        archive.put_lid("42", "15550000000").unwrap();
+        assert_eq!(archive.removal_point(phone).unwrap(), Some(200));
+    }
+
+    #[test]
+    fn a_privacy_id_merge_reports_a_restored_mute() {
+        let archive = Archive::in_memory().unwrap();
+        let lid = "42@lid";
+        let phone = "15550000000@s.whatsapp.net";
+        archive.ensure_chat(lid, "Fixture").unwrap();
+        archive.set_muted_at(lid, Some(0), 200).unwrap();
+        archive.delete_chat(lid).unwrap();
+        // The phone-number chat exists and is not muted.
+        archive.ensure_chat(phone, "Fixture").unwrap();
+        assert!(
+            archive.put_lid("42", "15550000000").unwrap(),
+            "restoring the mute is a change the chat list must hear about"
+        );
+        assert_eq!(archive.chat(phone).unwrap().unwrap().muted_until, Some(0));
+    }
+
+    #[test]
+    fn a_privacy_id_merge_keeps_the_live_state_at_the_saved_timestamp() {
+        let archive = Archive::in_memory().unwrap();
+        let phone = "15550000000@s.whatsapp.net";
+        archive.ensure_chat(phone, "Fixture").unwrap();
+        archive.set_muted_at(phone, Some(0), 200).unwrap();
+        archive.delete_chat(phone).unwrap();
+        archive.ensure_chat(phone, "Fixture").unwrap();
+        // An explicit unmute at the saved timestamp is the live state.
+        archive.set_muted_at(phone, None, 200).unwrap();
+        assert_eq!(archive.chat(phone).unwrap().unwrap().muted_until, None);
+        archive.ensure_chat("42@lid", "Fixture").unwrap();
+        archive.put_lid("42", "15550000000").unwrap();
         assert_eq!(archive.chat(phone).unwrap().unwrap().muted_until, None);
     }
 
