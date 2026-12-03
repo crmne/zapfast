@@ -373,8 +373,6 @@ positions are available there, but cannot follow the moving location here.
 
 Click a downloaded PDF to read it in ZapFast. Scroll vertically through pages
 with the mouse or trackpad, or jump with the page arrows, Left and Right, or
-Click a downloaded PDF to read it in ZapFast. Scroll vertically through pages
-with the mouse or trackpad, or jump with the page arrows, Left and Right, or
 Page Up and Page Down. Zoom with the buttons or `+` and `-`, and press `0` to fit.
 Changing the zoom keeps your place on the page. Page navigation, zoom, and fit
 shortcuts require focus outside the search field (click or Tab back to the

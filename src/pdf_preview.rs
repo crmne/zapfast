@@ -56,6 +56,12 @@ pub enum JumpTarget {
     Zoom { vertical: f32, horizontal: f32 },
 }
 
+pub fn page_horizontal_offset(page_width: f32, anchor: f32, view_width: f32, width: f32) -> f32 {
+    let page_left = (width - page_width) / 2.0;
+    let max_x = (width - view_width).max(0.0);
+    (page_left + anchor.clamp(0.0, 1.0) * page_width - view_width * 0.5).clamp(0.0, max_x)
+}
+
 /// Where a page was painted, so a pointer can be mapped back to its document.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PageGeometry {
@@ -131,6 +137,7 @@ pub struct PreviewState {
     matches: Vec<SearchMatch>,
     active_match: usize,
     selection: Option<(TextCursor, TextCursor)>,
+    selection_visible: bool,
 }
 
 impl PreviewState {
@@ -163,6 +170,7 @@ impl PreviewState {
             matches: Vec::new(),
             active_match: 0,
             selection: None,
+            selection_visible: false,
         };
         state.set_jump(0, JumpTarget::Opening);
         state
@@ -531,9 +539,11 @@ impl PreviewState {
         page: usize,
         fraction: f32,
         horizontal: f32,
+        selection_visible: bool,
     ) -> bool {
         let fraction = fraction.clamp(0.0, 1.0);
         let horizontal = horizontal.clamp(0.0, 1.0);
+        self.selection_visible = selection_visible;
         self.reading = Some(ReadingPosition {
             viewport,
             page,
@@ -569,7 +579,8 @@ impl PreviewState {
 
     /// Where to put the scroll offset when the viewport changed and there was
     /// no explicit jump. The position is kept on the same page at the same
-    /// fraction of its drawn height, rather than at the same absolute offset.
+    /// horizontal anchor and vertical fraction, rather than centering or using
+    /// the old absolute offset.
     pub fn restored_offset(
         &self,
         pages: &[egui::Rect],
@@ -582,7 +593,7 @@ impl PreviewState {
         }
         let page = pages.get(reading.page)?;
         Some(egui::vec2(
-            (width - viewport.x) / 2.0,
+            page_horizontal_offset(page.width(), reading.horizontal, viewport.x, width),
             page.top() + page.height() * reading.fraction,
         ))
     }
@@ -633,6 +644,7 @@ impl PreviewState {
         self.index_complete = true;
         self.index_partial = false;
         self.selection = None;
+        self.selection_visible = false;
         self.recompute_matches();
     }
 
@@ -704,6 +716,7 @@ impl PreviewState {
             };
             if !holds(first, first_glyph) || !holds(second, second_glyph) {
                 self.selection = None;
+                self.selection_visible = false;
             }
         }
         if text_changed {
@@ -796,8 +809,13 @@ impl PreviewState {
         self.selection.is_some()
     }
 
+    pub fn selection_visible(&self) -> bool {
+        self.selection_visible
+    }
+
     pub fn clear_selection(&mut self) {
         self.selection = None;
+        self.selection_visible = false;
     }
 
     pub fn selection_text(&self) -> Option<String> {
@@ -1263,6 +1281,7 @@ mod tests {
             matches: Vec::new(),
             active_match: 0,
             selection: None,
+            selection_visible: false,
         };
         state.move_page(-1);
         assert_eq!(state.page(), 0);
@@ -1308,7 +1327,7 @@ mod tests {
         let before = vec2(600.0, 712.0);
         let after = vec2(600.0, 672.0);
         acknowledge_pending(&mut state);
-        assert!(state.observe_scroll(before, 19, 0.25, 0.5));
+        assert!(state.observe_scroll(before, 19, 0.25, 0.5, false));
         assert_eq!(state.page(), 19);
         let pages = state.layout(after);
         let width = pages
@@ -1323,6 +1342,25 @@ mod tests {
             ))
         );
         assert_eq!(state.restored_offset(&pages, before, width), None);
+
+        // Panning to 70% of a zoomed page preserves that horizontal anchor when narrowing.
+        state.zoom_by(2.0);
+        acknowledge_pending(&mut state);
+        let wide_before = vec2(600.0, 712.0);
+        let narrow_after = vec2(400.0, 712.0);
+        assert!(!state.observe_scroll(wide_before, 19, 0.25, 0.7, false));
+        let zoomed_pages = state.layout(narrow_after);
+        let zoomed_width = zoomed_pages
+            .iter()
+            .map(|page| page.width())
+            .fold(narrow_after.x, f32::max);
+        assert_eq!(
+            state.restored_offset(&zoomed_pages, narrow_after, zoomed_width),
+            Some(vec2(
+                page_horizontal_offset(zoomed_pages[19].width(), 0.7, narrow_after.x, zoomed_width),
+                zoomed_pages[19].top() + zoomed_pages[19].height() * 0.25
+            ))
+        );
     }
 
     #[test]
@@ -1594,7 +1632,7 @@ mod tests {
         let (page, target, generation) = state.pending_jump().expect("the search jump is pending");
         assert_eq!((page, target), (2, JumpTarget::Search));
         // The view queues its scroll observation before the acknowledgement.
-        assert!(!state.observe_scroll(vec2(200.0, 300.0), 0, 0.0, 0.5));
+        assert!(!state.observe_scroll(vec2(200.0, 300.0), 0, 0.0, 0.5, false));
         state.acknowledge_jump(generation);
         assert_eq!(
             state.page(),
@@ -1614,7 +1652,7 @@ mod tests {
         let mut state = test_state();
         state.pages = vec![(600.0, 800.0); 3];
         acknowledge_pending(&mut state);
-        state.observe_scroll(vec2(600.0, 300.0), 1, 0.25, 0.8);
+        state.observe_scroll(vec2(600.0, 300.0), 1, 0.25, 0.8, false);
         state.zoom_by(1.25);
         state.zoom_by(1.25);
         assert_eq!(
@@ -1643,7 +1681,7 @@ mod tests {
         let mut state = test_state();
         state.pages = vec![(200.0, 300.0); 2];
         state.move_page(1);
-        assert!(!state.observe_scroll(vec2(200.0, 300.0), 0, 0.5, 0.5));
+        assert!(!state.observe_scroll(vec2(200.0, 300.0), 0, 0.5, 0.5, false));
         let drawn = match state.pending_jump() {
             Some((1, JumpTarget::Page, generation)) => generation,
             other => panic!("unexpected jump: {other:?}"),
@@ -2448,10 +2486,10 @@ mod tests {
         let mut state = test_state();
         state.pages = vec![(600.0, 800.0); 3];
         acknowledge_pending(&mut state);
-        state.observe_scroll(vec2(600.0, 300.0), 0, 0.2, 0.25);
+        state.observe_scroll(vec2(600.0, 300.0), 0, 0.2, 0.25, false);
 
         state.zoom_by(1.25);
-        state.observe_scroll(vec2(600.0, 300.0), 1, 0.65, 0.85);
+        state.observe_scroll(vec2(600.0, 300.0), 1, 0.65, 0.85, false);
         assert_eq!(
             state.pending_jump().map(|(page, target, _)| (page, target)),
             Some((
@@ -2470,7 +2508,7 @@ mod tests {
         state.acknowledge_jump(drawn);
         state.move_page(1);
         state.zoom_by(1.25);
-        assert!(!state.observe_scroll(vec2(600.0, 300.0), 0, 0.1, 0.1));
+        assert!(!state.observe_scroll(vec2(600.0, 300.0), 0, 0.1, 0.1, false));
         assert_eq!(
             state.pending_jump().map(|(page, target, _)| (page, target)),
             Some((

@@ -208,7 +208,6 @@ fn main_row(
         )
         .clicked()
         {
-            actions.push(Action::ClosePdfPreview);
             actions.push(Action::OpenFile(preview.path().to_owned()));
         }
         if theme::icon_button(
@@ -489,7 +488,6 @@ fn page(
                     )
                     .clicked()
                 {
-                    actions.push(Action::ClosePdfPreview);
                     actions.push(Action::OpenFile(preview.path().to_owned()));
                 }
             });
@@ -540,6 +538,8 @@ fn page(
                 Sense::click_and_drag(),
             );
             let mut geometry = Vec::new();
+            let visible_screen = viewport.translate(content_rect.min.to_vec2());
+            let mut selection_visible = false;
             for index in visible_pages(&pages, viewport.top(), viewport.height()) {
                 let page = pages[index];
                 let image = page.translate(
@@ -599,7 +599,11 @@ fn page(
                     alpha(palette.accent, 86)
                 };
                 for found in preview.selection_rects(index) {
-                    painter.rect_filled(document_rect(found, image, size), 1.0, selection_fill);
+                    let screen = document_rect(found, image, size);
+                    if screen.intersects(visible_screen) {
+                        selection_visible = true;
+                    }
+                    painter.rect_filled(screen, 1.0, selection_fill);
                 }
                 painter.rect_stroke(
                     image,
@@ -649,7 +653,9 @@ fn page(
             {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
             }
+            selection_visible
         });
+        let selection_visible = output.inner;
         let scroll = output.state.clamped_offset();
         let top = scroll.y;
         let height = output.inner_rect.height();
@@ -669,6 +675,7 @@ fn page(
             page: current,
             fraction,
             horizontal,
+            selection_visible,
             viewport: (view.width(), view.height()),
         });
         let pixels_per_point = ui.ctx().pixels_per_point();
@@ -714,16 +721,6 @@ fn horizontal_reading_anchor(scroll_x: f32, page_width: f32, view_width: f32, wi
     ((scroll_x + view_width * 0.5 - page_left) / page_width).clamp(0.0, 1.0)
 }
 
-fn page_horizontal_offset(page_width: f32, anchor: f32, view_width: f32, width: f32) -> f32 {
-    let page_left = (width - page_width) / 2.0;
-    let max_x = (width - view_width).max(0.0);
-    (page_left + anchor.clamp(0.0, 1.0) * page_width - view_width * 0.5).clamp(0.0, max_x)
-}
-
-/// Where a page jump lands. Without a match the page stays centred; zoom jumps
-/// keep the reader's horizontal and vertical place on the page; with a match
-/// the match is brought into view, accounting for the page's own centring in
-/// the document's content rectangle.
 fn jump_scroll_offset(
     page: Rect,
     target: JumpTarget,
@@ -736,7 +733,7 @@ fn jump_scroll_offset(
             vertical,
             horizontal,
         } => (
-            page_horizontal_offset(page.width(), horizontal, view.x, width),
+            crate::pdf_preview::page_horizontal_offset(page.width(), horizontal, view.x, width),
             vertical,
         ),
         _ => ((width - view.x) / 2.0, 0.0),

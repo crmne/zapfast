@@ -771,7 +771,7 @@ fn pdf_selection_abort_reason(
     if !wait_for_pdf_selection || asked {
         return None;
     }
-    let Some((status, has_page_zero_texture, page_zero_error, has_selection)) = preview else {
+    let Some((status, has_page_zero_texture, page_zero_error, selection_visible)) = preview else {
         return Some("PDF preview closed before screenshot");
     };
     match status {
@@ -779,8 +779,8 @@ fn pdf_selection_abort_reason(
         zapfast::pdf_preview::Status::Loading | zapfast::pdf_preview::Status::Ready => {
             if !has_page_zero_texture && page_zero_error.is_some() {
                 page_zero_error
-            } else if !selection_seeded && !has_selection {
-                Some("PDF text selection cleared before screenshot")
+            } else if !selection_seeded && !selection_visible {
+                Some("PDF text selection missing or offscreen before screenshot")
             } else {
                 None
             }
@@ -808,7 +808,7 @@ impl Shell {
                 preview.status(),
                 preview.texture(0).is_some(),
                 preview.page_error(0),
-                preview.has_selection(),
+                preview.has_selection() && preview.selection_visible(),
             )
         });
         if let Some(reason) = pdf_selection_abort_reason(
@@ -829,10 +829,11 @@ impl Shell {
         let selection_pending = pdf_selection_capture_pending(
             shot.wait_for_pdf_selection,
             self.app.demo_pdf_selection,
-            self.app
-                .pdf_preview
-                .as_ref()
-                .map(|preview| preview.texture(0).is_some() && preview.has_selection()),
+            self.app.pdf_preview.as_ref().map(|preview| {
+                preview.texture(0).is_some()
+                    && preview.has_selection()
+                    && preview.selection_visible()
+            }),
         );
         if !shot.asked && std::time::Instant::now() >= shot.due && !selection_pending {
             let taken = std::sync::Arc::clone(&shot.image);
@@ -1182,7 +1183,7 @@ mod tests {
                     loading.status(),
                     loading.texture(0).is_some(),
                     loading.page_error(0),
-                    loading.has_selection(),
+                    loading.has_selection() && loading.selection_visible(),
                 )),
             ),
             None

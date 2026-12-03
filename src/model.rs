@@ -2984,6 +2984,8 @@ pub enum Action {
         fraction: f32,
         /// Horizontal viewport centre relative to the drawn page width.
         horizontal: f32,
+        /// Whether any part of the active text selection intersects the viewport.
+        selection_visible: bool,
         viewport: (f32, f32),
     },
     /// Acknowledges the page or match jump the PDF view used in this frame.

@@ -7376,12 +7376,33 @@ impl App {
             // field queues its query after the key handler queues the close,
             // so applying both would reopen the search the reader just left.
             let mut closed_pdf_search = false;
+            // `pdf_keys` queues keyboard copy before `pdf_preview::show` queues
+            // a same-frame drag release, so apply selection updates first.
+            let mut deferred_pdf_copy = false;
             for action in actions.drain(..) {
                 if closed_pdf_search && matches!(action, Action::SetPdfQuery(_)) {
                     continue;
                 }
+                if matches!(action, Action::PdfCopySelection) {
+                    deferred_pdf_copy = true;
+                    continue;
+                }
+                if deferred_pdf_copy
+                    && !matches!(
+                        action,
+                        Action::PdfSelectText { .. } | Action::PdfClearSelection
+                    )
+                {
+                    deferred_pdf_copy = false;
+                    self.apply(Action::PdfCopySelection, ctx);
+                    self.record_location();
+                }
                 closed_pdf_search |= matches!(action, Action::ClosePdfSearch);
                 self.apply(action, ctx);
+                self.record_location();
+            }
+            if deferred_pdf_copy {
+                self.apply(Action::PdfCopySelection, ctx);
                 self.record_location();
             }
             actions = std::mem::take(&mut self.actions);
@@ -8008,6 +8029,7 @@ impl App {
                 page,
                 fraction,
                 horizontal,
+                selection_visible,
                 viewport,
             } => {
                 if let Some(preview) = &mut self.pdf_preview {
@@ -8016,6 +8038,7 @@ impl App {
                         page,
                         fraction,
                         horizontal,
+                        selection_visible,
                     );
                     if changed {
                         ctx.request_repaint();
@@ -10586,6 +10609,13 @@ impl App {
                 self.toast_error(format!("Could not open the attachment: {error}"));
             } else {
                 self.video.hand_over(&path);
+                if self
+                    .pdf_preview
+                    .as_ref()
+                    .is_some_and(|preview| preview.path() == path)
+                {
+                    self.actions.push(Action::ClosePdfPreview);
+                }
             }
         } else {
             self.toast("For safety, open this file yourself from its folder");
@@ -18899,6 +18929,7 @@ mod tests {
                 page: 0,
                 fraction: 0.25,
                 horizontal: 0.5,
+                selection_visible: false,
                 viewport: (600.0, 712.0),
             },
             &ctx,
@@ -18973,6 +19004,67 @@ mod tests {
                 .as_ref()
                 .and_then(crate::pdf_preview::PreviewState::selection_text),
             None
+        );
+
+        // If Ctrl/Cmd+C and a drag release land in the same frame, copy after
+        // applying the final drag endpoint so clipboard and highlight agree.
+        app.apply(
+            Action::PdfSelectText {
+                pointer: (first.x, first.y),
+                geometry: geometry.to_vec(),
+                extend: false,
+            },
+            &ctx,
+        );
+        app.actions.clear();
+        app.actions.push(Action::PdfCopySelection);
+        app.actions.push(Action::PdfSelectText {
+            pointer: (last.x, last.y),
+            geometry: geometry.to_vec(),
+            extend: true,
+        });
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.apply_actions(ui.ctx()));
+        output.textures_delta.clear();
+        assert!(
+            output
+                .platform_output
+                .commands
+                .iter()
+                .any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == "Find me")),
+            "delayed selection update must land before copying"
+        );
+    }
+
+    #[test]
+    fn external_pdf_open_keeps_preview_on_failure_and_closes_on_success() {
+        let ctx = egui::Context::default();
+        let file = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
+        std::fs::write(file.path(), crate::pdf::demo_pdf()).unwrap();
+        let mut app = app();
+        app.open_chat = Some("test-chat".into());
+        app.apply(Action::PreviewPdf(file.path().to_owned()), &ctx);
+        app.apply(Action::ZoomPdfBy(1.5), &ctx);
+        let zoom = app.pdf_preview.as_ref().unwrap().zoom();
+
+        app.open_in_another_app(file.path().to_owned(), |_| Err("no viewer".into()));
+        assert!(
+            app.pdf_preview
+                .as_ref()
+                .is_some_and(|preview| preview.zoom() == zoom),
+            "a failed handoff leaves the preview and zoom intact"
+        );
+        assert!(
+            app.toasts
+                .iter()
+                .any(|toast| toast.message.contains("Could not open the attachment")),
+            "the failure still reports a toast"
+        );
+
+        app.open_in_another_app(file.path().to_owned(), |_| Ok(()));
+        app.apply_actions(&ctx);
+        assert!(
+            app.pdf_preview.is_none(),
+            "a successful handoff closes the native preview"
         );
     }
 
