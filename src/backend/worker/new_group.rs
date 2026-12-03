@@ -101,6 +101,9 @@ impl Worker {
                     if !confirmed {
                         // The creator is an admin whatever the answer says.
                         settings.admins.extend(me.iter().cloned());
+                        // A create reply does not confirm which identities
+                        // the group exposes in its member list.
+                        settings.member_identities = None;
                     }
                     let unadded = if confirmed {
                         crate::new_group::unadded(&picked, &participants)
@@ -395,6 +398,7 @@ mod tests {
                     settings: crate::model::GroupSettings {
                         member_tags: Some(Default::default()),
                         member_tags_enabled: Some(false),
+                        member_identities: Some(Default::default()),
                         ..Default::default()
                     },
                     created_at: 1_700_000_000,

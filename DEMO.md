@@ -106,6 +106,8 @@ Jonas. Open Family's info in the same demo to see his tag for that group. Use
 `--demo-page group-info-members` to capture the same panel without the tags.
 `--demo-page group-chat-tags` shows an inline tag beside the sender's name in
 a group chat. Use `--demo-page group-chat-tags-before` for the same chat without it.
+`--demo-page group-sender-usernames` shows a member tag and a username together,
+a quoted username, and senders identified by just a username or masked phone number.
 `--demo-page member-tag-edit` opens the editor for your own synthetic tag.
 The editable group includes a multiline description; the locked group has none.
 For deterministic theme screenshots, `--demo-page settings,omarchy` and

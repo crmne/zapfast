@@ -17,6 +17,8 @@ pub struct MessageLabel<'a> {
     pub sender: &'a str,
     /// The member tag shown beside a group sender's name.
     pub sender_tag: Option<&'a str>,
+    /// The username or visible phone number shown in the sender's header.
+    pub sender_detail: Option<&'a str>,
     /// `content_description(..)`.
     pub body: &'a str,
     /// `crate::util::clock(timestamp)`.
@@ -116,6 +118,9 @@ pub fn message_label(locale: Locale, label: &MessageLabel<'_>) -> String {
     parts.push(spoken(without_push_marker(label.sender)));
     if let Some(tag) = label.sender_tag {
         parts.push(spoken(tag));
+    }
+    if let Some(detail) = label.sender_detail {
+        parts.push(spoken(detail));
     }
     parts.push(spoken(label.body));
     parts.push(label.time.to_owned());
@@ -459,6 +464,7 @@ mod tests {
             unread: false,
             sender: "Ahmed",
             sender_tag: None,
+            sender_detail: None,
             body: "see you at 5",
             time: "10:32 PM",
             status: None,

@@ -246,9 +246,7 @@ mod tests {
 
         const OLDER_LID: &str = "201@lid";
         let mut settings = row(&worker).group_settings.unwrap();
-        settings
-            .member_tag_aliases
-            .insert(OLDER_LID.into(), LID.into());
+        settings.member_aliases.insert(OLDER_LID.into(), LID.into());
         worker.archive.set_group_settings(GROUP, &settings).unwrap();
         mark_sent(&mut worker, "edit", "Captain");
         worker.server_ack(&ack("edit", false));
@@ -270,7 +268,7 @@ mod tests {
             !row(&worker)
                 .group_settings
                 .unwrap()
-                .member_tag_aliases
+                .member_aliases
                 .contains_key(OLDER_LID)
         );
         assert_eq!(row(&worker).member_tag(PEER), Some("Coach"));
