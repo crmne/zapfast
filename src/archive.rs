@@ -626,9 +626,13 @@ impl Archive {
             "INSERT INTO chats (id, name, kind, last_activity, unread, archived, pinned,
                 muted_until, pinned_at, group_subject_known, mute_updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
-                CASE WHEN (SELECT mute_updated_at FROM chat_removals WHERE chat = ?1) IS NOT NULL
-                    THEN (SELECT muted_until FROM chat_removals WHERE chat = ?1)
-                    ELSE ?8 END,
+                CASE
+                    WHEN (SELECT mute_updated_at FROM chat_removals WHERE chat = ?1) IS NOT NULL
+                        THEN (SELECT muted_until FROM chat_removals WHERE chat = ?1)
+                    WHEN ?8 IS NULL
+                        THEN (SELECT muted_until FROM chat_removals WHERE chat = ?1)
+                    ELSE ?8
+                END,
                 ?9, ?10,
                 (SELECT mute_updated_at FROM chat_removals WHERE chat = ?1))
              ON CONFLICT(id) DO UPDATE SET
@@ -1305,9 +1309,17 @@ impl Archive {
             params![lid, pn],
         )?;
         self.connection.execute(
-            "INSERT INTO chat_removals (chat, through) SELECT ?2, through FROM chat_removals WHERE chat = ?1
-             ON CONFLICT(chat) DO UPDATE SET through = MAX(through, excluded.through)",
-            params![lid_chat, phone_chat])?;
+            "INSERT INTO chat_removals (chat, through, muted_until, mute_updated_at)
+             SELECT ?2, through, muted_until, mute_updated_at FROM chat_removals WHERE chat = ?1
+             ON CONFLICT(chat) DO UPDATE SET
+                through = MAX(through, excluded.through),
+                muted_until = excluded.muted_until,
+                mute_updated_at = excluded.mute_updated_at
+             WHERE (excluded.muted_until IS NOT NULL OR excluded.mute_updated_at IS NOT NULL)
+                AND COALESCE(excluded.mute_updated_at, -1)
+                    >= COALESCE(chat_removals.mute_updated_at, -1)",
+            params![lid_chat, phone_chat],
+        )?;
         self.connection.execute(
             "INSERT INTO message_removals (account, chat, id)
              SELECT account, chat, id FROM pending_message_removals WHERE confirmed = 1 AND chat IN (?1, ?2)
@@ -4758,6 +4770,45 @@ pub(crate) mod tests {
         archive.set_muted_at(id, Some(0), 200).unwrap();
         archive.clear_chat(id).unwrap();
         assert_eq!(archive.chat(id).unwrap().unwrap().muted_until, Some(0));
+    }
+
+    #[test]
+    fn a_history_mute_survives_deletion_without_a_timestamp() {
+        let archive = Archive::in_memory().unwrap();
+        let id = "1@s.whatsapp.net";
+        // A chat muted only by history has no mute version of its own.
+        let mut history = Chat::new(id.into(), "Fixture".into());
+        history.muted_until = Some(0);
+        archive.upsert_chat(&history).unwrap();
+        archive.delete_chat(id).unwrap();
+        // A later history chunk with no mute field must not bring it back loud.
+        archive
+            .upsert_chat(&Chat::new(id.into(), "Fixture".into()))
+            .unwrap();
+        assert_eq!(archive.chat(id).unwrap().unwrap().muted_until, Some(0));
+        // A newer explicit unmute still wins.
+        archive.set_muted_at(id, None, 300).unwrap();
+        assert_eq!(archive.chat(id).unwrap().unwrap().muted_until, None);
+    }
+
+    #[test]
+    fn a_removed_chats_mute_follows_its_privacy_id_to_the_phone_number() {
+        let archive = Archive::in_memory().unwrap();
+        let lid = "42@lid";
+        let phone = "15550000000@s.whatsapp.net";
+        archive.ensure_chat(lid, "Fixture").unwrap();
+        archive.set_muted_at(lid, Some(0), 200).unwrap();
+        archive.delete_chat(lid).unwrap();
+        archive.put_lid("42", "15550000000").unwrap();
+        archive.ensure_chat(phone, "Fixture").unwrap();
+        assert_eq!(archive.chat(phone).unwrap().unwrap().muted_until, Some(0));
+        // A newer explicit unmute under the phone number wins over the
+        // privacy id's saved mute when both removal rows exist.
+        archive.set_muted_at(phone, None, 300).unwrap();
+        archive.delete_chat(phone).unwrap();
+        archive.put_lid("42", "15550000000").unwrap();
+        archive.ensure_chat(phone, "Fixture").unwrap();
+        assert_eq!(archive.chat(phone).unwrap().unwrap().muted_until, None);
     }
 
     /// Builds a chat with rows in every chat-scoped table: a text message, a
