@@ -16456,32 +16456,73 @@ mod tests {
             );
         }
 
-        // A right-click on a message still opens the message's own menu.
-        let mut message_app = app();
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        message_app.attach(&ctx);
-        render(&mut message_app, &ctx);
-        let chat = message_app.open_chat.clone().unwrap();
-        let id = crate::ui::conversation::bubble_id(&chat, "ada-link");
-        let rect = ctx
-            .data(|data| data.get_temp::<egui::Rect>(id.with("rect")))
-            .expect("the link message is on screen");
-        click(
-            &mut message_app,
-            &ctx,
-            rect.center(),
-            egui::PointerButton::Secondary,
-        );
-        assert!(
-            egui::Popup::is_id_open(&ctx, id.with("popup")),
-            "the message's own menu opened"
-        );
-        let nodes = accessible_nodes(&mut message_app, &ctx, Vec::new());
-        assert!(
-            nodes.iter().all(|(label, _, _)| label != "Close chat"),
-            "a right-click on a message does not open the background menu: {nodes:?}"
-        );
+        // A right-click on a message still opens the message's own menu,
+        // including in the empty strip beside its bubble; the background
+        // menu stays away from the whole row.
+        for beside_bubble in [false, true] {
+            let mut message_app = app();
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            message_app.attach(&ctx);
+            message_app
+                .actions
+                .push(crate::model::Action::OpenChat(sample_ids()[3].to_owned()));
+            render(&mut message_app, &ctx);
+            let chat = message_app.open_chat.clone().unwrap();
+            let id = crate::ui::conversation::bubble_id(&chat, &format!("{chat}-0"));
+            let rect = ctx
+                .data(|data| data.get_temp::<egui::Rect>(id.with("rect")))
+                .expect("the first message is on screen");
+            let own = message_app.conversations[&chat]
+                .message(&format!("{chat}-0"))
+                .is_some_and(|message| message.from_me);
+            let viewport = message_app
+                .selection_view
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .expect("the message viewport is on screen");
+            let pos = if beside_bubble {
+                if own {
+                    egui::pos2(viewport.left() + 5.0, rect.center().y)
+                } else {
+                    egui::pos2(viewport.right() - 5.0, rect.center().y)
+                }
+            } else {
+                rect.center()
+            };
+            if beside_bubble {
+                // The background menu is already open, as it is after a
+                // right-click on the empty space above the messages.
+                let empty = egui::pos2(viewport.center().x, viewport.top() + 40.0);
+                click(
+                    &mut message_app,
+                    &ctx,
+                    empty,
+                    egui::PointerButton::Secondary,
+                );
+                assert!(
+                    egui::Popup::is_id_open(
+                        &ctx,
+                        crate::ui::conversation::background_menu_id(&chat)
+                    ),
+                    "the empty conversation space opens the background menu"
+                );
+            }
+            click(&mut message_app, &ctx, pos, egui::PointerButton::Secondary);
+            assert!(
+                !egui::Popup::is_id_open(&ctx, crate::ui::conversation::background_menu_id(&chat)),
+                "beside={beside_bubble}: the background's Close chat menu stays closed"
+            );
+            assert!(
+                egui::Popup::is_id_open(&ctx, id.with("popup")),
+                "beside={beside_bubble}: the message's own menu opened"
+            );
+            let nodes = accessible_nodes(&mut message_app, &ctx, Vec::new());
+            assert!(
+                nodes.iter().all(|(label, _, _)| label != "Close chat"),
+                "beside={beside_bubble}: a right-click on a message row does not open the background menu: {nodes:?}"
+            );
+        }
     }
 
     #[test]
