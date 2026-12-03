@@ -9279,11 +9279,12 @@ impl Worker {
             Command::AvatarFetched { id, full, path } => {
                 self.emit(Event::Avatar { id, full, path })
             }
-            Command::AvatarFailed { id, full, force } => {
-                let pending = self.pending_avatars.entry((id, full)).or_default();
-                pending.attempts += 1;
-                pending.force |= force;
-            }
+            Command::AvatarFailed {
+                id,
+                full,
+                force,
+                attempt,
+            } => self.avatar_failed(id, full, force, attempt),
             Command::LearnNumbers(numbers) => {
                 for (lid, pn) in numbers {
                     self.learn_lid(&lid, &pn);
@@ -11047,6 +11048,12 @@ impl Worker {
     }
 
     fn fetch_avatar(&mut self, id: String, full: bool, force: bool) {
+        self.fetch_avatar_try(id, full, force, 0);
+    }
+
+    /// Fetches a picture as attempt number `attempt`, so a failure carries
+    /// the count that the retry's fallback needs.
+    fn fetch_avatar_try(&mut self, id: String, full: bool, force: bool, attempt: u32) {
         let path = self.avatar_file(&id, full);
         let metadata = std::fs::metadata(&path).ok();
         let age = metadata
@@ -11070,7 +11077,7 @@ impl Worker {
             });
         }
         if id.ends_with("@newsletter") {
-            self.fetch_channel_avatar(id, full, force);
+            self.fetch_channel_avatar(id, full, force, attempt);
             return;
         }
         // Try both of our ids for our profile picture.
@@ -11094,8 +11101,9 @@ impl Worker {
             .is_some_and(|client| client.is_socket_connected());
         let Some(client) = self.client.clone().filter(|_| connected) else {
             // Defer profile-picture lookup until connected, keeping a forced
-            // lookup forced across the wait.
+            // lookup forced and its failure count across the wait.
             let pending = self.pending_avatars.entry((id, full)).or_default();
+            pending.attempts = pending.attempts.max(attempt);
             pending.force |= force;
             return;
         };
@@ -11151,10 +11159,24 @@ impl Worker {
                 }
                 Err(error) => {
                     log::debug!("no picture for {id} yet: {error}");
-                    let _ = commands.send(Command::AvatarFailed { id, full, force });
+                    let _ = commands.send(Command::AvatarFailed {
+                        id,
+                        full,
+                        force,
+                        attempt,
+                    });
                 }
             }
         });
+    }
+
+    /// Records a failed lookup. The count is kept across retries, so the
+    /// fallback in [`Self::retry_pending_avatars`] is reached and the asking
+    /// stops.
+    fn avatar_failed(&mut self, id: String, full: bool, force: bool, attempt: u32) {
+        let pending = self.pending_avatars.entry((id, full)).or_default();
+        pending.attempts = pending.attempts.max(attempt + 1);
+        pending.force |= force;
     }
 
     /// Retries deferred or failed profile-picture requests.
@@ -11183,7 +11205,7 @@ impl Worker {
                 self.emit(Event::Avatar { id, full, path });
                 continue;
             }
-            self.fetch_avatar(id, full, pending.force);
+            self.fetch_avatar_try(id, full, pending.force, pending.attempts);
         }
     }
 
@@ -25156,6 +25178,55 @@ mod receipt_tests {
         assert!(
             pending(&worker).is_some_and(|pending| pending.force),
             "the retry stays forced"
+        );
+    }
+
+    /// Consecutive failures count toward the fallback, so the retry loop ends
+    /// with the cached picture instead of asking every tick.
+    #[tokio::test]
+    async fn a_picture_lookup_that_keeps_failing_stops_at_the_fallback() {
+        let (mut worker, events, _, _) = worker();
+        let path = worker.avatar_file(PEER, false);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"picture").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(60 * 60))
+            .unwrap();
+        let mut attempt = 0;
+        for _ in 0..3 {
+            worker
+                .handle_command(Command::AvatarFailed {
+                    id: PEER.to_owned(),
+                    full: false,
+                    force: true,
+                    attempt,
+                })
+                .await;
+            worker.retry_pending_avatars();
+            attempt = worker
+                .pending_avatars
+                .get(&(PEER.to_owned(), false))
+                .map_or(3, |pending| pending.attempts);
+        }
+        assert!(
+            !worker
+                .pending_avatars
+                .contains_key(&(PEER.to_owned(), false)),
+            "the fallback ends the retries"
+        );
+        let shown: Vec<_> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Avatar { path, .. } => Some(path),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            shown.contains(&Some(path)),
+            "the cached picture is shown for the fallback"
         );
     }
 

@@ -1079,6 +1079,8 @@ pub enum Command {
         id: String,
         full: bool,
         force: bool,
+        /// The failed attempt's number, which the retry counts.
+        attempt: u32,
     },
     /// Internal account about-text result.
     MeInfo {
