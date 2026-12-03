@@ -407,19 +407,26 @@ impl Worker {
             }
             MemberChange::Demote => settings.admins.retain(|id| id != member),
             MemberChange::Remove => {
-                settings.admins.retain(|id| id != member);
+                // An identity mapping can arrive while the request is in
+                // flight. The archived roster may still name the old ID.
+                let removed = self.canonical_id(settings.member_id(member));
+                let aliases = &settings.member_aliases;
+                let keep = |id: &str| {
+                    id != member
+                        && self.canonical_id(aliases.get(id).map_or(id, String::as_str)) != removed
+                };
+                settings.admins.retain(|id| keep(id));
                 if let Some(tags) = &mut settings.member_tags {
-                    tags.remove(member);
+                    tags.retain(|id, _| keep(id));
                 }
                 if let Some(identities) = &mut settings.member_identities {
-                    identities.remove(member);
+                    identities.retain(|id, _| keep(id));
                 }
-                settings.member_aliases.retain(|_, id| id != member);
-                let participants: Vec<String> = row
-                    .participants
-                    .into_iter()
-                    .filter(|id| id != member)
-                    .collect();
+                let participants: Vec<String> =
+                    row.participants.into_iter().filter(|id| keep(id)).collect();
+                settings
+                    .member_aliases
+                    .retain(|alias, id| alias != member && self.canonical_id(id) != removed);
                 let _ = self.archive.set_participants(chat, &participants);
             }
         }
@@ -1035,6 +1042,58 @@ mod tests {
         );
         assert!(filed.group_settings.unwrap().announce);
         assert_eq!(filed.participants, [ME, ADA], "and so are its members");
+    }
+
+    #[tokio::test]
+    async fn removing_a_member_clears_both_ids_when_a_mapping_arrives_during_the_request() {
+        const LID: &str = "200@lid";
+        let (mut worker, _) = group_worker(true);
+        worker
+            .archive
+            .set_participants(GROUP, &[ME.into(), LID.into(), GRACE.into()])
+            .unwrap();
+        let mut settings = row(&worker).group_settings.unwrap();
+        settings.admins.push(ADA.into());
+        settings.member_tags = Some(
+            [
+                (ADA.into(), "Treasurer".into()),
+                (GRACE.into(), "Coach".into()),
+            ]
+            .into(),
+        );
+        settings.member_identities = Some(
+            [(
+                ADA.into(),
+                GroupMemberIdentity {
+                    username: Some("@ada".into()),
+                    phone_visible: true,
+                },
+            )]
+            .into(),
+        );
+        worker.archive.set_group_settings(GROUP, &settings).unwrap();
+
+        let removal = Command::GroupManaged {
+            chat: GROUP.into(),
+            answer: GroupAnswer::Member {
+                member: LID.into(),
+                change: MemberChange::Remove,
+                result: Ok(vec![answer(LID, None)]),
+            },
+        };
+        worker.learn_lid("200", "15550000001");
+        assert_eq!(row(&worker).member_tag(LID), Some("Treasurer"));
+        worker.handle_command(removal).await;
+
+        let filed = row(&worker);
+        assert_eq!(filed.participants, [ME, GRACE]);
+        assert_eq!(filed.member_tag(ADA), None);
+        assert_eq!(filed.member_tag(LID), None);
+        assert_eq!(filed.member_tag(GRACE), Some("Coach"));
+        let settings = filed.group_settings.unwrap();
+        assert_eq!(settings.admins, [ME]);
+        assert!(settings.member_identities.unwrap().is_empty());
+        assert!(settings.member_aliases.is_empty());
     }
 
     #[tokio::test]
