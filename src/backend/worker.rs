@@ -7755,7 +7755,7 @@ impl Worker {
                 chat,
                 message,
             } => self.download_media(chat, message, card, manual),
-            Command::FetchAvatar { id, full } => self.fetch_avatar(id, full),
+            Command::FetchAvatar { id, full, force } => self.fetch_avatar(id, full, force),
             Command::LoadChatMedia { chat, around } => self.emit_chat_media(chat, around),
             Command::EditText {
                 chat,
@@ -8150,8 +8150,8 @@ impl Worker {
                     let me = self.me();
                     let _ = std::fs::remove_file(self.avatar_file(&me, false));
                     let _ = std::fs::remove_file(self.avatar_file(&me, true));
-                    self.fetch_avatar(me.clone(), false);
-                    self.fetch_avatar(me, true);
+                    self.fetch_avatar(me.clone(), false, false);
+                    self.fetch_avatar(me, true, false);
                 }
                 self.emit(self.me_event());
             }
@@ -11004,8 +11004,8 @@ impl Worker {
                 path: None,
             });
         } else {
-            self.fetch_avatar(id.clone(), false);
-            self.fetch_avatar(id, true);
+            self.fetch_avatar(id.clone(), false, false);
+            self.fetch_avatar(id, true, false);
         }
     }
 
@@ -11023,7 +11023,7 @@ impl Worker {
             if written.is_err() {
                 // The server has it either way.
                 let _ = std::fs::remove_file(&path);
-                self.fetch_avatar(id.clone(), full);
+                self.fetch_avatar(id.clone(), full, false);
                 continue;
             }
             self.emit(Event::Avatar {
@@ -11034,16 +11034,17 @@ impl Worker {
         }
     }
 
-    fn fetch_avatar(&mut self, id: String, full: bool) {
+    fn fetch_avatar(&mut self, id: String, full: bool, force: bool) {
         let path = self.avatar_file(&id, full);
-        if let Ok(metadata) = std::fs::metadata(&path)
-            && metadata
-                .modified()
-                .ok()
-                .and_then(|modified| modified.elapsed().ok())
-                .is_some_and(|age| age < AVATAR_FRESH)
-        {
-            let path = (metadata.len() > 0).then_some(path);
+        let metadata = std::fs::metadata(&path).ok();
+        let age = metadata
+            .as_ref()
+            .and_then(|metadata| metadata.modified().ok())
+            .and_then(|modified| modified.elapsed().ok());
+        if !avatar_lookup_due(age, force) {
+            let path = metadata
+                .is_some_and(|metadata| metadata.len() > 0)
+                .then_some(path);
             self.emit(Event::Avatar { id, full, path });
             return;
         }
@@ -11162,7 +11163,7 @@ impl Worker {
                 self.emit(Event::Avatar { id, full, path });
                 continue;
             }
-            self.fetch_avatar(id, full);
+            self.fetch_avatar(id, full, false);
         }
     }
 
@@ -13674,6 +13675,12 @@ fn last_avatar(path: &Path) -> Option<PathBuf> {
     std::fs::metadata(path)
         .is_ok_and(|metadata| metadata.len() > 0)
         .then(|| path.to_path_buf())
+}
+
+/// Whether a profile picture's cached copy must be looked up again. An
+/// unknown age is due, as a forced lookup always is.
+fn avatar_lookup_due(age: Option<Duration>, force: bool) -> bool {
+    force || age.is_none_or(|age| age >= AVATAR_FRESH)
 }
 
 async fn download_avatar(url: String, path: PathBuf) -> Result<PathBuf, String> {
@@ -25074,6 +25081,29 @@ mod receipt_tests {
         ]
     }
 
+    /// A forced lookup asks WhatsApp even for a recent picture, while an
+    /// automatic one waits out the cache.
+    #[test]
+    fn a_forced_avatar_lookup_ignores_the_cache_age() {
+        let hour = Duration::from_secs(60 * 60);
+        assert!(
+            !avatar_lookup_due(Some(hour), false),
+            "an hour-old picture is still fresh"
+        );
+        assert!(
+            avatar_lookup_due(Some(hour), true),
+            "a forced lookup asks anyway"
+        );
+        assert!(
+            avatar_lookup_due(Some(AVATAR_FRESH / 2), true),
+            "a forced lookup is due at any age"
+        );
+        assert!(
+            avatar_lookup_due(None, false),
+            "an unknown age is looked up"
+        );
+    }
+
     /// A picture past its freshness shows while it is looked up again, and
     /// stays for a lookup that cannot run.
     #[test]
@@ -25088,7 +25118,7 @@ mod receipt_tests {
             .unwrap()
             .set_modified(std::time::SystemTime::now() - AVATAR_FRESH * 2)
             .unwrap();
-        worker.fetch_avatar(PEER.to_owned(), false);
+        worker.fetch_avatar(PEER.to_owned(), false, false);
         let shown: Vec<_> = events
             .try_iter()
             .filter_map(|event| match event {

@@ -167,7 +167,7 @@ mod tests {
     #[tokio::test]
     async fn a_picture_waits_for_the_connection_and_the_channel_list() {
         let (mut worker, events, _, _) = super::super::receipt_tests::worker();
-        worker.fetch_avatar(CHANNEL.into(), false);
+        worker.fetch_avatar(CHANNEL.into(), false, false);
         assert!(
             worker
                 .pending_avatars
