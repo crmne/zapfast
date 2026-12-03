@@ -16525,6 +16525,138 @@ mod tests {
         }
     }
 
+    /// A scroll jump leaves the rects of the rows it skipped at their old
+    /// screen positions. A click in that unused space belongs to the
+    /// background, not to a row that is no longer drawn.
+    #[test]
+    fn a_skipped_message_does_not_keep_its_old_space_from_the_background_menu() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        let chat = long_chat(&mut app, 400);
+        render(&mut app, &ctx);
+        let viewport = app
+            .selection_view
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .expect("the message viewport is on screen");
+        // One large wheel jump from the end to the start of the history.
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![
+                egui::Event::PointerMoved(viewport.center()),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 100_000.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                },
+            ],
+        );
+        app.scrolling.stop();
+        render(&mut app, &ctx);
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![
+                egui::Event::PointerMoved(viewport.center()),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -100_000.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                },
+            ],
+        );
+        app.scrolling.stop();
+        render(&mut app, &ctx);
+        render(&mut app, &ctx);
+        render(&mut app, &ctx);
+        let bubble =
+            |index: usize| crate::ui::conversation::bubble_id(&chat, &format!("long-{index}"));
+        let shown = |rect: egui::Rect| {
+            egui::Rect::from_x_y_ranges(viewport.x_range(), rect.y_range()).intersect(viewport)
+        };
+        // A row drawn in this pass stores a body rect; a skipped row lost its
+        // body but keeps the old bubble rect the background hit test reads.
+        let rendered: Vec<(egui::Id, egui::Rect)> = (0..400)
+            .filter_map(|index| {
+                let id = bubble(index);
+                ctx.data(|data| data.get_temp::<egui::Rect>(id.with("body")))?;
+                let rect = ctx.data(|data| data.get_temp::<egui::Rect>(id.with("rect")))?;
+                Some((id, rect))
+            })
+            .collect();
+        assert!(!rendered.is_empty(), "the end of the history is on screen");
+        let empty = (0..400)
+            .filter(|index| {
+                ctx.data(|data| data.get_temp::<egui::Rect>(bubble(*index).with("body")))
+                    .is_none()
+            })
+            .find_map(|index| {
+                let stale =
+                    ctx.data(|data| data.get_temp::<egui::Rect>(bubble(index).with("rect")))?;
+                let stale = shown(stale);
+                if stale.height() < 1.0 {
+                    return None;
+                }
+                let mut y = stale.top();
+                while y <= stale.bottom() {
+                    let pos = egui::pos2(viewport.center().x, y);
+                    if !rendered.iter().any(|(_, rect)| shown(*rect).contains(pos)) {
+                        return Some(pos);
+                    }
+                    y += 1.0;
+                }
+                None
+            })
+            .expect("a skipped row's old rect overlaps empty space");
+        let click =
+            |app: &mut App, ctx: &egui::Context, pos: egui::Pos2, button: egui::PointerButton| {
+                let event = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame_with(app, ctx, vec![egui::Event::PointerMoved(pos), event(true)]);
+                frame_with(app, ctx, vec![event(false)]);
+            };
+        click(&mut app, &ctx, empty, egui::PointerButton::Secondary);
+        assert!(
+            egui::Popup::is_id_open(&ctx, crate::ui::conversation::background_menu_id(&chat)),
+            "a skipped row's stale rect does not keep the background menu away"
+        );
+        let nodes = accessible_nodes(&mut app, &ctx, Vec::new());
+        assert!(
+            nodes
+                .iter()
+                .any(|(label, role, _)| label == "Close chat"
+                    && *role == egui::accesskit::Role::Button),
+            "the unused space still offers Close chat: {nodes:?}"
+        );
+        // A row that is drawn owns its right-click as before.
+        let (id, rect) = rendered.last().copied().expect("a drawn row");
+        click(
+            &mut app,
+            &ctx,
+            rect.center(),
+            egui::PointerButton::Secondary,
+        );
+        assert!(
+            egui::Popup::is_id_open(&ctx, id.with("popup")),
+            "a drawn row still opens its own menu"
+        );
+        assert!(
+            !egui::Popup::is_id_open(&ctx, crate::ui::conversation::background_menu_id(&chat)),
+            "the background menu makes way for the row's menu"
+        );
+    }
+
     #[test]
     fn ctrl_click_selects_messages_and_shift_click_takes_the_ones_between() {
         let mut app = app();

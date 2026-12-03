@@ -3485,46 +3485,6 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                 ui.scope_id().with(("message-background", &chat.id)),
                 Sense::click(),
             );
-            // A right-click inside a message row's range belongs to that
-            // message, the empty strip beside its bubble included. The rows
-            // register after this background, so their rects are known from
-            // the previous frame: decide before the popup exists, since one
-            // opened here would sit over the row's own menu and hide it.
-            // Only the space outside every row closes the chat.
-            let secondary = ui.input(|input| {
-                input
-                    .pointer
-                    .secondary_clicked()
-                    .then(|| input.pointer.interact_pos())
-                    .flatten()
-            });
-            let over_row = secondary.is_some_and(|pos| {
-                conversation.messages.iter().any(|message| {
-                    ui.ctx()
-                        .data(|data| {
-                            data.get_temp::<Rect>(bubble_id(&chat.id, &message.id).with("rect"))
-                        })
-                        .is_some_and(|rect| {
-                            Rect::from_x_y_ranges(viewport.x_range(), rect.y_range())
-                                .intersect(viewport)
-                                .contains(pos)
-                        })
-                })
-            });
-            if secondary.is_some() && over_row {
-                egui::Popup::close_id(ui.ctx(), background_menu_id(&chat.id));
-            } else {
-                egui::Popup::context_menu(&background)
-                    .id(background_menu_id(&chat.id))
-                    .frame(widgets::menu_frame(&palette))
-                    .show(|ui| {
-                        let close_label = crate::i18n::gettext(view.locale, "Close chat");
-                        if widgets::menu_item(ui, &palette, Some(Icon::X), close_label.as_ref()) {
-                            actions.push(Action::CloseChat);
-                            ui.close();
-                        }
-                    });
-            }
             // Only a drag that has moved past a click, such as selecting
             // text, scrolls; a click near an edge does not.
             let held_inside = ui.input(|input| {
@@ -4343,6 +4303,50 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                 ui.ctx()
                     .data_mut(|data| data.insert_temp(natural_id, measured));
                 ui.ctx().request_repaint();
+            }
+            // A right-click inside a message row's range belongs to that
+            // message, the empty strip beside its bubble included. A row the
+            // layout skipped keeps the rect it had when it was last drawn, so
+            // count only rows drawn in this pass: otherwise unused space
+            // where such a row used to be would hide Close chat. Decide
+            // before showing the popup, since one opened here would sit over
+            // a row's own menu and hide it.
+            let secondary = ui.input(|input| {
+                input
+                    .pointer
+                    .secondary_clicked()
+                    .then(|| input.pointer.interact_pos())
+                    .flatten()
+            });
+            let over_row = secondary.is_some_and(|pos| {
+                conversation.messages.iter().any(|message| {
+                    rows.get(&message.id)
+                        .is_some_and(|row| row.pass == Some(pass))
+                        && ui
+                            .ctx()
+                            .data(|data| {
+                                data.get_temp::<Rect>(bubble_id(&chat.id, &message.id).with("rect"))
+                            })
+                            .is_some_and(|rect| {
+                                Rect::from_x_y_ranges(viewport.x_range(), rect.y_range())
+                                    .intersect(viewport)
+                                    .contains(pos)
+                            })
+                })
+            });
+            if secondary.is_some() && over_row {
+                egui::Popup::close_id(ui.ctx(), background_menu_id(&chat.id));
+            } else {
+                egui::Popup::context_menu(&background)
+                    .id(background_menu_id(&chat.id))
+                    .frame(widgets::menu_frame(&palette))
+                    .show(|ui| {
+                        let close_label = crate::i18n::gettext(view.locale, "Close chat");
+                        if widgets::menu_item(ui, &palette, Some(Icon::X), close_label.as_ref()) {
+                            actions.push(Action::CloseChat);
+                            ui.close();
+                        }
+                    });
             }
             if background.clicked() {
                 actions.push(Action::FocusComposer);
