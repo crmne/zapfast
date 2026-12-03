@@ -430,6 +430,11 @@ struct PendingFollow {
 /// How long the composer's text rests before its link is previewed.
 const PREVIEW_PAUSE: f64 = 0.5;
 
+pub(crate) struct SenderLabels {
+    pub name: String,
+    pub detail: Option<String>,
+}
+
 /// The link preview for the message being written, with the account, chat
 /// and link it was asked for. It shows only while all three are still the
 /// ones on screen.
@@ -3549,6 +3554,61 @@ impl App {
         })
     }
 
+    /// A group member's main label and the detail shown beside their name.
+    /// A phone id can come from another conversation, so only group metadata
+    /// can say whether to show its number here.
+    pub(crate) fn group_sender_labels(
+        &self,
+        chat: &Chat,
+        sender: &str,
+        hint: Option<&str>,
+    ) -> SenderLabels {
+        if !chat.is_group() {
+            return SenderLabels {
+                name: self.display_name_or(sender, hint),
+                detail: None,
+            };
+        }
+        let settings = chat.group_settings.as_ref();
+        let id = settings.map_or(sender, |settings| settings.member_id(sender));
+        let number_name = |name: &str| crate::model::is_number_only(name.trim_start_matches('~'));
+        let name = self.display_name_or(id, hint.filter(|name| !number_name(name)));
+        if self.is_saved_contact(id) || self.me.as_deref() == Some(id) {
+            return SenderLabels { name, detail: None };
+        }
+        let identity = settings
+            .and_then(|settings| settings.member_identities.as_ref())
+            .and_then(|members| members.get(id));
+        let username = identity.and_then(|identity| identity.username.clone());
+        let phone = crate::model::phone_of(id)
+            .filter(|_| identity.is_some_and(|identity| identity.phone_visible));
+        if name == "Unknown" || number_name(&name) {
+            SenderLabels {
+                name: username
+                    .or_else(|| {
+                        [
+                            hint,
+                            Some(name.as_str()),
+                            self.chat(id).map(|chat| chat.name.as_str()),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .map(|name| name.trim_start_matches('~'))
+                        .find(|name| name.contains('∙') && crate::model::is_number_only(name))
+                        .map(str::to_owned)
+                    })
+                    .or_else(|| phone.and_then(crate::util::masked_phone))
+                    .unwrap_or_else(|| "Unknown".to_owned()),
+                detail: None,
+            }
+        } else {
+            SenderLabels {
+                name,
+                detail: username.or_else(|| phone.map(crate::util::phone)),
+            }
+        }
+    }
+
     /// Group members sorted by name, then phone number, with our id last.
     pub fn participant_list(&self, chat: &Chat) -> Vec<(String, String)> {
         let me = self.me.as_deref();
@@ -3637,7 +3697,7 @@ impl App {
             .iter()
             .filter(|id| Some(id.as_str()) != me && seen.insert(id.as_str()))
         {
-            let name = self.display_name(id);
+            let name = self.group_sender_labels(chat, id, None).name;
             if name.starts_with('+') || name == unknown {
                 numbers.push(name);
             } else {
@@ -29109,6 +29169,47 @@ mod name_tests {
         let you = crate::i18n::gettext(app.locale, "You");
         assert_ne!(you, "You", "the catalog translates the name");
         assert_eq!(app.display_name_or(&me, None), you);
+    }
+
+    #[test]
+    fn group_sender_fallback_masks_a_shared_number_and_keeps_whatsapps_mask() {
+        use crate::model::{GroupMemberIdentity, GroupSettings};
+        let mut app = app();
+        let shared = "60125400158@s.whatsapp.net";
+        let cached = "12025550140@s.whatsapp.net";
+        let masked = "+60∙∙∙∙∙∙58";
+        let old_mask = "+1∙∙∙∙∙∙∙40";
+        let privacy_id = "900@lid";
+        let mut chat = Chat::new("fixture@g.us".into(), "Group".into());
+        chat.group_settings = Some(GroupSettings {
+            member_identities: Some(
+                [(
+                    shared.into(),
+                    GroupMemberIdentity {
+                        username: None,
+                        phone_visible: true,
+                    },
+                )]
+                .into(),
+            ),
+            ..Default::default()
+        });
+
+        let label = app.group_sender_labels(&chat, shared, None);
+        assert_eq!(label.name, masked);
+        assert!(label.detail.is_none());
+        let named = app.group_sender_labels(&chat, shared, Some("Profile"));
+        assert_eq!(named.name, "~Profile");
+        assert_eq!(named.detail, Some(crate::util::phone("60125400158")));
+        assert_eq!(app.group_sender_labels(&chat, cached, None).name, "Unknown");
+
+        assert_eq!(
+            app.group_sender_labels(&chat, privacy_id, Some(old_mask))
+                .name,
+            old_mask
+        );
+        app.chats.push(Chat::new(cached.into(), old_mask.into()));
+        assert_eq!(app.group_sender_labels(&chat, cached, None).name, old_mask);
     }
 
     #[test]

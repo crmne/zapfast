@@ -4551,10 +4551,10 @@ impl Worker {
                     // edit a group's info; a group we left has nothing to ask.
                     && (chat.info_locked.is_some() || chat.left)
                     && (chat.group_description.is_some() || chat.left)
-                    // Older metadata may have permissions and admins but no
-                    // member tags. An empty tag map is a complete snapshot.
+                    // An empty member detail map is still a complete snapshot.
                     && (chat.group_settings.is_some_and(|settings| settings.member_tags.is_some()
-                        && settings.member_tags_enabled.is_some())
+                        && settings.member_tags_enabled.is_some()
+                        && settings.member_identities.is_some())
                         || chat.left)
             });
             if known {
@@ -11511,9 +11511,20 @@ impl Worker {
         if before.is_none() {
             self.emit_pins(&chat);
         }
-        if before.is_none() && ChatKind::from_id(&chat) == ChatKind::Group {
-            // Fill in missing group metadata when opening a group.
-            self.request_group_info(&chat, false);
+        if before.is_none()
+            && ChatKind::from_id(&chat) == ChatKind::Group
+            && !self.group_info_requested.contains(&chat)
+            && !self.group_info_retry.iter().any(|(_, id)| id == &chat)
+            && self
+                .archive
+                .chat(&chat)
+                .ok()
+                .flatten()
+                .is_some_and(|row| !row.left)
+        {
+            // Refresh once when this worker first opens the group. A member
+            // can change their username while ZapFast is closed.
+            self.request_group_info(&chat, true);
         }
         if before.is_none()
             && ChatKind::from_id(&chat) == ChatKind::Direct
@@ -21528,6 +21539,7 @@ mod receipt_tests {
                 settings: crate::model::GroupSettings {
                     member_tags: Some(Default::default()),
                     member_tags_enabled: Some(false),
+                    member_identities: Some(Default::default()),
                     ..Default::default()
                 },
                 settings_generation: 0,
@@ -21761,6 +21773,7 @@ mod receipt_tests {
                     settings: crate::model::GroupSettings {
                         member_tags: Some(Default::default()),
                         member_tags_enabled: Some(false),
+                        member_identities: Some(Default::default()),
                         ..Default::default()
                     },
                     settings_generation: 0,

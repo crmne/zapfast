@@ -2198,6 +2198,93 @@ fn group_chat_tags_sample(app: &mut App, tagged: bool) {
     app.scroll_to_bottom = true;
 }
 
+fn group_sender_usernames_sample(app: &mut App) {
+    use crate::model::GroupMemberIdentity;
+    let group = SAMPLES[1].id;
+    const HANDLE_ONLY: &str = "900@lid";
+    const NUMBER_ONLY: &str = "12025550140@s.whatsapp.net";
+    group_chat_tags_sample(app, true);
+    app.contacts.remove(JONAS);
+    // This sample exercises group identity. The separate direct chat with
+    // Jonas still uses the normal direct-chat naming rules.
+    app.chats.retain(|chat| chat.id != JONAS);
+    let chat = app.chat_mut(group).unwrap();
+    let mira = chat.participants[1].clone();
+    let settings = chat.group_settings.as_mut().unwrap();
+    settings.member_identities = Some(
+        [
+            (
+                JONAS.into(),
+                GroupMemberIdentity {
+                    username: Some("@jonas.berlin".into()),
+                    phone_visible: true,
+                },
+            ),
+            (
+                HANDLE_ONLY.into(),
+                GroupMemberIdentity {
+                    username: Some("@quinn".into()),
+                    phone_visible: false,
+                },
+            ),
+            (
+                NUMBER_ONLY.into(),
+                GroupMemberIdentity {
+                    username: None,
+                    phone_visible: true,
+                },
+            ),
+            (
+                mira,
+                GroupMemberIdentity {
+                    username: Some("@mira.private".into()),
+                    phone_visible: true,
+                },
+            ),
+        ]
+        .into(),
+    );
+    let conversation = app.conversations.get_mut(group).unwrap();
+    let first = &mut conversation.messages[0];
+    first.sender_name = Some("Jonas".into());
+    let quote = Quoted {
+        chat: None,
+        id: first.id.clone(),
+        sender: first.sender.clone(),
+        sender_name: first.sender_name.clone(),
+        summary: first.summary(),
+        labelled: Some(false),
+        mentions: Vec::new(),
+    };
+    let now = crate::util::now();
+    let mut reply = message(
+        group,
+        "username-reply",
+        true,
+        now - 45,
+        Content::text("I'll be there."),
+    );
+    reply.quoted = Some(quote);
+    conversation.messages.push(reply);
+    for (index, (sender, text)) in [
+        (HANDLE_ONLY, "I'll bring the spare cable."),
+        (NUMBER_ONLY, "Doors open at six."),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut row = message(
+            group,
+            &format!("username-{index}"),
+            false,
+            now - 30 + index as i64 * 15,
+            Content::text(text),
+        );
+        row.sender = sender.into();
+        conversation.messages.push(row);
+    }
+}
+
 /// Three local labels worn by some of the sample chats.
 fn labels_sample(app: &mut App) {
     let label = |id: &str, name: &str, color_hex: &str, created_at| crate::model::Label {
@@ -2349,6 +2436,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             "group-chat-tags" | "group-chat-tags-before" => {
                 group_chat_tags_sample(app, part == "group-chat-tags");
             }
+            "group-sender-usernames" => group_sender_usernames_sample(app),
             "blocked" | "blocked-contacts" | "block-confirm" => {
                 app.blocklist.ids = Some(if part == "block-confirm" {
                     Default::default()
@@ -10584,6 +10672,7 @@ mod tests {
             "group-info-tags",
             "member-tag-edit",
             "group-chat-tags",
+            "group-sender-usernames",
             "group-info-rename",
             "group-info-locked",
             "group-info-saving",
@@ -12563,6 +12652,59 @@ mod tests {
                     .0
                     .contains("Jonas, Treasurer, I booked the hall for Friday.")
             );
+        }
+    }
+
+    #[test]
+    fn group_messages_and_quotes_show_username_without_disclosing_the_number() {
+        use egui::accesskit::Role;
+        for width in [1180.0, 360.0] {
+            let mut app = app();
+            apply_flags(&mut app, Some("group-sender-usernames"));
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            app.attach(&ctx);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 780.0));
+            let mut nodes = Vec::new();
+            for _ in 0..3 {
+                nodes = accessible_nodes_in(&mut app, &ctx, screen, Vec::new());
+            }
+            let labels = |value: &str| {
+                nodes
+                    .iter()
+                    .filter(|(text, role, _)| *role == Role::Label && text == value)
+                    .map(|(_, _, at)| *at)
+                    .collect::<Vec<_>>()
+            };
+            let username = labels("@jonas.berlin");
+            assert_eq!(username.len(), 2, "the bubble and its quote, width {width}");
+            let tag = labels("Treasurer")[0];
+            assert!(
+                labels("~Jonas")
+                    .iter()
+                    .any(|name| name.x < tag.x && (name.y - tag.y).abs() < 1.0)
+            );
+            assert!(
+                username
+                    .iter()
+                    .any(|username| tag.x < username.x && (tag.y - username.y).abs() < 1.0)
+            );
+            assert_eq!(labels("@quinn").len(), 1);
+            assert_eq!(labels("+1∙∙∙∙∙∙40").len(), 1);
+            assert!(
+                labels("@mira.private").is_empty(),
+                "saved names take precedence"
+            );
+            let hidden_numbers = ["491701111111", "12025550140"].map(crate::util::phone);
+            let number_nodes: Vec<_> = nodes
+                .iter()
+                .filter(|(text, _, _)| hidden_numbers.iter().any(|phone| text.contains(phone)))
+                .collect();
+            assert!(number_nodes.is_empty(), "{number_nodes:?}");
+            assert!(nodes.iter().any(|(text, role, _)| {
+                *role == Role::ListBoxOption
+                    && text.contains("Jonas, Treasurer, @jonas.berlin, I booked the hall")
+            }));
         }
     }
 

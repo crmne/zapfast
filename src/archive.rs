@@ -1026,18 +1026,28 @@ impl Archive {
     pub fn set_group_settings(&self, id: &str, settings: &GroupSettings) -> Result<()> {
         // A mapping may have arrived while the metadata request was in flight.
         let mut mapped = None;
-        for member in settings.member_tags.iter().flat_map(|tags| tags.keys()) {
+        let tags = settings.member_tags.as_ref();
+        let identities = settings
+            .member_identities
+            .iter()
+            .flat_map(|members| members.keys());
+        // A tagged member may appear in both maps. Resolve each key only once.
+        let members = tags
+            .into_iter()
+            .flat_map(|tags| tags.keys())
+            .chain(identities.filter(|id| !tags.is_some_and(|tags| tags.contains_key(*id))));
+        for member in members {
             let phone = self.reactor(member)?;
             if phone != *member {
                 mapped
                     .get_or_insert_with(|| settings.clone())
-                    .rekey_member_tag(member, &phone);
+                    .rekey_member(member, &phone);
             }
             // Older messages may name another privacy id for the same phone.
             for lid in self.member_lids(&phone)? {
                 mapped
                     .get_or_insert_with(|| settings.clone())
-                    .rekey_member_tag(&lid, &phone);
+                    .rekey_member(&lid, &phone);
             }
         }
         self.write_group_settings(id, mapped.as_ref().unwrap_or(settings))
@@ -1066,8 +1076,8 @@ impl Archive {
         Ok(())
     }
 
-    /// Reconciles cached member tags inside the same batch as the mapping.
-    fn rekey_group_member_tags(&self, lid: &str, phone: &str) -> Result<bool> {
+    /// Reconciles cached group member details inside the same batch as the mapping.
+    fn rekey_group_members(&self, lid: &str, phone: &str) -> Result<bool> {
         let mut statement = self.connection.prepare_cached(
             "SELECT id, group_settings FROM chats
              WHERE instr(group_settings, ?1) > 0 OR instr(group_settings, ?2) > 0",
@@ -1086,10 +1096,10 @@ impl Archive {
             let Ok(mut settings) = serde_json::from_str::<GroupSettings>(&json) else {
                 continue;
             };
-            // Move the tag first, even when its id comes last in the lookup.
-            let mut updated = settings.rekey_member_tag(lid, phone);
+            // Move the member details first, even when its id comes last in the lookup.
+            let mut updated = settings.rekey_member(lid, phone);
             for alias in &aliases {
-                updated |= settings.rekey_member_tag(alias, phone);
+                updated |= settings.rekey_member(alias, phone);
             }
             if updated {
                 self.write_group_settings(&id, &settings)?;
@@ -1678,7 +1688,7 @@ impl Archive {
             "INSERT INTO lids (lid, pn) VALUES (?1, ?2) ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn",
             params![lid, pn],
         )?;
-        let group_tags = self.rekey_group_member_tags(&lid_chat, &phone_chat)?;
+        let group_members = self.rekey_group_members(&lid_chat, &phone_chat)?;
         self.connection.execute(
             "INSERT INTO chat_removals (chat, through, muted_until, mute_updated_at)
              SELECT ?2, through, muted_until, mute_updated_at FROM chat_removals WHERE chat = ?1
@@ -1901,7 +1911,7 @@ impl Archive {
         self.purge_chat_rows(&lid_chat)?;
         transaction.execute("DELETE FROM chats WHERE id = ?1", params![lid_chat])?;
         transaction.commit()?;
-        Ok(changed > 0 || favorite || removed > 0 || had_lid_chat || restored > 0 || group_tags)
+        Ok(changed > 0 || favorite || removed > 0 || had_lid_chat || restored > 0 || group_members)
     }
 
     /// Both copies of each message that merging `from` into `to` meets and

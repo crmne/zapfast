@@ -386,38 +386,70 @@ pub struct GroupSettings {
     /// did not keep this flag.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub member_tags_enabled: Option<bool>,
-    /// Privacy ids that can still appear on older messages from tagged members.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub member_tag_aliases: BTreeMap<ChatId, ChatId>,
+    /// Sender identities from this group's metadata. An empty map is a snapshot;
+    /// an absent map was saved before these fields were kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member_identities: Option<BTreeMap<ChatId, GroupMemberIdentity>>,
+    /// Privacy ids that can still appear on older messages from these members.
+    /// Keep the serialized name so older builds can still look up tags.
+    #[serde(
+        rename = "member_tag_aliases",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub member_aliases: BTreeMap<ChatId, ChatId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupMemberIdentity {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// The metadata named a phone number for this member in this group.
+    pub phone_visible: bool,
 }
 
 impl GroupSettings {
-    /// Moves a tag to a newly learned phone-number id, keeping older ids
-    /// usable by messages and by the cached member list.
-    pub(crate) fn rekey_member_tag(&mut self, lid: &str, phone: &str) -> bool {
-        let Some(tags) = &mut self.member_tags else {
-            return false;
-        };
-        if let Some(tag) = tags.remove(lid) {
-            tags.entry(phone.to_owned()).or_insert(tag);
-        } else if !tags.contains_key(phone)
-            || self
-                .member_tag_aliases
-                .get(lid)
-                .is_some_and(|id| id == phone)
-        {
-            return false;
+    /// Moves member details to a newly learned phone-number id. Knowing the
+    /// mapping does not change whether the group disclosed the phone number.
+    pub(crate) fn rekey_member(&mut self, lid: &str, phone: &str) -> bool {
+        let tag = move_member_detail(self.member_tags.as_mut(), lid, phone);
+        let identity = move_member_detail(self.member_identities.as_mut(), lid, phone);
+        if !tag && !identity {
+            // A phone-keyed snapshot predating the mapping may still
+            // have messages under the LID.
+            let has_phone_details = self
+                .member_tags
+                .as_ref()
+                .is_some_and(|tags| tags.contains_key(phone))
+                || self
+                    .member_identities
+                    .as_ref()
+                    .is_some_and(|members| members.contains_key(phone));
+            if !has_phone_details || self.member_id(lid) == phone {
+                return false;
+            }
         }
-        self.member_tag_aliases.remove(phone);
-        for target in self.member_tag_aliases.values_mut() {
+        self.member_aliases.remove(phone);
+        for target in self.member_aliases.values_mut() {
             if target == lid {
                 *target = phone.to_owned();
             }
         }
-        self.member_tag_aliases
-            .insert(lid.to_owned(), phone.to_owned());
+        self.member_aliases.insert(lid.to_owned(), phone.to_owned());
         true
     }
+
+    pub(crate) fn member_id<'a>(&'a self, id: &'a str) -> &'a str {
+        self.member_aliases.get(id).map_or(id, String::as_str)
+    }
+}
+
+fn move_member_detail<T>(entries: Option<&mut BTreeMap<ChatId, T>>, from: &str, to: &str) -> bool {
+    let Some(entries) = entries else { return false };
+    let Some(detail) = entries.remove(from) else {
+        return false;
+    };
+    entries.entry(to.to_owned()).or_insert(detail);
+    true
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -511,7 +543,7 @@ impl Chat {
         let settings = self.group_settings.as_ref()?;
         let tags = settings.member_tags.as_ref()?;
         tags.get(member)
-            .or_else(|| tags.get(settings.member_tag_aliases.get(member)?))
+            .or_else(|| tags.get(settings.member_id(member)))
             .map(String::as_str)
     }
 
@@ -539,12 +571,16 @@ impl Chat {
         };
         let tags = settings.member_tags.get_or_insert_with(BTreeMap::new);
         tags.retain(|id, _| !ours.contains(&id.as_str()));
-        settings.member_tag_aliases.retain(|id, target| {
+        let has_identity = settings
+            .member_identities
+            .as_ref()
+            .is_some_and(|members| members.contains_key(&owner));
+        settings.member_aliases.retain(|id, target| {
             if id == &owner {
                 return false;
             }
             if ours.contains(&id.as_str()) || ours.contains(&target.as_str()) {
-                if tag.is_empty() {
+                if tag.is_empty() && !has_identity {
                     return false;
                 }
                 target.clone_from(&owner);
@@ -554,7 +590,7 @@ impl Chat {
         if !tag.is_empty() {
             for alias in ours.iter().copied().filter(|id| *id != owner) {
                 settings
-                    .member_tag_aliases
+                    .member_aliases
                     .insert(alias.to_owned(), owner.clone());
             }
             tags.insert(owner, tag);
