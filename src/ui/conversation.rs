@@ -2762,8 +2762,9 @@ fn album_id(message: &Message) -> Option<&str> {
 /// as one, as the phone groups them.
 const LOOSE_ALBUM_MIN: usize = 4;
 
-/// The longest pause between two loose pictures that still keeps them in one
-/// album. A longer one marks the end of a batch, as the phone splits them.
+/// The longest pause between two consecutive loose pictures that still keeps
+/// them in one album. A longer one marks the end of a batch, as the phone
+/// splits them.
 const LOOSE_ALBUM_GAP: i64 = 2 * 60;
 
 /// Whether a message can join a run of pictures no album id ties together:
@@ -2776,8 +2777,8 @@ fn loose_picture(message: &Message) -> bool {
 }
 
 /// The run of at least [`LOOSE_ALBUM_MIN`] loose pictures holding `index`:
-/// consecutive, from one sender, on one day, with no pause between
-/// neighbours longer than [`LOOSE_ALBUM_GAP`].
+/// consecutive, from one sender, on one day, each following the previous one
+/// within [`LOOSE_ALBUM_GAP`].
 fn loose_run(messages: &[Message], index: usize) -> Option<std::ops::Range<usize>> {
     messages
         .get(index)
