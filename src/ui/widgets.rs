@@ -361,7 +361,9 @@ pub fn paint_avatar(
     let size = rect.width();
     let mut painted = false;
     if let Some(picture) = picture {
-        let image = file_image(ui, picture)
+        // Decoded at the size drawn: a profile picture is 640 pixels a
+        // side, and the chat list shows dozens of them at a tenth of that.
+        let image = scaled_image(ui, picture, Vec2::splat(size))
             .fit_to_exact_size(Vec2::splat(size))
             .corner_radius(size / 2.0);
         match image.load_for_size(ui.ctx(), Vec2::splat(size)) {
@@ -1799,6 +1801,51 @@ mod tests {
             placeholder("+49 151 23456789", "120363000000000000@g.us"),
             Placeholder::Icon(Icon::Users)
         );
+    }
+
+    /// A profile picture is decoded at the size the avatar is drawn, not at
+    /// the 640 pixels a side WhatsApp sends, and still knows its own size.
+    #[test]
+    fn an_avatar_decodes_its_picture_at_the_size_drawn() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("picture.jpg");
+        image::RgbImage::from_pixel(640, 640, image::Rgb([90, 120, 200]))
+            .save(&path)
+            .unwrap();
+        let ctx = egui::Context::default();
+        crate::bounded_image::install(&ctx);
+        let palette = Palette::dark();
+        let uri = crate::bounded_image::scaled_uri(&path, Vec2::splat(48.0), 1.0);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let texture = loop {
+            let mut texture = None;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let rect = Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(48.0));
+                paint_avatar(ui, &palette, rect, "Ada", "ada@s.whatsapp.net", Some(&path));
+                if let Ok(egui::load::TexturePoll::Ready { texture: ready }) =
+                    egui::Image::new(uri.clone()).load_for_size(ui.ctx(), Vec2::splat(48.0))
+                {
+                    texture = Some(ready);
+                }
+            });
+            output.textures_delta.clear();
+            if let Some(texture) = texture {
+                break texture;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the picture never loaded"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!(texture.size, Vec2::splat(640.0), "it keeps its own size");
+        let pixels = ctx
+            .tex_manager()
+            .read()
+            .meta(texture.id)
+            .expect("an allocated texture")
+            .resolution;
+        assert_eq!(pixels, [64, 64], "decoded at the drawn size, rounded up");
     }
 
     /// A menu open over a button, with a row for each of `labels` (one
