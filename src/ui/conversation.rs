@@ -10182,6 +10182,65 @@ fn rich_body(
     if visible || selection_alive {
         markup::paint_selectable(ui, &laid, &response, origin, palette.text, visible);
     }
+    if visible && !view.selecting {
+        for (range, user) in &laid.mentions {
+            let Some(mention) = message
+                .mentions
+                .iter()
+                .find(|mention| &mention.user == user)
+            else {
+                continue;
+            };
+            if !mention.id.split_once('@').is_some_and(|(user, server)| {
+                matches!(server, "s.whatsapp.net" | "lid")
+                    && !user.is_empty()
+                    && user.bytes().all(|byte| byte.is_ascii_digit())
+            }) {
+                continue;
+            }
+            let name = (view.mention_names)(&mention.id);
+            let label = format!("@{name}");
+            for (part, (row, bounds)) in
+                crate::bidi::char_bounds_by_row(&laid.galley, range.start, range.end)
+                    .into_iter()
+                    .enumerate()
+            {
+                let bounds = bounds.translate(origin.to_vec2());
+                let link = ui
+                    .interact(
+                        bounds,
+                        id.with(("mention", range.start, row)),
+                        if part == 0 {
+                            Sense::click()
+                        } else {
+                            Sense::CLICK
+                        },
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                let link = if part == 0 {
+                    link.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label)
+                    });
+                    theme::reveal_focus(&link);
+                    theme::focus_outline(ui, link.id, bounds, 3.0);
+                    focus::message_link(link)
+                } else {
+                    link
+                };
+                if link.clicked() {
+                    actions.push(if ui.input(|input| input.modifiers.command) {
+                        Action::SelectMessage(message.id.clone())
+                    } else {
+                        Action::StartChat {
+                            id: mention.id.clone(),
+                            name: name.clone(),
+                            dismiss_dialog: false,
+                        }
+                    });
+                }
+            }
+        }
+    }
     let message_number = crate::i18n::gettext(view.locale, "Message");
     let copy_number = crate::i18n::gettext(view.locale, "Copy number");
     let menu_labels = [message_number.as_ref(), copy_number.as_ref()];
@@ -10214,7 +10273,7 @@ fn rich_body(
                 egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), number)
             });
             theme::reveal_focus(&link);
-            let link = focus::phone_link(link);
+            let link = focus::message_link(link);
             egui::Popup::menu(&link)
                 .id(link.id.with("popup"))
                 .width(widgets::menu_width(ui, &menu_labels, true))
