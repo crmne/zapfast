@@ -3180,6 +3180,20 @@ pub enum Action {
         start: usize,
         end: usize,
     },
+    /// Copies the composer's selected character range.
+    CopyComposer {
+        start: usize,
+        end: usize,
+    },
+    /// Copies and removes the composer's selected character range.
+    CutComposer {
+        start: usize,
+        end: usize,
+    },
+    /// Selects the composer's whole draft.
+    SelectComposerAll,
+    /// Pastes the clipboard into the composer through the keyboard path.
+    PasteComposer,
     /// Fetches one GIF result's animated preview when its tile shows.
     FetchGifAnimation {
         id: String,
