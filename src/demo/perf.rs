@@ -899,3 +899,61 @@ fn perf_phone_photos() {
     memory_line("phone_photos_after_idle", &h);
     println!("PERF-END phone-photos");
 }
+
+/// A large account whose contacts all have profile pictures at the size
+/// WhatsApp sends them (640 x 640): the chat list scrolled down and back,
+/// and the textures and memory it holds after the scroll and after an idle.
+#[test]
+#[ignore = "performance measurement, run by hand"]
+fn perf_avatars() {
+    println!("PERF-BEGIN avatars");
+    let mut app = app();
+    grow(&mut app, 2000, 0, 0, false);
+    let mut jpeg = Vec::new();
+    image::RgbImage::from_fn(640, 640, |x, y| {
+        image::Rgb([(x / 3) as u8, (y / 3) as u8, ((x + y) / 5) as u8])
+    })
+    .write_to(
+        &mut std::io::Cursor::new(&mut jpeg),
+        image::ImageFormat::Jpeg,
+    )
+    .expect("a synthetic picture encodes");
+    let folder = app.dirs.media_cache_dir().join("perf-avatars");
+    std::fs::create_dir_all(&folder).unwrap();
+    let ids: Vec<String> = app
+        .chats
+        .iter()
+        .filter(|chat| chat.id.starts_with("4915"))
+        .map(|chat| chat.id.clone())
+        .collect();
+    for id in &ids {
+        let path = folder.join(format!("{id}.jpg"));
+        std::fs::write(&path, &jpeg).unwrap();
+        app.avatars.insert(id.clone(), Some(path));
+    }
+    let mut h = Harness::with_app(app, true);
+    h.settle();
+    memory_line("avatars_opened", &h);
+    let mut frames = Vec::new();
+    for i in 0..1200 {
+        if h.ctx.has_pending_images() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let dy = if i < 600 { -120.0 } else { 120.0 };
+        frames.push(h.frame(wheel(OVER_LIST, dy)));
+        h.time += VSYNC;
+    }
+    stats("avatars/list-scroll", &frames);
+    println!(
+        "MEM\tavatars_after_scroll\tpictures={}\trss_kib={}\ttextures_kib={}\tpeak_textures_kib={}\ttextures={}",
+        ids.len(),
+        rss_kib(),
+        h.texture_bytes() / 1024,
+        h.peak_texture_bytes / 1024,
+        h.textures.len()
+    );
+    h.settle();
+    h.idle("avatars/after-scroll", 10.0, None);
+    memory_line("avatars_after_idle", &h);
+    println!("PERF-END avatars");
+}
