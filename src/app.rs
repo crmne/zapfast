@@ -602,8 +602,8 @@ pub struct App {
     pub dropping: bool,
     /// Where the Ctrl/Cmd+V shortcut stands across frames.
     paste_keys: PasteKeys,
-    /// The paste event the composer menu queued for the next frame.
-    pending_paste: Option<egui::Event>,
+    /// The paste the composer menu queued, and the draft that asked for it.
+    pending_paste: Option<PendingPaste>,
     /// Open emoji, GIF, or sticker picker tab.
     pub picker: Option<PickerTab>,
     /// Picker anchor at the composer button.
@@ -11605,9 +11605,17 @@ impl App {
             self.route_scroll(ctx);
             // A menu paste joins the frame's input as the keyboard's own
             // would, so files and pictures still go through the same path.
-            if let Some(event) = self.pending_paste.take() {
+            // It belongs to the draft that asked for it: a notification or
+            // link that opened another chat or account first drops it.
+            if let Some(paste) = self.pending_paste.take()
+                && paste.account == self.account().id
+                && paste.chat == self.open_chat
+                && paste.editing == self.editing
+                && self.chat_view()
+            {
                 ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("composer-text")));
-                ctx.input_mut(|input| input.events.push(event));
+                ctx.input_mut(|input| input.events.push(paste.event));
+                self.focus_composer = true;
             }
             Self::paste_shift_insert(ctx);
             self.take_drops_and_pastes(ctx);
@@ -11773,11 +11781,14 @@ impl App {
         } else {
             clipboard_text().unwrap_or_default()
         };
-        self.pending_paste = Some(egui::Event::Paste(text));
+        self.pending_paste = Some(PendingPaste {
+            account: self.account().id.clone(),
+            chat: self.open_chat.clone(),
+            editing: self.editing.clone(),
+            event: egui::Event::Paste(text),
+        });
         self.emoji_start = None;
         self.mention_start = None;
-        self.focus_composer = true;
-        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("composer-text")));
         ctx.request_repaint();
     }
 
@@ -12211,6 +12222,15 @@ const PASTE_RELEASE_GRACE: f64 = 0.5;
 /// Follows the Ctrl/Cmd+V shortcut across frames.
 ///
 /// egui-winit swallows the shortcut's key press and sends a `Paste` event
+/// A paste the composer menu queued for the next frame. It only applies
+/// while the same account, chat and edited message own the field.
+struct PendingPaste {
+    account: AccountId,
+    chat: Option<ChatId>,
+    editing: Option<String>,
+    event: egui::Event,
+}
+
 /// only when the clipboard holds text, so on Linux and Windows a picture or
 /// file paste shows up only as the V release. That release carries the
 /// modifiers of its own moment, which no longer include Ctrl when a quick tap
