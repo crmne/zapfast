@@ -346,7 +346,8 @@ starts from your original with the crop you chose, so you can widen it back out
 without a second pass over the picture.
 
 Pictures and videos sent as a WhatsApp album appear together in a grid, and so
-do four or more photos in a row from one person on one day, without captions.
+do four or more photos in a row from one person on one day, without captions,
+when each one follows the previous within two minutes.
 Otherwise only
 items with the same protocol album identity, sender and local calendar date
 are grouped. A reply shared by several items appears once above the grid;

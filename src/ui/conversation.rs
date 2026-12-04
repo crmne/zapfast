@@ -2762,6 +2762,11 @@ fn album_id(message: &Message) -> Option<&str> {
 /// as one, as the phone groups them.
 const LOOSE_ALBUM_MIN: usize = 4;
 
+/// The longest pause between two consecutive loose pictures that still keeps
+/// them in one album. A longer one marks the end of a batch, as the phone
+/// splits them.
+const LOOSE_ALBUM_GAP: i64 = 2 * 60;
+
 /// Whether a message can join a run of pictures no album id ties together:
 /// a plain photo, with nothing of its own to say beside the picture.
 fn loose_picture(message: &Message) -> bool {
@@ -2772,27 +2777,35 @@ fn loose_picture(message: &Message) -> bool {
 }
 
 /// The run of at least [`LOOSE_ALBUM_MIN`] loose pictures holding `index`:
-/// consecutive, from one sender, on one day.
+/// consecutive, from one sender, on one day, each following the previous one
+/// within [`LOOSE_ALBUM_GAP`].
 fn loose_run(messages: &[Message], index: usize) -> Option<std::ops::Range<usize>> {
-    let message = messages
+    messages
         .get(index)
         .filter(|message| loose_picture(message))?;
-    let joins = |other: &Message| {
-        loose_picture(other)
-            && other.from_me == message.from_me
-            && other.sender == message.sender
-            && crate::util::day_key(other.timestamp) == crate::util::day_key(message.timestamp)
+    let joins = |earlier: &Message, later: &Message| {
+        loose_picture(earlier)
+            && loose_picture(later)
+            && later.from_me == earlier.from_me
+            && later.sender == earlier.sender
+            && crate::util::day_key(later.timestamp) == crate::util::day_key(earlier.timestamp)
+            && later.timestamp.abs_diff(earlier.timestamp) <= LOOSE_ALBUM_GAP as u64
     };
-    let before = messages[..index]
-        .iter()
-        .rev()
-        .take_while(|m| joins(m))
-        .count();
-    let after = messages[index + 1..]
-        .iter()
-        .take_while(|m| joins(m))
-        .count();
-    let run = index - before..index + after + 1;
+    let mut start = index;
+    while let Some(earlier) = start.checked_sub(1).and_then(|before| messages.get(before)) {
+        if !joins(earlier, &messages[start]) {
+            break;
+        }
+        start -= 1;
+    }
+    let mut end = index + 1;
+    while let Some(later) = messages.get(end) {
+        if !joins(&messages[end - 1], later) {
+            break;
+        }
+        end += 1;
+    }
+    let run = start..end;
     (run.len() >= LOOSE_ALBUM_MIN).then_some(run)
 }
 
@@ -12759,6 +12772,43 @@ END:VCARD"
         }
         assert!(album_run(&messages, 0).is_none());
         assert_eq!(row_starts(&messages, false).len(), 5);
+    }
+
+    /// A pause between batches of loose pictures keeps them apart (#1068),
+    /// even when both batches fall on the same day.
+    #[test]
+    fn loose_pictures_split_when_the_sender_pauses() {
+        let base = 1_700_000_000;
+        let mut messages: Vec<_> = [
+            "one", "two", "three", "four", "five", "six", "seven", "eight",
+        ]
+        .iter()
+        .map(|id| album_picture(id, None, "alice"))
+        .collect();
+        for (message, offset) in messages.iter_mut().zip([0, 10, 20, 30, 600, 610, 620, 630]) {
+            message.timestamp = base + offset;
+        }
+        assert_eq!(album_run(&messages, 0).map(<[Message]>::len), Some(4));
+        assert_eq!(album_run(&messages, 4).map(<[Message]>::len), Some(4));
+        assert!(album_run(&messages, 3).is_none());
+        assert_eq!(row_starts(&messages, false), [0, 4]);
+        assert!(album_continues(&messages, 5));
+        assert!(!album_continues(&messages, 4));
+    }
+
+    /// A batch with no real pause stays one album, however slowly it arrives.
+    #[test]
+    fn loose_pictures_stay_together_without_a_pause() {
+        let base = 1_700_000_000;
+        let mut messages: Vec<_> = ["one", "two", "three", "four", "five"]
+            .iter()
+            .map(|id| album_picture(id, None, "alice"))
+            .collect();
+        for (index, message) in messages.iter_mut().enumerate() {
+            message.timestamp = base + index as i64 * (LOOSE_ALBUM_GAP - 1);
+        }
+        assert_eq!(album_run(&messages, 0).map(<[Message]>::len), Some(5));
+        assert_eq!(row_starts(&messages, false), [0]);
     }
 
     /// Checks that grouping never combines unrelated pictures or messages from different senders.
