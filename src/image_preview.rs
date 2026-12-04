@@ -107,32 +107,37 @@ pub fn zoomed_size(width: f32, height: f32, zoom: f32) -> (f32, f32) {
     (width * zoom, height * zoom)
 }
 
-/// Scroll offset that brings the picture point at `from` to `to` once the
-/// picture is resized from `old` to `new`, both points relative to the
-/// viewport's top left. With `from == to` the pixel under the pointer stays
-/// under it while zooming. The preview centres the picture in content of
-/// `viewport.max(size)`, so that is the layout inverted here; the result is
-/// clamped to the range the scroll area allows, which keeps a picture
-/// narrower or shorter than the viewport centred on that axis.
-pub fn anchored_offset(
+/// Keeps the picture point at `from` under `to` through a resize, with both
+/// points relative to the viewport. On an overflowing axis this changes the
+/// scroll offset; on a fitting axis it changes the share of the free space
+/// before the picture, keeping the entire picture inside the viewport.
+pub(crate) fn anchored_zoom(
     viewport: Vec2,
     old: Vec2,
     new: Vec2,
     offset: Vec2,
     from: Vec2,
     to: Vec2,
-) -> Vec2 {
+    placement: Vec2,
+) -> (Vec2, Vec2) {
     let axis = |d: usize| {
-        let origin = |size: f32| (viewport[d].max(size) - size) / 2.0;
+        let old_inset = (viewport[d] - old[d]).max(0.0) * placement[d];
         let fraction = if old[d] > 0.0 {
-            (offset[d] + from[d] - origin(old[d])) / old[d]
+            (offset[d] + from[d] - old_inset) / old[d]
         } else {
             0.5
         };
-        let limit = viewport[d].max(new[d]) - viewport[d];
-        (origin(new[d]) + fraction * new[d] - to[d]).clamp(0.0, limit)
+        let origin = to[d] - fraction * new[d];
+        let space = viewport[d] - new[d];
+        if space > 0.0 {
+            (0.0, (origin / space).clamp(0.0, 1.0))
+        } else {
+            ((-origin).clamp(0.0, -space), 0.5)
+        }
     };
-    vec2(axis(0), axis(1))
+    let (left, x) = axis(0);
+    let (top, y) = axis(1);
+    (vec2(left, top), vec2(x, y))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -146,6 +151,8 @@ pub struct PreviewState {
     /// Scale the fitted image is drawn at, so zooming starts from what is
     /// on screen rather than from the original pixels.
     fit_scale: f32,
+    /// Fraction of the free space before the photo on each fitting axis.
+    pub(crate) placement: Vec2,
     /// The chat whose album the viewer browses.
     chat: ChatId,
     /// The message this picture came from.
@@ -173,6 +180,7 @@ impl PreviewState {
             zoom: 1.0,
             fit: true,
             fit_scale: 1.0,
+            placement: Vec2::splat(0.5),
             clip: false,
             motion: None,
         }
@@ -259,8 +267,7 @@ impl PreviewState {
         self.card = card;
         self.clip = false;
         self.motion = None;
-        self.fit = true;
-        self.zoom = 1.0;
+        self.fit();
     }
 
     /// The file on screen, when the item has one.
@@ -312,18 +319,21 @@ impl PreviewState {
         if zoom != scale {
             self.zoom = zoom;
             self.fit = false;
+            self.placement = Vec2::splat(0.5);
         }
     }
 
     pub fn fit(&mut self) {
         self.fit = true;
         self.zoom = 1.0;
+        self.placement = Vec2::splat(0.5);
     }
 
     /// Shows the original pixels at 100%.
     pub fn actual_size(&mut self) {
         self.fit = false;
         self.zoom = 1.0;
+        self.placement = Vec2::splat(0.5);
     }
 }
 
@@ -842,15 +852,17 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_smaller_than_the_viewport_stays_centred() {
-        let offset = anchored_offset(
+    fn a_picture_that_fits_moves_inside_the_viewport_without_scrolling() {
+        let (offset, placement) = anchored_zoom(
             vec2(800.0, 600.0),
             vec2(1600.0, 1200.0),
             vec2(400.0, 300.0),
             vec2(500.0, 400.0),
             vec2(10.0, 20.0),
             vec2(10.0, 20.0),
+            Vec2::splat(0.5),
         );
         assert_eq!(offset, Vec2::ZERO);
+        assert_eq!(placement, Vec2::ZERO);
     }
 }

@@ -503,7 +503,9 @@ supports H.264 video in MP4 files; other formats open in your system player.
 
 Click a downloaded JPEG, PNG, or WebP photo to open it in the full-window
 viewer, with zoom (wheel, Ctrl+wheel, or a pinch, and a double-click between
-fitting the window and the original size) and **Copy image**. **Open in the
+fitting the window and the original size) and **Copy image**. Wheel and pinch
+zoom keep the detail under the pointer in place as far as the photo's edges
+allow. **Open in the
 viewer** in a photo's or a video's menu does the same. The chat's photos,
 videos and interactive-card images run along the bottom: click one, press the
 Left and Right arrow keys, or hover over the viewer and click the previous and

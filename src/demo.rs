@@ -15805,6 +15805,43 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_pinch_from_fit_keeps_an_off_center_detail_under_the_pointer() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        open_sample_preview(&mut app, &ctx);
+        let before = preview_frame(&mut app, &ctx, vec![]);
+        let detail = egui::vec2(0.22, 0.32);
+        let pointer = before.min + detail * before.size();
+        preview_frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(pointer), egui::Event::Zoom(1.2)],
+        );
+        let after = preview_frame(&mut app, &ctx, vec![]);
+        assert!(after.width() > before.width() * 1.15, "the pinch zoomed");
+        let drift = after.min + detail * after.size() - pointer;
+        assert!(drift.length() < 1.5, "the detail drifted by {drift:?}");
+    }
+
+    #[test]
+    fn a_fitted_photo_does_not_move_during_a_trackpad_pan() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        open_sample_preview(&mut app, &ctx);
+        let before = preview_frame(&mut app, &ctx, vec![]);
+        wheel_at(
+            &mut app,
+            &ctx,
+            before.center(),
+            egui::MouseWheelUnit::Point,
+            100.0,
+            egui::Modifiers::NONE,
+        );
+        assert!(app.image_preview.as_ref().unwrap().is_fit());
+        assert_eq!(preview_frame(&mut app, &ctx, vec![]), before);
+    }
+
     /// The batch-deletion demo references real messages from its chat.
     #[test]
     fn the_batch_delete_demo_uses_existing_messages() {

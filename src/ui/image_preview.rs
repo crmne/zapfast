@@ -613,19 +613,21 @@ fn still(
     let image = crate::ui::widgets::file_image(ui, path);
     match image.load_for_size(ui.ctx(), canvas) {
         Ok(egui::load::TexturePoll::Ready { texture }) => {
-            let size = display_size(texture.size, canvas, preview.is_fit(), preview.zoom());
-            if preview.is_fit() && texture.size.x > 0.0 {
+            let fitted = preview.is_fit();
+            let size = display_size(texture.size, canvas, fitted, preview.zoom());
+            if fitted && texture.size.x > 0.0 {
                 preview.set_fit_scale(size.x / texture.size.x);
             }
             let scroll_id = ui.make_persistent_id(egui::IdSalt::new("image-preview-scroll"));
             let trackpad = app.scrolling.from_trackpad();
+            let placement = preview.placement;
             // Read before the scroll area, which would otherwise take the
             // wheel. The zoom lands on the preview the viewer will put back,
             // so the next frame lays out the new size.
-            let zoom = zoom_input(ui, stage, trackpad).map(|(factor, pointer)| {
+            let zoom = zoom_input(ui, stage, trackpad).and_then(|(factor, pointer)| {
                 preview.zoom_by(factor);
                 let zoomed = display_size(texture.size, canvas, preview.is_fit(), preview.zoom());
-                (pointer, zoomed)
+                (zoomed != size).then_some((pointer, zoomed))
             });
             let area = egui::ScrollArea::both()
                 .id_salt("image-preview-scroll")
@@ -642,13 +644,19 @@ fn still(
                 Some(anchored) => area.scroll_offset(anchored),
                 None => area,
             };
+            let content_size = canvas.max(size);
             let output = area.show(ui, |ui| {
                 ui.allocate_ui_with_layout(
-                    canvas.max(size),
+                    content_size,
                     Layout::centered_and_justified(egui::Direction::TopDown),
                     |ui| {
-                        let image_response =
-                            ui.add(image.fit_to_exact_size(size).sense(egui::Sense::click()));
+                        ui.set_min_size(content_size);
+                        let origin = ui.max_rect().min + (content_size - size) * placement;
+                        let picture = Rect::from_min_size(origin, size);
+                        let image_response = ui.place(
+                            picture,
+                            image.fit_to_exact_size(size).sense(egui::Sense::click()),
+                        );
                         // The same three actions the header offers, on the
                         // picture itself: copy it, save it, or hand it to
                         // another app.
@@ -699,8 +707,7 @@ fn still(
                                 }
                             });
                         (
-                            ui.layout()
-                                .align_size_within_rect(size, image_response.rect),
+                            picture,
                             image_response
                                 .interact_pointer_pos()
                                 .filter(|_| image_response.double_clicked()),
@@ -713,14 +720,16 @@ fn still(
             // Handed to the next frame's scroll area, which lays out the
             // zoomed size with the pointed-at pixel still under the pointer.
             if let Some((pointer, zoomed)) = zoom {
-                let anchored = crate::image_preview::anchored_offset(
+                let (anchored, placement) = crate::image_preview::anchored_zoom(
                     canvas,
                     size,
                     zoomed,
                     output.state.clamped_offset(),
                     pointer,
                     pointer,
+                    placement,
                 );
+                preview.placement = placement;
                 crate::ui::widgets::scroll_offset_later(ui.ctx(), scroll_id, anchored);
             }
             // A double click switches between fitting the window and the
@@ -729,13 +738,14 @@ fn still(
             // out the new size.
             if let Some(pos) = double_clicked {
                 if preview.is_fit() {
-                    let anchored = crate::image_preview::anchored_offset(
+                    let (anchored, _) = crate::image_preview::anchored_zoom(
                         canvas,
                         size,
                         texture.size,
                         output.state.clamped_offset(),
                         pos - stage.min,
                         canvas / 2.0,
+                        placement,
                     );
                     crate::ui::widgets::scroll_offset_later(ui.ctx(), scroll_id, anchored);
                     preview.actual_size();
