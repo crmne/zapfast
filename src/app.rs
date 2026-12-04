@@ -9551,6 +9551,18 @@ impl App {
                 }
             }
             Action::MessageMenuOpened => self.open_message_menu = None,
+            Action::PointMessage(id) => {
+                if let Some(chat) = self.open_chat.clone() {
+                    // The reader chose where they are: a replied message
+                    // still loading does not take the list back later.
+                    self.pending_follow = None;
+                    self.message_cursor.insert(chat, id);
+                    self.focus_search = false;
+                    self.focus_composer = false;
+                    // The list takes focus when it is next drawn.
+                    self.focus_messages = true;
+                }
+            }
             Action::FocusMessages => {
                 if self.current_chat().is_some() {
                     // The Calls tab keeps its history beside the chat, as
