@@ -466,7 +466,7 @@ impl Worker {
             let commands = self.commands.clone();
             tokio::spawn(async move {
                 let status = Jid::status_broadcast();
-                if !receipts || !receipts_allowed(&client, &status, &commands).await {
+                if !receipts || !receipts_allowed(&client, &status, &commands, true).await {
                     return;
                 }
                 let ids = [id.as_str()];
