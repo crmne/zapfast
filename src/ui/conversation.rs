@@ -1225,6 +1225,7 @@ fn take_plain_key(ui: &mut egui::Ui, key: Key) -> bool {
 /// Slack-style emoji suggestions above the composer. The composer keeps
 /// focus, so ordinary typing continues refining the query.
 fn emoji_suggestions(app: &mut App, ui: &mut egui::Ui, field: egui::Id) {
+    app.emoji_list_shown = false;
     let cursor = egui::TextEdit::load_state(ui.ctx(), field)
         .and_then(|state| state.cursor.char_range())
         .map(|range| range.primary.index.0)
@@ -1233,11 +1234,18 @@ fn emoji_suggestions(app: &mut App, ui: &mut egui::Ui, field: egui::Id) {
         app.emoji_start = None;
         return;
     };
+    // One character after the colon is most often an emoticon (`:D`, `:P`,
+    // `:3`), so it suggests nothing and Enter sends it as typed (#1106). A
+    // second character brings the suggestions back.
+    if query.chars().count() == 1 {
+        return;
+    }
     let start = app.emoji_start.expect("checked above");
     let candidates = emoji_candidates(app, query);
     if candidates.is_empty() {
         return;
     }
+    app.emoji_list_shown = true;
 
     let down = take_plain_key(ui, Key::ArrowDown);
     let up = take_plain_key(ui, Key::ArrowUp);

@@ -509,6 +509,10 @@ pub struct App {
     preview_staged: bool,
     /// Byte offset of the `:` starting the active emoji query.
     pub emoji_start: Option<usize>,
+    /// Whether the emoji suggestions were drawn last frame. A query can be
+    /// active with nothing shown (one letter, or no match), and then Escape
+    /// and Tab keep their usual meaning.
+    pub emoji_list_shown: bool,
     /// Keyboard-highlighted emoji in suggestions or the full picker.
     pub emoji_selected: usize,
     /// Byte offset of the `@` starting the active mention query.
@@ -1610,6 +1614,7 @@ impl App {
             preview_seen: None,
             preview_staged: false,
             emoji_start: None,
+            emoji_list_shown: false,
             emoji_selected: 0,
             mention_start: None,
             mention_selected: 0,
@@ -2832,6 +2837,12 @@ impl App {
         } else {
             SidebarDisplayMode::CollapsedIconsOnly
         }
+    }
+
+    /// Whether emoji suggestions are on screen, not merely a `:` query being
+    /// typed: one letter after the colon, or a query with no match, shows none.
+    pub fn emoji_suggestions_open(&self) -> bool {
+        self.emoji_start.is_some() && self.emoji_list_shown
     }
 
     /// Whether the device has linked data, including while offline.
