@@ -412,6 +412,9 @@ fn idle_scenarios() -> Vec<(&'static str, &'static str, Option<Setup>)> {
         ("video-paused", "video", None),
         ("emoji-picker", "picker", None),
         ("stickers", "stickers", None),
+        // Open menus, with icon rows and a header, must settle too.
+        ("chat-menu", "chat-menu", None),
+        ("phone-menu", "phone-menu", None),
     ]
 }
 
