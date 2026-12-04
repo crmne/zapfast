@@ -454,6 +454,32 @@ fn composer_link(text: &str) -> Option<String> {
     crate::safety::first_link(text).filter(|url| crate::safety::preview_url(url).is_some())
 }
 
+/// A conversion of a typed emoticon that Backspace can still undo: the
+/// draft and cursor it left, and the ones from before it.
+#[derive(Clone, Debug)]
+pub struct EmoticonUndo {
+    /// The account, chat and edited message whose draft it changed.
+    owner: (AccountId, Option<ChatId>, Option<String>),
+    after: String,
+    after_cursor: usize,
+    before: String,
+    before_cursor: usize,
+    declined: crate::emoticon::Declined,
+}
+
+impl EmoticonUndo {
+    /// Whether the composer is still as the conversion left it, in the same
+    /// draft, so Backspace undoes the conversion rather than deleting.
+    pub fn applies(&self, app: &App) -> bool {
+        self.owner == app.composer_owner() && app.composer == self.after
+    }
+
+    /// The character cursor the conversion left, where Backspace undoes it.
+    pub fn cursor(&self) -> usize {
+        self.after_cursor
+    }
+}
+
 pub struct App {
     pub dirs: AppDirs,
     pub settings: Settings,
@@ -509,6 +535,11 @@ pub struct App {
     preview_staged: bool,
     /// Byte offset of the `:` starting the active emoji query.
     pub emoji_start: Option<usize>,
+    /// The emoticon conversion that Backspace can still undo.
+    pub emoticon_undo: Option<EmoticonUndo>,
+    /// An emoticon Backspace turned back into text, kept as text while the
+    /// draft keeps it in place.
+    pub emoticon_declined: Option<crate::emoticon::Declined>,
     /// Keyboard-highlighted emoji in suggestions or the full picker.
     pub emoji_selected: usize,
     /// Byte offset of the `@` starting the active mention query.
@@ -1617,6 +1648,8 @@ impl App {
             preview_seen: None,
             preview_staged: false,
             emoji_start: None,
+            emoticon_undo: None,
+            emoticon_declined: None,
             emoji_selected: 0,
             mention_start: None,
             mention_selected: 0,
@@ -8947,6 +8980,43 @@ impl App {
                 }
                 self.emoji_start = None;
             }
+            Action::ReplaceEmoticon {
+                start,
+                end,
+                emoticon,
+                emoji,
+                cursor,
+            } => {
+                if self.composer.get(start..end) == Some(emoticon.as_str()) {
+                    let before = self.composer.clone();
+                    self.composer.replace_range(start..end, &emoji);
+                    let after_cursor = cursor - emoticon.chars().count() + emoji.chars().count();
+                    self.set_composer_cursor(ctx, after_cursor);
+                    self.emoticon_undo = Some(EmoticonUndo {
+                        owner: self.composer_owner(),
+                        after: self.composer.clone(),
+                        after_cursor,
+                        before,
+                        before_cursor: cursor,
+                        declined: crate::emoticon::Declined {
+                            before: self.composer[..start].to_owned(),
+                            emoticon,
+                        },
+                    });
+                    self.focus_composer = true;
+                }
+                self.emoji_start = None;
+            }
+            Action::UndoEmoticon => {
+                if let Some(undo) = self.emoticon_undo.take()
+                    && undo.applies(self)
+                {
+                    self.composer = undo.before;
+                    self.set_composer_cursor(ctx, undo.before_cursor);
+                    self.emoticon_declined = Some(undo.declined);
+                    self.focus_composer = true;
+                }
+            }
             Action::CloseEmojiSuggestions => {
                 self.emoji_start = None;
                 self.focus_composer = true;
@@ -11910,6 +11980,15 @@ impl App {
             .map_or(self.composer.len(), |(byte, _)| byte);
         self.composer.insert_str(byte, text);
         self.set_composer_cursor(ctx, at + text.chars().count());
+    }
+
+    /// The account, chat and edited message the composer's draft belongs to.
+    fn composer_owner(&self) -> (AccountId, Option<ChatId>, Option<String>) {
+        (
+            self.account().id.clone(),
+            self.open_chat.clone(),
+            self.editing.clone(),
+        )
     }
 
     fn invalidate_composer_undo(&mut self) {
