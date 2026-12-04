@@ -21767,7 +21767,8 @@ mod tests {
         }
         let name = "Maria Eduarda dos Santos Oliveira Pereira";
         for locale in crate::i18n::Locale::ALL {
-            for width in [1180.0, 900.0, 720.0] {
+            // Down to the narrowest window ZapFast allows.
+            for width in [1180.0, 900.0, 720.0, 400.0] {
                 let mut app = app();
                 app.locale = locale;
                 app.me_name = Some(name.to_owned());
@@ -21809,17 +21810,43 @@ mod tests {
                         .map(|(_, rect)| *rect)
                         .unwrap_or_else(|| panic!("{locale:?} at {width}: {text:?} is not drawn"))
                 };
-                let profile = [find(name), find(&phone)];
-                for label in ["Add account", "Unlink this computer"] {
-                    let label = crate::i18n::gettext(locale, label);
-                    let button = find(&label);
+                let named = find(name);
+                let profile = [named, find(&phone)];
+                let buttons: Vec<(String, egui::Rect)> = ["Add account", "Unlink this computer"]
+                    .into_iter()
+                    .map(|label| {
+                        let label = crate::i18n::gettext(locale, label).to_string();
+                        let rect = find(&label);
+                        (label, rect)
+                    })
+                    .collect();
+                for (label, button) in &buttons {
                     for line in profile {
                         assert!(
                             !button.intersects(line),
                             "{locale:?} at {width}: {label:?} at {button:?} covers {line:?}"
                         );
                     }
+                    assert!(
+                        button.right() <= width,
+                        "{locale:?} at {width}: {label:?} at {button:?} runs off the window"
+                    );
+                    // Beside the name, the pencil after it keeps its room up
+                    // to the button's own edge: `soft_button` draws 12 points
+                    // of padding and a 15-point icon with a 6-point gap before
+                    // its label.
+                    let edge = button.left() - (12.0 + 15.0 + 6.0);
+                    if button.y_range().intersects(named.y_range()) {
+                        assert!(
+                            edge >= named.right() + crate::ui::settings::ACCOUNT_PENCIL_ROOM,
+                            "{locale:?} at {width}: {label:?} from {edge} leaves the pencil after {named:?} no room"
+                        );
+                    }
                 }
+                assert!(
+                    !buttons[0].1.intersects(buttons[1].1),
+                    "{locale:?} at {width}: the buttons overlap: {buttons:?}"
+                );
             }
         }
     }

@@ -1636,6 +1636,12 @@ const ACCOUNT_GAP: f32 = 14.0;
 /// The least room the profile keeps for its name and number beside the
 /// account buttons; with less, the buttons take a row of their own.
 const ACCOUNT_NAME_MIN: f32 = 200.0;
+/// The pencil beside our name that edits it, and the gap before it.
+const ACCOUNT_PENCIL: f32 = 15.0;
+const ACCOUNT_PENCIL_GAP: f32 = 6.0;
+/// What the pencil takes from the name's row: its button and the gap.
+pub(crate) const ACCOUNT_PENCIL_ROOM: f32 =
+    ACCOUNT_PENCIL + theme::ICON_BUTTON_PAD + ACCOUNT_PENCIL_GAP;
 
 /// The buttons under our profile, left to right, each with what it does.
 /// With other numbers here, unlinking this one also takes it off the
@@ -1738,17 +1744,22 @@ fn account(app: &mut App, ui: &mut egui::Ui) {
                 return;
             }
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().item_spacing.x = ACCOUNT_PENCIL_GAP;
                 let shown = if name.is_empty() {
                     crate::i18n::gettext(app.locale, "Linked device")
                 } else {
                     name.clone().into()
                 };
-                theme::text(ui, shown, theme::semibold(16.0), palette.text);
+                // A long name is cut short of the pencil, so the pair stays
+                // inside the room the buttons leave it.
+                ui.scope(|ui| {
+                    ui.set_max_width((name_width - ACCOUNT_PENCIL_ROOM).max(0.0));
+                    theme::text(ui, shown, theme::semibold(16.0), palette.text);
+                });
                 if theme::icon_button(
                     ui,
                     Icon::Pencil,
-                    15.0,
+                    ACCOUNT_PENCIL,
                     palette.secondary,
                     palette.text,
                     &crate::i18n::gettext(app.locale, "Edit your name and About"),
