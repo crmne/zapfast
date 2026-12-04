@@ -2878,7 +2878,16 @@ fn estimated_height(message: &Message, width: f32, new_day: bool, notices: usize
         Content::Image { caption, .. } | Content::Video { caption, .. } => {
             200.0 + caption_rows(caption)
         }
-        Content::Document { caption, .. } => 70.0 + caption_rows(caption),
+        Content::Document {
+            file_name, caption, ..
+        } => {
+            // A long name takes a second line before it is cut.
+            let per_row = (attachment_name_width(bubble) / 7.5).max(1.0);
+            let name_rows = (file_name.chars().count() as f32 / per_row)
+                .ceil()
+                .clamp(1.0, ATTACHMENT_NAME_ROWS as f32);
+            70.0 + (name_rows - 1.0) * 19.0 + caption_rows(caption)
+        }
         Content::Sticker { .. } => 140.0,
         Content::Audio { .. } => 60.0,
         Content::DisappearingTimer { .. } => 0.0,
@@ -11595,6 +11604,15 @@ fn fit_within(size: Vec2, rect: Rect) -> Rect {
     Rect::from_center_size(rect.center(), size * scale)
 }
 
+/// Lines an attachment's name may take before it is cut.
+const ATTACHMENT_NAME_ROWS: usize = 2;
+
+/// The width of an attachment card's name in a card `card` points wide: what
+/// the icon, the action and the gaps between them leave.
+fn attachment_name_width(card: f32) -> f32 {
+    (card - 70.0).max(0.0)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn attachment(
     ui: &mut egui::Ui,
@@ -11608,13 +11626,27 @@ fn attachment(
     actions: &mut Vec<Action>,
 ) {
     let palette = view.palette;
+    // Include margins in the settled row width.
+    let card = (width - 20.0).max(0.0);
+    // The name takes a second line before it is cut, so files whose long
+    // names share their start can be told apart; one still cut shows whole
+    // under the pointer.
+    let name = widgets::line(
+        ui,
+        title,
+        theme::medium(14.0),
+        palette.text,
+        attachment_name_width(card),
+        ATTACHMENT_NAME_ROWS,
+    );
+    let rows = name.galley.rows.len().max(1) as f32;
+    let taller = name.size().y * (rows - 1.0) / rows;
+    let cut = name.galley.elided;
     let response = Frame::new()
         .fill(palette.window.gamma_multiply(0.35))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
-            // Include margins in the settled row width.
-            let card = (width - 20.0).max(0.0);
             ui.set_width(card);
 
             let disc = |ui: &mut egui::Ui| {
@@ -11640,9 +11672,9 @@ fn attachment(
             let column = |ui: &mut egui::Ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    // Reserve 70 points for the icon, action, and gaps.
-                    ui.set_width((card - 70.0).max(0.0));
-                    widgets::rich_text(ui, title, theme::medium(14.0), palette.text);
+                    ui.set_width(attachment_name_width(card));
+                    let (_, rect) = ui.allocate_space(name.size());
+                    name.paint(ui, rect.min, palette.text);
                     let detail = match &media.state {
                         MediaState::Failed(error) => format!("{error}. Click to retry."),
                         _ => detail.to_owned(),
@@ -11652,7 +11684,7 @@ fn attachment(
             };
             // Fix the row left-to-right at the card width in own bubbles.
             ui.allocate_ui_with_layout(
-                vec2(card, 52.0),
+                vec2(card, 52.0 + taller),
                 Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     disc(ui);
@@ -11687,6 +11719,11 @@ fn attachment(
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = if cut {
+        response.on_hover_text(title)
+    } else {
+        response
+    };
     if response.clicked() && !auto {
         match &media.path {
             Some(path) => actions.push(Action::OpenFile(path.clone())),
@@ -14019,6 +14056,28 @@ END:VCARD"
         assert!(!auto_download_allowed(&sticker, false, false));
         sticker.size = crate::model::ATTACHMENT_DOWNLOAD_LIMIT + 1;
         assert!(!auto_download_allowed(&sticker, true, false));
+    }
+
+    /// The transcript's guess at a document row's height grows by a line
+    /// for a name long enough to wrap, and never past the two lines a name
+    /// may take; a short name's guess is what it was.
+    #[test]
+    fn a_long_document_name_is_guessed_one_line_taller_at_most() {
+        let document = |name: &str| {
+            message(Content::Document {
+                media: media(None, None),
+                file_name: name.into(),
+                caption: None,
+                pages: None,
+            })
+        };
+        let height = |name: &str| estimated_height(&document(name), 900.0, false, 0);
+        let short = height("Notes.pdf");
+        assert_eq!(short, 40.0 + 70.0);
+        let start = "Winter 2027 price list, World of Toys ";
+        let long = height(&start.repeat(2));
+        assert_eq!(long, short + 19.0);
+        assert_eq!(height(&start.repeat(20)), long);
     }
 
     #[test]
