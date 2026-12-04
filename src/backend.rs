@@ -220,6 +220,11 @@ pub enum Command {
         /// A preview built here for the first link in `text`.
         preview: Option<crate::model::ComposedPreview>,
     },
+    ReplyNotification {
+        session: u64,
+        chat: ChatId,
+        text: String,
+    },
     /// Reads the page behind a link in the composer; answered by
     /// [`Event::LinkPreview`]. A newer request replaces an unfinished one.
     FetchLinkPreview {
@@ -1642,6 +1647,17 @@ pub enum Event {
         unsent: Unsent,
         reason: Refusal,
     },
+    /// Invalidates outstanding native reply callbacks when the account unlinks.
+    NotificationSession(u64),
+    /// A notification reply could not be queued for sending. Keep its text
+    /// separate from the chat's composer.
+    NotificationReplyRefused {
+        session: u64,
+        chat: ChatId,
+        text: String,
+    },
+    /// A notification reply failed after its outgoing row was archived.
+    NotificationReplySendFailed,
     /// The account folders were deleted after RemoveAccount.
     AccountRemoved,
     ArchiveFailed {
@@ -1945,6 +1961,16 @@ impl Backend {
             return;
         }
         let _ = self.commands.send(command);
+    }
+
+    pub(crate) fn send_notification_reply(&self, session: u64, chat: ChatId, text: String) -> bool {
+        self.commands
+            .send(Command::ReplyNotification {
+                session,
+                chat,
+                text,
+            })
+            .is_ok()
     }
 
     /// Wake an offline demo when its local preview worker finishes.

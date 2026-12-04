@@ -2697,6 +2697,7 @@ pub struct Toast {
     pub message: String,
     pub kind: ToastKind,
     pub created: Instant,
+    pub(crate) notification_reply: Option<crate::notify::NotificationReply>,
 }
 
 /// A scroll request for the open chat's message list, from the keyboard.
@@ -3007,6 +3008,7 @@ pub enum Action {
     CopyImage(PathBuf),
     /// Closes the toast at this index. Only errors wait to be dismissed.
     DismissToast(usize),
+    RetryNotificationReply(usize),
     /// Starts a reply to a message in the open chat.
     Reply(String),
     /// Opens the group sender's direct chat with this message quoted.

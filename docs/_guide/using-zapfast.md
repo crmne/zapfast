@@ -1040,11 +1040,22 @@ source build run through Cargo uses ZapFast's icon too. Starting hidden
 lets you open the first window from the menu-bar menu. On Linux and
 Windows, notifications show the chat picture. On Linux, Windows, and macOS, a
 click on a notification opens the chat at the message it announced. This holds for the 32 most recent tracked notifications on all three platforms;
-older notifications remain in system history without a message click listener.
+older notifications remain in system history without a message click or
+inline reply listener.
 On Linux, when the click brings the window back from the tray, or reopens it
 on Wayland to bring it forward, the window uses the activation token the
 desktop sent with the click, so GNOME's busy cursor stops as soon as it
 appears.
+
+On Windows 10 version 1903 and newer, enter a reply in an incoming message
+notification and select **Send** while ZapFast is running, including in the
+system tray. The reply goes to the notified chat on the account that received
+the message. The reply field requires a visible message preview and a writable
+chat on a connected account.
+If ZapFast cannot start sending the reply, it opens a persistent notice.
+Use **Retry notification reply** on the notice once the chat is writable.
+The reply is kept while ZapFast runs, separately from the chat's draft.
+If a send fails after it starts, the failed message stays in its chat.
 Reading a chat removes its tracked notifications, including Windows toasts.
 On Windows, while every display is off, ZapFast leaves new-message notifications
 to the phone instead of queuing desktop banners to appear when the display turns on.

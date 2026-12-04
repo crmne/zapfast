@@ -549,6 +549,7 @@ impl App {
                 message: None,
             },
             std::sync::Arc::clone(&self.notification_opens),
+            None,
             move || waker.wake(),
             // A ringing call always notifies; the limit is for repeated messages.
             false,
@@ -609,6 +610,7 @@ impl App {
                 message: None,
             },
             std::sync::Arc::clone(&self.notification_opens),
+            None,
             move || waker.wake(),
             false,
         );

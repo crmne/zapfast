@@ -2227,6 +2227,18 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             "interactive" | "interactive-media" => {
                 interactive_sample(app, part == "interactive-media")
             }
+            "notification-reply-before" => app.toast("Couldn't send notification reply"),
+            "notification-reply-after" => {
+                app.keep_notification_reply(crate::notify::NotificationReply {
+                    session: 0,
+                    target: crate::notify::NotificationTarget {
+                        account: app.account().id.clone(),
+                        chat: SAMPLES[0].id.into(),
+                        message: None,
+                    },
+                    text: "Thanks, I'll be there!".into(),
+                });
+            }
             "empty" => app.open_chat = None,
             "channel" => {
                 let id = "fixture@newsletter";
