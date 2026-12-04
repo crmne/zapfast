@@ -16,9 +16,7 @@ hero:
     - theme: alt
       text: What is ZapFast?
       link: /what-is-zapfast/
-    - theme: alt
-      text: GitHub
-      link: https://github.com/crmne/zapfast
+    - star: true
   image:
     dark: /screenshot.png
     light: /screenshot-light.png
