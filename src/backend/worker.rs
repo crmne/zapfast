@@ -706,15 +706,22 @@ async fn receipts_allowed(
     client: &Client,
     jid: &Jid,
     commands: &mpsc::UnboundedSender<Command>,
+    wanted: bool,
 ) -> bool {
     if jid.is_group() {
+        // Group read receipts are independent of the reader's direct-message
+        // receipt setting; keep allowing them as before.
         return true;
     }
     match client.fetch_privacy_settings().await {
         Ok(settings) => {
             let allowed = account_allows_receipts(&settings);
             let _ = commands.send(Command::ReceiptsPrivacy { disabled: !allowed });
-            allowed
+            let hides = client
+                .persistence_manager()
+                .get_device_snapshot()
+                .read_receipts_disabled;
+            read_receipt_goes(wanted, allowed, hides)
         }
         Err(error) => {
             log::debug!("receipt withheld: account privacy unavailable: {error}");
@@ -733,30 +740,26 @@ fn played_receipt_goes(account_allows: bool, library_hides: bool) -> bool {
     account_allows || library_hides
 }
 
+/// Whether a direct read receipt goes out. When the reader wants them sent it
+/// follows the played rule. When the reader turned them off, only the private
+/// `read-self` form may go, which the library sends exactly when the account
+/// hides read receipts: it tells the phone the chat was read and the sender
+/// learns nothing.
+fn read_receipt_goes(wanted: bool, account_allows: bool, library_hides: bool) -> bool {
+    if wanted {
+        played_receipt_goes(account_allows, library_hides)
+    } else {
+        library_hides
+    }
+}
+
 /// Like `receipts_allowed`, for a played receipt: see `played_receipt_goes`.
 async fn played_receipt_allowed(
     client: &Client,
     jid: &Jid,
     commands: &mpsc::UnboundedSender<Command>,
 ) -> bool {
-    if jid.is_group() {
-        return true;
-    }
-    match client.fetch_privacy_settings().await {
-        Ok(settings) => {
-            let allowed = account_allows_receipts(&settings);
-            let _ = commands.send(Command::ReceiptsPrivacy { disabled: !allowed });
-            let hides = client
-                .persistence_manager()
-                .get_device_snapshot()
-                .read_receipts_disabled;
-            played_receipt_goes(allowed, hides)
-        }
-        Err(error) => {
-            log::debug!("played receipt withheld: account privacy unavailable: {error}");
-            false
-        }
-    }
+    receipts_allowed(client, jid, commands, true).await
 }
 
 /// A sticker file's size and modification time, with the emojis read from it.
@@ -10280,13 +10283,12 @@ impl Worker {
             return;
         };
         // Collect before advancing the archive's read position.
-        let ids = if receipts {
-            self.archive
-                .unread_incoming(&chat, row.unread)
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        // Collect even when read receipts are off: the private `read-self`
+        // form still has to reach the phone (see `read_receipt_goes`).
+        let ids = self
+            .archive
+            .unread_incoming(&chat, row.unread)
+            .unwrap_or_default();
         let _ = self.archive.mark_read(&chat);
         self.emit_chat(&chat);
         // A chat marked unread with nothing pending still tells the phone it
@@ -10296,7 +10298,7 @@ impl Worker {
         }
         let _ = self.archive.queue_read_sync(&chat);
         self.pump_read_sync();
-        self.send_read_receipts(chat, ids);
+        self.send_read_receipts(chat, ids, receipts);
     }
 
     fn pump_read_sync(&mut self) {
@@ -10370,7 +10372,7 @@ impl Worker {
         }
     }
 
-    fn send_read_receipts(&self, chat: ChatId, ids: Vec<(String, String)>) {
+    fn send_read_receipts(&self, chat: ChatId, ids: Vec<(String, String)>, wanted: bool) {
         if ids.is_empty() {
             return;
         }
@@ -10387,7 +10389,7 @@ impl Worker {
         let batches = read_receipt_batches(jid.is_group(), ids);
         let commands = self.commands.clone();
         tokio::spawn(async move {
-            if !receipts_allowed(&client, &jid, &commands).await {
+            if !receipts_allowed(&client, &jid, &commands, wanted).await {
                 return;
             }
             for ((list, sender), ids) in batches {
@@ -15665,6 +15667,19 @@ mod tests {
         assert!(played_receipt_goes(false, true));
         // Off, but the library does not know yet: it would tell the sender.
         assert!(!played_receipt_goes(false, false));
+    }
+
+    #[test]
+    fn a_read_receipt_the_reader_turned_off_goes_only_as_read_self() {
+        // Wanted: the played rule.
+        assert!(read_receipt_goes(true, true, false));
+        assert!(read_receipt_goes(true, false, true));
+        assert!(!read_receipt_goes(true, false, false));
+        // Not wanted: only when the library already sends the private form.
+        assert!(read_receipt_goes(false, false, true));
+        assert!(!read_receipt_goes(false, true, false));
+        assert!(read_receipt_goes(false, true, true));
+        assert!(!read_receipt_goes(false, false, false));
     }
 
     #[test]
