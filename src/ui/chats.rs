@@ -790,9 +790,8 @@ pub fn all_unread_row_id(account: &str, chat: &str) -> egui::Id {
 /// account.
 fn all_unread_list(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
-    // Written by the app before the views run.
-    let rows = std::mem::take(&mut app.all_unread);
-    if rows.is_empty() {
+    // Written by the app before the views run; only read here.
+    if app.all_unread.is_empty() {
         widgets::empty_state(
             ui,
             &palette,
@@ -804,6 +803,9 @@ fn all_unread_list(app: &mut App, ui: &mut egui::Ui) {
         return;
     }
     ui.spacing_mut().item_spacing.y = 0.0;
+    let mut clicked = Vec::new();
+    let view: &App = app;
+    let rows = &view.all_unread;
     egui::ScrollArea::vertical()
         .id_salt("all-unread-list")
         .auto_shrink([false, false])
@@ -811,7 +813,7 @@ fn all_unread_list(app: &mut App, ui: &mut egui::Ui) {
             for row in &rows[range] {
                 let response = ui
                     .push_id(("all-unread", row.account.as_str(), &row.chat), |ui| {
-                        all_unread_row(app, ui, row)
+                        all_unread_row(view, ui, row)
                     })
                     .inner;
                 ui.ctx().data_mut(|data| {
@@ -821,15 +823,14 @@ fn all_unread_list(app: &mut App, ui: &mut egui::Ui) {
                     )
                 });
                 if response.clicked() {
-                    app.actions.push(Action::OpenUnreadIn {
+                    clicked.push(Action::OpenUnreadIn {
                         account: row.account.clone(),
                         chat: row.chat.clone(),
                     });
                 }
             }
         });
-    // Handed back for the next frame, or the copy a narrow window's slide draws.
-    app.all_unread = rows;
+    app.actions.extend(clicked);
 }
 
 /// One chat among every account's unread ones, laid out as a chat row is,

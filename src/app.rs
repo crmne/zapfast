@@ -3628,6 +3628,11 @@ impl App {
     /// only when an event or an action since the last time may have changed
     /// it: the list reads it and never writes it.
     fn refresh_all_unread(&mut self) {
+        if self.show_all_unread && !self.offers_all_unread_now() {
+            // A number unlinked from its phone can leave one: the rail
+            // offers the list no more.
+            self.show_all_unread = false;
+        }
         if !self.show_all_unread {
             self.all_unread.clear();
             self.all_unread_stale = true;
@@ -3640,7 +3645,8 @@ impl App {
 
     /// Chats that look unread in every linked account, newest first, as the
     /// rail's own list draws them. Archived, locked and channels stay out, as
-    /// the Unread chip leaves them, and a chat leaves once it is read. Names and pictures are each account's own: the helpers that
+    /// the Unread chip leaves them, and a chat leaves once it is read. Names
+    /// and pictures are each account's own: the helpers that
     /// write them read the account on screen, so it is stood in for each
     /// account while its rows are written, as `handle_events` does for each
     /// account's events, and nothing else runs meanwhile. Called before the
@@ -6337,6 +6343,8 @@ impl App {
     }
 
     fn mark_read(&mut self, chat: &str) {
+        // Every account's unread list may hold it: write the list again.
+        self.all_unread_stale = true;
         self.clear_chat_notifications(chat);
         self.reset_notification_throttle(chat);
         if let Some(known) = self.chat_mut(chat) {
@@ -9549,8 +9557,10 @@ impl App {
                 if self.account().id != account {
                     return;
                 }
+                // Opened now, in this account: queued, another row's switch
+                // in the same frame would run first and open it in that one.
                 // Read, it leaves the list: what is left still waits.
-                self.actions.push(Action::OpenChat(chat));
+                self.apply(Action::OpenChat(chat), ctx);
             }
             Action::ToggleStarred => {
                 // The rail, the list header's Back and Escape all land here. The
@@ -15027,13 +15037,8 @@ mod tests {
             &ctx,
         );
         assert_eq!(app.account().id.as_str(), "2");
-        assert!(matches!(
-            app.actions.as_slice(),
-            [Action::OpenChat(chat)] if chat == grace
-        ));
+        assert_eq!(app.open_chat.as_deref(), Some(grace), "opened at once");
         app.actions.clear();
-        assert_eq!(app.all_unread_rows().len(), 1);
-        app.accounts[1].chats[0].unread = 0;
         assert!(app.all_unread_rows().is_empty(), "read, it leaves the list");
     }
 
@@ -15066,6 +15071,47 @@ mod tests {
         app.finish_removed(1);
         assert!(!app.show_all_unread, "one number left");
         assert!(!app.offers_all_unread());
+    }
+
+    /// Two rows opened in one frame each open in their own account, a chat
+    /// read on the way back to the window leaves the list, and a number
+    /// unlinked from its phone that leaves one closes it.
+    #[test]
+    fn every_accounts_unread_list_follows_reads_and_unlinks() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _commands) = two_accounts(directory.path());
+        app.accounts[0].link = LinkStatus::Connected;
+        let (ada, grace) = ("15550000001@s.whatsapp.net", "15550000003@s.whatsapp.net");
+        app.accounts[0].chats = vec![unread_chat(ada, "Ada", 1, 10)];
+        app.accounts[1].chats = vec![unread_chat(grace, "Grace", 1, 30)];
+        let ctx = egui::Context::default();
+        app.apply(Action::ShowAllUnread(true), &ctx);
+        app.actions = vec![
+            Action::OpenUnreadIn {
+                account: AccountId::parse("2").unwrap(),
+                chat: grace.into(),
+            },
+            Action::OpenUnreadIn {
+                account: AccountId::parse("1").unwrap(),
+                chat: ada.into(),
+            },
+        ];
+        app.apply_actions(&ctx);
+        assert_eq!(app.account().id.as_str(), "1");
+        assert_eq!(app.open_chat.as_deref(), Some(ada));
+        assert_eq!(app.accounts[1].open_chat.as_deref(), Some(grace));
+
+        app.accounts[0].chats[0].unread = 2;
+        app.all_unread_stale = true;
+        app.refresh_all_unread();
+        assert_eq!(app.all_unread.len(), 1);
+        app.mark_read(ada);
+        app.refresh_all_unread();
+        assert!(app.all_unread.is_empty(), "read on return, it leaves");
+
+        app.accounts[1].link = LinkStatus::LoggedOut;
+        app.refresh_all_unread();
+        assert!(!app.show_all_unread, "one linked number left");
     }
 
     /// An account removed before its row's click is applied opens nothing:
