@@ -1199,6 +1199,41 @@ fn emoji_candidates(app: &App, query: &str) -> Vec<EmojiSuggestion> {
         .collect()
 }
 
+/// Takes a plain Backspace when it is the frame's first edit. A key or text
+/// before it in the same frame (Ctrl+A, say) may have moved the cursor or
+/// selected text since the cursor was read, and then Backspace is the text
+/// field's own.
+fn take_leading_backspace(ui: &mut egui::Ui) -> bool {
+    ui.input_mut(|input| {
+        let first = input.events.iter().position(|event| {
+            matches!(
+                event,
+                egui::Event::Key { pressed: true, .. }
+                    | egui::Event::Text(_)
+                    | egui::Event::Paste(_)
+                    | egui::Event::Cut
+                    | egui::Event::Ime(_)
+            )
+        });
+        let Some(first) = first else {
+            return false;
+        };
+        let plain_backspace = matches!(
+            input.events[first],
+            egui::Event::Key {
+                key: Key::Backspace,
+                pressed: true,
+                modifiers,
+                ..
+            } if modifiers == Modifiers::NONE
+        );
+        if plain_backspace {
+            input.events.remove(first);
+        }
+        plain_backspace
+    })
+}
+
 fn take_plain_key(ui: &mut egui::Ui, key: Key) -> bool {
     ui.input_mut(|input| {
         let mut taken = false;
@@ -1758,7 +1793,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                     .is_some_and(|range| {
                         range.is_empty() && range.primary.index.0 == undo.cursor()
                     })
-                && take_plain_key(ui, Key::Backspace)
+                && take_leading_backspace(ui)
             {
                 app.actions.push(Action::UndoEmoticon);
             }
