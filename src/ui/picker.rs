@@ -89,39 +89,100 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .left()
         .clamp(screen.left() + 8.0, (screen.right() - WIDTH - 8.0).max(8.0));
     let y = (anchor.top() - HEIGHT - 10.0).max(screen.top() + 8.0);
+    let outer = vec2(
+        WIDTH + 2.0 * f32::from(FRAME_MARGIN),
+        HEIGHT + 2.0 * f32::from(FRAME_MARGIN),
+    );
+    // Moving the picker. A press with the drag modifier held on the picker
+    // starts the move here, before any content is drawn, and keeps it until
+    // the button is released. That press may land in the same frame as the
+    // modifier, so egui has already handed it to whatever lay underneath;
+    // the content is therefore drawn disabled for the whole move (the release
+    // frame included), so that nothing under the pointer is activated.
+    let shown = ctx.data(|data| data.get_temp::<Rect>(rect_id()));
+    let (pressed, down, delta, pointer, modifiers) = ctx.input(|input| {
+        (
+            input.pointer.primary_pressed(),
+            input.pointer.primary_down(),
+            input.pointer.delta(),
+            input.pointer.interact_pos(),
+            input.modifiers,
+        )
+    });
+    let mut moving = ctx
+        .data(|data| data.get_temp::<bool>(moving_id()))
+        .unwrap_or(false);
+    if !moving
+        && pressed
+        && drag_modifier(modifiers)
+        && app.dialog.is_none()
+        && !egui::Popup::is_any_open(ctx)
+        && shown
+            .zip(pointer)
+            .is_some_and(|(rect, pos)| rect.contains(pos))
+    {
+        moving = true;
+    }
+    let suppress = moving;
+    // A position the user dragged the picker to wins over the anchored one,
+    // kept inside the window so a resize cannot strand it offscreen.
+    let mut moved = ctx.data(|data| data.get_temp::<egui::Pos2>(moved_pos_id()));
+    if moving && down && delta != Vec2::ZERO {
+        let base = moved.unwrap_or(pos2(x, y));
+        let pos = clamp_moved(screen, base + delta, outer);
+        moved = Some(pos);
+        ctx.data_mut(|data| data.insert_temp(moved_pos_id(), pos));
+    }
+    if moving && !down {
+        moving = false;
+    }
+    ctx.data_mut(|data| data.insert_temp(moving_id(), moving));
+    let start = moved.map_or(pos2(x, y), |pos| clamp_moved(screen, pos, outer));
     let area = egui::Area::new(area_id())
-        .fixed_pos(pos2(x, y))
+        .fixed_pos(start)
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            Frame::new()
-                .fill(palette.overlay)
-                .stroke(Stroke::new(1.0, palette.outline))
-                .corner_radius(CornerRadius::same(theme::RADIUS + 4))
-                .inner_margin(Margin::same(10))
-                .shadow(palette.float_shadow())
-                .show(ui, |ui| {
-                    ui.set_width(WIDTH);
-                    ui.set_height(HEIGHT);
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    let body_height = HEIGHT - 44.0;
-                    ui.allocate_ui_with_layout(
-                        vec2(WIDTH, body_height),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| match tab {
-                            PickerTab::Emoji => emoji_tab(app, ui, &palette),
-                            PickerTab::Gifs => gif_tab(app, ui, &palette),
-                            PickerTab::Stickers => sticker_tab(app, ui, &palette),
-                        },
-                    );
-                    // Keep the tabs at the bottom when content is short.
-                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                        tabs(app, ui, &palette, tab);
+            ui.add_enabled_ui(!suppress, |ui| {
+                Frame::new()
+                    .fill(palette.overlay)
+                    .stroke(Stroke::new(1.0, palette.outline))
+                    .corner_radius(CornerRadius::same(theme::RADIUS + 4))
+                    .inner_margin(Margin::same(10))
+                    .shadow(palette.float_shadow())
+                    .show(ui, |ui| {
+                        ui.set_width(WIDTH);
+                        ui.set_height(HEIGHT);
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        let body_height = HEIGHT - 44.0;
+                        ui.allocate_ui_with_layout(
+                            vec2(WIDTH, body_height),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| match tab {
+                                PickerTab::Emoji => emoji_tab(app, ui, &palette),
+                                PickerTab::Gifs => gif_tab(app, ui, &palette),
+                                PickerTab::Stickers => sticker_tab(app, ui, &palette),
+                            },
+                        );
+                        // Keep the tabs at the bottom when content is short.
+                        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                            tabs(app, ui, &palette, tab);
+                        });
                     });
-                });
+            });
         });
+    let rect = area.response.rect;
+    ctx.data_mut(|data| data.insert_temp(rect_id(), rect));
+    // Set after the content so it wins over the widgets' own cursors.
+    if suppress {
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+    } else if drag_modifier(modifiers) && pointer.is_some_and(|pos| rect.contains(pos)) {
+        ctx.set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    if suppress {
+        ctx.request_repaint();
+    }
     // Close on outside clicks, except on the toggle button, a sticker menu, or
     // a dialog the picker opened.
-    let rect = area.response.rect;
     let clicked_outside = !egui::Popup::is_any_open(ctx)
         && app.dialog.is_none()
         && ctx.input(|input| {
@@ -134,6 +195,40 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     if clicked_outside {
         app.actions.push(Action::ClosePicker);
     }
+}
+
+/// Where the user last dragged the picker to, for as long as the app runs.
+fn moved_pos_id() -> egui::Id {
+    egui::Id::unique("picker-moved-pos")
+}
+
+/// The picker's rectangle as drawn last frame, to tell whether a press lands
+/// on it before this frame's content exists.
+fn rect_id() -> egui::Id {
+    egui::Id::unique("picker-rect")
+}
+
+/// Whether a drag of the picker is under way.
+fn moving_id() -> egui::Id {
+    egui::Id::unique("picker-moving")
+}
+
+/// The modifiers that turn a drag on the picker into a move: Alt, or
+/// Ctrl+Shift where the window manager keeps Alt+drag for itself (Hyprland and
+/// others bind it to moving windows, so the app never sees it).
+fn drag_modifier(modifiers: Modifiers) -> bool {
+    modifiers.alt || (modifiers.ctrl && modifiers.shift)
+}
+
+/// Keeps a dragged picker of `size` inside `screen`, so it can never be moved
+/// out of reach.
+fn clamp_moved(screen: Rect, pos: egui::Pos2, size: Vec2) -> egui::Pos2 {
+    let max_x = (screen.right() - size.x).max(screen.left());
+    let max_y = (screen.bottom() - size.y).max(screen.top());
+    pos2(
+        pos.x.clamp(screen.left(), max_x),
+        pos.y.clamp(screen.top(), max_y),
+    )
 }
 
 fn tabs(app: &mut App, ui: &mut egui::Ui, palette: &Palette, current: PickerTab) {
