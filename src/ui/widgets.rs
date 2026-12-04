@@ -1483,6 +1483,8 @@ pub enum Side {
 
 /// Corner radius of a message bubble.
 pub const BUBBLE_RADIUS: u8 = 10;
+/// Corner radius of the WhatsApp theme's tailless bubbles.
+const PLAIN_BUBBLE_RADIUS: u8 = 8;
 /// How far a bubble's tail reaches out from its side, and down from its top.
 pub const TAIL_WIDTH: f32 = 8.0;
 const TAIL_HEIGHT: f32 = 11.0;
@@ -1530,8 +1532,15 @@ pub fn bubble_shape(
         let outline = messages_balloon(rect, tail, MESSAGES_SCALE);
         return egui::Shape::mesh(fill_outline(&outline, color, 1.0 / pixels_per_point));
     }
-    let corners = bubble_corners(tail);
     let shadow = palette.bubble_shadow();
+    if palette.bubbles == theme::BubbleStyle::Plain {
+        let corners = CornerRadius::same(PLAIN_BUBBLE_RADIUS);
+        return egui::Shape::Vec(vec![
+            egui::Shape::Rect(shadow.as_shape(rect, corners)),
+            egui::Shape::rect_filled(rect, corners, fill),
+        ]);
+    }
+    let corners = bubble_corners(tail);
     let mut shapes = vec![egui::Shape::Rect(shadow.as_shape(rect, corners))];
     // The tail overlaps the bubble by a few points so no seam shows where
     // the two anti-aliased edges meet.
@@ -2640,6 +2649,29 @@ mod tests {
                 .iter()
                 .any(|shape| matches!(shape, egui::Shape::Path(_)))
         );
+    }
+
+    /// The WhatsApp theme's bubbles are a shadow and a radius-8 fill, with no
+    /// tail on any side.
+    #[test]
+    fn plain_bubbles_have_no_tail() {
+        let rect = Rect::from_min_size(pos2(100.0, 50.0), vec2(200.0, 40.0));
+        for palette in [Palette::whatsapp(), Palette::whatsapp_light()] {
+            for tail in [None, Some(Side::Left), Some(Side::Right)] {
+                let egui::Shape::Vec(shapes) =
+                    bubble_shape(&palette, rect, palette.bubble_out, tail, 2.0, SCREEN)
+                else {
+                    panic!("a bubble is a list of shapes");
+                };
+                let [egui::Shape::Rect(_shadow), egui::Shape::Rect(fill)] = shapes.as_slice()
+                else {
+                    panic!("a plain bubble is its shadow and its fill: {shapes:?}");
+                };
+                assert_eq!(fill.rect, rect);
+                assert_eq!(fill.corner_radius, CornerRadius::same(8));
+                assert_eq!(fill.fill, palette.bubble_out);
+            }
+        }
     }
 
     /// WhatsApp's bubbles are drawn exactly as before the Messages balloon
