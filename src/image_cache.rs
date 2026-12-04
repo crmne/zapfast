@@ -81,10 +81,57 @@ pub fn touch(ctx: &egui::Context, uri: &str) {
     }
 }
 
+/// Layout measurements are cheap to retain after evicting a picture's pixels.
+#[derive(Clone, Default)]
+struct PictureSizes(HashMap<egui::Id, (egui::Vec2, u64)>);
+
+pub fn size(ctx: &egui::Context, uri: &str) -> Option<egui::Vec2> {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|data| {
+        let sizes = data.get_temp_mut_or_default::<PictureSizes>(egui::Id::NULL);
+        let (size, used) = sizes.0.get_mut(&egui::Id::unique(uri))?;
+        *used = frame;
+        Some(*size)
+    })
+}
+
+pub fn record_size(ctx: &egui::Context, uri: &str, size: egui::Vec2) {
+    const MAX_SIZES: usize = 1024;
+    let frame = ctx.cumulative_frame_nr();
+    let changed = ctx.data_mut(|data| {
+        let sizes = &mut data
+            .get_temp_mut_or_default::<PictureSizes>(egui::Id::NULL)
+            .0;
+        let key = egui::Id::unique(uri);
+        if let Some((old_size, used)) = sizes.get_mut(&key) {
+            *used = frame;
+            return std::mem::replace(old_size, size) != size;
+        }
+        if sizes.len() >= MAX_SIZES
+            && let Some(oldest) = sizes
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(key, _)| *key)
+        {
+            sizes.remove(&oldest);
+        }
+        sizes.insert(key, (size, frame));
+        true
+    });
+    if changed {
+        ctx.request_repaint();
+    }
+}
+
 /// Forgets one image now rather than once it falls out of the resident
 /// window: the info panel frees its thumbnails when it closes. A later draw
 /// registers the bytes again.
 pub fn forget(ctx: &egui::Context, uri: &str) {
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<PictureSizes>(egui::Id::NULL)
+            .0
+            .remove(&egui::Id::unique(uri));
+    });
     let registry = registry(ctx);
     registry
         .0
