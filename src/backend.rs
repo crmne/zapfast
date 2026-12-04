@@ -24,6 +24,7 @@ mod sticker_maker;
 pub(crate) mod sticker_store;
 mod worker;
 pub use worker::{PINNED_CHATS, PLUS_PINNED_CHATS, host_owned_presence};
+pub(crate) use worker::{whatsapp_audio_mime, whatsapp_image_mime, whatsapp_video_mime};
 
 /// Result of a deletion request, without protocol errors crossing the bridge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
