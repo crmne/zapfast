@@ -329,21 +329,20 @@ and shows how much has been sent and, after the first second, about how long
 the rest takes; it leaves when the file has gone, or if the send fails. Its
 close button cancels the send, and nothing reaches the chat.
 
-Select a picture in the review area and click **Edit picture** to crop it
-before sending. The picture opens over the window with the region to keep marked, and you can drag that
-region by its edges and corners or move it whole. **Turn left** and **Turn
-right** turn the picture a quarter at a time, and **Reset** puts it back the way
-it started. Press Enter or click the check to keep the crop, or Escape or the
-close button to leave the picture as it was. Opened from the keyboard, the
-cropper puts focus on the check (**Keep this crop**), Tab moves between its
-buttons, and Enter or Space presses the focused one, so Enter on the close
-button cancels. The region itself moves and resizes with the pointer only.
+Select a picture in the review area and click **Edit picture** to crop or mark
+it before sending. Drag the crop's edges or corners to change the region, or
+drag inside to move it. The toolbar also has drawing, shapes, text, blur, and
+emoji tools. **Turn left** and **Turn right** rotate the picture; **Undo**
+removes the last change, and **Reset** starts over. **HD** is on by default;
+turn it off to send a smaller picture. Click **Done** to keep the edit, or
+press Escape or **Cancel** to discard it. When opened from the keyboard, focus
+starts on **Done**; Tab stays within the editor and Enter or Space presses the
+focused button. The canvas itself is edited with the pointer.
 
-Keeping a crop does not change the file you picked. ZapFast writes the cropped
+Keeping an edit does not change the file you picked. ZapFast writes the edited
 picture beside its other media and sends that one, keeping any see-through
-parts of it. Opening the cropper again
-starts from your original with the crop you chose, so you can widen it back out
-without a second pass over the picture.
+parts. Reopening the editor starts from your original with the crop and marks
+you chose, so you can adjust them without another pass over the saved picture.
 
 Pictures and videos sent as a WhatsApp album appear together in a grid, and so
 do four or more photos in a row from one person on one day, without captions.

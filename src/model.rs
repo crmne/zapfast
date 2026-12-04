@@ -2299,6 +2299,153 @@ pub enum PictureSource {
     Pasted(Arc<Vec<u8>>),
 }
 
+/// Markup coordinates refer to the turned, uncropped image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureShape {
+    Rectangle,
+    Ellipse,
+    Arrow,
+    Line,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureStamp {
+    Smile,
+    Heart,
+    Star,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PictureMark {
+    Stroke {
+        points: Vec<(f32, f32)>,
+        color: [u8; 3],
+        radius: f32,
+    },
+    Redact(PictureCrop),
+    Mosaic(PictureCrop),
+    Shape {
+        kind: PictureShape,
+        from: (f32, f32),
+        to: (f32, f32),
+        color: [u8; 3],
+        width: f32,
+        /// Arrowhead length in source pixels, chosen at the editor's display scale.
+        head: f32,
+        filled: bool,
+    },
+    Text {
+        at: (f32, f32),
+        /// Unclamped anchor across turns, so a turn and its inverse restore the mark.
+        logical_at: Option<(f32, f32)>,
+        text: String,
+        color: [u8; 3],
+        background: bool,
+        size: f32,
+    },
+    Stamp {
+        at: (f32, f32),
+        kind: PictureStamp,
+        color: [u8; 3],
+        size: f32,
+    },
+    Emoji {
+        at: (f32, f32),
+        emoji: String,
+        size: f32,
+    },
+}
+
+impl PictureMark {
+    fn turned(&mut self, clockwise: bool, width: u32, height: u32) {
+        match self {
+            Self::Stroke { points, .. } => {
+                for (x, y) in points {
+                    (*x, *y) = if clockwise {
+                        (height as f32 - *y, *x)
+                    } else {
+                        (*y, width as f32 - *x)
+                    };
+                }
+            }
+            Self::Redact(rect) | Self::Mosaic(rect) => {
+                *rect = if clockwise {
+                    rect.turned_clockwise(height)
+                } else {
+                    rect.turned_counter_clockwise(width)
+                };
+            }
+            Self::Shape { from, to, .. } => {
+                for (x, y) in [from, to] {
+                    (*x, *y) = if clockwise {
+                        (height as f32 - *y, *x)
+                    } else {
+                        (*y, width as f32 - *x)
+                    };
+                }
+            }
+            Self::Text {
+                at,
+                logical_at,
+                text,
+                size,
+                ..
+            } => {
+                let bounds = (
+                    text.chars().count().max(1) as f32 * *size * 0.6,
+                    *size * 1.3,
+                );
+                let turned = turned_mark_anchor_unbounded(
+                    logical_at.unwrap_or(*at),
+                    bounds,
+                    clockwise,
+                    width,
+                    height,
+                );
+                *logical_at = Some(turned);
+                *at = clamp_mark_anchor(turned, bounds, (height, width));
+            }
+            Self::Stamp { at, size, .. } | Self::Emoji { at, size, .. } => {
+                *at = turned_mark_anchor(*at, (*size, *size), clockwise, width, height);
+            }
+        }
+    }
+}
+
+fn turned_mark_anchor(
+    at: (f32, f32),
+    bounds: (f32, f32),
+    clockwise: bool,
+    width: u32,
+    height: u32,
+) -> (f32, f32) {
+    let turned = turned_mark_anchor_unbounded(at, bounds, clockwise, width, height);
+    clamp_mark_anchor(turned, bounds, (height, width))
+}
+
+fn turned_mark_anchor_unbounded(
+    at: (f32, f32),
+    bounds: (f32, f32),
+    clockwise: bool,
+    width: u32,
+    height: u32,
+) -> (f32, f32) {
+    let center = (at.0 + bounds.0 / 2.0, at.1 + bounds.1 / 2.0);
+    let (x, y) = if clockwise {
+        (height as f32 - center.1, center.0)
+    } else {
+        (center.1, width as f32 - center.0)
+    };
+    (x - bounds.0 / 2.0, y - bounds.1 / 2.0)
+}
+
+fn clamp_mark_anchor(at: (f32, f32), bounds: (f32, f32), size: (u32, u32)) -> (f32, f32) {
+    (
+        at.0.clamp(0.0, (size.0 as f32 - bounds.0).max(0.0)),
+        at.1.clamp(0.0, (size.1 as f32 - bounds.1).max(0.0)),
+    )
+}
+
 /// A staged picture on its way to being cropped and sent.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PictureEdit {
@@ -2312,6 +2459,8 @@ pub struct PictureEdit {
     pub crop: PictureCrop,
     /// Quarter turns clockwise already applied to the source.
     pub turns: u8,
+    pub marks: Vec<PictureMark>,
+    pub hd: bool,
 }
 
 impl PictureEdit {
@@ -2329,6 +2478,8 @@ impl PictureEdit {
             height: height.max(1),
             crop: PictureCrop::full(width, height),
             turns: 0,
+            marks: Vec::new(),
+            hd: true,
         }
     }
 
@@ -2342,8 +2493,11 @@ impl PictureEdit {
     }
 
     /// Turns the picture, carrying the selection round with it.
-    pub fn turned(self, clockwise: bool) -> Self {
+    pub fn turned(mut self, clockwise: bool) -> Self {
         let (width, height) = self.displayed_size();
+        for mark in &mut self.marks {
+            mark.turned(clockwise, width, height);
+        }
         let crop = if clockwise {
             self.crop.turned_clockwise(height)
         } else {
@@ -2367,8 +2521,178 @@ impl PictureEdit {
         Self {
             crop: PictureCrop::full(self.width, self.height),
             turns: 0,
+            marks: Vec::new(),
+            hd: true,
             ..self
         }
+    }
+}
+
+#[cfg(test)]
+mod picture_mark_tests {
+    use super::*;
+
+    #[test]
+    fn turning_and_resetting_carry_and_clear_marks() {
+        let mut edit = PictureEdit::new(
+            1,
+            PictureSource::Pasted(Arc::new(vec![255; 8 * 6 * 4])),
+            8,
+            6,
+        );
+        edit.marks.push(PictureMark::Stroke {
+            points: vec![(0.0, 0.0), (7.0, 5.0)],
+            color: [255, 0, 0],
+            radius: 2.0,
+        });
+        edit.marks.push(PictureMark::Redact(PictureCrop {
+            x: 1,
+            y: 2,
+            width: 3,
+            height: 2,
+        }));
+        let turned = edit.turned(true);
+        assert_eq!(turned.displayed_size(), (6, 8));
+        assert_eq!(
+            turned.marks[0],
+            PictureMark::Stroke {
+                points: vec![(6.0, 0.0), (1.0, 7.0)],
+                color: [255, 0, 0],
+                radius: 2.0,
+            }
+        );
+        assert_eq!(
+            turned.marks[1],
+            PictureMark::Redact(PictureCrop {
+                x: 2,
+                y: 1,
+                width: 2,
+                height: 3,
+            })
+        );
+        let reset = turned.reset();
+        assert_eq!(reset.turns, 0);
+        assert!(reset.marks.is_empty());
+        assert_eq!(reset.crop, PictureCrop::full(8, 6));
+    }
+
+    #[test]
+    fn turning_keeps_square_and_text_marks_inside_the_picture() {
+        let mut edit = PictureEdit::new(
+            1,
+            PictureSource::Pasted(Arc::new(vec![255; 100 * 100 * 4])),
+            100,
+            100,
+        );
+        edit.marks.push(PictureMark::Emoji {
+            at: (10.0, 0.0),
+            emoji: "🙂".into(),
+            size: 20.0,
+        });
+        edit.marks.push(PictureMark::Text {
+            at: (10.0, 0.0),
+            logical_at: None,
+            text: "Hi".into(),
+            color: [255, 255, 255],
+            background: false,
+            size: 20.0,
+        });
+        let turned = edit.turned(true);
+        assert!(matches!(
+            turned.marks[0],
+            PictureMark::Emoji {
+                at: (80.0, 10.0),
+                ..
+            }
+        ));
+        assert!(matches!(
+            turned.marks[1],
+            PictureMark::Text {
+                at: (75.0, 9.0),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn turning_a_clamped_label_back_restores_its_logical_position() {
+        let mut edit = PictureEdit::new(
+            1,
+            PictureSource::Pasted(Arc::new(vec![255; 100 * 100 * 4])),
+            100,
+            100,
+        );
+        edit.marks.push(PictureMark::Text {
+            at: (0.0, 0.0),
+            logical_at: None,
+            text: "Hello".into(),
+            color: [255, 255, 255],
+            background: false,
+            size: 20.0,
+        });
+        let turned = edit.turned(true);
+        let PictureMark::Text { at, .. } = &turned.marks[0] else {
+            unreachable!()
+        };
+        assert!((at.0 - 40.0).abs() < 0.001 && (at.1 - 17.0).abs() < 0.001);
+        let restored = turned.turned(false);
+        let PictureMark::Text { at, .. } = &restored.marks[0] else {
+            unreachable!()
+        };
+        assert!(at.0.abs() < 0.001 && at.1.abs() < 0.001);
+    }
+
+    #[test]
+    fn turning_keeps_a_label_and_emoji_inside_a_rotated_crop() {
+        let mut edit = PictureEdit::new(
+            1,
+            PictureSource::Pasted(Arc::new(vec![255; 100 * 100 * 4])),
+            100,
+            100,
+        );
+        edit.crop = PictureCrop {
+            x: 20,
+            y: 20,
+            width: 40,
+            height: 40,
+        };
+        edit.marks.push(PictureMark::Text {
+            at: (25.0, 20.0),
+            logical_at: None,
+            text: "Hi".into(),
+            color: [255, 255, 255],
+            background: false,
+            size: 20.0,
+        });
+        edit.marks.push(PictureMark::Emoji {
+            at: (25.0, 20.0),
+            emoji: "🙂".into(),
+            size: 20.0,
+        });
+        let turned = edit.turned(true);
+        assert_eq!(
+            turned.crop,
+            PictureCrop {
+                x: 40,
+                y: 20,
+                width: 40,
+                height: 40
+            }
+        );
+        assert!(matches!(
+            turned.marks[0],
+            PictureMark::Text {
+                at: (55.0, 24.0),
+                ..
+            }
+        ));
+        assert!(matches!(
+            turned.marks[1],
+            PictureMark::Emoji {
+                at: (60.0, 25.0),
+                ..
+            }
+        ));
     }
 }
 
@@ -2382,6 +2706,8 @@ pub struct PictureOrigin {
     pub height: u32,
     pub crop: PictureCrop,
     pub turns: u8,
+    pub marks: Vec<PictureMark>,
+    pub hd: bool,
 }
 
 /// A picture on its way to becoming a sticker.

@@ -744,6 +744,14 @@ pub struct App {
     /// they came from. Cropping a pasted picture leaves a file where the strip
     /// had the pixels, so the cropper has to draw from the buffer itself.
     pub picture_texture: Option<(usize, egui::TextureHandle)>,
+    /// Bounded pixels prepared by the backend when a pasted original is reopened.
+    pub picture_preview_ready: Option<(AttachmentId, egui::ColorImage)>,
+    /// Most recent marked preview requested from the backend, keyed by edit state.
+    pub picture_marked_requested: Option<crate::model::PictureEdit>,
+    /// The backend's rendered pixels for completed marks.
+    pub picture_marked_ready: Option<(crate::model::PictureEdit, egui::ColorImage)>,
+    /// A window-local texture for those pixels.
+    pub picture_marked_texture: Option<(crate::model::PictureEdit, egui::TextureHandle)>,
     /// A pack shared in a chat, being viewed: the pack and its publisher.
     pub sticker_preview: Option<(StickerPack, String)>,
     /// Whether the viewed pack is still downloading.
@@ -1721,6 +1729,10 @@ impl App {
             picture_applying: Default::default(),
             picture_origins: Default::default(),
             picture_texture: None,
+            picture_preview_ready: None,
+            picture_marked_requested: None,
+            picture_marked_ready: None,
+            picture_marked_texture: None,
             scrolling: fastframe_scroll::Scrolling::default(),
             scroll_route: ScrollRoute::default(),
             page: Page::Chats,
@@ -2738,6 +2750,7 @@ impl App {
         self.call_remote_texture = None;
         self.call_member_textures.clear();
         self.picture_texture = None;
+        self.picture_marked_texture = None;
         for staged in self.pending.iter_mut().chain(
             self.accounts
                 .iter_mut()
@@ -4849,6 +4862,15 @@ impl App {
                 }
             }
             Event::PicturePreviewReady { target, image } => {
+                if !self.events_hidden
+                    && self.picture_edit.as_ref().is_some_and(|edit| {
+                        edit.target == target
+                            && matches!(edit.source, crate::model::PictureSource::Pasted(_))
+                    })
+                    && let Some(preview) = image.as_ref()
+                {
+                    self.picture_preview_ready = Some((target, preview.clone()));
+                }
                 // A stable attachment id and this account's drafts prevent a late
                 // preview from landing on another file or account's composer.
                 let staged = if self.events_hidden {
@@ -4869,6 +4891,20 @@ impl App {
                     staged.preview = Some(std::sync::Arc::new(
                         image.unwrap_or_else(egui::ColorImage::example),
                     ));
+                }
+            }
+            Event::MarkedPicturePreviewReady { edit, image } => {
+                let current = !self.events_hidden
+                    && self.picture_edit.as_ref().is_some_and(|current| {
+                        crate::ui::image_editor::preview_key(current) == edit
+                    });
+                if current && let Some(image) = image {
+                    self.picture_marked_ready = Some((edit, image));
+                    self.picture_marked_texture = None;
+                } else if self.picture_marked_requested.as_ref() == Some(&edit) && !current {
+                    // A newer mark overtook this render. If undo later returns
+                    // to it, the editor must be allowed to request it again.
+                    self.picture_marked_requested = None;
                 }
             }
 
@@ -6894,6 +6930,26 @@ impl App {
             }
             return;
         }
+        let pending_edit = self
+            .picture_edit
+            .as_ref()
+            .is_some_and(|edit| self.pending.iter().any(|staged| staged.id == edit.target))
+            || self
+                .picture_applying
+                .keys()
+                .any(|id| self.pending.iter().any(|staged| staged.id == *id));
+        if pending_edit {
+            let restore_mentions = self.composer.trim().is_empty() && self.editing.is_none();
+            self.restore_text(&chat, caption);
+            if restore_mentions {
+                self.composer_mentions = selected;
+            }
+            self.toast_error(crate::i18n::gettext(
+                self.locale,
+                "Finish editing the picture before sending",
+            ));
+            return;
+        }
         if self.pending.is_empty() {
             return;
         }
@@ -8569,8 +8625,19 @@ impl App {
                 self.set_pending_view_once(view_once);
             }
             Action::EditPicture(target) => {
+                if self.picture_applying.contains_key(&target) {
+                    self.toast_error(crate::i18n::gettext(
+                        self.locale,
+                        "Wait for the picture edit to finish",
+                    ));
+                    return;
+                }
                 // Whatever was being waited for is not what is wanted now.
                 self.picture_inspecting = None;
+                self.picture_preview_ready = None;
+                self.picture_marked_requested = None;
+                self.picture_marked_ready = None;
+                self.picture_marked_texture = None;
                 self.picture_edit_followed = Some(crate::ui::overlay::followed(ctx));
                 // Read out before anything is written back, so the borrow of
                 // the strip ends here.
@@ -8605,6 +8672,14 @@ impl App {
                     // with the crop it had, so cropping it again does not
                     // stack another lossy pass on the one before it.
                     if let Some(origin) = self.picture_origins.get(&target).cloned() {
+                        if let crate::model::PictureSource::Pasted(rgba) = &origin.source {
+                            self.backend.send(Command::PreparePicturePreview {
+                                target,
+                                width: origin.width as usize,
+                                height: origin.height as usize,
+                                rgba: rgba.clone(),
+                            });
+                        }
                         self.picture_edit = Some(crate::model::PictureEdit {
                             target,
                             source: origin.source,
@@ -8612,6 +8687,8 @@ impl App {
                             height: origin.height,
                             crop: origin.crop,
                             turns: origin.turns,
+                            marks: origin.marks,
+                            hd: origin.hd,
                         });
                     } else if Pending::is_picture_file(&path) {
                         // Its size has to be read before the cropper can open
@@ -8623,6 +8700,11 @@ impl App {
             }
             Action::ApplyPictureEdit => {
                 if let Some(edit) = self.picture_edit.take() {
+                    self.picture_preview_ready = None;
+                    self.picture_marked_requested = None;
+                    self.picture_marked_ready = None;
+                    self.picture_marked_texture = None;
+                    crate::ui::image_editor::clear_session(ctx);
                     // Held against the attachment until the file lands, so a
                     // second edit started meanwhile cannot take its origin.
                     self.picture_applying.insert(
@@ -8633,6 +8715,8 @@ impl App {
                             height: edit.height,
                             crop: edit.crop,
                             turns: edit.turns,
+                            marks: edit.marks.clone(),
+                            hd: edit.hd,
                         },
                     );
                     self.backend.send(Command::ApplyPictureEdit {
@@ -8642,12 +8726,19 @@ impl App {
                         height: edit.height,
                         crop: edit.crop,
                         turns: edit.turns,
+                        marks: edit.marks,
+                        hd: edit.hd,
                     });
                 }
             }
             Action::CancelPictureEdit => {
                 self.picture_edit = None;
                 self.picture_inspecting = None;
+                self.picture_preview_ready = None;
+                self.picture_marked_requested = None;
+                self.picture_marked_ready = None;
+                self.picture_marked_texture = None;
+                crate::ui::image_editor::clear_session(ctx);
             }
             Action::ClearPending => {
                 self.composer.clear();
@@ -13595,6 +13686,8 @@ mod tests {
                 height: 6,
                 crop: crate::model::PictureCrop::full(8, 6),
                 turns: 0,
+                marks: Vec::new(),
+                hd: true,
             },
         );
         let first_id = app.account().id.clone();
@@ -13623,10 +13716,10 @@ mod tests {
         let (backend, mut commands, _) = Backend::recording_with_events();
         let mut app = App::headless(AppDirs::under(root.path()), Settings::default()).0;
         app.account_mut().backend = backend;
-        let rgba = std::sync::Arc::new([80, 120, 180, 255].repeat(2048 * 2));
+        let rgba = std::sync::Arc::new([80, 120, 180, 255].repeat(4096 * 4));
         let picture = || Pending::Picture {
-            width: 2048,
-            height: 2,
+            width: 4096,
+            height: 4,
             rgba: rgba.clone(),
             texture: None,
         };
@@ -13654,7 +13747,7 @@ mod tests {
             },
             true,
         );
-        assert_eq!(app.pending[0].preview.as_ref().unwrap().size, [1024, 1]);
+        assert_eq!(app.pending[0].preview.as_ref().unwrap().size, [2048, 2]);
         app.apply_backend_event(
             Event::PictureEdited {
                 target,
@@ -23013,6 +23106,8 @@ mod tests {
                 height: 4,
                 crop: crate::model::PictureCrop::full(4, 4),
                 turns: 0,
+                marks: Vec::new(),
+                hd: true,
             },
         );
         // Unstaged while its crop is still being written.
@@ -23066,6 +23161,62 @@ mod tests {
             ),
             "and the first picture was still replaced by its own crop"
         );
+    }
+
+    #[test]
+    fn an_exporting_picture_cannot_be_reopened_until_its_result_arrives() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let source = std::path::PathBuf::from("/fixture/photo.png");
+        let target = app.stage(Pending::File(source.clone()));
+        app.picture_applying.insert(
+            target,
+            crate::model::PictureOrigin {
+                source: crate::model::PictureSource::File(source),
+                width: 4,
+                height: 4,
+                crop: crate::model::PictureCrop::full(4, 4),
+                turns: 0,
+                marks: Vec::new(),
+                hd: true,
+            },
+        );
+        app.apply(Action::EditPicture(target), &egui::Context::default());
+        assert!(app.picture_edit.is_none());
+        assert!(app.picture_inspecting.is_none());
+        assert!(app.picture_applying.contains_key(&target));
+    }
+
+    #[test]
+    fn reopening_a_pasted_original_prepares_its_preview_on_the_backend() {
+        let root = tempfile::tempdir().unwrap();
+        let (backend, mut commands, _) = Backend::recording_with_events();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        app.account_mut().backend = backend;
+        let target = app.stage(Pending::File("/fixture/edited.jpg".into()));
+        let rgba = std::sync::Arc::new(vec![255; 4 * 4 * 4]);
+        app.picture_origins.insert(
+            target,
+            crate::model::PictureOrigin {
+                source: crate::model::PictureSource::Pasted(rgba.clone()),
+                width: 4,
+                height: 4,
+                crop: crate::model::PictureCrop::full(4, 4),
+                turns: 0,
+                marks: Vec::new(),
+                hd: true,
+            },
+        );
+        app.apply(Action::EditPicture(target), &egui::Context::default());
+        assert!(matches!(
+            commands.try_recv().unwrap(),
+            Command::PreparePicturePreview {
+                target: requested,
+                width: 4,
+                height: 4,
+                rgba: sent,
+            } if requested == target && std::sync::Arc::ptr_eq(&rgba, &sent)
+        ));
     }
 
     #[test]

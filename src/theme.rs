@@ -808,13 +808,18 @@ fn primary_font() -> fastframe_fonts::Primary {
 /// for the scripts it lacks, hinted as the desktop asks. Inter also draws
 /// the [`tabular`] timers.
 fn install_fonts(ctx: &egui::Context) {
+    ctx.set_fonts(font_definitions());
+}
+
+/// The same faces and fallback order used by the interface, for image text.
+pub(crate) fn font_definitions() -> egui::FontDefinitions {
     let primary = primary_font();
     let mut fonts = fastframe_fonts::FontSetup::default()
         .primary(primary)
         .definitions();
     add_tabular(&mut fonts);
     text_rendering().apply_to(&mut fonts);
-    ctx.set_fonts(fonts);
+    fonts
 }
 
 /// Registers Inter at each weight as the [`tabular`] families, each falling
@@ -915,11 +920,13 @@ fastframe_icons::icons! {
         CircleX => lucide "circle-x",
         Clock => lucide "clock",
         Contact => "contact",
+        Crop => "crop",
         DeliveryTick => "delivery-tick",
         DeliveryTicks => "delivery-ticks",
         Copy => lucide "copy",
         Download => "download",
         Timer => "timer",
+        Undo => "undo",
         Ellipsis => lucide "ellipsis",
         Eraser => "eraser",
         ExternalLink => lucide "external-link",

@@ -3889,6 +3889,26 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     height,
                 ));
             }
+            "marked-photo" => {
+                let (photo, _) = sample_files(app);
+                let (width, height) = image::image_dimensions(&photo).unwrap_or((4, 3));
+                let target = app.stage(crate::app::Pending::File(photo.clone()));
+                let mut edit = crate::model::PictureEdit::new(
+                    target,
+                    crate::model::PictureSource::File(photo),
+                    width,
+                    height,
+                );
+                edit.marks.push(crate::model::PictureMark::Stroke {
+                    points: vec![
+                        (width as f32 * 0.2, height as f32 * 0.2),
+                        (width as f32 * 0.8, height as f32 * 0.7),
+                    ],
+                    color: [246, 70, 80],
+                    radius: width as f32 * 0.01,
+                });
+                app.picture_edit = Some(edit);
+            }
             "archived" => app.show_archived = true,
             "labels" | "label-chips" => labels_sample(app),
             "label-filter" => {
@@ -9395,14 +9415,18 @@ mod tests {
         // What keeping a crop leaves behind: a file in the strip, and the
         // pixels it came from remembered against that attachment.
         app.pending[at].item = crate::app::Pending::File("/fixture/edited.jpg".into());
+        app.pending[at].preview = None;
+        app.picture_texture = None;
         app.picture_origins.insert(
             target,
             crate::model::PictureOrigin {
-                source: crate::model::PictureSource::Pasted(rgba),
+                source: crate::model::PictureSource::Pasted(rgba.clone()),
                 width,
                 height,
                 crop: crate::model::PictureCrop::full(width, height),
                 turns: 0,
+                marks: Vec::new(),
+                hd: true,
             },
         );
         app.actions.push(crate::model::Action::EditPicture(target));
@@ -9414,10 +9438,47 @@ mod tests {
             ),
             "the cropper opened on the pixels it came from"
         );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.picture_texture.is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            render(&mut app, &ctx);
+        }
         assert!(
             app.picture_texture.is_some(),
-            "and found something to draw them with, rather than an empty frame"
+            "backend preview reached the editor"
         );
+        let reopened = egui::Context::default();
+        app.attach(&reopened);
+        assert!(
+            app.picture_texture.is_none(),
+            "a new window drops the old texture"
+        );
+        render(&mut app, &reopened);
+        assert!(
+            app.picture_texture.is_some(),
+            "the prepared pixels recreate the editor texture after reopening"
+        );
+    }
+
+    #[test]
+    fn marked_editor_reuses_rendered_pixels_after_window_recreation() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("marked-photo"));
+        render(&mut app, &ctx);
+        let edit = app.picture_edit.as_ref().expect("editor is open");
+        let key = crate::ui::image_editor::preview_key(edit);
+        assert_eq!(app.picture_marked_requested.as_ref(), Some(&key));
+        app.picture_marked_ready = Some((key, egui::ColorImage::example()));
+        render(&mut app, &ctx);
+        assert!(app.picture_marked_texture.is_some());
+
+        let reopened = egui::Context::default();
+        app.attach(&reopened);
+        assert!(app.picture_marked_texture.is_none());
+        render(&mut app, &reopened);
+        assert!(app.picture_marked_texture.is_some());
     }
 
     #[test]
@@ -13421,7 +13482,7 @@ mod tests {
         else {
             panic!("uploaded bounded preview")
         };
-        assert_eq!(texture.size(), [1024, 512]);
+        assert_eq!(texture.size(), [2048, 1024]);
         let new_ctx = egui::Context::default();
         app.attach(&new_ctx);
         render(&mut app, &new_ctx);
@@ -13432,7 +13493,7 @@ mod tests {
         else {
             panic!("preview reuploaded to the new window")
         };
-        assert_eq!(texture.size(), [1024, 512]);
+        assert_eq!(texture.size(), [2048, 1024]);
         assert!(new_ctx.tex_manager().read().meta(texture.id()).is_some());
     }
 
