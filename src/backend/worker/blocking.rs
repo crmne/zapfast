@@ -60,6 +60,7 @@ impl Worker {
                 }
             }
             self.blocklist.ids = Some(ids);
+            self.stop_status_for_blocked();
         }
         self.blocklist.loading = false;
         self.publish_blocklist(None);
@@ -117,6 +118,7 @@ impl Worker {
         } else {
             ids.remove(&chat);
         }
+        self.stop_status_for_blocked();
         self.publish_blocklist(None);
         self.fetch_blocklist();
     }

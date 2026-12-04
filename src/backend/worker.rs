@@ -62,6 +62,7 @@ mod poll_history;
 mod polls;
 mod prefetch;
 mod star_recovery;
+mod statuses;
 mod sticker_pace;
 mod stickers;
 #[cfg(test)]
@@ -535,10 +536,13 @@ pub(crate) fn measure_media(dir: &Path) -> io::Result<crate::model::StorageStats
 }
 
 /// Deletes the files under `dir`, the account's media cache, leaving the
-/// folders and any download still being written.
-pub(crate) fn clear_media(dir: &Path) -> io::Result<()> {
+/// folders, any download still being written, and the files in `keep`.
+pub(crate) fn clear_media(dir: &Path, keep: &[PathBuf]) -> io::Result<()> {
     let mut failed = None;
     walk_media(dir, &mut |path, _| {
+        if keep.iter().any(|kept| kept == path) {
+            return Ok(());
+        }
         if let Err(error) = std::fs::remove_file(path) {
             failed = Some(error);
         }
@@ -1001,6 +1005,7 @@ pub async fn run(
                 .is_ok());
     let mut worker = Worker {
         cache_drops_after_commit: Default::default(),
+        status_posts: Default::default(),
         privacy_ready: privacy_confirmed,
         privacy_confirmed,
         privacy_snapshot,
@@ -1222,6 +1227,7 @@ pub async fn run(
                 worker.emit_chats();
             }
             _ = tick.tick() => {
+                worker.tick_statuses();
                 worker.watch_link();
                 worker.reveal_unconfirmed_after_grace();
                 worker.settle_presence();
@@ -1276,6 +1282,54 @@ impl Worker {
     /// Handles one event from the protocol runtime.
     async fn runtime_event(&mut self, event: RuntimeEvent) {
         match event {
+            RuntimeEvent::StatusMedia {
+                sender,
+                id,
+                token,
+                result,
+            } => self.status_media_ready(&sender, &id, token, result),
+            RuntimeEvent::StatusPublished {
+                token,
+                recipients,
+                privacy,
+                result,
+            } => self.status_published(token, recipients, privacy, result),
+            RuntimeEvent::StatusDeleted {
+                session,
+                id,
+                result,
+            } => {
+                if session == self.account_session {
+                    self.status_deleted(id, result);
+                }
+            }
+            RuntimeEvent::StatusStickerPrepared {
+                session,
+                sender,
+                id,
+                result,
+            } => {
+                if session == self.account_session {
+                    self.status_sticker_ready(sender, id, result);
+                } else if let Ok((row, _)) = &result {
+                    // The account it was staged for is gone.
+                    statuses::discard_staged_file(row);
+                }
+            }
+            RuntimeEvent::StatusReplySent {
+                session,
+                sender,
+                id,
+                text,
+                reaction,
+                outgoing,
+                result,
+            } => {
+                if session == self.account_session {
+                    self.status_reply_sent(sender, id, text, reaction, outgoing, result)
+                        .await;
+                }
+            }
             RuntimeEvent::WhatsApp { session, event } => {
                 self.whatsapp_event(session, event).await;
             }
@@ -1316,6 +1370,44 @@ const EVENT_BATCH: usize = 500;
 const EVENT_BATCH_TIME: Duration = Duration::from_millis(250);
 
 enum RuntimeEvent {
+    StatusStickerPrepared {
+        session: u64,
+        sender: String,
+        id: String,
+        result: Result<(Box<Message>, Vec<u8>), String>,
+    },
+    StatusReplySent {
+        session: u64,
+        sender: String,
+        id: String,
+        text: String,
+        reaction: bool,
+        outgoing: Option<String>,
+        result: Result<whatsapp_rust::send::SendResult, String>,
+    },
+    StatusDeleted {
+        session: u64,
+        id: String,
+        result: Result<(), String>,
+    },
+    StatusPublished {
+        token: u64,
+        recipients: Vec<Jid>,
+        privacy: whatsapp_rust::StatusPrivacySetting,
+        result: Result<
+            (
+                whatsapp_rust::send::SendResult,
+                Option<(PathBuf, tempfile::TempDir)>,
+            ),
+            String,
+        >,
+    },
+    StatusMedia {
+        sender: String,
+        id: String,
+        token: u64,
+        result: Result<(PathBuf, tempfile::TempDir), String>,
+    },
     /// A callback from a connection's event handler, under the session that
     /// started it.
     WhatsApp {
@@ -1512,6 +1604,7 @@ struct Worker {
     /// Cached files whose removal waits for the open archive batch to
     /// commit: should it roll back, their messages still point at them.
     cache_drops_after_commit: std::sync::Mutex<Vec<std::path::PathBuf>>,
+    status_posts: statuses::Posts,
     /// Private content may reach the UI.
     privacy_ready: bool,
     /// Phone lock state is known to be mirrored in the archive.
@@ -1815,6 +1908,7 @@ struct ParsedHistory {
     lids: Vec<(String, String)>,
     /// Recent phone stickers included with history sync.
     stickers: Vec<wa::StickerMetadata>,
+    statuses: Vec<wa::WebMessageInfo>,
 }
 
 /// A phone-history request waiting for its chunk.
@@ -2050,6 +2144,11 @@ impl Worker {
                 event,
                 Event::Blocklist { .. }
                     | Event::BlocklistMapped { .. }
+                    | Event::StatusViews { .. }
+                    | Event::StatusLocalState { .. }
+                    | Event::StatusDeletable(_)
+                    | Event::StatusAudiences(_)
+                    | Event::Statuses(_)
                     | Event::Chats(_)
                     | Event::Drafts(_)
                     | Event::ChatHits { .. }
@@ -2676,16 +2775,21 @@ impl Worker {
         }
         self.emit(Event::LinkPreviewsDisabled(self.link_previews_disabled));
         self.emit(Event::Contacts(self.contacts.values().cloned().collect()));
+        self.load_status_audiences();
+        self.restore_statuses();
         self.emit_chats();
     }
 
     /// Measures the media cache off the runtime, emptying it first when
     /// `clear`, and hands the result back as `Command::StorageMeasured`.
-    fn measure_storage(&mut self, token: u64, clear: bool) {
+    fn measure_storage(&mut self, token: u64, clear: Option<Vec<PathBuf>>) {
         let dir = self.dirs.media_cache_dir();
         let commands = self.commands.clone();
         tokio::task::spawn_blocking(move || {
-            if clear && clear_media(&dir).is_err() {
+            let cleared = clear.is_some();
+            if let Some(keep) = clear
+                && clear_media(&dir, &keep).is_err()
+            {
                 log::warn!("could not delete every cached attachment");
             }
             let stats = match measure_media(&dir) {
@@ -2698,7 +2802,7 @@ impl Worker {
             let _ = commands.send(Command::StorageMeasured {
                 stats,
                 token,
-                cleared: clear,
+                cleared,
             });
         });
     }
@@ -3544,6 +3648,7 @@ impl Worker {
         }
         self.privacy_ready = true;
         self.load_state();
+        self.emit_statuses();
         self.publish_blocklist(None);
         self.emit(Event::Syncing(self.syncing));
         // A call that was withheld while the locks were unknown is re-sent now that they are: the
@@ -3613,11 +3718,27 @@ impl Worker {
             }
             removed
         });
-        if changed || blocks_changed {
+        // Status updates come from contacts with no chat as often as not:
+        // their move alone still tells the window to follow the new id.
+        if self
+            .archive
+            .remap_status_identity(&lid_chat, &chat)
+            .is_err()
+        {
+            log::warn!("could not remap saved status updates");
+        }
+        let statuses_moved = self.status_posts.remap(&lid_chat, &chat);
+        if changed || blocks_changed || statuses_moved {
             // Separate events could expose either the old or the new id
             // without its lock for one frame. Apply both snapshots together.
             self.emit_chats_mapped(Some((lid_chat.clone(), chat.clone())));
         }
+        if statuses_moved {
+            self.prune_status_media();
+            self.emit_statuses();
+        }
+        // A recipient captured by privacy id may already be blocked by number.
+        self.stop_status_for_blocked();
         match self.archive.removed_message_ids(&chat) {
             Ok(ids) => {
                 for id in ids {
@@ -4288,6 +4409,7 @@ impl Worker {
                 self.drop_own_chat_calls();
                 self.set_status(LinkStatus::Connected);
                 self.fetch_blocklist();
+                self.load_status_audiences();
                 self.retry_message_removals();
                 // A new connection may reach a phone that was away before.
                 self.older_warned.clear();
@@ -4928,6 +5050,7 @@ impl Worker {
         self.privacy_warned = false;
         self.privacy_recovering = false;
         self.privacy_retry = Instant::now();
+        self.status_posts.clear();
         self.set_status(LinkStatus::LoggedOut);
         // Recreate the store so the next connection starts linking.
         self.start_bot().await;
@@ -4970,6 +5093,10 @@ impl Worker {
 
     fn on_receipt(&mut self, receipt: &wa_events::Receipt) {
         self.learn_source(&receipt.source);
+        if receipt.source.chat.is_status_broadcast() {
+            self.status_receipt(receipt);
+            return;
+        }
         let chat = self.canonical(&receipt.source.chat);
         log::debug!(
             "receipt {:?} from {} (chat {chat}, from me: {}, offline: {}) for {:?}",
@@ -5298,6 +5425,7 @@ impl Worker {
     fn ingest(&mut self, message: &Arc<wa::Message>, info: &MessageInfo) {
         self.learn_source(&info.source);
         if info.source.chat.is_status_broadcast() {
+            self.ingest_status(message, info);
             return;
         }
         let Some(chat) = self.message_chat(info) else {
@@ -6988,6 +7116,9 @@ impl Worker {
         for (id, _, _) in &filed {
             self.emit_chat(id);
         }
+        // After the chats: a contact this chunk locks must reach the window
+        // locked before any of their updates do.
+        self.ingest_status_history(parsed.statuses);
         for chat in media_changed_in {
             self.emit(Event::ChatSharedChanged(chat));
         }
@@ -7827,8 +7958,8 @@ impl Worker {
                     });
                 });
             }
-            Command::LoadStorageStats { token } => self.measure_storage(token, false),
-            Command::ClearMediaCache { token } => self.measure_storage(token, true),
+            Command::LoadStorageStats { token } => self.measure_storage(token, None),
+            Command::ClearMediaCache { token, keep } => self.measure_storage(token, Some(keep)),
             Command::StorageMeasured {
                 stats,
                 token,
@@ -9187,6 +9318,42 @@ impl Worker {
                 self.stop_bot().await;
                 self.start_bot().await;
             }
+            Command::MarkStatusSeen { sender, id } => self.mark_status_seen(sender, id),
+            Command::PickStatusMedia { token } => self.pick_status_media(token),
+            Command::DeleteStatus(id) => self.delete_status(id),
+            Command::SaveStatusAudience(audience) => {
+                let result = self.save_status_audience(audience);
+                self.emit(Event::StatusAudienceSaved(result));
+            }
+            Command::RenderStatusPhoto {
+                target,
+                revision,
+                path,
+                scene,
+                apply,
+            } => {
+                let events = self.events.clone();
+                let waker = self.waker.clone();
+                let dir = self.dirs.media_cache_dir().join("edited");
+                tokio::task::spawn_blocking(move || {
+                    let event = crate::backend::render_status_photo(
+                        target, revision, &path, &scene, apply, &dir,
+                    );
+                    let _ = events.send(event);
+                    waker.wake();
+                });
+            }
+            Command::PublishStatus { draft, audience } => self.publish_status(draft, audience),
+            Command::ReplyStatusSticker { sender, id, path } => {
+                self.reply_status_sticker(sender, id, path)
+            }
+            Command::ReplyStatus {
+                sender,
+                id,
+                text,
+                reaction,
+            } => self.reply_status(sender, id, text, reaction),
+            Command::DownloadStatus { sender, id } => self.download_status(&sender, &id),
             Command::Shutdown => {}
             Command::OlderSent {
                 chat,
@@ -14582,13 +14749,23 @@ pub(super) async fn file_outbound(
 fn parse_history(compressed: &[u8]) -> Result<ParsedHistory, String> {
     let mut stream = HistorySyncStream::new(compressed, MAX_DECOMPRESSED);
     let mut chats = Vec::new();
+    let mut statuses = Vec::new();
     loop {
         let conversation = match stream.next_conversation() {
             Ok(Some(conversation)) => conversation,
             Ok(None) => break,
             Err(error) => return Err(error.to_string()),
         };
-        chats.push(parse_conversation(conversation));
+        if conversation.id == "status@broadcast" {
+            statuses.extend(
+                conversation
+                    .messages
+                    .iter()
+                    .filter_map(|entry| entry.message.as_option().cloned()),
+            );
+        } else {
+            chats.push(parse_conversation(conversation));
+        }
     }
     let remainder = stream.remainder().map_err(|error| error.to_string())?;
     let push_names = remainder
@@ -14601,11 +14778,13 @@ fn parse_history(compressed: &[u8]) -> Result<ParsedHistory, String> {
         .iter()
         .filter_map(|entry| Some((entry.lid_jid.clone()?, entry.pn_jid.clone()?)))
         .collect();
+    statuses.extend(remainder.status_v3_messages);
     Ok(ParsedHistory {
         chats,
         push_names,
         lids,
         stickers: remainder.recent_stickers,
+        statuses,
     })
 }
 
@@ -16980,6 +17159,7 @@ mod tests {
                     push_names: Vec::new(),
                     lids: Vec::new(),
                     stickers: Vec::new(),
+                    statuses: Vec::new(),
                 },
                 true,
             );
@@ -20718,6 +20898,7 @@ mod receipt_tests {
             std::env::temp_dir().join(format!("zapfast-worker-test-{}-{n}", std::process::id()));
         let worker = Worker {
             cache_drops_after_commit: Default::default(),
+            status_posts: Default::default(),
             privacy_ready: true,
             privacy_confirmed: true,
             privacy_snapshot: false,
@@ -21229,6 +21410,7 @@ mod receipt_tests {
                 push_names: Vec::new(),
                 lids: Vec::new(),
                 stickers: Vec::new(),
+                statuses: Vec::new(),
             },
             true,
         );
@@ -21279,6 +21461,7 @@ mod receipt_tests {
                 push_names: Vec::new(),
                 lids: Vec::new(),
                 stickers: Vec::new(),
+                statuses: Vec::new(),
             },
             true,
         );
@@ -21536,6 +21719,7 @@ mod receipt_tests {
                 push_names: Vec::new(),
                 lids: Vec::new(),
                 stickers: Vec::new(),
+                statuses: Vec::new(),
             },
             true,
         );
@@ -21570,6 +21754,7 @@ mod receipt_tests {
                 push_names: Vec::new(),
                 lids: Vec::new(),
                 stickers: Vec::new(),
+                statuses: Vec::new(),
             },
             false,
         );
@@ -22603,6 +22788,7 @@ mod receipt_tests {
                 push_names: Vec::new(),
                 lids: Vec::new(),
                 stickers: Vec::new(),
+                statuses: Vec::new(),
             },
             false,
         );
@@ -23167,6 +23353,7 @@ mod receipt_tests {
                 push_names: Vec::new(),
                 lids: Vec::new(),
                 stickers: Vec::new(),
+                statuses: Vec::new(),
             },
             true,
         );
@@ -23235,6 +23422,7 @@ mod receipt_tests {
                 push_names: Vec::new(),
                 lids: Vec::new(),
                 stickers: Vec::new(),
+                statuses: Vec::new(),
             },
             true,
         );
@@ -23248,6 +23436,25 @@ mod receipt_tests {
             read.read_at, None,
             "\"Message info\" says the time was not recorded"
         );
+    }
+
+    #[test]
+    fn clearing_the_media_cache_keeps_a_drafts_edited_photo() {
+        let root = tempfile::tempdir().expect("temp");
+        let dir = root.path().join("media");
+        std::fs::create_dir_all(dir.join("edited")).unwrap();
+        let draft = dir.join("edited").join("draft.jpg");
+        let earlier = dir.join("edited").join("earlier.jpg");
+        let other = dir.join("photo.jpg");
+        for file in [&draft, &earlier, &other] {
+            std::fs::write(file, b"x").unwrap();
+        }
+        clear_media(&dir, &[draft.clone(), earlier.clone()]).expect("cleared");
+        assert!(
+            draft.exists() && earlier.exists(),
+            "an unsent edit survives"
+        );
+        assert!(!other.exists());
     }
 
     /// The cache is measured by kind and emptied without touching a download
@@ -23278,7 +23485,7 @@ mod receipt_tests {
         );
         assert_eq!(stats.bytes_total(), 37);
         assert_eq!((stats.other, stats.other_bytes), (1, 4));
-        clear_media(&dir).expect("cleared");
+        clear_media(&dir, &[]).expect("cleared");
         assert_eq!(measure_media(&dir).expect("measured").files_total(), 0);
         assert!(
             dir.join(".e.part").exists(),
@@ -23321,7 +23528,7 @@ mod receipt_tests {
                 .expect("path")
                 .expect("row");
         }
-        clear_media(&cache).expect("cleared");
+        clear_media(&cache, &[]).expect("cleared");
         worker
             .handle_command(Command::StorageMeasured {
                 stats: Some(measure_media(&cache).expect("measured")),
@@ -23438,6 +23645,7 @@ mod receipt_tests {
                 push_names: Vec::new(),
                 lids: Vec::new(),
                 stickers: Vec::new(),
+                statuses: Vec::new(),
             },
             false,
         );
@@ -23504,6 +23712,7 @@ mod receipt_tests {
             push_names: Vec::new(),
             lids: Vec::new(),
             stickers: Vec::new(),
+            statuses: Vec::new(),
         }
     }
 
@@ -23566,6 +23775,7 @@ mod receipt_tests {
             push_names: Vec::new(),
             lids: Vec::new(),
             stickers: Vec::new(),
+            statuses: Vec::new(),
         };
         worker.apply_history(replay, true);
         let chat = worker.archive.chat(CHANNEL).unwrap().unwrap();
@@ -25420,6 +25630,7 @@ mod receipt_tests {
                 push_names: Vec::new(),
                 lids: Vec::new(),
                 stickers: Vec::new(),
+                statuses: Vec::new(),
             },
             true,
         );
@@ -26790,6 +27001,7 @@ mod chat_removal_tests {
             push_names: Vec::new(),
             lids: Vec::new(),
             stickers: Vec::new(),
+            statuses: Vec::new(),
         }
     }
 
