@@ -214,6 +214,17 @@ pub(super) fn canonical_jid(jid: &Jid, lids: &HashMap<String, String>) -> String
     jid.to_non_ad_string()
 }
 
+/// Uses the same id for a member's row, admin role and tag.
+pub(super) fn member_id(participant: &GroupParticipant, lids: &HashMap<String, String>) -> ChatId {
+    canonical_jid(
+        participant
+            .phone_number
+            .as_ref()
+            .unwrap_or(&participant.jid),
+        lids,
+    )
+}
+
 /// The privacy ids WhatsApp names a phone number for in a group's members,
 /// as (privacy id, number). A member's number is otherwise only learned from
 /// their messages, and until then they show as WhatsApp's masked label.
@@ -242,11 +253,7 @@ pub(super) fn group_members(
     let mut members = Vec::new();
     let mut admin = false;
     for participant in participants {
-        let id = participant
-            .phone_number
-            .as_ref()
-            .map(|jid| canonical_jid(jid, lids))
-            .unwrap_or_else(|| canonical_jid(&participant.jid, lids));
+        let id = member_id(participant, lids);
         let mine = me.contains(&id)
             || participant
                 .lid
@@ -385,7 +392,11 @@ mod tests {
                     admin: true,
                     info_locked: false,
                     read_only: false,
-                    settings: Default::default(),
+                    settings: crate::model::GroupSettings {
+                        member_tags: Some(Default::default()),
+                        member_tags_enabled: Some(false),
+                        ..Default::default()
+                    },
                     created_at: 1_700_000_000,
                     unadded: vec![grace.into()],
                 }),

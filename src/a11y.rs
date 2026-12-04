@@ -15,6 +15,8 @@ pub struct MessageLabel<'a> {
     pub unread: bool,
     /// Display name, or the translated "You".
     pub sender: &'a str,
+    /// The member tag shown beside a group sender's name.
+    pub sender_tag: Option<&'a str>,
     /// `content_description(..)`.
     pub body: &'a str,
     /// `crate::util::clock(timestamp)`.
@@ -112,6 +114,9 @@ pub fn message_label(locale: Locale, label: &MessageLabel<'_>) -> String {
         parts.push(gettext(locale, "Unread").into_owned());
     }
     parts.push(spoken(without_push_marker(label.sender)));
+    if let Some(tag) = label.sender_tag {
+        parts.push(spoken(tag));
+    }
     parts.push(spoken(label.body));
     parts.push(label.time.to_owned());
     if let Some(status) = label.status {
@@ -453,6 +458,7 @@ mod tests {
             notices: &[],
             unread: false,
             sender: "Ahmed",
+            sender_tag: None,
             body: "see you at 5",
             time: "10:32 PM",
             status: None,
