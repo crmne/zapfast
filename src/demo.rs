@@ -16133,6 +16133,195 @@ mod tests {
         assert!(ctx.memory(|memory| memory.has_focus(egui::Id::unique("composer-text"))));
     }
 
+    /// Types `text` one character at a time, as a person would.
+    fn type_by_hand(app: &mut App, ctx: &egui::Context, text: &str) {
+        for character in text.chars() {
+            frame_with(app, ctx, vec![egui::Event::Text(character.to_string())]);
+        }
+        render(app, ctx);
+    }
+
+    /// Presses Enter in the composer and returns the texts it sent.
+    fn send_with_enter(app: &mut App, ctx: &egui::Context) -> Vec<String> {
+        app.backend.take_demo_commands();
+        frame_with(app, ctx, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+        render(app, ctx);
+        app.backend
+            .take_demo_commands()
+            .into_iter()
+            .filter_map(|command| match command {
+                crate::backend::Command::SendText { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn backspace(app: &mut App, ctx: &egui::Context) {
+        frame_with(
+            app,
+            ctx,
+            vec![key(egui::Key::Backspace, egui::Modifiers::NONE)],
+        );
+        render(app, ctx);
+    }
+
+    fn composer_cursor(ctx: &egui::Context) -> Option<usize> {
+        egui::TextEdit::load_state(ctx, egui::Id::unique("composer-text"))
+            .and_then(|state| state.cursor.char_range())
+            .map(|range| range.primary.index.0)
+    }
+
+    /// #1276: `<3` and a space give a heart, as on the phone, and typing
+    /// goes on after it.
+    #[test]
+    fn a_space_after_an_emoticon_turns_it_into_its_emoji() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+
+        type_by_hand(&mut app, &ctx, "love you <3");
+        assert_eq!(
+            app.composer, "love you <3",
+            "nothing converts before the space"
+        );
+        type_by_hand(&mut app, &ctx, " ");
+        assert_eq!(app.composer, "love you ❤️ ");
+        assert_eq!(composer_cursor(&ctx), Some("love you ❤️ ".chars().count()));
+        type_by_hand(&mut app, &ctx, "so much ;-) ok");
+        assert_eq!(app.composer, "love you ❤️ so much 😉 ok");
+        assert_eq!(
+            send_with_enter(&mut app, &ctx),
+            ["love you ❤️ so much 😉 ok"]
+        );
+    }
+
+    /// #442 was closed because `<3` then `0` became a heart and a 0.
+    #[test]
+    fn an_emoticon_that_goes_on_stays_text() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+
+        type_by_hand(&mut app, &ctx, "<30 x<3 https:// 7) and 8) ");
+        assert_eq!(app.composer, "<30 x<3 https:// 7) and 8) ");
+        type_by_hand(&mut app, &ctx, "`a <3 ");
+        assert_eq!(
+            app.composer, "<30 x<3 https:// 7) and 8) `a <3 ",
+            "monospace stays"
+        );
+    }
+
+    #[test]
+    fn a_new_line_finishes_an_emoticon_too() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+
+        type_by_hand(&mut app, &ctx, "hi :)");
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::SHIFT)],
+        );
+        render(&mut app, &ctx);
+        assert_eq!(app.composer, "hi 🙂\n");
+    }
+
+    #[test]
+    fn sending_finishes_a_last_emoticon() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+
+        type_by_hand(&mut app, &ctx, "see you <3");
+        assert_eq!(send_with_enter(&mut app, &ctx), ["see you ❤️"]);
+        type_by_hand(&mut app, &ctx, "room <30");
+        assert_eq!(send_with_enter(&mut app, &ctx), ["room <30"]);
+    }
+
+    /// The escape hatch #230 asked for, without a setting: Backspace right
+    /// after a conversion brings the emoticon back, and it then stays text.
+    #[test]
+    fn backspace_right_after_a_conversion_keeps_the_emoticon() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+
+        type_by_hand(&mut app, &ctx, "a <3 ");
+        assert_eq!(app.composer, "a ❤️ ");
+        backspace(&mut app, &ctx);
+        assert_eq!(
+            app.composer, "a <3 ",
+            "Backspace undoes the conversion only"
+        );
+        assert_eq!(composer_cursor(&ctx), Some(5));
+        backspace(&mut app, &ctx);
+        assert_eq!(app.composer, "a <3", "a second Backspace deletes as usual");
+        type_by_hand(&mut app, &ctx, " ");
+        assert_eq!(
+            app.composer, "a <3 ",
+            "a declined emoticon does not come back"
+        );
+        type_by_hand(&mut app, &ctx, "b <3 ");
+        assert_eq!(app.composer, "a <3 b ❤️ ", "a later one still converts");
+        assert_eq!(send_with_enter(&mut app, &ctx), ["a <3 b ❤️"]);
+
+        // A fresh draft starts with nothing declined.
+        type_by_hand(&mut app, &ctx, "a <3");
+        assert_eq!(send_with_enter(&mut app, &ctx), ["a ❤️"]);
+    }
+
+    #[test]
+    fn backspace_after_other_typing_deletes_as_usual() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+
+        type_by_hand(&mut app, &ctx, "<3 x");
+        backspace(&mut app, &ctx);
+        assert_eq!(app.composer, "❤️ ");
+        backspace(&mut app, &ctx);
+        assert_eq!(app.composer, "❤️", "the undo ended with the next edit");
+    }
+
+    #[test]
+    fn pasted_emoticons_stay_text() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+
+        frame_with(&mut app, &ctx, vec![egui::Event::Paste("<3 ;) ".into())]);
+        render(&mut app, &ctx);
+        assert_eq!(app.composer, "<3 ;) ");
+    }
+
+    #[test]
+    fn an_undo_does_not_follow_the_reader_to_another_chat() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+
+        type_by_hand(&mut app, &ctx, "<3 ");
+        let undo = app.emoticon_undo.clone().expect("a conversion to undo");
+        assert!(undo.applies(&app));
+        let other = app
+            .chats
+            .iter()
+            .map(|chat| chat.id.clone())
+            .find(|id| Some(id) != app.open_chat.as_ref())
+            .expect("the demo has a second chat");
+        app.open_chat = Some(other);
+        assert!(!undo.applies(&app), "another chat's draft is not this one");
+    }
+
     #[test]
     fn enter_keeps_its_normal_behavior_when_no_emoji_matches() {
         let mut app = app();

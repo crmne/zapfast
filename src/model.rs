@@ -3104,6 +3104,19 @@ pub enum Action {
         start: usize,
         end: usize,
     },
+    /// Replaces an emoticon finished by a typed space or new line with its
+    /// emoji. `start..end` must still hold `emoticon`; `cursor` is the
+    /// composer's character cursor after the space, before the change.
+    ReplaceEmoticon {
+        start: usize,
+        end: usize,
+        emoticon: String,
+        emoji: String,
+        cursor: usize,
+    },
+    /// Backspace right after a conversion: puts the emoticon back and keeps
+    /// it as text.
+    UndoEmoticon,
     CloseEmojiSuggestions,
     /// Replaces the active `@` query with a selected group member.
     InsertMention {
