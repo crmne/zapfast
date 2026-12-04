@@ -1219,6 +1219,19 @@ fn media_reply_sample(app: &mut App, only_kind: Option<&str>) {
             rows.push(row);
         }
     }
+    if let Some(chat) = app.chats.iter_mut().find(|entry| entry.id == chat) {
+        let last = rows.last().unwrap();
+        chat.last_activity = last.timestamp;
+        chat.last = Some(crate::model::LastMessage {
+            labelled: last.content.labelled(),
+            from_me: last.from_me,
+            sender: last.sender.clone(),
+            sender_name: last.sender_name.clone(),
+            summary: last.summary(),
+            full: last.content.full_summary(),
+            status: last.status,
+        });
+    }
     app.conversations.get_mut(chat).unwrap().messages = rows;
     app.open_chat = Some(chat.into());
     app.typing.clear();
@@ -22519,6 +22532,25 @@ mod tests {
         );
         assert_eq!(app.open_chat.as_ref(), Some(&original));
         assert_eq!(app.composer, "unsent draft");
+    }
+
+    #[test]
+    fn media_reply_demos_update_the_chat_preview_and_activity() {
+        for page in ["media-replies", "sticker-replies"] {
+            let mut app = app();
+            apply_flags(&mut app, Some(page));
+            let chat = app
+                .chats
+                .iter()
+                .find(|chat| chat.id == SAMPLES[0].id)
+                .unwrap();
+            let last = app.conversations[SAMPLES[0].id].messages.last().unwrap();
+            let preview = chat.last.as_ref().unwrap();
+            assert_eq!(chat.last_activity, last.timestamp);
+            assert_eq!(preview.summary, last.summary());
+            assert_eq!(preview.full, last.content.full_summary());
+            assert_eq!(preview.status, last.status);
+        }
     }
 
     #[test]
