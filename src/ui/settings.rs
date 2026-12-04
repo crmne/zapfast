@@ -486,53 +486,7 @@ fn sections(app: &App) -> Vec<Section> {
             "Opens the Locked tab on this computer. It hides chats, it does not encrypt them.",
         ),
         move |ui, app| {
-            // The buffer lives in egui memory: the hash is the only
-            // stored form, so there is nothing to read it back from.
-            let code_id = egui::Id::unique("settings-chat-lock-code");
-            let mut code: String = ui.data_mut(|data| data.get_temp(code_id).unwrap_or_default());
-            let has_code = app.settings.chat_lock_code_hash.is_some();
-            let mut input = theme::text_input(&mut code)
-                .text_color(palette.text)
-                .desired_width(220.0)
-                .hint_text(crate::i18n::gettext(app.locale, "Secret code"))
-                .password(true);
-            if has_code {
-                input = input.margin(egui::Margin {
-                    left: 10,
-                    right: 28,
-                    top: 6,
-                    bottom: 6,
-                });
-            }
-            let response = ui.add(input);
-            if response.changed() {
-                let trimmed = code.trim().to_owned();
-                app.actions.push(Action::SetChatLockCode(Some(trimmed)));
-            }
-            if has_code {
-                let clear_size = 15.0 + theme::ICON_BUTTON_PAD;
-                let clear_rect = egui::Rect::from_center_size(
-                    egui::pos2(response.rect.right() - 15.0, response.rect.center().y),
-                    egui::Vec2::splat(clear_size),
-                );
-                let mut clear = ui.new_child(egui::UiBuilder::new().max_rect(clear_rect).layout(
-                    egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
-                ));
-                if theme::icon_button(
-                    &mut clear,
-                    theme::Icon::X,
-                    15.0,
-                    palette.secondary,
-                    palette.text,
-                    &crate::i18n::gettext(app.locale, "Clear"),
-                )
-                .clicked()
-                {
-                    code.clear();
-                    app.actions.push(Action::SetChatLockCode(None));
-                }
-            }
-            ui.data_mut(|data| data.insert_temp(code_id, code));
+            chat_lock_code_control(ui, app);
         },
     );
 
@@ -1826,6 +1780,62 @@ fn profile_field(
     response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))
 }
 
+/// Draws the locked chats secret code field and returns the inline Clear
+/// button's rect when a stored code hash is present.
+fn chat_lock_code_control(ui: &mut egui::Ui, app: &mut App) -> Option<egui::Rect> {
+    let palette = app.palette;
+    // The buffer lives in egui memory: the hash is the only
+    // stored form, so there is nothing to read it back from.
+    let code_id = egui::Id::unique("settings-chat-lock-code");
+    let mut code: String = ui.data_mut(|data| data.get_temp(code_id).unwrap_or_default());
+    let has_code = app.settings.chat_lock_code_hash.is_some();
+    let mut input = theme::text_input(&mut code)
+        .text_color(palette.text)
+        .desired_width(220.0)
+        .hint_text(crate::i18n::gettext(app.locale, "Secret code"))
+        .password(true);
+    if has_code {
+        input = input.margin(egui::Margin {
+            left: 10,
+            right: 28,
+            top: 6,
+            bottom: 6,
+        });
+    }
+    let response = ui.add(input);
+    if response.changed() {
+        let trimmed = code.trim().to_owned();
+        app.actions.push(Action::SetChatLockCode(Some(trimmed)));
+    }
+    let mut clear_rect = None;
+    if has_code {
+        let clear_size = 15.0 + theme::ICON_BUTTON_PAD;
+        let rect = egui::Rect::from_center_size(
+            egui::pos2(response.rect.right() - 15.0, response.rect.center().y),
+            egui::Vec2::splat(clear_size),
+        );
+        let mut clear = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
+            egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+        ));
+        if theme::icon_button(
+            &mut clear,
+            theme::Icon::X,
+            15.0,
+            palette.secondary,
+            palette.text,
+            &crate::i18n::gettext(app.locale, "Clear"),
+        )
+        .clicked()
+        {
+            code.clear();
+            app.actions.push(Action::SetChatLockCode(None));
+        }
+        clear_rect = Some(rect);
+    }
+    ui.data_mut(|data| data.insert_temp(code_id, code));
+    clear_rect
+}
+
 /// The version, links to more about ZapFast, and who made it.
 fn about(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
@@ -2203,5 +2213,95 @@ mod tests {
         let mut account = Section::new(translated(Locale::English, "Account"));
         account.block(Vec::new(), |_, _| {});
         assert!(account.visible(&Filter::new("unlink")).1.is_empty());
+    }
+
+    fn draw_chat_lock_code(
+        app: &mut App,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> Option<egui::Rect> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 120.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut clear_rect = None;
+        let mut output = ctx.run_ui(input, |ui| {
+            clear_rect = chat_lock_code_control(ui, app);
+        });
+        output.textures_delta.clear();
+        clear_rect
+    }
+
+    #[test]
+    fn chat_lock_code_without_stored_hash_shows_no_clear_button() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(directory.path()),
+            Settings::default(),
+        );
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        assert!(draw_chat_lock_code(&mut app, &ctx, Vec::new()).is_none());
+        assert!(app.actions.is_empty());
+    }
+
+    #[test]
+    fn chat_lock_code_clear_button_clears_draft_and_queues_removal_only_on_click() {
+        let directory = tempfile::tempdir().unwrap();
+        let settings = Settings {
+            chat_lock_code_hash: Some("stored-hash".to_owned()),
+            ..Default::default()
+        };
+        let (mut app, _events) =
+            App::headless(crate::paths::AppDirs::under(directory.path()), settings);
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let code_id = egui::Id::unique("settings-chat-lock-code");
+        ctx.data_mut(|data| data.insert_temp(code_id, "1234".to_owned()));
+
+        let clear_rect = draw_chat_lock_code(&mut app, &ctx, Vec::new())
+            .expect("inline Clear button should be shown when a code hash is stored");
+        assert!(
+            app.actions.is_empty(),
+            "drawing without a click must not queue removal"
+        );
+        assert_eq!(
+            ctx.data(|data| data.get_temp::<String>(code_id)).as_deref(),
+            Some("1234")
+        );
+
+        let pos = clear_rect.center();
+        let events = vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        draw_chat_lock_code(&mut app, &ctx, events);
+
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::SetChatLockCode(None))),
+            "clicking Clear must queue Action::SetChatLockCode(None)"
+        );
+        assert_eq!(
+            ctx.data(|data| data.get_temp::<String>(code_id)).as_deref(),
+            Some(""),
+            "clicking Clear must empty the retained draft"
+        );
     }
 }
