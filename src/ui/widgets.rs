@@ -1498,6 +1498,21 @@ pub fn bubble_corners(tail: Option<Side>) -> CornerRadius {
     corners
 }
 
+/// The colour an outgoing Messages bubble paints at height `y` in `screen`.
+/// Controls drawn over such a bubble use this to solve their ink against the
+/// surface behind them, the same gradient [`bubble_shape`] paints.
+pub fn bubble_surface(palette: &Palette, y: f32, screen: egui::Rangef) -> Color32 {
+    match palette
+        .bubble_out_gradient()
+        .filter(|_| screen.span() > 0.0)
+    {
+        Some((top, bottom)) => {
+            top.lerp_to_gamma(bottom, ((y - screen.min) / screen.span()).clamp(0.0, 1.0))
+        }
+        None => palette.bubble_out,
+    }
+}
+
 /// A message bubble's backdrop: its soft shadow, its fill, and on the first
 /// message of a run a small tail at the top corner toward the sender, as the
 /// phone draws it. A handful of vertices; bubbles off screen are culled
@@ -1521,10 +1536,7 @@ pub fn bubble_shape(
             .bubble_out_gradient()
             .filter(|_| fill == palette.bubble_out);
         let color = |point: egui::Pos2| match gradient {
-            Some((top, bottom)) if screen.span() > 0.0 => top.lerp_to_gamma(
-                bottom,
-                ((point.y - screen.min) / screen.span()).clamp(0.0, 1.0),
-            ),
+            Some(_) if screen.span() > 0.0 => bubble_surface(palette, point.y, screen),
             _ => fill,
         };
         let outline = messages_balloon(rect, tail, MESSAGES_SCALE);

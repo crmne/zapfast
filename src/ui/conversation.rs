@@ -364,19 +364,24 @@ fn header_veil(palette: &Palette, rect: Rect, ease: f32) -> egui::Shape {
 /// leaving room around the text, rather than a capsule.
 const NAME_GLASS_RADIUS: f32 = 12.0;
 /// The room around the name and status on their glass: wide at the sides,
-/// and little above, so the glass keeps clear of the window's top edge.
-const NAME_GLASS_PADDING: Vec2 = vec2(14.0, 3.5);
+/// and enough above and below so two lines stay clear of the glass edge.
+const NAME_GLASS_PADDING: Vec2 = vec2(14.0, 4.5);
 /// The room above and below a name alone on its glass.
-const NAME_GLASS_SINGLE: f32 = 7.0;
-/// How tall the name and status stand together on glass: less than the
-/// avatar, so the two lines sit a little closer around its middle.
-const NAME_GLASS_LINES: f32 = 32.0;
+const NAME_GLASS_SINGLE: f32 = 8.0;
+/// How tall the name and status stand together on glass: sized so the pill
+/// matches the avatar around its middle.
+const NAME_GLASS_LINES: f32 = 31.0;
 /// How wide the round glass under each of a vibrant header's buttons is.
 const BUTTON_GLASS: f32 = 36.0;
+/// Visible gap between the avatar, name pill, and circular glass buttons.
+const PILL_GAP: f32 = 12.0;
 /// How wide `buttons` of the chat header are together.
 fn controls_width(buttons: f32, vibrant: bool) -> f32 {
     if vibrant {
-        buttons * 36.0 + (buttons - 0.5) * BUTTON_GAP + (BUTTON_GLASS - 30.0)
+        // Each 30px icon_button sits in a 36px glass circle (3px overhang each
+        // side), separated by 18px (12px between circles), plus 5px + 3px at
+        // the right margin and a clear gap before the name pill.
+        38.0 + (buttons - 1.0).max(0.0) * 48.0 + PILL_GAP
     } else {
         // Each button and the spacing beside it.
         buttons * 44.0
@@ -386,9 +391,17 @@ fn controls_width(buttons: f32, vibrant: bool) -> f32 {
 /// Whether a header `width` wide holds the avatar, a readable name and
 /// `buttons` and `extra` more on their right.
 fn header_fits(width: f32, buttons: f32, extra: f32, vibrant: bool) -> bool {
-    const AVATAR: f32 = 40.0 + 14.0;
-    const NAME: f32 = 140.0;
-    width >= AVATAR + NAME + controls_width(buttons, vibrant) + extra
+    let avatar = if vibrant {
+        40.0 + PILL_GAP + NAME_GLASS_PADDING.x
+    } else {
+        40.0 + 14.0
+    };
+    let name = if vibrant {
+        140.0 + NAME_GLASS_PADDING.x
+    } else {
+        140.0
+    };
+    width >= avatar + name + controls_width(buttons, vibrant) + extra
 }
 
 /// Space between the header's last button and caption buttons `room` wide.
@@ -527,9 +540,19 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                     );
                                 }
                                 // Room for the name's glass pill to clear the avatar.
-                                ui.add_space(if palette.vibrant() { 14.0 } else { 4.0 });
+                                ui.add_space(if palette.vibrant() {
+                                    NAME_GLASS_PADDING.x
+                                        + (PILL_GAP - ui.spacing().item_spacing.x).max(0.0)
+                                } else {
+                                    4.0
+                                });
                                 ui.vertical(|ui| {
-                                    let width = ui.available_width().max(80.0);
+                                    let pill_right = if palette.vibrant() {
+                                        NAME_GLASS_PADDING.x
+                                    } else {
+                                        0.0
+                                    };
+                                    let width = (ui.available_width() - pill_right).max(40.0);
                                     ui.set_max_width(width);
                                     // On glass the lines centre on the avatar: the
                                     // column starts at the row's top otherwise.
@@ -5092,7 +5115,10 @@ fn bubble(
         tailed,
     } = place;
     let own = message.from_me;
-    // Greys that read on the panel can vanish on the bubble; use its own.
+    // The bubble's contents use its own palette, but the hover controls,
+    // reaction pill and menu sit beside it on the page, so they keep the
+    // page's ink and fill.
+    let page_view = view;
     let view = &View {
         palette: view.palette.on_bubble(own),
         ..*view
@@ -5146,6 +5172,7 @@ fn bubble(
                         response = Some(bubble_frame(
                             ui,
                             view,
+                            page_view,
                             message,
                             album,
                             show_sender,
@@ -5198,6 +5225,7 @@ fn bubble(
                 response = Some(bubble_frame(
                     ui,
                     view,
+                    page_view,
                     message,
                     album,
                     show_sender,
@@ -5239,7 +5267,7 @@ fn bubble(
                         ui.add_space(SENDER_AVATAR + 8.0);
                     }
                     for member in below {
-                        reactions(ui, view, member, actions);
+                        reactions(ui, page_view, member, actions);
                     }
                 });
                 ui.add_space(2.0);
@@ -5633,6 +5661,7 @@ pub fn speed_button_id(chat: &str, message: &str, speed: f32) -> egui::Id {
 fn speed_pill(
     ui: &mut egui::Ui,
     view: &View<'_>,
+    surface: Color32,
     size: Vec2,
     speed: f32,
     active: bool,
@@ -5665,11 +5694,23 @@ fn speed_pill(
             palette.surface_hover
         };
         ui.painter().rect_filled(rect, rect.height() / 2.0, fill);
-        let colour = if active {
+        let ink = if active {
             palette.accent
         } else {
             palette.secondary
         };
+        // The chip paints its own fill over the surface behind it. An active
+        // fill is semi-transparent, so comparing its premultiplied colour to
+        // the ink misses the bubble showing through. Compare against what is
+        // actually displayed, and keep the ink when that already reads well.
+        let shown = surface.blend(fill);
+        let toward =
+            if theme::contrast(shown, Color32::WHITE) >= theme::contrast(shown, Color32::BLACK) {
+                Color32::WHITE
+            } else {
+                Color32::BLACK
+            };
+        let colour = theme::readable_on(shown, ink, toward, 4.5);
         let colour = if preparing {
             colour.gamma_multiply(0.5)
         } else {
@@ -5719,6 +5760,7 @@ fn speed_menu_row(
                 let response = speed_pill(
                     ui,
                     view,
+                    view.palette.overlay,
                     vec2(44.0, 24.0),
                     option,
                     selected,
@@ -5815,6 +5857,7 @@ fn bubble_margin(palette: &Palette, message: &Message, over_picture: bool) -> Ma
 fn bubble_frame(
     ui: &mut egui::Ui,
     view: &View<'_>,
+    page_view: &View<'_>,
     message: &Message,
     album: Option<&[Message]>,
     show_sender: bool,
@@ -6029,7 +6072,7 @@ fn bubble_frame(
     // and footer. Double-click on the body keeps selecting the word.
     reply_on_double_click(&bubble, message, actions);
 
-    reaction_affordance(ui, view, message, &bubble, &tiles, actions);
+    reaction_affordance(ui, page_view, message, &bubble, &tiles, actions);
     // Read right-click from input because inner widgets own their responses.
     // The whole row counts, the empty strip beside the bubble included, as in
     // other messaging apps (#240). Count only the part inside the transcript's
@@ -6202,7 +6245,7 @@ fn bubble_frame(
             egui::PopupCloseBehavior::CloseOnClickOutside
         })
         .width(width)
-        .frame(widgets::menu_frame(&palette));
+        .frame(widgets::menu_frame(&page_view.palette));
     let popup = if reacting {
         // Keep the menu next to the picker, anchored to this message rather
         // than whichever pointer position happened to open the emoji grid.
@@ -6222,7 +6265,7 @@ fn bubble_frame(
         popup.at_pointer_fixed()
     };
     let menu = popup.show(|ui| {
-        context_menu(ui, view, menu_target, MenuOrigin::Chat, actions);
+        context_menu(ui, page_view, menu_target, MenuOrigin::Chat, actions);
     });
     if let Some(menu) = &menu {
         ui.ctx()
@@ -11990,7 +12033,16 @@ fn voice_player(
                 );
                 let response = ui
                     .scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
-                        speed_pill(ui, view, size, speed, speed > 1.0, preparing)
+                        let bubble = if message.from_me {
+                            widgets::bubble_surface(
+                                &palette,
+                                at.center().y,
+                                ui.clip_rect().y_range(),
+                            )
+                        } else {
+                            palette.bubble_in
+                        };
+                        speed_pill(ui, view, bubble, size, speed, speed > 1.0, preparing)
                     })
                     .inner;
                 ui.ctx().data_mut(|data| {
@@ -13847,7 +13899,7 @@ END:VCARD"
 
     /// Runs `check` with a still view of one plain chat, as a footer test
     /// needs one to paint into.
-    fn with_still_view(check: impl FnOnce(&View<'_>)) {
+    pub(super) fn with_still_view(check: impl FnOnce(&View<'_>)) {
         let directory = tempfile::tempdir().unwrap();
         let (app, _events) = App::headless(
             crate::paths::AppDirs::under(directory.path()),
@@ -13892,6 +13944,91 @@ END:VCARD"
             pin_notices: &[],
         };
         check(&view);
+    }
+
+    /// The chip paints its own glass, so its label must contrast with that
+    /// fill even where an outgoing bubble's secondary is white for text on
+    /// the bubble itself.
+    #[test]
+    fn speed_chip_label_contrasts_with_the_chip_fill() {
+        fn flatten(shape: egui::Shape, into: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        flatten(shape, into);
+                    }
+                }
+                shape => into.push(shape),
+            }
+        }
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        with_still_view(|view| {
+            for (name, palette, speed, active) in [
+                ("aurora light, resting", Palette::aurora(false), 1.0, false),
+                ("aurora light, active", Palette::aurora(false), 1.5, true),
+                ("aurora dark, active", Palette::aurora(true), 1.5, true),
+                (
+                    "aurora green light, resting",
+                    Palette::aurora_green(false),
+                    1.0,
+                    false,
+                ),
+                (
+                    "aurora alternative light, resting",
+                    Palette::aurora_alternative(false),
+                    1.0,
+                    false,
+                ),
+            ] {
+                let bubble = palette.on_bubble(true);
+                let view = View {
+                    palette: bubble,
+                    ..*view
+                };
+                // Put the chip at the bottom of the shaded view, where the
+                // bubble is darkest.
+                let surface = widgets::bubble_surface(&bubble, 12.0, egui::Rangef::new(0.0, 12.0));
+                let label = crate::audio::speed_label(speed);
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(400.0, 200.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        speed_pill(ui, &view, surface, vec2(44.0, 24.0), speed, active, false);
+                    },
+                );
+                output.textures_delta.clear();
+                let mut shapes = Vec::new();
+                for clipped in output.shapes {
+                    flatten(clipped.shape, &mut shapes);
+                }
+                let ink = shapes
+                    .iter()
+                    .find_map(|shape| match shape {
+                        egui::Shape::Text(text) if text.galley.text() == label => text
+                            .galley
+                            .job
+                            .sections
+                            .first()
+                            .map(|section| section.format.color),
+                        _ => None,
+                    })
+                    .expect(name);
+                let fill = if active {
+                    bubble.accent.gamma_multiply(0.30)
+                } else {
+                    bubble.surface_hover
+                };
+                let shown = surface.blend(fill);
+                let ratio = theme::contrast(ink, shown);
+                assert!(ratio >= 4.5, "{name}: {ratio:.2}:1");
+            }
+        });
     }
 
     #[test]
@@ -14201,6 +14338,7 @@ END:VCARD"
 
 #[cfg(test)]
 mod reaction_tests {
+    use super::tests::with_still_view;
     use super::*;
     use crate::model::{Delivery, Reaction};
 
@@ -14405,6 +14543,90 @@ mod reaction_tests {
             own_reaction(&with_reactions(vec![reaction(false, "😂")])),
             None
         );
+    }
+
+    /// The reaction pill sits beside the bubble on the page, so its count
+    /// keeps the page's ink even when our own bubble turns its text white.
+    #[test]
+    fn reaction_pills_keep_the_page_ink_on_our_light_bubbles() {
+        fn flatten(shape: egui::Shape, into: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        flatten(shape, into);
+                    }
+                }
+                shape => into.push(shape),
+            }
+        }
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        with_still_view(|view| {
+            for (name, palette) in [
+                ("aurora", Palette::aurora(false)),
+                ("aurora green", Palette::aurora_green(false)),
+                ("aurora alternative", Palette::aurora_alternative(false)),
+                ("messages light", Palette::messages_light()),
+            ] {
+                let page = View { palette, ..*view };
+                let message = Message {
+                    from_me: true,
+                    ..with_reactions(vec![reaction(false, "OK")])
+                };
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(800.0, 600.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        bubble(
+                            ui,
+                            &page,
+                            &message,
+                            None,
+                            RunPlace {
+                                show_sender: false,
+                                show_avatar: false,
+                                tailed: false,
+                            },
+                            &mut Vec::new(),
+                        );
+                    },
+                );
+                output.textures_delta.clear();
+                let mut shapes = Vec::new();
+                for clipped in output.shapes {
+                    flatten(clipped.shape, &mut shapes);
+                }
+                let pill = shapes
+                    .iter()
+                    .find_map(|shape| match shape {
+                        egui::Shape::Rect(rect)
+                            if rect.fill == palette.overlay && rect.rect.height() < 40.0 =>
+                        {
+                            Some(rect.rect)
+                        }
+                        _ => None,
+                    })
+                    .expect(name);
+                let ink = shapes.iter().find_map(|shape| match shape {
+                    egui::Shape::Text(text)
+                        if pill.contains(text.pos + text.galley.size() / 2.0) =>
+                    {
+                        text.galley
+                            .job
+                            .sections
+                            .first()
+                            .map(|section| section.format.color)
+                    }
+                    _ => None,
+                });
+                assert_eq!(ink, Some(palette.text), "{name}");
+            }
+        });
     }
 
     #[test]
