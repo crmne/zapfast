@@ -286,6 +286,8 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             // Taken here, the key never reaches the selection bar, and
             // would otherwise fall through to closing the chat.
             actions.push(Action::CancelSelection);
+        } else if app.show_all_unread {
+            actions.push(Action::ShowAllUnread(false));
         } else if app.show_starred {
             actions.push(Action::ToggleStarred);
         } else if app.chat_search_visible() && app.chat_search_calendar {
@@ -2425,6 +2427,16 @@ mod tests {
             [Action::ToggleStarred]
         );
         app.show_starred = false;
+        app.show_all_unread = true;
+        assert_eq!(
+            shifted(&mut app, Key::Exclamationmark, Key::Num1),
+            [Action::ShowAllUnread(false)]
+        );
+        // Escape leaves every account's unread chats too.
+        assert!(!press(&mut app, &ctx, Key::Escape, Modifiers::NONE));
+        assert!(app.actions.contains(&Action::ShowAllUnread(false)));
+        app.actions.clear();
+        app.show_all_unread = false;
         assert!(!press(&mut app, &ctx, Key::Num2, Modifiers::COMMAND));
         assert!(app.actions.contains(&Action::OpenChat(ids[1].clone())));
     }

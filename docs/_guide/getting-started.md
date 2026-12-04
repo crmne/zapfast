@@ -83,6 +83,12 @@ connected and its chats stay readable, but it sends no desktop notifications
 until you click the bell again. A muted number shows a crossed-out bell there,
 and its unread chats count toward neither the dot nor the app icon's badge.
 
+With two or more numbers linked, the inbox button in the rail lists the
+unread chats of every number in one place, newest first, with the number's own
+picture on each chat's avatar. Clicking a chat switches to its number and
+opens it there, and once read it leaves the list. **Back**, Escape, or
+another button in the rail leaves the list.
+
 ## Message history
 
 After linking, the phone sends recent history. The chat list appears within
