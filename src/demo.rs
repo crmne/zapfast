@@ -15124,7 +15124,7 @@ mod tests {
         }
         let requests = app.backend.take_demo_commands();
         for expected in [reactor, "15550000000@s.whatsapp.net"] {
-            assert!(requests.iter().any(|command| matches!(command, crate::backend::Command::FetchAvatar { id, full: false } if id == expected)), "missing avatar request for {expected}");
+            assert!(requests.iter().any(|command| matches!(command, crate::backend::Command::FetchAvatar { id, full: false, .. } if id == expected)), "missing avatar request for {expected}");
         }
         let response = ctx
             .read_response(bubble.with("reactions"))
