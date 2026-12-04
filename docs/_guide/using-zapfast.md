@@ -85,7 +85,9 @@ emojis and the total count. Hover for a quick list, or click the badge to see
 every person grouped by emoji, each with their emoji at the right when people
 chose different ones. Click **You** in that list to remove your
 reaction; use React to add or change it.
-Editing uses the composer. Press Escape to cancel. If WhatsApp refuses an
+Editing uses the composer, for your own text messages and the captions of
+photos, videos, and documents within 15 minutes of sending (media sent without
+a caption cannot gain one). Press Escape to cancel. If WhatsApp refuses an
 edit, the message keeps its earlier text.
 
 **Development builds** also show when your message was delivered and read when
