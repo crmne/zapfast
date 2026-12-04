@@ -36,6 +36,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::ConfirmUnlink => 380.0,
                 Dialog::ConfirmRemoveAccount(_) => 380.0,
                 Dialog::ConfirmClearMediaCache(_) => 380.0,
+                Dialog::ConfirmEnterpriseCa { .. } => 520.0,
+                Dialog::TrustedEnterpriseCas => {
+                    520.0_f32.min((ui.ctx().content_rect().width() - 48.0).max(180.0))
+                }
                 Dialog::ConfirmLeaveGroup(_) => 380.0,
                 Dialog::PairWithPhone => 380.0,
                 Dialog::NewContact => 380.0,
@@ -84,6 +88,15 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             match dialog {
                 Dialog::CreatePoll(chat) => super::polls::create(app, ui, &chat),
                 Dialog::SendLocation(chat) => super::locations::send(app, ui, &chat),
+                Dialog::ConfirmEnterpriseCa {
+                    host,
+                    root,
+                    certificate,
+                    retry,
+                } => {
+                    confirm_enterprise_ca(app, ui, &host, &root, &certificate, &retry);
+                }
+                Dialog::TrustedEnterpriseCas => trusted_enterprise_cas(app, ui),
                 Dialog::PollResults { chat, message } => {
                     super::polls::results(app, ui, &chat, &message)
                 }
@@ -163,7 +176,13 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         });
     }
     if response.should_close() {
-        app.actions.push(Action::CloseDialog);
+        app.actions.push(
+            if matches!(app.dialog, Some(Dialog::ConfirmEnterpriseCa { .. })) {
+                Action::CancelEnterpriseCa
+            } else {
+                Action::CloseDialog
+            },
+        );
     }
 }
 
@@ -1697,6 +1716,138 @@ pub(super) fn confirm_destructive(
             }
             if theme::pill_button(ui, &palette, &cancel, false).clicked() {
                 app.actions.push(Action::CloseDialog);
+            }
+        });
+    });
+}
+
+fn trusted_enterprise_cas(app: &mut App, ui: &mut egui::Ui) {
+    let locale = app.locale;
+    let palette = app.palette;
+    let removing = app.enterprise_ca_removal_pending();
+    title(
+        ui,
+        app,
+        &crate::i18n::gettext(locale, "Trusted certificate authorities"),
+    );
+    if removing {
+        theme::paragraph(
+            ui,
+            crate::i18n::gettext(locale, "Removing…"),
+            theme::regular(13.0),
+            palette.secondary,
+        );
+    }
+    match &app.enterprise_ca_certificates {
+        Err(error) => {
+            theme::paragraph(
+                ui,
+                format!("Could not read certificate authorities: {error}"),
+                theme::regular(13.5),
+                palette.text,
+            );
+        }
+        Ok(certificates) if certificates.is_empty() => {
+            theme::paragraph(
+                ui,
+                crate::i18n::gettext(locale, "No certificate authorities approved."),
+                theme::regular(13.5),
+                palette.secondary,
+            );
+        }
+        Ok(certificates) => {
+            egui::ScrollArea::vertical()
+                .max_height((ui.ctx().content_rect().height() - 160.0).max(80.0))
+                .show(ui, |ui| {
+                    for certificate in certificates {
+                        ui.add_space(8.0);
+                        let details = format!(
+                            "Subject: {}\nIssuer: {}\nValid from: {}\nValid until: {}\nSHA-256: {}",
+                            certificate.subject,
+                            certificate.issuer,
+                            certificate.not_before,
+                            certificate.not_after,
+                            certificate.fingerprint()
+                        );
+                        theme::paragraph(ui, details, theme::regular(13.0), palette.text);
+                        let remove = ui
+                            .add_enabled_ui(!removing, |ui| {
+                                theme::pill_button(
+                                    ui,
+                                    &palette,
+                                    &crate::i18n::gettext(locale, "Remove"),
+                                    false,
+                                )
+                            })
+                            .inner;
+                        remove.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Button,
+                                ui.is_enabled() && !removing,
+                                format!(
+                                    "{}: {}",
+                                    crate::i18n::gettext(locale, "Remove"),
+                                    certificate.subject
+                                ),
+                            )
+                        });
+                        if remove.clicked() {
+                            app.actions
+                                .push(Action::RemoveEnterpriseCa(certificate.fingerprint()));
+                        }
+                        ui.separator();
+                    }
+                });
+        }
+    }
+}
+
+fn confirm_enterprise_ca(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    host: &str,
+    root: &crate::enterprise_ca::NativeRoot,
+    certificate: &crate::enterprise_ca::CertificateInfo,
+    retry: &crate::model::EnterpriseCaRetry,
+) {
+    let palette = app.palette;
+
+    title(ui, app, "Trust this certificate authority?");
+
+    let body = format!(
+        "Zapfast could not verify the TLS connection to {host} using its normal trusted certificates.\n\n\
+         The network presented a certificate authority that can validate this connection, but is not trusted by Zapfast.\n\n\
+         This may be from your organization, network security software, a proxy, antivirus software, or a man-in-the-middle attacker. \n\n\
+         Host: {host}\n\
+         Subject: {}\n\
+         Issuer: {}\n\
+         Valid from: {}\n\
+         Valid until: {}\n\
+         SHA-256: {}\n\n\
+         Only approve this certificate authority if you recognize and trust it. \
+         Approving it allows this certificate authority to authenticate intercepted HTTPS traffic for Zapfast.",
+        certificate.subject,
+        certificate.issuer,
+        certificate.not_before,
+        certificate.not_after,
+        certificate.fingerprint(),
+    );
+
+    theme::paragraph(ui, body, theme::regular(13.5), palette.text);
+
+    ui.add_space(12.0);
+
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if theme::pill_button(ui, &palette, "Approve", true).clicked() {
+                app.actions.push(Action::ApproveEnterpriseCa {
+                    root: root.clone(),
+                    retry: retry.clone(),
+                });
+            }
+
+            if theme::pill_button(ui, &palette, "Cancel", false).clicked() {
+                app.actions.push(Action::CancelEnterpriseCa);
             }
         });
     });

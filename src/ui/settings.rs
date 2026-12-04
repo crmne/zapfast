@@ -765,6 +765,20 @@ fn sections(app: &App) -> Vec<Section> {
         }
     });
     system.row(
+        translated(locale, "Trusted certificate authorities"),
+        translated(
+            locale,
+            "Review or remove authorities you approved for this device.",
+        ),
+        move |ui, app| {
+            let label = crate::i18n::gettext(app.locale, "Manage");
+            if theme::pill_button(ui, &palette, &label, false).clicked() {
+                app.actions
+                    .push(Action::ShowDialog(Dialog::TrustedEnterpriseCas));
+            }
+        },
+    );
+    system.row(
         translated(locale, "GIPHY API key"),
         if crate::settings::BUILT_IN_GIPHY_KEY.is_some() {
             translated(

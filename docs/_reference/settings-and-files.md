@@ -13,6 +13,7 @@ On Linux:
 | What | Where | Notes |
 | --- | --- | --- |
 | Settings | `~/.config/zapfast/settings.json` | JSON, safe to edit, or declared with the [Home Manager module](/download/); the app lock password and the locked-chats code are kept only as salted verifiers |
+| Approved certificate authorities | `~/.config/zapfast/enterprise-ca.json` | Authorities approved in ZapFast, shared by its accounts |
 | Account list | `~/.config/zapfast/accounts.json` | Which numbers are linked here and which one is showing |
 | Session keys | `~/.local/state/zapfast/accounts/<id>/session.db` | Deleting it unlinks that number |
 | Message archive | `~/.local/state/zapfast/accounts/<id>/archive.db` | Encrypted; the only copy of history WhatsApp will not send again |
@@ -259,6 +260,13 @@ name or description, in the interface language or in English.
   honors `NO_PROXY`. A call's signaling goes through the proxy, but its audio
   and video do not: they travel over UDP straight to WhatsApp's call relays,
   which see this computer's address.
+- **Trusted certificate authorities**: review the subject, issuer, validity
+  dates and SHA-256 fingerprint of authorities you approved. A network that
+  intercepts TLS may ask you to approve one when WhatsApp or a Signal sticker
+  import cannot be verified. Approving it lets that authority authenticate
+  HTTPS traffic for ZapFast, so approve only one you recognize and trust.
+  Removing an authority reconnects the accounts and removes it from new
+  client configurations; transfers already in progress may finish.
 - **GIPHY API key**: for GIF search, unless the build includes one. Set
   `ZAPFAST_GIPHY_KEY` at compile time to include a default key. The earlier
   `FASTSAPP_GIPHY_KEY` remains a fallback for existing builds.
