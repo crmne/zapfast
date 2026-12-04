@@ -5925,13 +5925,15 @@ fn speed_menu_row(
     );
 }
 
-/// Whether `message` draws without a bubble around it: stickers, round video
-/// messages, carousels, and in the Messages style a lone picture.
+/// Whether `message` draws without a bubble around it: stickers and round
+/// videos without a quote, carousels, and in Messages style a lone picture.
 fn bubbleless(palette: &Palette, message: &Message) -> bool {
-    matches!(
-        &message.content,
-        Content::Sticker { .. } | Content::Video { note: true, .. }
-    ) || matches!(&message.content, Content::Interactive { card: Some(card), .. } if !card.carousel.is_empty())
+    (message.quoted.is_none()
+        && matches!(
+            &message.content,
+            Content::Sticker { .. } | Content::Video { note: true, .. }
+        ))
+        || matches!(&message.content, Content::Interactive { card: Some(card), .. } if !card.carousel.is_empty())
         || bare_picture(palette, message)
 }
 
@@ -6556,8 +6558,32 @@ const CAROUSEL_CARD_WIDTH: f32 = 280.0;
 const LOCATION_CARD_WIDTH: f32 = 300.0;
 const CAROUSEL_GAP: f32 = 8.0;
 
-/// Returns the shared card width, bounded by [`CARD_WIDTH`] and `cap`.
+/// Returns the shared card width, or the media's width for a sticker or round
+/// video reply, so the quote does not leave empty space beside small media.
 fn settled_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f32) -> Option<f32> {
+    if message.quoted.is_some() {
+        match &message.content {
+            Content::Sticker { media, .. } => {
+                let pixels = media
+                    .path
+                    .as_ref()
+                    .and_then(|path| {
+                        ui.ctx().data(|data| {
+                            data.get_temp::<Vec2>(egui::Id::unique(("picture-pixels", path)))
+                        })
+                    })
+                    .unwrap_or_else(|| {
+                        vec2(
+                            media.width.unwrap_or(STICKER_SIDE as u32) as f32,
+                            media.height.unwrap_or(STICKER_SIDE as u32) as f32,
+                        )
+                    });
+                return Some(fit_sticker(pixels.x, pixels.y).x.min(cap));
+            }
+            Content::Video { note: true, .. } => return Some(NOTE_SIDE.min(cap)),
+            _ => {}
+        }
+    }
     if matches!(
         message.content,
         Content::Location { .. } | Content::LiveLocation { .. }
