@@ -51,7 +51,7 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
         };
         let question_hint = crate::i18n::gettext(locale, "Ask a question");
         ui.add(
-            egui::TextEdit::singleline(&mut app.poll_draft.question)
+            theme::text_input(&mut app.poll_draft.question)
                 .id_salt("poll-question")
                 .hint_text(question_hint)
                 .char_limit(255)
@@ -89,7 +89,7 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
                         let answer_hint = crate::i18n::gettext(locale, "Answer {index}")
                             .replace("{index}", &(index + 1).to_string());
                         ui.add(
-                            egui::TextEdit::singleline(answer)
+                            theme::text_input(answer)
                                 .id_salt(("poll-answer", index))
                                 .hint_text(answer_hint)
                                 .char_limit(100)

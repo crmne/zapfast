@@ -491,8 +491,7 @@ fn sections(app: &App) -> Vec<Section> {
             let code_id = egui::Id::unique("settings-chat-lock-code");
             let mut code: String = ui.data_mut(|data| data.get_temp(code_id).unwrap_or_default());
             let response = ui.add(
-                egui::TextEdit::singleline(&mut code)
-                    .font(theme::regular(13.0))
+                theme::text_input(&mut code)
                     .text_color(palette.text)
                     .desired_width(220.0)
                     .hint_text(crate::i18n::gettext(app.locale, "Secret code"))
@@ -751,9 +750,8 @@ fn sections(app: &App) -> Vec<Section> {
             .data(|data| data.get_temp::<String>(id))
             .unwrap_or_else(|| app.settings.proxy.clone());
         let response = ui.add(
-            egui::TextEdit::singleline(&mut draft)
+            theme::text_input(&mut draft)
                 .hint_text("socks5h://127.0.0.1:9050")
-                .font(theme::regular(13.0))
                 .text_color(palette.text)
                 .desired_width(220.0),
         );
@@ -779,8 +777,7 @@ fn sections(app: &App) -> Vec<Section> {
         },
         move |ui, app| {
             let response = ui.add(
-                egui::TextEdit::singleline(&mut app.settings.giphy_key)
-                    .font(theme::regular(13.0))
+                theme::text_input(&mut app.settings.giphy_key)
                     .text_color(palette.text)
                     .desired_width(220.0),
             );
@@ -1040,11 +1037,10 @@ fn app_lock_form(ui: &mut egui::Ui, app: &mut App) {
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         let response = ui.add_enabled(
             !busy,
-            egui::TextEdit::singleline(text)
+            theme::text_input(text)
                 .id(id)
                 .password(true)
                 .hint_text(hint)
-                .font(theme::regular(13.0))
                 .desired_width(320.0_f32.min(ui.available_width())),
         );
         if index == 0 && focus_first && !busy {
@@ -1798,7 +1794,7 @@ fn profile_field(
 ) -> bool {
     theme::text(ui, label, theme::medium(12.5), palette.secondary);
     let response = ui.add(
-        egui::TextEdit::singleline(value)
+        theme::text_input(value)
             .font(theme::regular(14.0))
             .text_color(palette.text)
             .char_limit(limit)
