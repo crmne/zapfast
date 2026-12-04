@@ -991,15 +991,28 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     if app.settings.effective_giphy_key().is_none() || bad_key {
         ui.add_space(8.0);
         if let Some(error) = app.gif_error.as_ref().filter(|error| error.bad_key) {
-            theme::paragraph(ui, &error.message, theme::regular(13.0), palette.danger);
+            // Without a key the worker always says this; its other bad-key
+            // errors carry GIPHY's own words and stay as they are.
+            let message = if app.settings.effective_giphy_key().is_none() {
+                gettext(app.locale, "GIF search needs a GIPHY API key.").into_owned()
+            } else {
+                error.message.clone()
+            };
+            theme::paragraph(ui, &message, theme::regular(13.0), palette.danger);
             ui.add_space(6.0);
         }
         theme::paragraph(
             ui,
             if bad_key {
-                "This GIPHY API key was rejected. Create a free key at developers.giphy.com and paste it here. It is saved in your settings."
+                gettext(
+                    app.locale,
+                    "This GIPHY API key was rejected. Create a free key at developers.giphy.com and paste it here. It is saved in your settings.",
+                )
             } else {
-                "GIF search needs a GIPHY API key. Create a free key at developers.giphy.com and paste it here. It is saved in your settings."
+                gettext(
+                    app.locale,
+                    "GIF search needs a GIPHY API key. Create a free key at developers.giphy.com and paste it here. It is saved in your settings.",
+                )
             },
             theme::regular(13.0),
             palette.text,
@@ -1025,7 +1038,7 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut app.settings.giphy_key)
                         .hint_text(
-                            egui::RichText::new("GIPHY API key")
+                            egui::RichText::new(gettext(app.locale, "GIPHY API key"))
                                 .color(palette.dim)
                                 .font(theme::regular(13.5)),
                         )
