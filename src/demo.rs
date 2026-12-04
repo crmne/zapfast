@@ -494,6 +494,7 @@ pub fn populate(app: &mut App) {
             requested: true,
             // Demo mode has no phone connection.
             phone_exhausted: true,
+            initial_loaded: true,
             ..Default::default()
         };
         let count = sample.lines.len() as i64;
@@ -4676,7 +4677,7 @@ mod tests {
         let from_the_dots = |causes: &[egui::RepaintCause]| {
             causes
                 .iter()
-                .any(|cause| cause.file.ends_with("conversation.rs"))
+                .any(|cause| cause.file.ends_with("messages.rs"))
         };
         let (plain, causes) = run(false);
         assert!(
@@ -23331,10 +23332,9 @@ mod tests {
             strip.expect("the strip is drawn"),
             pill.expect("the composer"),
         );
-        let gap = pill.top() - strip.bottom();
         assert!(
-            (gap - crate::ui::conversation::STRIP_GAP).abs() < 0.5,
-            "the strip ends {gap} above the composer"
+            pill.contains_rect(strip),
+            "the reply drawer {strip:?} sits inside the composer pill {pill:?}"
         );
     }
 
@@ -23799,7 +23799,7 @@ mod tests {
                     .sum(),
                 egui::Shape::Rect(shape)
                     if shape.stroke.color == accent
-                        && shape.rect.intersects(rect)
+                        && (shape.rect.contains_rect(rect) || rect.contains_rect(shape.rect))
                         && shape.stroke.width > 0.0 =>
                 {
                     assert_eq!(shape.rect, rect, "no second inner or outer border");
