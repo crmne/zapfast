@@ -3,6 +3,7 @@
 //! The backend translates protocol types into these models, keeping protobufs
 //! out of views and giving the archive a stable shape.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -303,8 +304,8 @@ pub struct Chat {
     pub info_locked: Option<bool>,
     /// Whether we are an admin of this group, as its metadata last said.
     pub admin: bool,
-    /// Who may do what in the group, and who its admins are; `None` until
-    /// the group's metadata has said.
+    /// The group's permissions and member details; `None` until its metadata
+    /// has said.
     pub group_settings: Option<GroupSettings>,
     /// Hidden while WhatsApp chat lock is enabled on the phone.
     pub locked: bool,
@@ -323,7 +324,7 @@ pub struct Chat {
     pub voice_speed: Option<f32>,
 }
 
-/// A group's permissions and admins, as its metadata says. Kept in the
+/// A group's permissions and member details, as its metadata says. Kept in the
 /// archive with the chat; a change made here lands once WhatsApp accepts it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -340,6 +341,78 @@ pub struct GroupSettings {
     pub admins: Vec<String>,
     /// The creator (WhatsApp's super admin), under canonical chat ids.
     pub super_admins: Vec<String>,
+    /// Tags members gave themselves in this group, under canonical chat ids.
+    /// `None` means the cached metadata predates member tags.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member_tags: Option<BTreeMap<ChatId, String>>,
+    /// Whether WhatsApp enabled member tags in this group. Older snapshots
+    /// did not keep this flag.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member_tags_enabled: Option<bool>,
+    /// Sender identities from this group's metadata. An empty map is a snapshot;
+    /// an absent map was saved before these fields were kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member_identities: Option<BTreeMap<ChatId, GroupMemberIdentity>>,
+    /// Privacy ids that can still appear on older messages from these members.
+    /// Keep the serialized name so older builds can still look up tags.
+    #[serde(
+        rename = "member_tag_aliases",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub member_aliases: BTreeMap<ChatId, ChatId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupMemberIdentity {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// The metadata named a phone number for this member in this group.
+    pub phone_visible: bool,
+}
+
+impl GroupSettings {
+    /// Moves member details to a newly learned phone-number id. Knowing the
+    /// mapping does not change whether the group disclosed the phone number.
+    pub(crate) fn rekey_member(&mut self, lid: &str, phone: &str) -> bool {
+        let tag = move_member_detail(self.member_tags.as_mut(), lid, phone);
+        let identity = move_member_detail(self.member_identities.as_mut(), lid, phone);
+        if !tag && !identity {
+            // A phone-keyed snapshot predating the mapping may still
+            // have messages under the LID.
+            let has_phone_details = self
+                .member_tags
+                .as_ref()
+                .is_some_and(|tags| tags.contains_key(phone))
+                || self
+                    .member_identities
+                    .as_ref()
+                    .is_some_and(|members| members.contains_key(phone));
+            if !has_phone_details || self.member_id(lid) == phone {
+                return false;
+            }
+        }
+        self.member_aliases.remove(phone);
+        for target in self.member_aliases.values_mut() {
+            if target == lid {
+                *target = phone.to_owned();
+            }
+        }
+        self.member_aliases.insert(lid.to_owned(), phone.to_owned());
+        true
+    }
+
+    pub(crate) fn member_id<'a>(&'a self, id: &'a str) -> &'a str {
+        self.member_aliases.get(id).map_or(id, String::as_str)
+    }
+}
+
+fn move_member_detail<T>(entries: Option<&mut BTreeMap<ChatId, T>>, from: &str, to: &str) -> bool {
+    let Some(entries) = entries else { return false };
+    let Some(detail) = entries.remove(from) else {
+        return false;
+    };
+    entries.entry(to.to_owned()).or_insert(detail);
+    true
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -423,6 +496,66 @@ impl Chat {
 
     pub fn is_group(&self) -> bool {
         self.kind == ChatKind::Group
+    }
+
+    /// A member's tag in this group, including a known id on older messages.
+    pub fn member_tag(&self, member: &str) -> Option<&str> {
+        let settings = self.group_settings.as_ref()?;
+        let tags = settings.member_tags.as_ref()?;
+        tags.get(member)
+            .or_else(|| tags.get(settings.member_id(member)))
+            .map(String::as_str)
+    }
+
+    /// Our member row, when WhatsApp allows us to edit its tag.
+    pub fn editable_member_tag_owner(&self, ours: &[&str]) -> Option<&str> {
+        if !self.is_group()
+            || self.left
+            || self.group_settings.as_ref()?.member_tags_enabled != Some(true)
+        {
+            return None;
+        }
+        self.participants
+            .iter()
+            .map(String::as_str)
+            .find(|id| ours.contains(id))
+    }
+
+    /// Applies our own tag after WhatsApp confirmed it. An empty tag clears it.
+    pub(crate) fn update_own_member_tag(&mut self, ours: &[&str], tag: String) -> bool {
+        let Some(owner) = self.editable_member_tag_owner(ours).map(str::to_owned) else {
+            return false;
+        };
+        let Some(settings) = self.group_settings.as_mut() else {
+            return false;
+        };
+        let tags = settings.member_tags.get_or_insert_with(BTreeMap::new);
+        tags.retain(|id, _| !ours.contains(&id.as_str()));
+        let has_identity = settings
+            .member_identities
+            .as_ref()
+            .is_some_and(|members| members.contains_key(&owner));
+        settings.member_aliases.retain(|id, target| {
+            if id == &owner {
+                return false;
+            }
+            if ours.contains(&id.as_str()) || ours.contains(&target.as_str()) {
+                if tag.is_empty() && !has_identity {
+                    return false;
+                }
+                target.clone_from(&owner);
+            }
+            true
+        });
+        if !tag.is_empty() {
+            for alias in ours.iter().copied().filter(|id| *id != owner) {
+                settings
+                    .member_aliases
+                    .insert(alias.to_owned(), owner.clone());
+            }
+            tags.insert(owner, tag);
+        }
+        true
     }
 
     /// Never held a message: history sync files such a conversation for
@@ -1157,6 +1290,18 @@ pub const GROUP_NAME_LIMIT: usize = whatsapp_rust::wacore::iq::groups::GROUP_SUB
 /// The longest group description WhatsApp takes.
 pub const GROUP_DESCRIPTION_LIMIT: usize =
     whatsapp_rust::wacore::iq::groups::GROUP_DESCRIPTION_MAX_LENGTH;
+
+/// WhatsApp's documented member-tag length limit.
+pub const MEMBER_TAG_LIMIT: usize = 30;
+
+/// Empty is a deliberate removal. WhatsApp checks its remaining text rules.
+pub(crate) fn valid_member_tag(tag: &str) -> bool {
+    tag.chars().count() <= MEMBER_TAG_LIMIT
+        && !tag
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '☑' | '✅' | '✓' | '✔'))
+        && crate::markup::links(tag).is_empty()
+}
 
 /// WhatsApp's longest live location share, in seconds.
 pub const LIVE_LOCATION_LIMIT: i64 = 8 * 60 * 60;
@@ -2579,6 +2724,11 @@ pub enum Dialog {
         chat: ChatId,
         member: ChatId,
     },
+    /// Edits the tag on our own member row.
+    EditMemberTag {
+        chat: ChatId,
+        draft: String,
+    },
     /// Asks before joining a call link, whose text or button may say
     /// something else, since joining turns on the microphone (and the
     /// camera for a video link).
@@ -3400,6 +3550,11 @@ pub enum Action {
     SetGroupDescription {
         chat: ChatId,
         description: String,
+    },
+    /// Saves our own group tag. Empty removes it.
+    SaveMemberTag {
+        chat: ChatId,
+        tag: String,
     },
     /// Asks for a picture and makes it the group's photo.
     PickGroupPicture(ChatId),

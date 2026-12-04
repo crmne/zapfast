@@ -38,6 +38,7 @@ const PERMISSIONS_STOP: u8 = 11;
 const ADD_MEMBERS_STOP: u8 = 12;
 const COPY_LINK_STOP: u8 = 13;
 const RESET_LINK_STOP: u8 = 14;
+pub(crate) const MEMBER_TAG_STOP: u8 = 15;
 const TAB_STOP: u8 = 20;
 const LEAVE_STOP: u8 = 30;
 const RETRY_STOP: u8 = 31;
@@ -962,14 +963,40 @@ fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: 
         .unwrap_or_default();
     let ours: Vec<String> = app.our_ids().into_iter().map(str::to_owned).collect();
     let ours: Vec<&str> = ours.iter().map(String::as_str).collect();
+    let tag_owner = app
+        .chat(id)
+        .and_then(|chat| chat.editable_member_tag_owner(&ours))
+        .map(str::to_owned);
+    let tag_saving = app.member_tag_saving.contains(id);
     let locale = app.locale;
+    let mut open = None;
+    // Our member row can be outside the virtualized list.
+    if let Some(owner) = &tag_owner {
+        let has_tag = app
+            .chat(id)
+            .and_then(|chat| chat.member_tag(owner))
+            .is_some();
+        let label = if has_tag {
+            crate::i18n::gettext(locale, "Edit member tag")
+        } else {
+            crate::i18n::gettext(locale, "Add member tag")
+        };
+        if ui
+            .add_enabled_ui(!tag_saving, |ui| {
+                nav_row(app, ui, Icon::Pencil, &label, MEMBER_TAG_STOP)
+            })
+            .inner
+            .clicked()
+        {
+            open = Some(owner.clone());
+        }
+    }
     let mut chosen: Option<(String, crate::group_admin::MemberChange)> = None;
     // Limit the visible rows because groups can have thousands of members.
     let row_height = 30.0;
     let rows = ((window - photo - 300.0) / row_height)
         .floor()
         .clamp(2.0, 8.0);
-    let mut open = None;
     // `show_rows` reads the spacing from outside its closure.
     ui.spacing_mut().item_spacing.y = 0.0;
     egui::ScrollArea::vertical()
@@ -1030,7 +1057,8 @@ fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: 
                         member,
                         picture.as_deref(),
                     );
-                    // The end of the row: the admin tag and the menu button.
+                    let tag = app.chat(id).and_then(|chat| chat.member_tag(member));
+                    // The admin badge sits before the row's button.
                     let mut end = rect.right() - 4.0;
                     if let Some(more) = &more {
                         let color = if more.hovered() {
@@ -1069,19 +1097,48 @@ fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: 
                         tag.paint(ui, pill.min + vec2(6.0, 2.0), palette.accent);
                         end = pill.left() - 6.0;
                     }
+                    let start = rect.left() + 34.0;
+                    let width = (end - start).max(20.0);
+                    let member_tag = tag.map(|tag| {
+                        ui.ctx().accesskit_node_builder(response.id, |node| {
+                            node.set_description(tag);
+                        });
+                        widgets::line(
+                            ui,
+                            tag,
+                            theme::regular(11.5),
+                            palette.secondary,
+                            width * 0.4,
+                            1,
+                        )
+                    });
+                    let gap = 8.0;
+                    let name_width = member_tag
+                        .as_ref()
+                        .map_or(width, |tag| width - tag.size().x - gap);
                     let line = widgets::line(
                         ui,
                         name,
                         theme::regular(13.0),
                         palette.text,
-                        (end - rect.left() - 34.0).max(20.0),
+                        name_width.max(0.0),
                         1,
                     );
                     line.paint(
                         ui,
-                        egui::pos2(rect.left() + 34.0, rect.center().y - line.size().y / 2.0),
+                        pos2(start, rect.center().y - line.size().y / 2.0),
                         palette.text,
                     );
+                    if let Some(tag) = member_tag {
+                        tag.paint(
+                            ui,
+                            pos2(
+                                start + line.size().x + gap,
+                                rect.center().y - tag.size().y / 2.0,
+                            ),
+                            palette.secondary,
+                        );
+                    }
                 }
                 // The menu opens from its button or a right-click on the row.
                 if let Some(more) = &more {
@@ -1125,10 +1182,20 @@ fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: 
             },
         });
     }
-    if let Some(member) = open
-        && Some(member.as_str()) != app.me.as_deref()
-    {
-        app.actions.push(Action::OpenInfo(member));
+    if let Some(member) = open {
+        if tag_owner.as_deref() == Some(member.as_str()) && !tag_saving {
+            let draft = app
+                .chat(id)
+                .and_then(|chat| chat.member_tag(&member))
+                .unwrap_or_default()
+                .to_owned();
+            app.actions.push(Action::ShowDialog(Dialog::EditMemberTag {
+                chat: id.to_owned(),
+                draft,
+            }));
+        } else if !ours.contains(&member.as_str()) {
+            app.actions.push(Action::OpenInfo(member));
+        }
     }
 }
 

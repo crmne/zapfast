@@ -700,9 +700,35 @@ impl Archive {
         Ok(())
     }
 
-    /// Records a group's permissions and admins, from its metadata or a
+    /// Records a group's permissions and member details, from its metadata or a
     /// change WhatsApp accepted.
     pub fn set_group_settings(&self, id: &str, settings: &GroupSettings) -> Result<()> {
+        // A mapping may have arrived while the metadata request was in flight.
+        let mut mapped = None;
+        let members = settings
+            .member_tags
+            .iter()
+            .flat_map(|tags| tags.keys())
+            .chain(
+                settings
+                    .member_identities
+                    .iter()
+                    .flat_map(|members| members.keys()),
+            );
+        for member in members {
+            if member.ends_with("@lid") {
+                let phone = self.reactor(member)?;
+                if phone != *member {
+                    mapped
+                        .get_or_insert_with(|| settings.clone())
+                        .rekey_member(member, &phone);
+                }
+            }
+        }
+        self.write_group_settings(id, mapped.as_ref().unwrap_or(settings))
+    }
+
+    fn write_group_settings(&self, id: &str, settings: &GroupSettings) -> Result<()> {
         self.connection.execute(
             "UPDATE chats SET group_settings = ?2 WHERE id = ?1",
             params![
@@ -711,6 +737,29 @@ impl Archive {
             ],
         )?;
         Ok(())
+    }
+
+    /// Reconciles cached group member details inside the same batch as the mapping.
+    fn rekey_group_members(&self, lid: &str, phone: &str) -> Result<bool> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT id, group_settings FROM chats
+             WHERE instr(group_settings, ?1) > 0 OR instr(group_settings, ?2) > 0",
+        )?;
+        let candidates = statement
+            .query_map([lid, phone], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>>>()?;
+        let mut changed = false;
+        for (id, json) in candidates {
+            if let Ok(mut settings) = serde_json::from_str::<GroupSettings>(&json)
+                && settings.rekey_member(lid, phone)
+            {
+                self.write_group_settings(&id, &settings)?;
+                changed = true;
+            }
+        }
+        Ok(changed)
     }
 
     /// Records the group's members alone, as a member change WhatsApp
@@ -1287,6 +1336,7 @@ impl Archive {
             "INSERT INTO lids (lid, pn) VALUES (?1, ?2) ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn",
             params![lid, pn],
         )?;
+        let group_members = self.rekey_group_members(&lid_chat, &phone_chat)?;
         self.connection.execute(
             "INSERT INTO chat_removals (chat, through) SELECT ?2, through FROM chat_removals WHERE chat = ?1
              ON CONFLICT(chat) DO UPDATE SET through = MAX(through, excluded.through)",
@@ -1466,7 +1516,7 @@ impl Archive {
         self.purge_chat_rows(&lid_chat)?;
         transaction.execute("DELETE FROM chats WHERE id = ?1", params![lid_chat])?;
         transaction.commit()?;
-        Ok(changed > 0 || favorite || removed > 0 || had_lid_chat)
+        Ok(changed > 0 || favorite || removed > 0 || had_lid_chat || group_members)
     }
 
     /// Both copies of each message that merging `from` into `to` meets and

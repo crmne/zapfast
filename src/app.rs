@@ -417,6 +417,11 @@ struct PendingFollow {
 /// How long the composer's text rests before its link is previewed.
 const PREVIEW_PAUSE: f64 = 0.5;
 
+pub(crate) struct SenderLabels {
+    pub name: String,
+    pub detail: Option<String>,
+}
+
 /// The link preview for the message being written, with the account, chat
 /// and link it was asked for. It shows only while all three are still the
 /// ones on screen.
@@ -3296,6 +3301,61 @@ impl App {
         })
     }
 
+    /// A group member's main label and the detail shown beside their name.
+    /// A phone id can come from another conversation, so only group metadata
+    /// can say whether to show its number here.
+    pub(crate) fn group_sender_labels(
+        &self,
+        chat: &Chat,
+        sender: &str,
+        hint: Option<&str>,
+    ) -> SenderLabels {
+        if !chat.is_group() {
+            return SenderLabels {
+                name: self.display_name_or(sender, hint),
+                detail: None,
+            };
+        }
+        let settings = chat.group_settings.as_ref();
+        let id = settings.map_or(sender, |settings| settings.member_id(sender));
+        let number_name = |name: &str| crate::model::is_number_only(name.trim_start_matches('~'));
+        let name = self.display_name_or(id, hint.filter(|name| !number_name(name)));
+        if self.is_saved_contact(id) || self.me.as_deref() == Some(id) {
+            return SenderLabels { name, detail: None };
+        }
+        let identity = settings
+            .and_then(|settings| settings.member_identities.as_ref())
+            .and_then(|members| members.get(id));
+        let username = identity.and_then(|identity| identity.username.clone());
+        let phone = crate::model::phone_of(id)
+            .filter(|_| identity.is_some_and(|identity| identity.phone_visible));
+        if name == "Unknown" || number_name(&name) {
+            SenderLabels {
+                name: username
+                    .or_else(|| {
+                        [
+                            hint,
+                            Some(name.as_str()),
+                            self.chat(id).map(|chat| chat.name.as_str()),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .map(|name| name.trim_start_matches('~'))
+                        .find(|name| name.contains('∙') && crate::model::is_number_only(name))
+                        .map(str::to_owned)
+                    })
+                    .or_else(|| phone.and_then(crate::util::masked_phone))
+                    .unwrap_or_else(|| "Unknown".to_owned()),
+                detail: None,
+            }
+        } else {
+            SenderLabels {
+                name,
+                detail: username.or_else(|| phone.map(crate::util::phone)),
+            }
+        }
+    }
+
     /// Group members sorted by name, then phone number, with our id last.
     pub fn participant_list(&self, chat: &Chat) -> Vec<(String, String)> {
         let me = self.me.as_deref();
@@ -3377,7 +3437,7 @@ impl App {
             .iter()
             .filter(|id| Some(id.as_str()) != me && seen.insert(id.as_str()))
         {
-            let name = self.display_name(id);
+            let name = self.group_sender_labels(chat, id, None).name;
             if name.starts_with('+') || name == "Unknown" {
                 numbers.push(name);
             } else {
@@ -4985,6 +5045,12 @@ impl App {
                     self.group_saving.remove(&chat);
                 }
             }
+            Event::MemberTagSaved { chat, result } => {
+                self.member_tag_saving.remove(&chat);
+                if live {
+                    self.member_tag_finished(&chat, result);
+                }
+            }
             Event::TimerSaving { chat, saving } => {
                 if saving {
                     self.timer_saving.insert(chat);
@@ -5233,6 +5299,7 @@ impl App {
                 // A change in flight belonged to that account. Its completion
                 // is discarded, so nothing else would clear this.
                 self.group_saving.clear();
+                self.member_tag_saving.clear();
                 self.timer_saving.clear();
                 self.open_chat = None;
                 // Every recorded place named a chat of the account that just
@@ -5545,7 +5612,56 @@ impl App {
         }
     }
 
+    fn save_member_tag(&mut self, chat: ChatId, tag: String) {
+        let tag = tag.trim().to_owned();
+        if !crate::model::valid_member_tag(&tag)
+            || !matches!(&self.dialog, Some(Dialog::EditMemberTag { chat: open, .. }) if open == &chat)
+            || !self.link.is_connected()
+            || !self.chat(&chat).is_some_and(|row| {
+                (!row.locked || self.locked_folder_open())
+                    && row.editable_member_tag_owner(&self.our_ids()).is_some()
+            })
+            || !self.member_tag_saving.insert(chat.clone())
+        {
+            return;
+        }
+        #[cfg(any(test, feature = "demo"))]
+        if self.backend.is_offline() {
+            if let Some(mut row) = self.chat(&chat).cloned()
+                && row.update_own_member_tag(&self.our_ids(), tag)
+            {
+                self.backend
+                    .deliver_demo_event(Event::ChatUpdated(Box::new(row)));
+                self.backend.deliver_demo_event(Event::MemberTagSaved {
+                    chat,
+                    result: Ok(()),
+                });
+            }
+            return;
+        }
+        self.backend.send(Command::SaveMemberTag { chat, tag });
+    }
+
+    fn member_tag_finished(
+        &mut self,
+        chat: &str,
+        result: Result<(), crate::group_admin::MemberTagFailure>,
+    ) {
+        match result {
+            Ok(()) => {
+                if matches!(&self.dialog, Some(Dialog::EditMemberTag { chat: open, .. }) if open == chat)
+                {
+                    self.dialog = None;
+                }
+            }
+            Err(failure) => self.toast_error(failure.message(self.locale).into_owned()),
+        }
+    }
+
     fn close_info(&mut self) {
+        if matches!(self.dialog, Some(Dialog::EditMemberTag { .. })) {
+            self.dialog = None;
+        }
         self.info = None;
         self.reset_info_media();
         self.info_members = None;
@@ -9204,6 +9320,14 @@ impl App {
                 if matches!(&dialog, Dialog::SendLocation(_)) {
                     self.location_draft.clear();
                 }
+                if matches!(dialog, Dialog::EditMemberTag { .. }) {
+                    // Each opening starts a draft with its own undo history.
+                    egui::TextEdit::store_state(
+                        ctx,
+                        crate::ui::dialogs::member_tag_field_id(),
+                        Default::default(),
+                    );
+                }
                 if let Dialog::Forward { chat, messages } = &dialog {
                     self.forward_search.clear();
                     self.forward_recipients.clear();
@@ -9839,6 +9963,7 @@ impl App {
             Action::CloseGroupName => self.group_name_edit = None,
             Action::EditGroupDescription(text) => self.group_description_edit = Some(text),
             Action::CloseGroupDescription => self.group_description_edit = None,
+            Action::SaveMemberTag { chat, tag } => self.save_member_tag(chat, tag),
             Action::SetGroupDescription { chat, description } => {
                 self.group_description_edit = None;
                 self.backend
@@ -26689,6 +26814,47 @@ mod name_tests {
         let hidden = "167650256810092@lid";
         app.chats.push(Chat::new(hidden.into(), masked.into()));
         assert_eq!(app.display_name(hidden), masked);
+    }
+
+    #[test]
+    fn group_sender_fallback_masks_a_shared_number_and_keeps_whatsapps_mask() {
+        use crate::model::{GroupMemberIdentity, GroupSettings};
+        let mut app = app();
+        let shared = "60125400158@s.whatsapp.net";
+        let cached = "12025550140@s.whatsapp.net";
+        let masked = "+60∙∙∙∙∙∙58";
+        let old_mask = "+1∙∙∙∙∙∙∙40";
+        let privacy_id = "900@lid";
+        let mut chat = Chat::new("fixture@g.us".into(), "Group".into());
+        chat.group_settings = Some(GroupSettings {
+            member_identities: Some(
+                [(
+                    shared.into(),
+                    GroupMemberIdentity {
+                        username: None,
+                        phone_visible: true,
+                    },
+                )]
+                .into(),
+            ),
+            ..Default::default()
+        });
+
+        let label = app.group_sender_labels(&chat, shared, None);
+        assert_eq!(label.name, masked);
+        assert!(label.detail.is_none());
+        let named = app.group_sender_labels(&chat, shared, Some("Profile"));
+        assert_eq!(named.name, "~Profile");
+        assert_eq!(named.detail, Some(crate::util::phone("60125400158")));
+        assert_eq!(app.group_sender_labels(&chat, cached, None).name, "Unknown");
+
+        assert_eq!(
+            app.group_sender_labels(&chat, privacy_id, Some(old_mask))
+                .name,
+            old_mask
+        );
+        app.chats.push(Chat::new(cached.into(), old_mask.into()));
+        assert_eq!(app.group_sender_labels(&chat, cached, None).name, old_mask);
     }
 
     #[test]
