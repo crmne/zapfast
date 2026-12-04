@@ -769,46 +769,45 @@ fn snippet(line: &str, query: &str) -> (String, Option<Range<usize>>) {
     (format!("…{kept}"), Some(found))
 }
 
-/// Where `needle` first appears in `text`, compared in lower case, as a
-/// byte range of `text`. Lowercasing can change a letter's length, so the
-/// comparison walks `text` instead of searching a lowercased copy. ß
-/// compares as ss, as in `util::search_key`, so "WEISS" finds "Weiß".
+/// Where `needle` first appears in `text`, ignoring case and accents as
+/// `util::search_key` does, as a byte range of `text`. Folding can change a
+/// letter's length, so `text` is folded once, letter by letter, remembering
+/// where each folded byte came from: ß compares as ss, so "WEISS" finds
+/// "Weiß", and "voce" finds "Você". Accents written as separate marks stay
+/// inside the range.
 fn find_ignoring_case(text: &str, needle: &str) -> Option<Range<usize>> {
-    let needle = needle.trim().to_lowercase().replace('ß', "ss");
+    // Trimmed after folding too: a query that starts with a lone accent folds
+    // to one that starts with a space, which would start the match on it.
+    let needle = crate::util::search_key(needle.trim());
+    let needle = needle.trim();
     if needle.is_empty() {
         return None;
     }
-    for (start, first) in text.char_indices() {
-        // A match can also begin on the second s of a ß: "se" in "Straße".
-        let skips = if first.to_lowercase().any(|lower| lower == 'ß') {
-            2
+    let mut folded = String::with_capacity(text.len());
+    // For each byte of `folded`, where its letter starts in `text`.
+    let mut origin = Vec::with_capacity(text.len());
+    for (at, letter) in text.char_indices() {
+        if letter.is_ascii() {
+            folded.push(letter.to_ascii_lowercase());
         } else {
-            1
-        };
-        for skip in 0..skips {
-            let mut lowered = String::new();
-            for (offset, letter) in text[start..].char_indices() {
-                for lower in letter.to_lowercase() {
-                    if lower == 'ß' {
-                        lowered.push_str("ss");
-                    } else {
-                        lowered.push(lower);
-                    }
-                }
-                if offset == 0 {
-                    lowered.drain(..skip);
-                }
-                // One letter can fold to two, so "weis" ends inside the ß of "Weiß".
-                if lowered.starts_with(&needle) {
-                    return Some(start..start + offset + letter.len_utf8());
-                }
-                if !needle.starts_with(&lowered) {
-                    break;
-                }
-            }
+            folded.push_str(&crate::util::search_key(letter.encode_utf8(&mut [0; 4])));
         }
+        origin.resize(folded.len(), at);
     }
-    None
+    // A match can begin or end inside a letter that folds to several, such as
+    // the second s of a ß: "se" in "Straße", "weis" in "Weiß".
+    let found = folded.find(needle)?;
+    let after = found + needle.len();
+    let last = origin[after - 1];
+    let last_end = last + text[last..].chars().next().map_or(0, char::len_utf8);
+    // Letters that fold to nothing, such as separate marks, belong to the
+    // letter before them, so the range runs to the next letter that does not.
+    let end = origin[after..]
+        .iter()
+        .copied()
+        .find(|&next| next >= last_end)
+        .unwrap_or(text.len());
+    Some(origin[found]..end)
 }
 
 /// One line of preview with the match in bold, colour emoji, and
@@ -878,6 +877,29 @@ mod tests {
         assert_eq!(find_ignoring_case("مرحبا بالعالم", "بالعالم"), Some(11..25));
         assert_eq!(find_ignoring_case("nothing here", "engine"), None);
         assert_eq!(find_ignoring_case("anything", "  "), None);
+    }
+
+    #[test]
+    fn a_match_is_found_whatever_its_accents() {
+        assert_eq!(find_ignoring_case("Você vem?", "voce"), Some(0..5));
+        assert_eq!(find_ignoring_case("na AÇÃO de hoje", "acao"), Some(3..9));
+        assert_eq!(find_ignoring_case("um cafe", "café"), Some(3..7));
+        // An accent written as its own mark stays with its letter.
+        assert_eq!(find_ignoring_case("Cafe\u{301} aberto", "cafe"), Some(0..6));
+        assert_eq!(find_ignoring_case("Ñandú", "nandu"), Some(0..7));
+        // A lone accent finds nothing rather than every letter.
+        assert_eq!(find_ignoring_case("Você", "\u{301}"), None);
+        // A query that starts with one does not start the match on a space.
+        assert_eq!(
+            find_ignoring_case("The Engine room", "\u{301} engine"),
+            Some(4..10)
+        );
+    }
+
+    #[test]
+    fn a_query_starting_with_a_lone_accent_previews_like_one_without() {
+        let line = "We talked for a very long time about everything before the engine failed";
+        assert_eq!(snippet(line, "\u{301} engine"), snippet(line, "engine"));
     }
 
     #[test]
