@@ -771,45 +771,43 @@ fn snippet(line: &str, query: &str) -> (String, Option<Range<usize>>) {
 
 /// Where `needle` first appears in `text`, ignoring case and accents as
 /// `util::search_key` does, as a byte range of `text`. Folding can change a
-/// letter's length, so the comparison walks `text` instead of searching a
-/// folded copy: ß compares as ss, so "WEISS" finds "Weiß", and "voce" finds
-/// "Você". Accents written as separate marks stay inside the range.
+/// letter's length, so `text` is folded once, letter by letter, remembering
+/// where each folded byte came from: ß compares as ss, so "WEISS" finds
+/// "Weiß", and "voce" finds "Você". Accents written as separate marks stay
+/// inside the range.
 fn find_ignoring_case(text: &str, needle: &str) -> Option<Range<usize>> {
+    // Trimmed after folding too: a query that starts with a lone accent folds
+    // to one that starts with a space, which would start the match on it.
     let needle = crate::util::search_key(needle.trim());
+    let needle = needle.trim();
     if needle.is_empty() {
         return None;
     }
-    let fold = |letter: char| crate::util::search_key(letter.encode_utf8(&mut [0; 4]));
-    for (start, first) in text.char_indices() {
-        // A match can also begin inside a letter that folds to several, such
-        // as the second s of a ß: "se" in "Straße". A lone mark starts none.
-        let skips = fold(first).chars().count();
-        for skip in 0..skips {
-            let mut folded = String::new();
-            for (offset, letter) in text[start..].char_indices() {
-                folded.push_str(&fold(letter));
-                if offset == 0 {
-                    let cut = folded.char_indices().nth(skip).map_or(0, |(at, _)| at);
-                    folded.drain(..cut);
-                }
-                // One letter can fold to two, so "weis" ends inside the ß of "Weiß".
-                if folded.starts_with(&needle) {
-                    let mut end = start + offset + letter.len_utf8();
-                    for mark in text[end..].chars() {
-                        if !fold(mark).is_empty() {
-                            break;
-                        }
-                        end += mark.len_utf8();
-                    }
-                    return Some(start..end);
-                }
-                if !needle.starts_with(&folded) {
-                    break;
-                }
-            }
+    let mut folded = String::with_capacity(text.len());
+    // For each byte of `folded`, where its letter starts in `text`.
+    let mut origin = Vec::with_capacity(text.len());
+    for (at, letter) in text.char_indices() {
+        if letter.is_ascii() {
+            folded.push(letter.to_ascii_lowercase());
+        } else {
+            folded.push_str(&crate::util::search_key(letter.encode_utf8(&mut [0; 4])));
         }
+        origin.resize(folded.len(), at);
     }
-    None
+    // A match can begin or end inside a letter that folds to several, such as
+    // the second s of a ß: "se" in "Straße", "weis" in "Weiß".
+    let found = folded.find(needle)?;
+    let after = found + needle.len();
+    let last = origin[after - 1];
+    let last_end = last + text[last..].chars().next().map_or(0, char::len_utf8);
+    // Letters that fold to nothing, such as separate marks, belong to the
+    // letter before them, so the range runs to the next letter that does not.
+    let end = origin[after..]
+        .iter()
+        .copied()
+        .find(|&next| next >= last_end)
+        .unwrap_or(text.len());
+    Some(origin[found]..end)
 }
 
 /// One line of preview with the match in bold, colour emoji, and
@@ -891,6 +889,17 @@ mod tests {
         assert_eq!(find_ignoring_case("Ñandú", "nandu"), Some(0..7));
         // A lone accent finds nothing rather than every letter.
         assert_eq!(find_ignoring_case("Você", "\u{301}"), None);
+        // A query that starts with one does not start the match on a space.
+        assert_eq!(
+            find_ignoring_case("The Engine room", "\u{301} engine"),
+            Some(4..10)
+        );
+    }
+
+    #[test]
+    fn a_query_starting_with_a_lone_accent_previews_like_one_without() {
+        let line = "We talked for a very long time about everything before the engine failed";
+        assert_eq!(snippet(line, "\u{301} engine"), snippet(line, "engine"));
     }
 
     #[test]
