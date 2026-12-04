@@ -15365,6 +15365,16 @@ mod tests {
                 .expect("Bold menu item")
                 .2;
             if keyboard {
+                // The clipboard items come first; the arrow keys move focus
+                // down to Bold.
+                for _ in 0..4 {
+                    frame_sized(
+                        &mut app,
+                        &ctx,
+                        780.0,
+                        vec![key(egui::Key::ArrowDown, egui::Modifiers::NONE)],
+                    );
+                }
                 frame_sized(
                     &mut app,
                     &ctx,
@@ -15421,6 +15431,325 @@ mod tests {
                 assert_eq!(app.composer, "Hi *👋 café*!");
             }
         }
+    }
+
+    /// Cut, Copy, Select all and Paste sit above the formatting items, and
+    /// each uses the composer's ordinary clipboard path.
+    #[test]
+    fn composer_clipboard_menu_cuts_copies_pastes_and_selects_all() {
+        use egui::accesskit::Role;
+
+        let fresh = app;
+
+        fn commands(
+            app: &mut App,
+            ctx: &egui::Context,
+            events: Vec<egui::Event>,
+        ) -> Vec<egui::OutputCommand> {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1180.0, 780.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let ctx = ui.ctx().clone();
+                    app.background_frame(&ctx);
+                    app.frame_ui(ui);
+                },
+            );
+            output.textures_delta.clear();
+            output.platform_output.commands
+        }
+
+        /// One frame's menu entries: label, role, centre and disabled state.
+        fn states(app: &mut App, ctx: &egui::Context) -> Vec<(String, Role, egui::Pos2, bool)> {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1180.0, 780.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let ctx = ui.ctx().clone();
+                    app.background_frame(&ctx);
+                    app.frame_ui(ui);
+                },
+            );
+            output.textures_delta.clear();
+            let scale = ctx.pixels_per_point() as f64;
+            output
+                .platform_output
+                .accesskit_update
+                .map(|tree| {
+                    tree.nodes
+                        .iter()
+                        .filter_map(|(_, node)| {
+                            let label = node.label()?;
+                            let bounds = node.bounds()?;
+                            let centre = egui::pos2(
+                                ((bounds.x0 + bounds.x1) / 2.0 / scale) as f32,
+                                ((bounds.y0 + bounds.y1) / 2.0 / scale) as f32,
+                            );
+                            Some((label.to_owned(), node.role(), centre, node.is_disabled()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+
+        /// An app whose composer draft is selected as asked, with the menu
+        /// opened by the mouse or by Shift+F10.
+        fn opened(mut app: App, keyboard: bool, selection: (usize, usize)) -> (App, egui::Context) {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            app.attach(&ctx);
+            app.composer = "Hi 👋 café!".into();
+            render(&mut app, &ctx);
+            let id = egui::Id::unique("composer-text");
+            let mut state = egui::TextEdit::load_state(&ctx, id).unwrap();
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(selection.0),
+                    egui::text::CCursor::new(selection.1),
+                )));
+            egui::TextEdit::store_state(&ctx, id, state);
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            render(&mut app, &ctx);
+            if keyboard {
+                frame_sized(
+                    &mut app,
+                    &ctx,
+                    780.0,
+                    vec![key(egui::Key::F10, egui::Modifiers::SHIFT)],
+                );
+            } else {
+                let at = ctx.read_response(id).unwrap().rect.center();
+                let secondary = |pressed| egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame_sized(
+                    &mut app,
+                    &ctx,
+                    780.0,
+                    vec![egui::Event::PointerMoved(at), secondary(true)],
+                );
+                frame_sized(&mut app, &ctx, 780.0, vec![secondary(false)]);
+            }
+            (app, ctx)
+        }
+
+        fn centre(states: &[(String, Role, egui::Pos2, bool)], label: &str) -> egui::Pos2 {
+            states
+                .iter()
+                .find(|(text, _, _, _)| text == label)
+                .unwrap_or_else(|| panic!("{label} menu item"))
+                .2
+        }
+
+        fn disabled(states: &[(String, Role, egui::Pos2, bool)], label: &str) -> bool {
+            states
+                .iter()
+                .find(|(text, _, _, _)| text == label)
+                .unwrap_or_else(|| panic!("{label} menu item"))
+                .3
+        }
+
+        fn click(app: &mut App, ctx: &egui::Context, at: egui::Pos2) -> Vec<egui::OutputCommand> {
+            commands(
+                app,
+                ctx,
+                vec![egui::Event::PointerMoved(at), primary(at, true)],
+            );
+            commands(app, ctx, vec![primary(at, false)])
+        }
+
+        let copied = |out: &[egui::OutputCommand]| {
+            out.iter().any(|command| {
+                matches!(command, egui::OutputCommand::CopyText(text) if text == "👋 café")
+            })
+        };
+
+        // Both opening paths list the clipboard items, and a selection
+        // enables Cut and Copy.
+        for keyboard in [false, true] {
+            let (mut app, ctx) = opened(fresh(), keyboard, (3, 9));
+            let nodes = states(&mut app, &ctx);
+            for label in ["Cut", "Copy", "Select all", "Paste"] {
+                let (_, role, _, is_disabled) = nodes
+                    .iter()
+                    .find(|(text, _, _, _)| text == label)
+                    .unwrap_or_else(|| panic!("{label} menu item, keyboard={keyboard}"))
+                    .clone();
+                assert_eq!(role, Role::Button, "{label}");
+                assert!(!is_disabled, "{label} is enabled with a selection");
+            }
+            if keyboard {
+                let composer = egui::Id::unique("composer-text");
+                assert_ne!(
+                    ctx.memory(|memory| memory.focused()),
+                    Some(composer),
+                    "the menu takes the keyboard"
+                );
+            }
+        }
+
+        // With nothing selected only Select all and Paste work.
+        for keyboard in [false, true] {
+            let (mut app, ctx) = opened(fresh(), keyboard, (4, 4));
+            let nodes = states(&mut app, &ctx);
+            assert!(disabled(&nodes, "Cut"), "Cut needs a selection");
+            assert!(disabled(&nodes, "Copy"), "Copy needs a selection");
+            assert!(!disabled(&nodes, "Select all"));
+            assert!(!disabled(&nodes, "Paste"));
+            if keyboard {
+                // The first enabled item is Select all, so Enter takes the
+                // whole draft.
+                commands(
+                    &mut app,
+                    &ctx,
+                    vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+                );
+                let id = egui::Id::unique("composer-text");
+                let range = egui::TextEdit::load_state(&ctx, id)
+                    .and_then(|state| state.cursor.char_range())
+                    .expect("the composer has a selection")
+                    .as_sorted_char_range();
+                assert_eq!(
+                    (range.start.0, range.end.0),
+                    (0, app.composer.chars().count()),
+                    "Enter selects the whole draft"
+                );
+            }
+        }
+
+        // Copy puts the selected characters on the clipboard.
+        let (mut app, ctx) = opened(fresh(), false, (3, 9));
+        let nodes = states(&mut app, &ctx);
+        let out = click(&mut app, &ctx, centre(&nodes, "Copy"));
+        assert!(copied(&out), "{out:?}");
+        assert_eq!(app.composer, "Hi 👋 café!", "copy leaves the draft alone");
+
+        // Cut copies and removes the selection, leaving the caret where it
+        // started.
+        let (mut app, ctx) = opened(fresh(), false, (3, 9));
+        let nodes = states(&mut app, &ctx);
+        let out = click(&mut app, &ctx, centre(&nodes, "Cut"));
+        assert!(copied(&out), "{out:?}");
+        assert_eq!(app.composer, "Hi !");
+        let id = egui::Id::unique("composer-text");
+        let state = egui::TextEdit::load_state(&ctx, id).unwrap();
+        assert_eq!(state.cursor.char_range().unwrap().primary.index.0, 3);
+
+        // From the keyboard, Enter acts on the first enabled item, Cut.
+        let (mut app, ctx) = opened(fresh(), true, (3, 9));
+        let out = commands(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        assert!(copied(&out), "{out:?}");
+        assert_eq!(app.composer, "Hi !");
+
+        // Paste goes through the same event path as Ctrl+V, replacing the
+        // selection as the shortcut would.
+        let (mut app, ctx) = opened(fresh(), false, (3, 9));
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("fixture-clipboard-text"),
+                "ñandú ✓".to_owned(),
+            );
+        });
+        let nodes = states(&mut app, &ctx);
+        click(&mut app, &ctx, centre(&nodes, "Paste"));
+        commands(&mut app, &ctx, Vec::new());
+        assert_eq!(app.composer, "Hi ñandú ✓!");
+    }
+
+    /// A paste the menu queued belongs to the chat that asked for it, even
+    /// if a notification or link opens another chat before the next frame.
+    #[test]
+    fn composer_menu_paste_does_not_follow_a_changed_chat() {
+        fn frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1180.0, 780.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let ctx = ui.ctx().clone();
+                    app.background_frame(&ctx);
+                    app.frame_ui(ui);
+                },
+            );
+            output.textures_delta.clear();
+        }
+
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        app.composer = "Hi 👋 café!".into();
+        render(&mut app, &ctx);
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("fixture-clipboard-text"),
+                "ñandú ✓".to_owned(),
+            );
+        });
+        let id = egui::Id::unique("composer-text");
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        render(&mut app, &ctx);
+        let at = ctx.read_response(id).unwrap().rect.center();
+        let secondary = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(at), secondary(true)],
+        );
+        frame(&mut app, &ctx, vec![secondary(false)]);
+        let nodes = accessible_nodes(&mut app, &ctx, Vec::new());
+        let paste = nodes
+            .iter()
+            .find(|(label, _, _)| label == "Paste")
+            .expect("Paste menu item")
+            .2;
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(paste), primary(paste, true)],
+        );
+        frame(&mut app, &ctx, vec![primary(paste, false)]);
+        // The click queued the paste; a notification opens another chat
+        // before the frame that would apply it.
+        let other = app
+            .chats
+            .iter()
+            .map(|chat| chat.id.clone())
+            .find(|id| Some(id) != app.open_chat.as_ref())
+            .expect("another chat");
+        app.open_chat = Some(other);
+        app.composer = "another draft".into();
+        frame(&mut app, &ctx, Vec::new());
+        assert_eq!(app.composer, "another draft");
     }
 
     /// The GIF tab is the only caller of its animation cache, so closing the
