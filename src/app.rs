@@ -2329,12 +2329,13 @@ impl App {
     }
 
     /// How long until the soonest work a hidden tick notices only by reading
-    /// the clock: the end of a hidden start's wait for a panel, the next
-    /// check for vanished pictures, a debounced settings save, and on
-    /// Windows the next look at the taskbar's colour.
+    /// the clock: the end of a hidden start's wait for a panel, a debounced
+    /// settings save, and on Windows the next look at the taskbar's colour.
+    /// The check for vanished profile pictures is not among them: nothing
+    /// draws one while the window is hidden, and the check runs with the
+    /// next tick anything else brings.
     fn next_clock_deadline(&self, now: Instant) -> Option<Duration> {
         let tray_wait = self.tray_wait;
-        let pictures = Some(self.pictures_checked + PICTURE_CHECK);
         let settings = self
             .settings_dirty
             .then(|| self.last_settings_save + SETTINGS_SAVE_DELAY);
@@ -2344,7 +2345,7 @@ impl App {
             .map(|checked| checked + TRAY_COLOUR_EVERY);
         #[cfg(not(windows))]
         let tray_colour = None;
-        [tray_wait, pictures, settings, tray_colour]
+        [tray_wait, settings, tray_colour]
             .into_iter()
             .flatten()
             .min()
@@ -18960,7 +18961,11 @@ mod tests {
         let mut app = app();
         let now = Instant::now();
         app.pictures_checked = now;
-        assert_eq!(app.next_clock_deadline(now), Some(PICTURE_CHECK));
+        assert_eq!(
+            app.next_clock_deadline(now),
+            None,
+            "the picture check never wakes a hidden window"
+        );
 
         app.settings_dirty = true;
         app.last_settings_save = now;
@@ -18980,14 +18985,23 @@ mod tests {
         // runs it: in a pass whose output it reads.
         let ctx = egui::Context::default();
         app.test_tray_shown = Some(true);
-        ctx.begin_pass(egui::RawInput::default());
-        let _ = app.headless_frame(&ctx);
-        let mut output = ctx.end_pass();
-        let asked = fastframe_ui::motion::requested_frame(&ctx, &output);
-        output.textures_delta.clear();
-        let delay = asked.delay.expect("the tick asked for a repaint");
-        assert!(delay <= PICTURE_CHECK, "asked for a repaint in {asked:?}");
-        assert_eq!(asked.indicator, None, "no busy indicator is drawn");
+        let mut tick = |app: &mut App| {
+            ctx.begin_pass(egui::RawInput::default());
+            let _ = app.headless_frame(&ctx);
+            let mut output = ctx.end_pass();
+            let asked = fastframe_ui::motion::requested_frame(&ctx, &output);
+            output.textures_delta.clear();
+            assert_eq!(asked.indicator, None, "no busy indicator is drawn");
+            asked.delay
+        };
+        assert_eq!(tick(&mut app), None, "nothing due, so no repaint is asked");
+        app.settings_dirty = true;
+        app.last_settings_save = Instant::now();
+        let delay = tick(&mut app).expect("the save asked for a repaint");
+        assert!(
+            delay <= SETTINGS_SAVE_DELAY,
+            "asked for a repaint in {delay:?}"
+        );
     }
 
     /// eframe runs only the logic pass for a minimized window, so closing one
