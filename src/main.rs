@@ -417,10 +417,7 @@ fn run() -> eframe::Result<()> {
         Some(egui::pos2(x.trim().parse().ok()?, y.trim().parse().ok()?))
     });
     #[cfg(feature = "demo")]
-    let demo_phone_menu = cli
-        .demo_page
-        .as_deref()
-        .is_some_and(|page| page.split(',').any(|part| part.trim() == "phone-menu"));
+    let demo_popup = cli.demo_page.as_deref().and_then(zapfast::demo::page_popup);
     let mut update_receipt = launch.receipt;
     // The link, archive, and tray outlive windows. The shell recreates a
     // window when the tray, a notification, or another launch requests one;
@@ -520,7 +517,7 @@ fn run() -> eframe::Result<()> {
                         #[cfg(feature = "demo")]
                         hover: demo_hover,
                         #[cfg(feature = "demo")]
-                        open_phone_menu: demo_phone_menu,
+                        open_popup: demo_popup,
                         #[cfg(feature = "demo")]
                         tour,
                     }))
@@ -699,7 +696,7 @@ struct Shell {
     #[cfg(feature = "demo")]
     hover: Option<egui::Pos2>,
     #[cfg(feature = "demo")]
-    open_phone_menu: bool,
+    open_popup: Option<egui::Id>,
 }
 
 /// Pending screenshot request.
@@ -854,8 +851,8 @@ impl Shell {
     fn window_ui(&mut self, ui: &mut egui::Ui) {
         let app = &mut *self.app;
         #[cfg(feature = "demo")]
-        if std::mem::take(&mut self.open_phone_menu) {
-            egui::Popup::open_id(ui.ctx(), zapfast::demo::phone_menu_popup_id());
+        if let Some(popup) = self.open_popup.take() {
+            egui::Popup::open_id(ui.ctx(), popup);
         }
         app.frame_ui(ui);
         #[cfg(target_os = "macos")]
