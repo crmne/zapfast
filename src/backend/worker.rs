@@ -11358,6 +11358,13 @@ impl Worker {
                 return;
             }
             for ((list, sender), ids) in batches {
+                // A broadcast-list destination is not a private direct chat:
+                // whatsapp-rust sends `read`, not `read-self`, for it. When the
+                // reader turned receipts off, sending it would disclose the read,
+                // so suppress those batches (issue #834).
+                if !wanted && list.is_some() {
+                    continue;
+                }
                 let to = match list {
                     Some(list) => match list.parse::<Jid>() {
                         Ok(list) => list,
