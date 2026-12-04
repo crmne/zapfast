@@ -490,24 +490,47 @@ fn sections(app: &App) -> Vec<Section> {
             // stored form, so there is nothing to read it back from.
             let code_id = egui::Id::unique("settings-chat-lock-code");
             let mut code: String = ui.data_mut(|data| data.get_temp(code_id).unwrap_or_default());
-            let response = ui.add(
-                theme::text_input(&mut code)
-                    .text_color(palette.text)
-                    .desired_width(220.0)
-                    .hint_text(crate::i18n::gettext(app.locale, "Secret code"))
-                    .password(true),
-            );
+            let has_code = app.settings.chat_lock_code_hash.is_some();
+            let mut input = theme::text_input(&mut code)
+                .text_color(palette.text)
+                .desired_width(220.0)
+                .hint_text(crate::i18n::gettext(app.locale, "Secret code"))
+                .password(true);
+            if has_code {
+                input = input.margin(egui::Margin {
+                    left: 10,
+                    right: 28,
+                    top: 6,
+                    bottom: 6,
+                });
+            }
+            let response = ui.add(input);
             if response.changed() {
                 let trimmed = code.trim().to_owned();
                 app.actions.push(Action::SetChatLockCode(Some(trimmed)));
             }
-            if app.settings.chat_lock_code_hash.is_some()
-                && ui
-                    .small_button(crate::i18n::gettext(app.locale, "Clear"))
-                    .clicked()
-            {
-                code.clear();
-                app.actions.push(Action::SetChatLockCode(None));
+            if has_code {
+                let clear_size = 15.0 + theme::ICON_BUTTON_PAD;
+                let clear_rect = egui::Rect::from_center_size(
+                    egui::pos2(response.rect.right() - 15.0, response.rect.center().y),
+                    egui::Vec2::splat(clear_size),
+                );
+                let mut clear = ui.new_child(egui::UiBuilder::new().max_rect(clear_rect).layout(
+                    egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                ));
+                if theme::icon_button(
+                    &mut clear,
+                    theme::Icon::X,
+                    15.0,
+                    palette.secondary,
+                    palette.text,
+                    &crate::i18n::gettext(app.locale, "Clear"),
+                )
+                .clicked()
+                {
+                    code.clear();
+                    app.actions.push(Action::SetChatLockCode(None));
+                }
             }
             ui.data_mut(|data| data.insert_temp(code_id, code));
         },
