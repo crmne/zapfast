@@ -72,6 +72,11 @@ pub(super) fn heap_kib() -> (u64, u64) {
 
 /// Prints RSS and the heap's use, and with `ZAPFAST_PERF_TRIM` set, the same
 /// again after glibc returns its free memory to the system.
+/// A real second and a half without pictures, the time the app's picture
+/// decoders wait before handing freed memory back (simulated idle passes
+/// none of it).
+const QUIET_WALL: Duration = Duration::from_millis(1500);
+
 fn memory_line(label: &str, h: &Harness) {
     let (used, free) = heap_kib();
     println!(
@@ -674,6 +679,13 @@ fn perf_memory() {
         h.texture_bytes() / 1024,
         h.textures.len()
     );
+    std::thread::sleep(QUIET_WALL);
+    println!(
+        "MEM\tafter_quiet\trss_kib={}\ttextures_kib={}\ttextures={}",
+        rss_kib(),
+        h.texture_bytes() / 1024,
+        h.textures.len()
+    );
     println!("PERF-END memory");
 }
 
@@ -897,6 +909,8 @@ fn perf_phone_photos() {
     h.settle();
     h.idle("phone-photos/after-scroll", 10.0, None);
     memory_line("phone_photos_after_idle", &h);
+    std::thread::sleep(QUIET_WALL);
+    memory_line("phone_photos_after_quiet", &h);
     println!("PERF-END phone-photos");
 }
 
@@ -955,5 +969,7 @@ fn perf_avatars() {
     h.settle();
     h.idle("avatars/after-scroll", 10.0, None);
     memory_line("avatars_after_idle", &h);
+    std::thread::sleep(QUIET_WALL);
+    memory_line("avatars_after_quiet", &h);
     println!("PERF-END avatars");
 }
