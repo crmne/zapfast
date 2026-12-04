@@ -80,7 +80,7 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
                 };
                 for (index, answer) in app.poll_draft.options.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
-                        let width = (ui.available_width() - 32.0).max(100.0);
+                        let width = (ui.available_width() - 44.0).max(100.0);
                         let answer_align = if crate::bidi::base_rtl(answer) {
                             Align::RIGHT
                         } else {
