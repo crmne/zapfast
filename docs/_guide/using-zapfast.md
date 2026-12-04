@@ -85,8 +85,8 @@ released builds, clicking it adds that reaction or removes your own. When
 someone reacts to one of your messages, the chat moves to the top of the list.
 
 Replies sent as stickers or round video messages keep the quote and media
-together inside a message bubble. The bubble fits the media, with the quote
-wrapping to its width.
+together inside a message bubble. The bubble fits the media and its time and
+status marks, with the full quote wrapping to its width.
 
 **Development builds** show a compact badge with the three most-used reaction
 emojis and the total count. Hover for a quick list, or click the badge to see
