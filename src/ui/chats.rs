@@ -945,16 +945,19 @@ fn all_unread_row(app: &App, ui: &mut egui::Ui, row: &crate::app::UnreadRow) -> 
             palette.dim
         };
         // The account first, so it reads without the picture or a hover.
+        // Only the name is cut short, never the dot after it.
         let account = widgets::line(
             ui,
-            &format!("{} · ", row.account_name),
+            &row.account_name,
             theme::medium(13.0),
             palette.accent,
-            ((badge_right - left) * 0.45).max(0.0),
+            ((badge_right - left) * 0.4).max(0.0),
             1,
         );
-        let account_width = account.size().x;
         account.paint(ui, pos2(left, line_y), palette.accent);
+        let dot = widgets::line(ui, " · ", theme::regular(13.0), palette.dim, 40.0, 1);
+        dot.paint(ui, pos2(left + account.size().x, line_y), palette.dim);
+        let account_width = account.size().x + dot.size().x;
         let preview = widgets::line(
             ui,
             &row.preview,
