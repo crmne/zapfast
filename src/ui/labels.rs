@@ -262,7 +262,7 @@ pub fn manager(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     } else {
         ui.horizontal(|ui| {
             let field = ui.add(
-                egui::TextEdit::singleline(&mut app.label_name)
+                theme::text_input(&mut app.label_name)
                     .id(name_field_id())
                     .hint_text(gettext(locale, "New label"))
                     .char_limit(crate::archive::NAME_LIMIT)

@@ -381,7 +381,7 @@ fn unlock_locked_chats(app: &mut App, ui: &mut egui::Ui) {
         && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     let local_code_hint = crate::i18n::gettext(app.locale, "Local code");
     let entry = ui.add(
-        egui::TextEdit::singleline(&mut app.chat_lock_entry)
+        theme::text_input(&mut app.chat_lock_entry)
             .id(entry_id)
             .password(true)
             .hint_text(local_code_hint)
@@ -393,7 +393,7 @@ fn unlock_locked_chats(app: &mut App, ui: &mut egui::Ui) {
     if setup {
         let confirm_code_hint = crate::i18n::gettext(app.locale, "Confirm code");
         ui.add(
-            egui::TextEdit::singleline(&mut app.chat_lock_confirm)
+            theme::text_input(&mut app.chat_lock_confirm)
                 .id(confirm_id)
                 .password(true)
                 .hint_text(confirm_code_hint)
