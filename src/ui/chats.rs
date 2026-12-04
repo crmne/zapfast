@@ -341,6 +341,7 @@ fn search_and_filters(app: &mut App, ui: &mut egui::Ui) {
 enum HeaderButton {
     NewChat,
     NewCall,
+    MarkAllRead,
     HideList,
 }
 
@@ -352,17 +353,18 @@ const HEADER_ICON: f32 = 18.0;
 const LIST_HEADER_MIN_CONTENT: f32 = 230.0;
 
 /// The buttons on the right of the chat list header, rightmost first, as
-/// `header_button_row` draws them: New chat, and Hide the chat list unless
-/// the window is narrow. Calls, Starred and Settings are in the rail beside
-/// the list. The title before them measures its room from the same list.
+/// `header_button_row` draws them. The title measures its room from the same list.
 ///
 /// On the Calls tab, as in WhatsApp's Calls pane, New call takes New chat's
 /// place and Hide the chat list leaves: the call history needs the list.
-fn header_buttons(ctx: &egui::Context, calls: bool) -> Vec<HeaderButton> {
+fn header_buttons(ctx: &egui::Context, calls: bool, main_list: bool) -> Vec<HeaderButton> {
     if calls {
         return vec![HeaderButton::NewCall];
     }
     let mut buttons = vec![HeaderButton::NewChat];
+    if main_list {
+        buttons.push(HeaderButton::MarkAllRead);
+    }
     if !super::narrow(ctx) {
         buttons.push(HeaderButton::HideList);
     }
@@ -376,7 +378,7 @@ fn list_header_buttons(app: &App, ctx: &egui::Context) -> Vec<HeaderButton> {
     if (calls && app.new_call) || (!calls && app.show_starred) {
         return Vec::new();
     }
-    header_buttons(ctx, calls)
+    header_buttons(ctx, calls, !app.show_archived && !app.locked_folder)
 }
 
 /// Draws `buttons` in a right-to-left layout, with the macOS shortcuts in
@@ -413,6 +415,24 @@ fn header_button_row(app: &mut App, ui: &mut egui::Ui, buttons: &[HeaderButton],
                 .clicked()
                 {
                     app.actions.push(Action::ShowNewCall(true));
+                }
+            }
+            HeaderButton::MarkAllRead => {
+                let available = app.unread_unlocked_chats().next().is_some();
+                let label = crate::i18n::gettext(app.locale, "Mark all as read");
+                let response = ui.add_enabled_ui(available, |ui| {
+                    theme::icon_button(
+                        ui,
+                        Icon::CheckCheck,
+                        HEADER_ICON,
+                        palette.secondary,
+                        palette.text,
+                        &label,
+                    )
+                    .tab_stop(Stop::MarkAllRead)
+                });
+                if response.inner.clicked() {
+                    app.actions.push(Action::MarkAllRead);
                 }
             }
             HeaderButton::HideList => {
@@ -2441,12 +2461,10 @@ mod tests {
         assert_eq!(row_width(0, 30.0, spacing), 0.0);
     }
 
-    /// The title measures its room from the list the header draws: New chat,
-    /// and Hide the chat list only when the window is wide enough to show the
-    /// list beside a chat. Calls, Starred and Settings are in the rail.
+    /// Hide the chat list needs a window wide enough to show the list beside a chat.
     #[test]
     fn header_buttons_follow_the_width() {
-        use HeaderButton::{HideList, NewChat};
+        use HeaderButton::{HideList, MarkAllRead, NewChat};
         let buttons = |width: f32| {
             let ctx = egui::Context::default();
             let mut buttons = Vec::new();
@@ -2458,13 +2476,13 @@ mod tests {
                     )),
                     ..Default::default()
                 },
-                |ui| buttons = header_buttons(ui.ctx(), false),
+                |ui| buttons = header_buttons(ui.ctx(), false, true),
             );
             output.textures_delta.clear();
             buttons
         };
-        assert_eq!(buttons(1000.0), [NewChat, HideList]);
-        assert_eq!(buttons(400.0), [NewChat]);
+        assert_eq!(buttons(1000.0), [NewChat, MarkAllRead, HideList]);
+        assert_eq!(buttons(400.0), [NewChat, MarkAllRead]);
     }
 
     /// The Calls tab's header carries New call, as WhatsApp's Calls pane
