@@ -7352,6 +7352,8 @@ fn summary_chip(
         crate::i18n::gettext(view.locale, "React with {emoji}").replace("{emoji}", emoji)
     };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
+    // A chip past the summary's edge scrolls into view when it takes focus.
+    theme::reveal_focus(&response);
     theme::focus_outline(ui, response.id, rect, rect.height() / 2.0);
     if ui.is_rect_visible(rect) {
         let radius = rect.height() / 2.0;
