@@ -335,17 +335,46 @@ const DECODERS: usize = 2;
 /// pixels. A larger one is decoded into a buffer let go afterwards.
 const SCRATCH_KEPT: usize = 4096 * 3072 * 4;
 
-/// Pictures waiting for a decoder.
-static QUEUED: AtomicUsize = AtomicUsize::new(0);
+/// How long the decoders stay idle before handing freed memory back, so the
+/// trim, which locks every heap, never lands among the frames of a scroll.
+const QUIET: std::time::Duration = std::time::Duration::from_secs(1);
 
-fn decode_later(job: Job) {
-    static QUEUE: std::sync::OnceLock<Mutex<std::sync::mpsc::Sender<Job>>> =
-        std::sync::OnceLock::new();
-    let queue = QUEUE.get_or_init(|| {
+/// The decoder threads and their queue.
+struct Decoders {
+    queue: Mutex<std::sync::mpsc::Sender<Job>>,
+    /// Pictures waiting for a decoder.
+    queued: AtomicUsize,
+    /// Decoders working on a picture.
+    busy: AtomicUsize,
+    /// Pictures ever queued, and the count when memory was last handed
+    /// back: one trim per quiet period, however many decoders wait for it.
+    arrivals: AtomicUsize,
+    trimmed_at: AtomicUsize,
+    /// Woken by each new picture, to cancel a pending trim.
+    arrived: (Mutex<()>, std::sync::Condvar),
+    quiet: std::time::Duration,
+    /// Times the decoders handed memory back.
+    trims: AtomicUsize,
+}
+
+impl Decoders {
+    fn start(quiet: std::time::Duration) -> Arc<Self> {
         let (send, receive) = std::sync::mpsc::channel::<Job>();
         let receive = Arc::new(Mutex::new(receive));
+        let decoders = Arc::new(Self {
+            queue: Mutex::new(send),
+            queued: AtomicUsize::new(0),
+            busy: AtomicUsize::new(0),
+            arrivals: AtomicUsize::new(0),
+            trimmed_at: AtomicUsize::new(usize::MAX),
+            arrived: (Mutex::new(()), std::sync::Condvar::new()),
+            quiet,
+            trims: AtomicUsize::new(0),
+        });
         for index in 0..DECODERS {
             let receive = Arc::clone(&receive);
+            // Workers hold the pool weakly, so a test's pool ends with it.
+            let decoders = Arc::downgrade(&decoders);
             std::thread::Builder::new()
                 .name(format!("zapfast::bounded_image::decoder-{index}"))
                 .spawn(move || {
@@ -356,27 +385,80 @@ fn decode_later(job: Job) {
                             .unwrap_or_else(|poison| poison.into_inner())
                             .recv();
                         let Ok(job) = job else { return };
-                        QUEUED.fetch_sub(1, Ordering::AcqRel);
+                        let Some(decoders) = decoders.upgrade() else {
+                            return;
+                        };
+                        decoders.busy.fetch_add(1, Ordering::AcqRel);
+                        decoders.queued.fetch_sub(1, Ordering::AcqRel);
                         job(&mut scratch);
                         // Once no picture is left for it, nothing holds a
                         // photo's pixels until the next one. (The other
                         // worker waits for a picture holding the queue's
                         // lock, so the queue itself cannot be asked.)
-                        if QUEUED.load(Ordering::Acquire) == 0 || scratch.capacity() > SCRATCH_KEPT
+                        if decoders.queued.load(Ordering::Acquire) == 0
+                            || scratch.capacity() > SCRATCH_KEPT
                         {
                             scratch = Vec::new();
+                        }
+                        if decoders.busy.fetch_sub(1, Ordering::AcqRel) == 1 {
+                            decoders.trim_when_quiet();
                         }
                     }
                 })
                 .expect("failed to spawn a picture decoder");
         }
-        Mutex::new(send)
-    });
-    QUEUED.fetch_add(1, Ordering::AcqRel);
-    let _ = queue
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .send(job);
+        decoders
+    }
+
+    /// The last busy decoder has finished: if the decoders stay idle for the
+    /// quiet period, hand the pages their freed buffers left in glibc's
+    /// heaps back to the system. A picture arriving meanwhile cancels it.
+    fn trim_when_quiet(&self) {
+        let (lock, arrived) = &self.arrived;
+        let guard = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+        let since = self.arrivals.load(Ordering::Acquire);
+        if self.queued.load(Ordering::Acquire) != 0 {
+            return;
+        }
+        let (_guard, waited) = arrived
+            .wait_timeout_while(guard, self.quiet, |_| {
+                self.arrivals.load(Ordering::Acquire) == since
+            })
+            .unwrap_or_else(|poison| poison.into_inner());
+        // A decoder still at work goes through here itself when it is done.
+        if !waited.timed_out()
+            || self.busy.load(Ordering::Acquire) != 0
+            || self.trimmed_at.swap(since, Ordering::AcqRel) == since
+        {
+            return;
+        }
+        self.trims.fetch_add(1, Ordering::AcqRel);
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        // SAFETY: malloc_trim only releases free memory and may be called
+        // from any thread at any time.
+        unsafe {
+            libc::malloc_trim(0);
+        }
+    }
+
+    fn push(&self, job: Job) {
+        self.queued.fetch_add(1, Ordering::AcqRel);
+        self.arrivals.fetch_add(1, Ordering::AcqRel);
+        let _ = self
+            .queue
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .send(job);
+        let (lock, arrived) = &self.arrived;
+        // Taken so a decoder about to wait cannot miss the wakeup.
+        drop(lock.lock().unwrap_or_else(|poison| poison.into_inner()));
+        arrived.notify_all();
+    }
+}
+
+fn decode_later(job: Job) {
+    static DECODERS: std::sync::OnceLock<Arc<Decoders>> = std::sync::OnceLock::new();
+    DECODERS.get_or_init(|| Decoders::start(QUIET)).push(job);
 }
 
 /// [`decode_into`] with a scratch buffer of its own.
@@ -1195,6 +1277,57 @@ mod tests {
             .expect("a photo decodes");
         assert_eq!(image.resolution(), [1024, 256]);
         assert_eq!(image.source_size(), egui::vec2(4000.0, 1000.0));
+    }
+
+    /// Runs `count` pictures through `decoders` and waits for them.
+    fn burst(decoders: &Decoders, count: usize) {
+        let (done, finished) = std::sync::mpsc::channel();
+        for _ in 0..count {
+            let done = done.clone();
+            decoders.push(Box::new(move |scratch| {
+                scratch.resize(1 << 20, 0);
+                let _ = done.send(());
+            }));
+        }
+        for _ in 0..count {
+            finished
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("a queued picture decodes");
+        }
+    }
+
+    /// The decoders hand memory back only once they have stayed idle for the
+    /// quiet period: more pictures within it put the trim off.
+    #[test]
+    fn the_decoders_trim_only_after_a_quiet_period() {
+        use std::time::{Duration, Instant};
+        let quiet = Duration::from_millis(600);
+        let decoders = Decoders::start(quiet);
+        let start = Instant::now();
+        burst(&decoders, 4);
+        std::thread::sleep(quiet / 3);
+        burst(&decoders, 4);
+        std::thread::sleep(quiet / 3);
+        burst(&decoders, 4);
+        // Each burst came within the quiet period of the one before.
+        if start.elapsed() < quiet {
+            assert_eq!(
+                decoders.trims.load(Ordering::Acquire),
+                0,
+                "trimmed while pictures kept coming"
+            );
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while decoders.trims.load(Ordering::Acquire) == 0 {
+            assert!(Instant::now() < deadline, "never trimmed once quiet");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(quiet * 2);
+        assert_eq!(
+            decoders.trims.load(Ordering::Acquire),
+            1,
+            "one trim for the quiet period, not one per burst"
+        );
     }
 
     /// Scaling averages each output pixel's area, weighting colour by alpha
