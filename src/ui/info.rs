@@ -2498,27 +2498,29 @@ mod tests {
                 } else {
                     assert!((block.center().y - archive.center().y).abs() < 1.0);
                     assert!(block.left() >= archive.right());
-
-                    let pos = block.center();
-                    let pointer = |pressed| egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    };
-                    app.actions.clear();
-                    frame(&mut app, width, vec![egui::Event::PointerMoved(pos)]);
-                    frame(&mut app, width, vec![pointer(true)]);
-                    frame(&mut app, width, vec![pointer(false)]);
-                    assert!(
-                        app.actions
-                            .contains(&Action::ShowDialog(Dialog::ConfirmBlock {
-                                chat: id.to_owned(),
-                                blocked: !blocked,
-                                from_list: false,
-                            }))
-                    );
                 }
+
+                // Clicking the button queues its confirmation, whether it
+                // sits beside Archive or wraps onto its own row.
+                let pos = block.center();
+                let pointer = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                app.actions.clear();
+                frame(&mut app, width, vec![egui::Event::PointerMoved(pos)]);
+                frame(&mut app, width, vec![pointer(true)]);
+                frame(&mut app, width, vec![pointer(false)]);
+                assert!(
+                    app.actions
+                        .contains(&Action::ShowDialog(Dialog::ConfirmBlock {
+                            chat: id.to_owned(),
+                            blocked: !blocked,
+                            from_list: false,
+                        }))
+                );
 
                 if !blocked && !wraps {
                     let action_stops: Vec<_> = stops(&ctx)
