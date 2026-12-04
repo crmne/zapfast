@@ -86,8 +86,9 @@ and its unread chats count toward neither the dot nor the app icon's badge.
 With two or more numbers linked, the inbox button in the rail lists the
 unread chats of every number in one place, newest first, with the number's own
 picture on each chat's avatar. Clicking a chat switches to its number and
-opens it there, and once read it leaves the list. **Back**, Escape, or
-another button in the rail leaves the list.
+opens it there, and once read it leaves the list. `Ctrl+1` to `Ctrl+9` and
+`Alt+Up`/`Alt+Down` move through its rows the same way. **Back**, Escape, or
+any other rail button but Settings leaves the list.
 
 ## Message history
 

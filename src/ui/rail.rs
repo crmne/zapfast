@@ -326,12 +326,8 @@ fn destination_button(
             ),
         ),
         Destination::AllUnread => {
-            badge = app
-                .accounts
-                .iter()
-                .filter(|account| account.is_linked())
-                .map(|account| account.unread_chat_count())
-                .sum();
+            // As the app icon counts them: a muted number's chats stay out.
+            badge = app.unread_chat_count_everywhere();
             (
                 Icon::Inbox,
                 Stop::AllUnread,

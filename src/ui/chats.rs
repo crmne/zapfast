@@ -790,7 +790,8 @@ pub fn all_unread_row_id(account: &str, chat: &str) -> egui::Id {
 /// account.
 fn all_unread_list(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
-    let rows = app.all_unread_rows();
+    // Written by the app before the views run.
+    let rows = std::mem::take(&mut app.all_unread);
     if rows.is_empty() {
         widgets::empty_state(
             ui,
@@ -827,6 +828,8 @@ fn all_unread_list(app: &mut App, ui: &mut egui::Ui) {
                 }
             }
         });
+    // Handed back for the next frame, or the copy a narrow window's slide draws.
+    app.all_unread = rows;
 }
 
 /// One chat among every account's unread ones, laid out as a chat row is,
@@ -941,15 +944,26 @@ fn all_unread_row(app: &App, ui: &mut egui::Ui, row: &crate::app::UnreadRow) -> 
         } else {
             palette.dim
         };
+        // The account first, so it reads without the picture or a hover.
+        let account = widgets::line(
+            ui,
+            &format!("{} · ", row.account_name),
+            theme::medium(13.0),
+            palette.accent,
+            ((badge_right - left) * 0.45).max(0.0),
+            1,
+        );
+        let account_width = account.size().x;
+        account.paint(ui, pos2(left, line_y), palette.accent);
         let preview = widgets::line(
             ui,
             &row.preview,
             theme::regular(13.0),
             preview_color,
-            (badge_right - left).max(0.0),
+            (badge_right - left - account_width).max(0.0),
             1,
         );
-        preview.paint(ui, pos2(left, line_y), preview_color);
+        preview.paint(ui, pos2(left + account_width, line_y), preview_color);
     }
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)

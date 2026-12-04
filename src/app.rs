@@ -816,6 +816,10 @@ pub struct App {
     unread_kept: HashSet<ChatId>,
     /// Whether the left panel lists the unread chats of every account.
     pub show_all_unread: bool,
+    /// Those chats as the list draws them, written before the frame's views
+    /// run and again only after an event or an action may have changed them.
+    pub all_unread: Vec<UnreadRow>,
+    all_unread_stale: bool,
     pub toasts: Vec<Toast>,
     pub actions: Vec<Action>,
     /// Invalidates editor history when a composer closes and reopens before
@@ -1768,6 +1772,8 @@ impl App {
             label_filter: None,
             unread_kept: HashSet::new(),
             show_all_unread: false,
+            all_unread: Vec::new(),
+            all_unread_stale: true,
             toasts: Vec::new(),
             actions: Vec::new(),
             composer_undo_epoch: 0,
@@ -2219,6 +2225,10 @@ impl App {
             log::warn!("could not delete a removed account's archive key: {error:#}");
         }
         self.accounts.remove(index);
+        if !self.offers_all_unread_now() {
+            // One number left: the rail offers that list no more.
+            self.show_all_unread = false;
+        }
         if index < self.active {
             self.active -= 1;
         } else if self.active >= self.accounts.len() {
@@ -3602,20 +3612,39 @@ impl App {
     /// Whether the rail offers every account's unread chats: only with a
     /// second linked account, or while they are on screen.
     pub fn offers_all_unread(&self) -> bool {
-        self.show_all_unread
-            || self
-                .accounts
-                .iter()
-                .filter(|account| account.is_linked())
-                .count()
-                > 1
+        self.show_all_unread || self.offers_all_unread_now()
+    }
+
+    /// Whether two or more accounts are linked.
+    fn offers_all_unread_now(&self) -> bool {
+        self.accounts
+            .iter()
+            .filter(|account| account.is_linked())
+            .count()
+            > 1
+    }
+
+    /// Writes [`Self::all_unread`] before the views run, while it shows and
+    /// only when an event or an action since the last time may have changed
+    /// it: the list reads it and never writes it.
+    fn refresh_all_unread(&mut self) {
+        if !self.show_all_unread {
+            self.all_unread.clear();
+            self.all_unread_stale = true;
+            return;
+        }
+        if std::mem::take(&mut self.all_unread_stale) {
+            self.all_unread = self.all_unread_rows();
+        }
     }
 
     /// Chats that look unread in every linked account, newest first, as the
     /// rail's own list draws them. Archived, locked and channels stay out, as
     /// the Unread chip leaves them, and a chat leaves once it is read. Names and pictures are each account's own: the helpers that
     /// write them read the account on screen, so it is stood in for each
-    /// account while its rows are written, and nothing else runs meanwhile.
+    /// account while its rows are written, as `handle_events` does for each
+    /// account's events, and nothing else runs meanwhile. Called before the
+    /// views, never from one.
     pub fn all_unread_rows(&mut self) -> Vec<UnreadRow> {
         let active = self.active;
         let locale = self.locale;
@@ -3845,6 +3874,7 @@ impl App {
             }
             let origin = self.accounts[index].id.clone();
             let live = index == real_active;
+            self.all_unread_stale = true;
             let pending_before = self.actions.len();
             self.active = index;
             for event in events {
@@ -6353,6 +6383,12 @@ impl App {
     /// Steps to the place visited before this one, as the mouse's back button
     /// does.
     fn navigate_back(&mut self, ctx: &egui::Context) {
+        // The list of every account's unread chats is left first: the places
+        // behind it are chats it did not record.
+        if self.show_all_unread && self.page == Page::Chats {
+            self.show_all_unread = false;
+            return;
+        }
         // A place the window cannot show is forgotten by `show_location`, and
         // the step moves on to the one before it, so one press never lands on
         // a place that shows nothing. Each call takes a place off the stack,
@@ -7503,6 +7539,7 @@ impl App {
 
     /// Applies one model action after drawing the views, respecting the app lock and account state.
     fn apply(&mut self, action: Action, ctx: &egui::Context) {
+        self.all_unread_stale = true;
         if self.app_lock.is_locked() && !allowed_while_locked(&action) {
             // A clicked notification opens its message once unlocked, and a
             // link opens the chat it named; the rest would show or change
@@ -11727,6 +11764,7 @@ impl App {
             Self::paste_shift_insert(ctx);
             self.take_drops_and_pastes(ctx);
         }
+        self.refresh_all_unread();
         crate::ui::show(self, ui);
         self.apply_actions(ctx);
         // After the view and its actions, so a change this frame starts the
@@ -14997,6 +15035,37 @@ mod tests {
         assert_eq!(app.all_unread_rows().len(), 1);
         app.accounts[1].chats[0].unread = 0;
         assert!(app.all_unread_rows().is_empty(), "read, it leaves the list");
+    }
+
+    /// The list is written before the views and kept until an action or an
+    /// event may have changed it; the mouse's Back leaves it, and removing
+    /// the second number takes it away.
+    #[test]
+    fn every_accounts_unread_list_is_written_before_the_views_and_left_by_back() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _commands) = two_accounts(directory.path());
+        app.accounts[0].link = LinkStatus::Connected;
+        let grace = "15550000003@s.whatsapp.net";
+        app.accounts[1].chats = vec![unread_chat(grace, "Grace", 1, 30)];
+        let ctx = egui::Context::default();
+        app.apply(Action::ShowAllUnread(true), &ctx);
+        app.refresh_all_unread();
+        assert_eq!(app.all_unread.len(), 1);
+        // Nothing has happened since: the rows stand.
+        app.accounts[1].chats[0].unread = 0;
+        app.refresh_all_unread();
+        assert_eq!(app.all_unread.len(), 1);
+        app.apply(Action::ShowAllUnread(true), &ctx);
+        app.refresh_all_unread();
+        assert!(app.all_unread.is_empty(), "an action rewrites them");
+
+        app.apply(Action::NavigateBack, &ctx);
+        assert!(!app.show_all_unread);
+
+        app.apply(Action::ShowAllUnread(true), &ctx);
+        app.finish_removed(1);
+        assert!(!app.show_all_unread, "one number left");
+        assert!(!app.offers_all_unread());
     }
 
     /// An account removed before its row's click is applied opens nothing:
