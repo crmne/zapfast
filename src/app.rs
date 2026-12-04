@@ -18985,7 +18985,7 @@ mod tests {
         // runs it: in a pass whose output it reads.
         let ctx = egui::Context::default();
         app.test_tray_shown = Some(true);
-        let mut tick = |app: &mut App| {
+        let tick = |app: &mut App| {
             ctx.begin_pass(egui::RawInput::default());
             let _ = app.headless_frame(&ctx);
             let mut output = ctx.end_pass();
@@ -18994,6 +18994,9 @@ mod tests {
             assert_eq!(asked.indicator, None, "no busy indicator is drawn");
             asked.delay
         };
+        // A new context asks for a couple of passes of its own at first.
+        let settled = (0..4).any(|_| tick(&mut app).is_none());
+        assert!(settled, "nothing due, so the context settles");
         assert_eq!(tick(&mut app), None, "nothing due, so no repaint is asked");
         app.settings_dirty = true;
         app.last_settings_save = Instant::now();
