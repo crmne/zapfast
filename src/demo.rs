@@ -17165,6 +17165,29 @@ mod tests {
         assert_eq!(app.composer, "❤️", "the undo ended with the next edit");
     }
 
+    /// Found recording the pull request's captures: Ctrl+A and Backspace
+    /// in one frame clear the draft rather than undoing the conversion.
+    #[test]
+    fn select_all_and_backspace_in_one_frame_clear_the_draft() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+
+        type_by_hand(&mut app, &ctx, "love you <3 ");
+        assert_eq!(app.composer, "love you ❤️ ");
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![
+                key(egui::Key::A, egui::Modifiers::COMMAND),
+                key(egui::Key::Backspace, egui::Modifiers::NONE),
+            ],
+        );
+        render(&mut app, &ctx);
+        assert_eq!(app.composer, "");
+    }
+
     #[test]
     fn pasted_emoticons_stay_text() {
         let mut app = app();
