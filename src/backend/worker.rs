@@ -976,6 +976,12 @@ async fn receipts_allowed(
                 .persistence_manager()
                 .get_device_snapshot()
                 .read_receipts_disabled;
+            // A broadcast-list chat never gets the private `read-self` form:
+            // whatsapp-rust sends a visible `read` for it, so account privacy
+            // must gate it strictly, regardless of the reader's ZapFast toggle.
+            if jid.is_broadcast_list() {
+                return allowed;
+            }
             read_receipt_goes(wanted, allowed, hides)
         }
         Err(error) => {
@@ -11354,15 +11360,34 @@ impl Worker {
         let batches = read_receipt_batches(jid.is_group(), ids);
         let commands = self.commands.clone();
         tokio::spawn(async move {
-            if !receipts_allowed(&client, &jid, &commands, wanted).await {
-                return;
-            }
+            // Fetch account privacy once for this task; the per-batch gate
+            // below uses these values so a broadcast destination is never
+            // sent a visible `read` when the account hides receipts.
+            let (allowed, hides) = if jid.is_group() {
+                (true, false)
+            } else {
+                match client.fetch_privacy_settings().await {
+                    Ok(settings) => {
+                        let a = account_allows_receipts(&settings);
+                        let _ = commands.send(Command::ReceiptsPrivacy { disabled: !a });
+                        let h = client
+                            .persistence_manager()
+                            .get_device_snapshot()
+                            .read_receipts_disabled;
+                        (a, h)
+                    }
+                    Err(_) => return,
+                }
+            };
             for ((list, sender), ids) in batches {
-                // A broadcast-list destination is not a private direct chat:
-                // whatsapp-rust sends `read`, not `read-self`, for it. When the
-                // reader turned receipts off, sending it would disclose the read,
-                // so suppress those batches (issue #834).
-                if !wanted && list.is_some() {
+                let is_broadcast = list.is_some() || jid.is_broadcast_list();
+                // When the reader turned receipts off, direct chats may still
+                // send the private `read-self` form, but broadcast destinations
+                // would send a visible `read`, so skip them.
+                if is_broadcast && !allowed {
+                    continue;
+                }
+                if !is_broadcast && !read_receipt_goes(wanted, allowed, hides) {
                     continue;
                 }
                 let to = match list {
