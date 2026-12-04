@@ -355,13 +355,99 @@ pub struct LastMessage {
     /// Whether `summary` and `full` start with a content label such as
     /// "Photo" rather than the message's own text.
     pub labelled: bool,
+    /// Whether this preview stands in for a missed or unanswered call.
+    pub missed_call: bool,
     pub status: Delivery,
+}
+
+/// Kind of labelled content shown in a chat-list preview row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewKind {
+    MissedCall,
+    Call,
+    Photo,
+    Video,
+    Gif,
+    Voice,
+    Audio,
+    Document,
+    Sticker,
+    Location,
+    Contact,
+    Poll,
+    ViewOnce,
+    Deleted,
+    PhoneOnly,
 }
 
 impl LastMessage {
     /// `full` with its content label in `locale`.
     pub fn full_in(&self, locale: crate::i18n::Locale) -> std::borrow::Cow<'_, str> {
         self.localized(locale, &self.full)
+    }
+
+    /// Which icon-backed content kind this preview represents, if any.
+    pub fn preview_kind(&self) -> Option<PreviewKind> {
+        if self.missed_call {
+            return Some(PreviewKind::MissedCall);
+        }
+        if !self.labelled {
+            return None;
+        }
+        let label = self.preview_label()?;
+        Some(match label {
+            "Missed voice call" | "Missed video call" => PreviewKind::MissedCall,
+            "Voice call" | "Video call" => PreviewKind::Call,
+            "Photo" => PreviewKind::Photo,
+            "Video" | "Video message" => PreviewKind::Video,
+            "GIF" => PreviewKind::Gif,
+            "Voice message" => PreviewKind::Voice,
+            "Audio" => PreviewKind::Audio,
+            "Document" => PreviewKind::Document,
+            "Sticker" | "Sticker pack" => PreviewKind::Sticker,
+            "Location" | "Live location" | "Live location ended" => PreviewKind::Location,
+            "Contact" => PreviewKind::Contact,
+            "Poll" => PreviewKind::Poll,
+            "View once photo"
+            | "View once video"
+            | "View once voice message"
+            | "View once audio"
+            | "View once message" => PreviewKind::ViewOnce,
+            "This message was deleted" => PreviewKind::Deleted,
+            "Message on your phone" => PreviewKind::PhoneOnly,
+            _ => return None,
+        })
+    }
+
+    /// Text to show beside the preview icon in `locale`. When an icon is shown
+    /// and `full` carries a payload after `": "` (such as `"Document: file.pdf"`
+    /// or `"Photo: caption"`), the redundant prefix is dropped so the icon
+    /// stands in for it.
+    pub fn preview_text_in(&self, locale: crate::i18n::Locale) -> std::borrow::Cow<'_, str> {
+        if self.preview_kind().is_some()
+            && let Some(label) = self.preview_label()
+            && let Some(rest) = self.full.strip_prefix(label)
+            && let Some(body) = rest.strip_prefix(": ")
+            && !body.trim().is_empty()
+        {
+            return std::borrow::Cow::Borrowed(body);
+        }
+        self.full_in(locale)
+    }
+
+    fn preview_label(&self) -> Option<&'static str> {
+        if !self.labelled {
+            return None;
+        }
+        SUMMARY_LABELS
+            .iter()
+            .copied()
+            .filter(|label| {
+                self.summary.strip_prefix(label).is_some_and(|rest| {
+                    rest.is_empty() || rest.starts_with(':') || rest.starts_with(" (")
+                })
+            })
+            .max_by_key(|label| label.len())
     }
 
     fn localized<'a>(
@@ -1500,6 +1586,17 @@ impl Content {
     /// Whether this stands in for a message this device could not open.
     pub fn is_placeholder(&self) -> bool {
         matches!(self, Self::Unsupported { .. } | Self::PhoneOnly { .. })
+    }
+
+    /// Whether this is a missed incoming call or an unanswered outgoing call.
+    pub fn is_missed_call(&self) -> bool {
+        matches!(
+            self,
+            Self::Call {
+                status: CallStatus::Missed | CallStatus::NoAnswer,
+                ..
+            }
+        )
     }
 
     pub fn media(&self) -> Option<&Media> {
@@ -4213,6 +4310,7 @@ mod tests {
             summary: "Photo: look".into(),
             full: "Photo: look\nagain".into(),
             labelled,
+            missed_call: false,
             status: Delivery::Read,
         };
         assert_eq!(last(true).full_in(Locale::Spanish), "Foto: look\nagain");
