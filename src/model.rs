@@ -3481,7 +3481,7 @@ pub enum Action {
     ApplyPictureEdit,
     /// Closes the cropper, leaving the staged picture as it was.
     CancelPictureEdit,
-    /// Removes all pending attachments.
+    /// Removes all pending attachments and keeps the composer draft.
     ClearPending,
 }
 

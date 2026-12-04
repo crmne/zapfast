@@ -8650,16 +8650,6 @@ impl App {
                 self.picture_inspecting = None;
             }
             Action::ClearPending => {
-                self.composer.clear();
-                self.composer_mentions.clear();
-                self.emoji_start = None;
-                self.mention_start = None;
-                self.reply_to = None;
-                if let Some(chat) = self.open_chat.clone() {
-                    self.drafts.remove(&chat);
-                    self.draft_mentions.remove(&chat);
-                    self.store_draft(&chat, "");
-                }
                 self.pending.clear();
                 self.pending_view_once = false;
                 self.forget_unstaged_pictures();
