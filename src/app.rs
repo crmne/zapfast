@@ -684,6 +684,11 @@ pub struct App {
     pauses_media: bool,
     /// Image currently shown in the native preview.
     pub image_preview: Option<PreviewState>,
+    /// Downloaded PDF currently shown in the native document viewer.
+    pub pdf_preview: Option<crate::pdf_preview::PreviewState>,
+    /// Demo/test: document points to select once the preview's text is indexed.
+    #[cfg(any(test, feature = "demo"))]
+    pub demo_pdf_selection: Option<(egui::Pos2, egui::Pos2)>,
     /// The motion photo whose clip plays over it: its chat and message.
     pub motion_playing: Option<(ChatId, String)>,
     /// Sticker currently shown large.
@@ -1693,6 +1698,9 @@ impl App {
             media_hold: None,
             pauses_media: false,
             image_preview: None,
+            pdf_preview: None,
+            #[cfg(any(test, feature = "demo"))]
+            demo_pdf_selection: None,
             motion_playing: None,
             sticker_view: None,
             viewer_media: Vec::new(),
@@ -2076,6 +2084,7 @@ impl App {
         self.voice_wanted = None;
         self.recording = None;
         self.image_preview = None;
+        self.pdf_preview = None;
         self.viewer_media.clear();
         self.viewer_media_chat = None;
         self.viewer_media_state.clear();
@@ -2738,6 +2747,12 @@ impl App {
         self.call_remote_texture = None;
         self.call_member_textures.clear();
         self.picture_texture = None;
+        // A PDF preview can survive a hidden window. Its texture handles
+        // belong to the old egui context, and its worker must wake the new
+        // one, without losing the loaded document or its search state.
+        if let Some(preview) = self.pdf_preview.as_mut() {
+            preview.attach(ctx);
+        }
         for staged in self.pending.iter_mut().chain(
             self.accounts
                 .iter_mut()
@@ -2911,6 +2926,14 @@ impl App {
         }
         if self.image_preview.as_ref().map(PreviewState::chat) == Some(id) {
             self.image_preview = None;
+        }
+        if self
+            .pdf_preview
+            .as_ref()
+            .map(crate::pdf_preview::PreviewState::chat)
+            == Some(id)
+        {
+            self.pdf_preview = None;
         }
         if matches!(
             &self.dialog,
@@ -3977,6 +4000,14 @@ impl App {
                         })
                 {
                     self.image_preview = None;
+                }
+                if !self.events_hidden
+                    && self.pdf_preview.as_ref().is_some_and(|preview| {
+                        self.chat(preview.chat())
+                            .is_none_or(|chat| chat.locked && !self.locked_folder_open())
+                    })
+                {
+                    self.pdf_preview = None;
                 }
                 if let Some(open) = self.open_chat.clone() {
                     if self.chat(&open).is_none_or(|chat| chat.locked) {
@@ -5256,6 +5287,9 @@ impl App {
                     // to the account that left: close it and release the clip.
                     self.video.stop();
                     self.image_preview = None;
+                    if !self.events_hidden {
+                        self.pdf_preview = None;
+                    }
                     self.viewer_media.clear();
                     self.viewer_media_chat = None;
                     self.viewer_media_state.clear();
@@ -5363,6 +5397,15 @@ impl App {
             && self.chat(&id).is_some_and(|chat| chat.locked)
         {
             self.hide_locked_chat(&id);
+        }
+        // The chat may already be closed while its document is still on
+        // screen. Authentication ending must not leave it there.
+        if self
+            .pdf_preview
+            .as_ref()
+            .is_some_and(|preview| self.chat(preview.chat()).is_some_and(|chat| chat.locked))
+        {
+            self.pdf_preview = None;
         }
         // A live call in a locked chat goes back behind the bar.
         self.hide_private_call();
@@ -6348,6 +6391,9 @@ impl App {
                 self.store_draft(&previous, &draft);
             }
             self.selection = None;
+            // A preview belongs to the chat it was opened from. A
+            // notification or list click must not leave it over another chat.
+            self.pdf_preview = None;
             self.unread_divider =
                 self.chat(&id)
                     .filter(|chat| chat.unread > 0)
@@ -7381,8 +7427,37 @@ impl App {
         }
         let mut actions = std::mem::take(&mut self.actions);
         while !actions.is_empty() {
+            // Escape and a text edit can arrive in one input batch. The search
+            // field queues its query after the key handler queues the close,
+            // so applying both would reopen the search the reader just left.
+            let mut closed_pdf_search = false;
+            // `pdf_keys` queues keyboard copy before `pdf_preview::show` queues
+            // a same-frame drag release, so apply selection updates first.
+            let mut deferred_pdf_copy = false;
             for action in actions.drain(..) {
+                if closed_pdf_search && matches!(action, Action::SetPdfQuery(_)) {
+                    continue;
+                }
+                if matches!(action, Action::PdfCopySelection) {
+                    deferred_pdf_copy = true;
+                    continue;
+                }
+                if deferred_pdf_copy
+                    && !matches!(
+                        action,
+                        Action::PdfSelectText { .. } | Action::PdfClearSelection
+                    )
+                {
+                    deferred_pdf_copy = false;
+                    self.apply(Action::PdfCopySelection, ctx);
+                    self.record_location();
+                }
+                closed_pdf_search |= matches!(action, Action::ClosePdfSearch);
                 self.apply(action, ctx);
+                self.record_location();
+            }
+            if deferred_pdf_copy {
+                self.apply(Action::PdfCopySelection, ctx);
                 self.record_location();
             }
             actions = std::mem::take(&mut self.actions);
@@ -7390,6 +7465,10 @@ impl App {
         // A frame with no queued action still fixes the opening place, so the
         // first navigation has somewhere to return to.
         self.record_location();
+        // The leash's input hook runs before the next frame's drawing. Publish
+        // the preview state here, after every action that can open or close
+        // it, rather than from the view that draws it.
+        crate::ui::pdf_preview::set_modal_active(ctx, self.pdf_preview.is_some());
     }
 
     /// Applies one model action after drawing the views, respecting the app lock and account state.
@@ -7717,6 +7796,7 @@ impl App {
             }
             Action::CloseChat => {
                 self.close_info();
+                self.pdf_preview = None;
                 // A narrow window's Back from a picked call returns to the
                 // call history.
                 self.picked_call = None;
@@ -7964,6 +8044,147 @@ impl App {
                 } else {
                     self.actions.push(Action::OpenFile(path));
                 }
+            }
+            Action::PreviewPdf(path) => {
+                if !crate::safety::can_preview_pdf(&path)
+                    || !crate::safety::can_open_attachment(&path)
+                    || !path.is_file()
+                {
+                    self.actions.push(Action::OpenFile(path));
+                } else if let Some(chat) = self.open_chat.clone() {
+                    self.pdf_preview = Some(crate::pdf_preview::PreviewState::new(path, chat));
+                    self.image_preview = None;
+                    self.sticker_view = None;
+                    self.picture_inspecting = None;
+                    self.scroll_route.owner = None;
+                    // egui drops the focus of widgets behind a modal only on
+                    // the frame after it first shows. Give up the composer
+                    // now, or Enter would still send its draft while the
+                    // reader steps through matches. Closing hands focus back.
+                    let composer = crate::ui::conversation::composer_id();
+                    let followed = crate::ui::overlay::followed(ctx);
+                    ctx.memory_mut(|memory| {
+                        if let Some(focused) = memory.focused()
+                            && (focused == composer || !followed)
+                        {
+                            memory.surrender_focus(focused);
+                        }
+                    });
+                    self.focus_composer = false;
+                } else {
+                    self.actions.push(Action::OpenFile(path));
+                }
+            }
+            Action::PdfPage(step) => {
+                if let Some(preview) = &mut self.pdf_preview {
+                    preview.move_page(step);
+                }
+            }
+            Action::PdfScrolled {
+                page,
+                fraction,
+                horizontal,
+                selection_visible,
+                viewport,
+            } => {
+                if let Some(preview) = &mut self.pdf_preview {
+                    let changed = preview.observe_scroll(
+                        egui::vec2(viewport.0, viewport.1),
+                        page,
+                        fraction,
+                        horizontal,
+                        selection_visible,
+                    );
+                    if changed {
+                        ctx.request_repaint();
+                    }
+                }
+            }
+            Action::PdfJumpApplied(generation) => {
+                if let Some(preview) = &mut self.pdf_preview {
+                    preview.acknowledge_jump(generation);
+                }
+            }
+            Action::PdfRequestVisible {
+                viewport,
+                pixels_per_point,
+                max_texture_side,
+                visible,
+            } => {
+                if let Some(preview) = &mut self.pdf_preview {
+                    preview.request_visible(
+                        egui::vec2(viewport.0, viewport.1),
+                        pixels_per_point,
+                        max_texture_side,
+                        visible.0..visible.1,
+                    );
+                }
+            }
+            Action::PdfSelectText {
+                pointer,
+                geometry,
+                extend,
+            } => {
+                if let Some(preview) = &mut self.pdf_preview
+                    && preview.select(egui::pos2(pointer.0, pointer.1), &geometry, extend)
+                {
+                    ctx.request_repaint();
+                }
+            }
+            Action::PdfClearSelection => {
+                if let Some(preview) = &mut self.pdf_preview {
+                    preview.clear_selection();
+                    ctx.request_repaint();
+                }
+            }
+            Action::ZoomPdfBy(factor) => {
+                if let Some(preview) = &mut self.pdf_preview {
+                    preview.zoom_by(factor);
+                }
+            }
+            Action::FitPdf => {
+                if let Some(preview) = &mut self.pdf_preview {
+                    preview.fit();
+                }
+            }
+            Action::PdfFind => {
+                if let Some(preview) = &mut self.pdf_preview {
+                    preview.open_search();
+                    ctx.memory_mut(|memory| {
+                        memory.request_focus(crate::pdf_preview::PreviewState::search_id())
+                    });
+                }
+            }
+            Action::SetPdfQuery(query) => {
+                if let Some(preview) = &mut self.pdf_preview {
+                    preview.set_query(query);
+                }
+            }
+            Action::ClosePdfSearch => {
+                if let Some(preview) = &mut self.pdf_preview {
+                    preview.close_search();
+                }
+                ctx.memory_mut(|memory| {
+                    memory.request_focus(crate::pdf_preview::PreviewState::document_id())
+                });
+            }
+            Action::PdfMatch(step) => {
+                if let Some(preview) = &mut self.pdf_preview {
+                    preview.step_match(step);
+                }
+            }
+            Action::PdfCopySelection => {
+                let selected = self
+                    .pdf_preview
+                    .as_ref()
+                    .and_then(crate::pdf_preview::PreviewState::selection_text);
+                if let Some(text) = selected {
+                    self.actions.push(Action::CopyText(text));
+                }
+            }
+            Action::ClosePdfPreview => {
+                self.pdf_preview = None;
+                self.refocus_composer(ctx);
             }
             Action::ZoomImageBy(factor) => {
                 if let Some(preview) = &mut self.image_preview {
@@ -10451,6 +10672,13 @@ impl App {
                 self.toast_error(format!("Could not open the attachment: {error}"));
             } else {
                 self.video.hand_over(&path);
+                if self
+                    .pdf_preview
+                    .as_ref()
+                    .is_some_and(|preview| preview.path() == path)
+                {
+                    self.actions.push(Action::ClosePdfPreview);
+                }
             }
         } else {
             self.toast("For safety, open this file yourself from its folder");
@@ -11590,6 +11818,36 @@ impl App {
             self.route_scroll(ctx);
             Self::paste_shift_insert(ctx);
             self.take_drops_and_pastes(ctx);
+            // Worker events are application state, so apply them here, before
+            // the view draws, rather than from inside the PDF modal.
+            if let Some(preview) = &mut self.pdf_preview {
+                preview.poll(ctx);
+            }
+            #[cfg(any(test, feature = "demo"))]
+            if self
+                .pdf_preview
+                .as_ref()
+                .is_some_and(|preview| preview.index_complete())
+            {
+                let size = self
+                    .pdf_preview
+                    .as_ref()
+                    .map(|preview| preview.page_dimensions(0))
+                    .unwrap_or(egui::Vec2::ZERO);
+                if size.x > 0.0
+                    && size.y > 0.0
+                    && let Some((first, last)) = self.demo_pdf_selection.take()
+                    && let Some(preview) = self.pdf_preview.as_mut()
+                {
+                    let geometry = [crate::pdf_preview::PageGeometry {
+                        page: 0,
+                        rect: egui::Rect::from_min_size(egui::Pos2::ZERO, size),
+                        size,
+                    }];
+                    preview.select(first, &geometry, false);
+                    preview.select(last, &geometry, true);
+                }
+            }
         }
         crate::ui::show(self, ui);
         self.apply_actions(ctx);
@@ -11814,11 +12072,11 @@ impl App {
             let hovering = !input.raw.hovered_files.is_empty();
             (dropped, hovering)
         });
-        self.dropping = hovering && self.open_chat.is_some();
+        self.dropping = hovering && self.open_chat.is_some() && self.pdf_preview.is_none();
         let frame = ctx.cumulative_frame_nr();
         let drop_id = egui::Id::unique("dropped-files-input-frame");
         let already_staged = ctx.data(|data| data.get_temp::<u64>(drop_id) == Some(frame));
-        if !dropped.is_empty() && !already_staged {
+        if !dropped.is_empty() && !already_staged && self.pdf_preview.is_none() {
             ctx.data_mut(|data| data.insert_temp(drop_id, frame));
             self.stage_clipboard(ctx, ClipboardPaste::Files(dropped));
         }
@@ -11935,6 +12193,7 @@ impl App {
             && self.chat_view()
             && self.dialog.is_none()
             && self.image_preview.is_none()
+            && self.pdf_preview.is_none()
             && self.picker.is_none()
             && self.reaction_target.is_none()
             && self.recording.is_none()
@@ -16785,6 +17044,107 @@ mod tests {
     }
 
     #[test]
+    fn escape_suppresses_a_query_edit_from_the_same_input_batch() {
+        let (mut app, ctx) = clipboard_app();
+        let mut preview =
+            crate::pdf_preview::PreviewState::new(PathBuf::from("fixture.pdf"), "fixture".into());
+        preview.open_search();
+        app.pdf_preview = Some(preview);
+        app.actions = vec![Action::ClosePdfSearch, Action::SetPdfQuery("x".into())];
+        app.apply_actions(&ctx);
+        let preview = app.pdf_preview.as_ref().expect("the preview stays open");
+        assert!(!preview.search_open());
+        assert_eq!(preview.query(), "");
+    }
+
+    #[test]
+    fn closing_pdf_search_moves_focus_to_the_document_canvas() {
+        let (mut app, ctx) = clipboard_app();
+        let mut preview =
+            crate::pdf_preview::PreviewState::new(PathBuf::from("fixture.pdf"), "fixture".into());
+        preview.open_search();
+        app.pdf_preview = Some(preview);
+        ctx.memory_mut(|memory| {
+            memory.request_focus(crate::pdf_preview::PreviewState::search_id())
+        });
+        app.actions.push(Action::ClosePdfSearch);
+        app.apply_actions(&ctx);
+        assert!(
+            ctx.memory(|memory| memory.has_focus(crate::pdf_preview::PreviewState::document_id()))
+        );
+        assert!(
+            !app.pdf_preview.as_ref().unwrap().search_open(),
+            "the search field is closed"
+        );
+    }
+
+    #[test]
+    fn closing_the_pdf_preview_releases_the_selection_leash_before_the_next_input() {
+        use egui::plugin::Plugin;
+
+        let (mut app, ctx) = clipboard_app();
+        let file = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
+        std::fs::write(file.path(), crate::pdf::demo_pdf()).unwrap();
+
+        app.actions.push(Action::PreviewPdf(file.path().to_owned()));
+        app.apply_actions(&ctx);
+        assert!(ctx.data(|data| {
+            data.get_temp::<bool>(crate::ui::pdf_preview::modal_active_id())
+                .unwrap_or(false)
+        }));
+
+        app.actions.push(Action::ClosePdfPreview);
+        app.apply_actions(&ctx);
+        assert!(!ctx.data(|data| {
+            data.get_temp::<bool>(crate::ui::pdf_preview::modal_active_id())
+                .unwrap_or(false)
+        }));
+
+        let outside = egui::pos2(10.0, 10.0);
+        let view = std::sync::Arc::new(std::sync::Mutex::new(Some(egui::Rect::from_min_size(
+            egui::pos2(100.0, 100.0),
+            egui::vec2(200.0, 200.0),
+        ))));
+        let mut leash = crate::ui::conversation::SelectionLeash::new(view);
+        let mut input = egui::RawInput {
+            events: vec![
+                egui::Event::PointerButton {
+                    pos: egui::pos2(150.0, 150.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(outside),
+            ],
+            ..Default::default()
+        };
+        leash.input_hook(&ctx, &mut input);
+        assert!(
+            matches!(input.events[1], egui::Event::PointerMoved(pos) if pos != outside),
+            "the press after closing must still be leashed"
+        );
+    }
+
+    #[test]
+    fn a_pdf_preview_hides_the_drop_prompt_it_rejects() {
+        let (mut app, ctx) = clipboard_app();
+        app.pdf_preview = Some(crate::pdf_preview::PreviewState::new(
+            PathBuf::from("fixture.pdf"),
+            "fixture".into(),
+        ));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                hovered_files: vec![egui::HoveredFile::default()],
+                ..Default::default()
+            },
+            |ui| app.take_drops_and_pastes(ui.ctx()),
+        );
+        output.textures_delta.clear();
+        assert!(app.open_chat.is_some());
+        assert!(!app.dropping);
+    }
+
+    #[test]
     fn image_paste_handles_press_and_release_in_one_frame() {
         let (mut app, ctx) = clipboard_app();
         clipboard_frame(
@@ -18771,6 +19131,251 @@ mod tests {
                 .iter()
                 .any(|toast| toast.message.contains("Could not open the attachment")),
             "and says so"
+        );
+    }
+
+    #[test]
+    fn pdf_preview_opens_locally_and_follows_chat_navigation() {
+        let ctx = egui::Context::default();
+        let file = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
+        std::fs::write(file.path(), crate::pdf::demo_pdf()).unwrap();
+        let mut app = app();
+        app.open_chat = Some("test-chat".into());
+        let composer = crate::ui::conversation::composer_id();
+        let picture = app.stage(Pending::File("photo.png".into()));
+        app.picture_inspecting = Some(picture);
+        app.focus_composer = true;
+        ctx.memory_mut(|memory| memory.request_focus(composer));
+
+        app.apply(Action::PreviewPdf(file.path().to_owned()), &ctx);
+        app.apply_backend_event(
+            Event::PictureInspected {
+                target: picture,
+                result: Ok((8, 6)),
+            },
+            true,
+        );
+        assert!(
+            app.picture_edit.is_none(),
+            "the late cropper must not take focus"
+        );
+        let preview = app.pdf_preview.as_ref().expect("PDF preview opens");
+        assert_eq!(preview.chat(), "test-chat");
+        assert_eq!(preview.status(), crate::pdf_preview::Status::Loading);
+        assert!(!app.focus_composer, "the modal takes the keyboard");
+        assert!(
+            !ctx.memory(|memory| memory.has_focus(composer)),
+            "Enter must not reach the composer behind the preview"
+        );
+
+        app.apply(Action::OpenChat("test-chat".into()), &ctx);
+        assert!(app.pdf_preview.is_some(), "the same chat keeps its preview");
+        // A notification for another chat takes the normal open path.
+        app.apply(Action::OpenChat("other-chat".into()), &ctx);
+        assert!(
+            app.pdf_preview.is_none(),
+            "another chat must not open under the PDF"
+        );
+
+        app.apply(Action::OpenChat("test-chat".into()), &ctx);
+        app.scroll_route.owner = Some(ScrollPane::Messages);
+        app.apply(Action::PreviewPdf(file.path().to_owned()), &ctx);
+        assert!(app.pdf_preview.is_some());
+        assert_eq!(
+            app.scroll_route.owner, None,
+            "opening the PDF preview drops any active chat scroll gesture owner"
+        );
+        app.apply(Action::CloseChat, &ctx);
+        assert!(app.pdf_preview.is_none(), "closing the chat drops the PDF");
+    }
+
+    #[test]
+    fn closing_a_locked_folder_drops_its_pdf_preview() {
+        let ctx = egui::Context::default();
+        let file = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
+        std::fs::write(file.path(), crate::pdf::demo_pdf()).unwrap();
+        let mut app = app();
+        let mut chat = Chat::new("locked".into(), "Synthetic locked chat".into());
+        chat.locked = true;
+        app.chats.push(chat);
+        app.open_chat = Some("locked".into());
+        app.locked_folder = true;
+        app.apply(Action::PreviewPdf(file.path().to_owned()), &ctx);
+        assert!(app.pdf_preview.is_some());
+
+        app.close_locked_folder();
+        assert!(
+            app.pdf_preview.is_none(),
+            "authentication must not leave a locked chat's document visible"
+        );
+    }
+
+    #[test]
+    fn pdf_query_is_applied_after_the_frame() {
+        let ctx = egui::Context::default();
+        let file = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
+        std::fs::write(file.path(), crate::pdf::demo_pdf()).unwrap();
+        let mut app = app();
+        app.open_chat = Some("test-chat".into());
+        app.apply(Action::PreviewPdf(file.path().to_owned()), &ctx);
+        app.apply(Action::SetPdfQuery("needle".into()), &ctx);
+        assert_eq!(
+            app.pdf_preview
+                .as_ref()
+                .map(crate::pdf_preview::PreviewState::query),
+            Some("needle")
+        );
+    }
+
+    #[test]
+    fn pdf_scroll_position_is_applied_after_the_frame() {
+        let ctx = egui::Context::default();
+        let file = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
+        std::fs::write(file.path(), crate::pdf::demo_pdf()).unwrap();
+        let mut app = app();
+        app.open_chat = Some("test-chat".into());
+        app.apply(Action::PreviewPdf(file.path().to_owned()), &ctx);
+        app.apply(
+            Action::PdfScrolled {
+                page: 0,
+                fraction: 0.25,
+                horizontal: 0.5,
+                selection_visible: false,
+                viewport: (600.0, 712.0),
+            },
+            &ctx,
+        );
+        let preview = app.pdf_preview.as_ref().expect("PDF preview opens");
+        assert_eq!(preview.page(), 0);
+        let pages = [egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(600.0, 800.0),
+        )];
+        assert_eq!(
+            preview.restored_offset(&pages, egui::vec2(600.0, 672.0), 600.0),
+            Some(egui::vec2(0.0, 200.0))
+        );
+    }
+
+    #[test]
+    fn pdf_find_and_copy_stay_with_the_preview() {
+        let ctx = egui::Context::default();
+        let file = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
+        std::fs::write(file.path(), crate::pdf::demo_pdf()).unwrap();
+        let mut app = app();
+        app.open_chat = Some("test-chat".into());
+        app.apply(Action::PreviewPdf(file.path().to_owned()), &ctx);
+        app.apply(Action::PdfFind, &ctx);
+        assert!(
+            app.pdf_preview
+                .as_ref()
+                .is_some_and(crate::pdf_preview::PreviewState::search_open)
+        );
+        assert!(
+            ctx.memory(|memory| memory.has_focus(crate::pdf_preview::PreviewState::search_id()))
+        );
+
+        let text = crate::pdf::demo_text();
+        let first = text[0][0].rect.center();
+        let last = text[0][6].rect.center();
+        let geometry = [crate::pdf_preview::PageGeometry {
+            page: 0,
+            rect: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(200.0, 300.0)),
+            size: egui::vec2(200.0, 300.0),
+        }];
+        let preview = app.pdf_preview.as_mut().expect("PDF preview opens");
+        preview.set_text(text);
+        preview.set_query("find".into());
+        assert_eq!(preview.match_count(), 1);
+        app.apply(
+            Action::PdfSelectText {
+                pointer: (first.x, first.y),
+                geometry: geometry.to_vec(),
+                extend: false,
+            },
+            &ctx,
+        );
+        app.apply(
+            Action::PdfSelectText {
+                pointer: (last.x, last.y),
+                geometry: geometry.to_vec(),
+                extend: true,
+            },
+            &ctx,
+        );
+        app.apply(Action::PdfCopySelection, &ctx);
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::CopyText(text) if text == "Find me"))
+        );
+        app.apply(Action::PdfClearSelection, &ctx);
+        assert_eq!(
+            app.pdf_preview
+                .as_ref()
+                .and_then(crate::pdf_preview::PreviewState::selection_text),
+            None
+        );
+
+        // If Ctrl/Cmd+C and a drag release land in the same frame, copy after
+        // applying the final drag endpoint so clipboard and highlight agree.
+        app.apply(
+            Action::PdfSelectText {
+                pointer: (first.x, first.y),
+                geometry: geometry.to_vec(),
+                extend: false,
+            },
+            &ctx,
+        );
+        app.actions.clear();
+        app.actions.push(Action::PdfCopySelection);
+        app.actions.push(Action::PdfSelectText {
+            pointer: (last.x, last.y),
+            geometry: geometry.to_vec(),
+            extend: true,
+        });
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.apply_actions(ui.ctx()));
+        output.textures_delta.clear();
+        assert!(
+            output
+                .platform_output
+                .commands
+                .iter()
+                .any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == "Find me")),
+            "delayed selection update must land before copying"
+        );
+    }
+
+    #[test]
+    fn external_pdf_open_keeps_preview_on_failure_and_closes_on_success() {
+        let ctx = egui::Context::default();
+        let file = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
+        std::fs::write(file.path(), crate::pdf::demo_pdf()).unwrap();
+        let mut app = app();
+        app.open_chat = Some("test-chat".into());
+        app.apply(Action::PreviewPdf(file.path().to_owned()), &ctx);
+        app.apply(Action::ZoomPdfBy(1.5), &ctx);
+        let zoom = app.pdf_preview.as_ref().unwrap().zoom();
+
+        app.open_in_another_app(file.path().to_owned(), |_| Err("no viewer".into()));
+        assert!(
+            app.pdf_preview
+                .as_ref()
+                .is_some_and(|preview| preview.zoom() == zoom),
+            "a failed handoff leaves the preview and zoom intact"
+        );
+        assert!(
+            app.toasts
+                .iter()
+                .any(|toast| toast.message.contains("Could not open the attachment")),
+            "the failure still reports a toast"
+        );
+
+        app.open_in_another_app(file.path().to_owned(), |_| Ok(()));
+        app.apply_actions(&ctx);
+        assert!(
+            app.pdf_preview.is_none(),
+            "a successful handoff closes the native preview"
         );
     }
 
@@ -27814,5 +28419,31 @@ mod app_lock_tests {
         assert!(!actions.contains(&Action::FocusComposer));
         let mut app = app_with(settings(None));
         assert!(!press(&mut app).contains(&Action::LockApp));
+    }
+
+    #[test]
+    fn the_lock_shortcut_works_while_a_pdf_is_open() {
+        let ctx = egui::Context::default();
+        let mut app = unlocked_app();
+        app.pdf_preview = Some(crate::pdf_preview::PreviewState::new(
+            PathBuf::from("fixture.pdf"),
+            "chat".into(),
+        ));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::L,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                }],
+                ..Default::default()
+            },
+            |ui| crate::ui::keys::handle(&mut app, ui.ctx()),
+        );
+        output.textures_delta.clear();
+        let actions = std::mem::take(&mut app.actions);
+        assert!(actions.contains(&Action::LockApp), "{actions:?}");
     }
 }
