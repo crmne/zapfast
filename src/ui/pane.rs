@@ -769,40 +769,41 @@ fn snippet(line: &str, query: &str) -> (String, Option<Range<usize>>) {
     (format!("…{kept}"), Some(found))
 }
 
-/// Where `needle` first appears in `text`, compared in lower case, as a
-/// byte range of `text`. Lowercasing can change a letter's length, so the
-/// comparison walks `text` instead of searching a lowercased copy. ß
-/// compares as ss, as in `util::search_key`, so "WEISS" finds "Weiß".
+/// Where `needle` first appears in `text`, ignoring case and accents as
+/// `util::search_key` does, as a byte range of `text`. Folding can change a
+/// letter's length, so the comparison walks `text` instead of searching a
+/// folded copy: ß compares as ss, so "WEISS" finds "Weiß", and "voce" finds
+/// "Você". Accents written as separate marks stay inside the range.
 fn find_ignoring_case(text: &str, needle: &str) -> Option<Range<usize>> {
-    let needle = needle.trim().to_lowercase().replace('ß', "ss");
+    let needle = crate::util::search_key(needle.trim());
     if needle.is_empty() {
         return None;
     }
+    let fold = |letter: char| crate::util::search_key(letter.encode_utf8(&mut [0; 4]));
     for (start, first) in text.char_indices() {
-        // A match can also begin on the second s of a ß: "se" in "Straße".
-        let skips = if first.to_lowercase().any(|lower| lower == 'ß') {
-            2
-        } else {
-            1
-        };
+        // A match can also begin inside a letter that folds to several, such
+        // as the second s of a ß: "se" in "Straße". A lone mark starts none.
+        let skips = fold(first).chars().count();
         for skip in 0..skips {
-            let mut lowered = String::new();
+            let mut folded = String::new();
             for (offset, letter) in text[start..].char_indices() {
-                for lower in letter.to_lowercase() {
-                    if lower == 'ß' {
-                        lowered.push_str("ss");
-                    } else {
-                        lowered.push(lower);
-                    }
-                }
+                folded.push_str(&fold(letter));
                 if offset == 0 {
-                    lowered.drain(..skip);
+                    let cut = folded.char_indices().nth(skip).map_or(0, |(at, _)| at);
+                    folded.drain(..cut);
                 }
                 // One letter can fold to two, so "weis" ends inside the ß of "Weiß".
-                if lowered.starts_with(&needle) {
-                    return Some(start..start + offset + letter.len_utf8());
+                if folded.starts_with(&needle) {
+                    let mut end = start + offset + letter.len_utf8();
+                    for mark in text[end..].chars() {
+                        if !fold(mark).is_empty() {
+                            break;
+                        }
+                        end += mark.len_utf8();
+                    }
+                    return Some(start..end);
                 }
-                if !needle.starts_with(&lowered) {
+                if !needle.starts_with(&folded) {
                     break;
                 }
             }
@@ -878,6 +879,18 @@ mod tests {
         assert_eq!(find_ignoring_case("مرحبا بالعالم", "بالعالم"), Some(11..25));
         assert_eq!(find_ignoring_case("nothing here", "engine"), None);
         assert_eq!(find_ignoring_case("anything", "  "), None);
+    }
+
+    #[test]
+    fn a_match_is_found_whatever_its_accents() {
+        assert_eq!(find_ignoring_case("Você vem?", "voce"), Some(0..5));
+        assert_eq!(find_ignoring_case("na AÇÃO de hoje", "acao"), Some(3..9));
+        assert_eq!(find_ignoring_case("um cafe", "café"), Some(3..7));
+        // An accent written as its own mark stays with its letter.
+        assert_eq!(find_ignoring_case("Cafe\u{301} aberto", "cafe"), Some(0..6));
+        assert_eq!(find_ignoring_case("Ñandú", "nandu"), Some(0..7));
+        // A lone accent finds nothing rather than every letter.
+        assert_eq!(find_ignoring_case("Você", "\u{301}"), None);
     }
 
     #[test]
