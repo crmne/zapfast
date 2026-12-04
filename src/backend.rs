@@ -23,6 +23,10 @@ pub(crate) mod sticker_import;
 mod sticker_maker;
 pub(crate) mod sticker_store;
 mod worker;
+pub use worker::attachment_compression::ZipCopy;
+/// Compresses a staged attachment without a worker, for the offline demo.
+#[cfg(any(test, feature = "demo"))]
+pub(crate) use worker::attachment_compression::compress as compress_attachment;
 pub use worker::{PINNED_CHATS, PLUS_PINNED_CHATS, host_owned_presence};
 
 /// Result of a deletion request, without protocol errors crossing the bridge.
@@ -488,10 +492,19 @@ pub enum Command {
         chat: ChatId,
         documents: bool,
     },
+    CompressAttachment {
+        chat: ChatId,
+        target: crate::app::AttachmentId,
+        path: PathBuf,
+        cancelled: Arc<std::sync::atomic::AtomicBool>,
+    },
     /// Sends files with the caption on the first.
     SendFiles {
         chat: ChatId,
         paths: Vec<PathBuf>,
+        /// The file each ZIP copy replaced, in the same order as `paths`.
+        /// Carried back on refusal so the draft keeps its recovery path.
+        zip_originals: Vec<Option<crate::app::ZipOriginal>>,
         /// Sends every file as a document with its original bytes, instead
         /// of turning pictures, videos and audio into media messages.
         documents: bool,
@@ -1103,6 +1116,8 @@ pub enum Command {
     /// `LoadStorageStats`, with `cleared` set.
     ClearMediaCache {
         token: u64,
+        /// Identifies this clear separately from the measurement `token`.
+        clear_token: u64,
     },
     /// Internal: a measurement made off the runtime, after a clear when
     /// `cleared`.
@@ -1110,6 +1125,7 @@ pub enum Command {
         stats: Option<StorageStats>,
         token: u64,
         cleared: bool,
+        clear_token: Option<u64>,
     },
     /// Internal file-picker result.
     Picked {
@@ -1229,6 +1245,12 @@ pub enum Command {
 
 #[derive(Debug)]
 pub enum Event {
+    AttachmentCompressed {
+        chat: ChatId,
+        target: crate::app::AttachmentId,
+        cancelled: Arc<std::sync::atomic::AtomicBool>,
+        result: Result<Option<ZipCopy>, ()>,
+    },
     Blocklist {
         state: crate::blocking::Blocklist,
         error: Option<crate::blocking::Failure>,
@@ -1371,6 +1393,7 @@ pub enum Event {
         stats: Option<StorageStats>,
         token: u64,
         cleared: bool,
+        clear_token: Option<u64>,
     },
     /// Files selected for the composer, to go as documents when `documents`.
     Picked {
@@ -1776,6 +1799,8 @@ pub enum Unsent {
     Voice(Vec<f32>),
     Files {
         paths: Vec<PathBuf>,
+        /// The file each ZIP copy replaced, in the same order as `paths`.
+        zip_originals: Vec<Option<crate::app::ZipOriginal>>,
         documents: bool,
         view_once: bool,
         caption: Option<String>,
@@ -1951,6 +1976,49 @@ impl Backend {
     #[cfg(any(test, feature = "demo"))]
     pub(crate) fn attach_demo_window(&self, ctx: &egui::Context) {
         self.demo_waker.attach(ctx);
+    }
+
+    /// Compresses a demo attachment off the window thread, as the worker does.
+    #[cfg(any(test, feature = "demo"))]
+    pub(crate) fn run_demo_compression(
+        &self,
+        cache: PathBuf,
+        chat: ChatId,
+        target: crate::app::AttachmentId,
+        path: PathBuf,
+        cancelled: Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        let Some(events) = self.demo_events.clone() else {
+            return;
+        };
+        let waker = self.demo_waker.clone();
+        let failed_events = events.clone();
+        let failed_waker = waker.clone();
+        let failed_chat = chat.clone();
+        let failed_cancelled = cancelled.clone();
+        let spawned = std::thread::Builder::new()
+            .name("demo-zip-copy".into())
+            .spawn(move || {
+                let result = compress_attachment(&cache, &path, &cancelled);
+                if !cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = events.send(Event::AttachmentCompressed {
+                        chat,
+                        target,
+                        cancelled,
+                        result,
+                    });
+                    waker.wake();
+                }
+            });
+        if spawned.is_err() {
+            let _ = failed_events.send(Event::AttachmentCompressed {
+                chat: failed_chat,
+                target,
+                cancelled: failed_cancelled,
+                result: Err(()),
+            });
+            failed_waker.wake();
+        }
     }
 
     /// Captures real UI commands for an offline demo's local responder.
