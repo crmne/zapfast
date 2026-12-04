@@ -128,6 +128,118 @@ pub fn frame_delay(ctx: &egui::Context, delay: Duration) -> Duration {
     }
 }
 
+/// A value on its way somewhere: where it started, where it is going, and
+/// when it set off.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Transition {
+    from: f32,
+    target: f32,
+    start: f64,
+}
+
+impl Transition {
+    fn at(&self, elapsed: f64, duration: f32) -> f32 {
+        let time = (elapsed / f64::from(duration)).clamp(0.0, 1.0) as f32;
+        self.from + (self.target - self.from) * egui::emath::easing::cubic_out(time)
+    }
+}
+
+/// A sixtieth of a second: a gliding value sets off that far back, so the
+/// frame that changes its target already shows it moving.
+const AHEAD: f64 = 1.0 / 60.0;
+
+/// `target`, or the value on its way there: it sets off from where it was
+/// when the target changed, quickly at first, and arrives `duration` seconds
+/// later. A target that changes on the way turns it from wherever it has got
+/// to. With `animate` false it is the target at once, as for a window nobody
+/// is looking at. Tests lay everything out at once too, so that what they
+/// measure does not depend on the clock, unless a test asks to see it move.
+/// Call once a frame for each `id`.
+pub fn glide(ctx: &egui::Context, id: egui::Id, target: f32, duration: f32, animate: bool) -> f32 {
+    if !animate || !motion_shown(ctx) {
+        ctx.data_mut(|data| data.remove::<Transition>(id));
+        return target;
+    }
+    let now = ctx.input(|input| input.time);
+    let mut transition = ctx
+        .data_mut(|data| data.get_temp::<Transition>(id))
+        .unwrap_or(Transition {
+            from: target,
+            target,
+            start: now - f64::from(duration),
+        });
+    if transition.target != target {
+        transition.from = transition.at(now - transition.start, duration);
+        transition.target = target;
+        transition.start = now - AHEAD.min(f64::from(duration));
+    }
+    ctx.data_mut(|data| data.insert_temp(id, transition));
+    let elapsed = now - transition.start;
+    if elapsed < f64::from(duration) {
+        request_frame(ctx);
+    }
+    transition.at(elapsed, duration)
+}
+
+/// Where a value on its way somewhere is this frame, if it is on its way at
+/// all: `None` once it has arrived, when it is not shown moving, or before
+/// [`glide`] has first been called for `id`. It only asks: the move is left
+/// as it was, and [`glide`] is still to be called for `id` in that frame.
+/// For what must make room for the value before the frame lays out what it
+/// moves, as the composer's panel does for its field.
+pub fn gliding_at(ctx: &egui::Context, id: egui::Id, duration: f32) -> Option<f32> {
+    if !motion_shown(ctx) {
+        return None;
+    }
+    let transition = ctx.data(|data| data.get_temp::<Transition>(id))?;
+    let elapsed = ctx.input(|input| input.time) - transition.start;
+    (elapsed < f64::from(duration)).then(|| transition.at(elapsed, duration))
+}
+
+/// Ends the moves of `ids` when what they move was not drawn in the frame
+/// before this one, so that the next [`glide`] for each starts from its
+/// target, settled. Call it where the thing is drawn, before anything asks
+/// [`gliding_at`] about its moves, and [`drawn`] once in every frame that
+/// draws it: a frame that shows something else in its place, as a composer
+/// showing a selection bar, leaves it undrawn. For what is off screen for a
+/// while, as a chat's composer while another chat is open. By the time it is
+/// back its moves are over, and what it measures anew there, as a draft in a
+/// window resized meanwhile, is shown where it ends up rather than moving
+/// into place from where it was. Drawn frame after frame, its moves go on as
+/// they were.
+pub fn settle_when_undrawn(
+    ctx: &egui::Context,
+    watched: egui::Id,
+    ids: impl IntoIterator<Item = egui::Id>,
+) {
+    let frame = ctx.cumulative_frame_nr();
+    let last = ctx.data(|data| data.get_temp::<u64>(watched));
+    if last.is_some_and(|last| frame - last > 1) {
+        ctx.data_mut(|data| ids.into_iter().for_each(|id| data.remove::<Transition>(id)));
+    }
+}
+
+/// Marks what [`settle_when_undrawn`] watches as drawn in this frame.
+pub fn drawn(ctx: &egui::Context, watched: egui::Id) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|data| data.insert_temp(watched, frame));
+}
+
+/// Whether a change may move smoothly in this frame.
+fn motion_shown(ctx: &egui::Context) -> bool {
+    cfg!(not(test))
+        || ctx.data(|data| {
+            data.get_temp::<bool>(egui::Id::unique("motion-shown"))
+                .unwrap_or(false)
+        })
+}
+
+/// Lets a test see a change move: by default a test gets the end of every
+/// move at once.
+#[cfg(test)]
+pub(crate) fn show_motion(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("motion-shown"), true));
+}
 /// egui's own spinner, which asks for every frame, stepped while a screen
 /// reader is attached. Without one this is exactly `ui.spinner()`.
 pub fn egui_spinner(ui: &mut egui::Ui) -> egui::Response {
@@ -368,6 +480,106 @@ pub(crate) mod tests {
         assert!((18..=24).contains(&stepped), "{stepped} frames in 2 s");
         let plain = frames_in_two_seconds(false);
         assert!(plain >= 118, "{plain} frames in 2 s");
+    }
+
+    #[test]
+    fn a_gliding_value_leaves_quickly_arrives_and_turns_back_from_where_it_is() {
+        let ctx = reading(false);
+        let id = egui::Id::unique("gliding");
+        let glide_at = |time: f64, target: f32, animate: bool| {
+            let mut value = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| value = Some(glide(ui.ctx(), id, target, 0.2, animate)),
+            );
+            output.textures_delta.clear();
+            value.expect("the value is asked for")
+        };
+        // A test gets the end of a move at once, as a window nobody looks at does.
+        assert_eq!(glide_at(10.0, 0.0, true), 0.0);
+        assert_eq!(glide_at(10.01, 1.0, true), 1.0, "in a test");
+        show_motion(&ctx);
+        assert_eq!(glide_at(10.1, 0.0, true), 0.0, "it starts where it is");
+        // It sets off a frame back: a twelfth of the way in time, nearly a
+        // quarter of the way there.
+        let soon = 1.0 - (11.0_f32 / 12.0).powi(3);
+        assert!((glide_at(10.2, 1.0, true) - soon).abs() < 1e-5);
+        let past = 1.0 - (5.0_f32 / 12.0).powi(3);
+        assert!((glide_at(10.3, 1.0, true) - past).abs() < 1e-5);
+        assert_eq!(glide_at(10.4, 1.0, true), 1.0, "it arrives on time");
+        // Turned back at 10.4, it is a frame into the way down.
+        assert!((glide_at(10.4, 0.0, true) - (1.0 - soon)).abs() < 1e-5);
+        // Sent forward again from where it has got to, most of the way down,
+        // it is a frame into the way up from there.
+        let turned = glide_at(10.5, 1.0, true);
+        assert!(
+            (turned - (1.0 - past) - past * soon).abs() < 1e-5,
+            "{turned}"
+        );
+        assert_eq!(glide_at(10.8, 1.0, true), 1.0);
+        assert_eq!(
+            glide_at(10.9, 0.0, false),
+            0.0,
+            "not animating, it is the target"
+        );
+    }
+
+    /// Asked where a gliding value is, `gliding_at` tells without moving it:
+    /// the same as `glide` then gives, nothing before the first call, once
+    /// it has arrived, or when moves are not shown.
+    #[test]
+    fn a_gliding_value_can_be_asked_where_it_is_without_moving_it() {
+        let ctx = reading(false);
+        let id = egui::Id::unique("gliding");
+        let ask = |time: f64, target: f32, animate: bool| {
+            let (mut asked, mut given) = (None, None);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    asked = gliding_at(ui.ctx(), id, 0.2);
+                    given = Some(glide(ui.ctx(), id, target, 0.2, animate));
+                },
+            );
+            output.textures_delta.clear();
+            (asked, given.expect("the value is asked for"))
+        };
+        assert_eq!(
+            ask(10.0, 0.0, true),
+            (None, 0.0),
+            "before the first call: nothing"
+        );
+        show_motion(&ctx);
+        assert_eq!(ask(10.1, 0.0, true), (None, 0.0), "at its target: nothing");
+        // Asked first in the frame that turns it, it has not turned yet: it
+        // is where it was, at the old target, which it has reached.
+        let (asked, given) = ask(10.2, 1.0, true);
+        assert_eq!(asked, None, "still at the old target, arrived");
+        let soon = 1.0 - (11.0_f32 / 12.0).powi(3);
+        assert!((given - soon).abs() < 1e-5);
+        // The frame after, it is where `glide` gives it.
+        let past = 1.0 - (5.0_f32 / 12.0).powi(3);
+        let (asked, given) = ask(10.3, 1.0, true);
+        assert!((asked.expect("on its way") - given).abs() < 1e-5);
+        assert!((given - past).abs() < 1e-5);
+        assert_eq!(ask(10.4, 1.0, true), (None, 1.0), "arrived");
+        assert_eq!(ask(10.5, 0.0, false), (None, 0.0), "not animating");
+        // Turned back on the way, it is asked before it turns: still on its
+        // way to the old target, which it has not reached.
+        ask(10.6, 0.0, true);
+        ask(10.65, 1.0, true);
+        let (asked, given) = ask(10.7, 0.0, true);
+        let part = 1.0 - (2.0_f32 / 3.0).powi(3);
+        assert!((asked.expect("on its way") - part).abs() < 1e-5);
+        assert!(
+            given < part,
+            "turned back from where it has got to: {given}"
+        );
     }
 
     #[test]

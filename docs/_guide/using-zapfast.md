@@ -22,6 +22,15 @@ After five seconds without input, the text cursor stays visible without
 blinking; it starts blinking again when you use the window.
 The emoji picker stays open while you choose emoji and closes when you send
 the text.
+The message field grows with the draft, from its bottom up, so the last line
+stays where it is. The plus and the emoji button stay side by side, and a long
+draft wraps beside them, while the draft fits on one line at the width it has
+once the buttons stand one above the other; once it needs a second line even
+there, the emoji button moves under the last line and the plus above it, which
+leaves the text the whole width of every line. Send is the rounded
+bottom-right corner of the field, with the paper plane in it; while there is
+nothing to send, that corner holds the microphone alone, an icon like the
+emoji button, and clicking it starts a voice message.
 `*bold*`, `_italic_`, `~strike~`, and ```` ```monospace ```` ```` format
 like WhatsApp, and a message of nothing but emoji shows large. Select text in
 the composer and right-click (or press Shift+F10 while it is focused) for
