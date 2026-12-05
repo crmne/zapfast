@@ -1,25 +1,33 @@
+{%- comment -%}
+  The theme's hero.download block (_includes/hero_download.html), written
+  out here because the release URLs carry site.zapfast_version, which front
+  matter can't. Same markup, so the theme's styles and script apply: tabs
+  for Linux, macOS and Windows inside the box, the visitor's system picked.
+{%- endcomment -%}
 {%- assign v = site.zapfast_version -%}
 {%- assign base = "https://github.com/crmne/zapfast/releases/download/v" | append: v -%}
-<div class="zf-install" data-zf-install>
-  <div class="zf-install-tabs" role="tablist" aria-label="Your system">
-    <button type="button" role="tab" aria-selected="true" data-zf-tab="linux">Linux</button>
-    <button type="button" role="tab" aria-selected="false" data-zf-tab="macos">macOS</button>
-    <button type="button" role="tab" aria-selected="false" data-zf-tab="windows">Windows</button>
+{%- assign dl_id = include.id | default: 'zf-dl' -%}
+<div class="zf-install">
+<div class="VPHeroInstall VPHeroDownloadTabs" data-vp-download>
+  <div class="VPHeroDownloadTabList" role="radiogroup" aria-label="Your system">
+    <input class="VPHeroDownloadTabInput" type="radio" name="{{ dl_id }}" id="{{ dl_id }}-linux" value="linux" checked>
+    <label class="VPHeroDownloadTab" for="{{ dl_id }}-linux">Linux</label>
+    <input class="VPHeroDownloadTabInput" type="radio" name="{{ dl_id }}" id="{{ dl_id }}-macos" value="macos">
+    <label class="VPHeroDownloadTab" for="{{ dl_id }}-macos">macOS</label>
+    <input class="VPHeroDownloadTabInput" type="radio" name="{{ dl_id }}" id="{{ dl_id }}-windows" value="windows">
+    <label class="VPHeroDownloadTab" for="{{ dl_id }}-windows">Windows</label>
   </div>
-  <div class="zf-install-pane" role="tabpanel" data-zf-pane="linux">
-    <div class="VPHeroInstall">
-      <div class="VPHeroInstallLine">
-        <code class="VPHeroInstallCommand"><span class="VPHeroInstallPrompt" aria-hidden="true">$</span><span data-vp-hero-copy-text>curl -fsSL https://zapfast.rocks/install | sh</span></code>
-        <button type="button" class="VPHeroInstallCopy" data-vp-hero-copy aria-label="Copy the Linux install command">Copy</button>
-      </div>
+  <div class="VPHeroDownloadPanel" data-os="linux">
+    <div class="VPHeroInstallLine">
+      <code class="VPHeroInstallCommand"><span class="VPHeroInstallPrompt" aria-hidden="true">$</span>{% include hero_install_command.html command="curl -fsSL https://zapfast.rocks/install | sh" %}</code>
+      <button type="button" class="VPHeroInstallCopy" data-vp-hero-copy aria-label="Copy the Linux install command">Copy</button>
     </div>
   </div>
-  <div class="zf-install-pane" role="tabpanel" data-zf-pane="macos">
-    <a class="VPButton big brand" href="{{ base }}/zapfast-v{{ v }}-macos-universal.dmg">Download for Mac</a>
-    <p class="zf-version">v{{ v }} · Apple Silicon and Intel (.dmg)</p>
+  <div class="VPHeroDownloadPanel" data-os="macos">
+    <a class="VPButton medium brand VPHeroDownloadButton" href="{{ base }}/zapfast-v{{ v }}-macos-universal.dmg">Download for Mac</a>
   </div>
-  <div class="zf-install-pane" role="tabpanel" data-zf-pane="windows">
-    <a class="VPButton big brand" href="{{ base }}/zapfast-v{{ v }}-x86_64-pc-windows-msvc.msi" data-zf-windows data-arm="{{ base }}/zapfast-v{{ v }}-aarch64-pc-windows-msvc.msi">Download for Windows</a>
-    <p class="zf-version" data-zf-windows-note>v{{ v }} · Windows installer (.msi)</p>
+  <div class="VPHeroDownloadPanel" data-os="windows">
+    <a class="VPButton medium brand VPHeroDownloadButton" href="{{ base }}/zapfast-v{{ v }}-x86_64-pc-windows-msvc.msi" data-arm-href="{{ base }}/zapfast-v{{ v }}-aarch64-pc-windows-msvc.msi">Download for Windows</a>
   </div>
+</div>
 </div>
