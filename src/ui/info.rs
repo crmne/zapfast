@@ -966,12 +966,7 @@ fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: 
         ui.horizontal(|ui| {
             let title =
                 crate::i18n::gettext(app.locale, "Members ({})").replace("{}", &count.to_string());
-            let heading = theme::text(
-                ui,
-                title,
-                theme::medium(12.5),
-                palette.secondary,
-            );
+            let heading = theme::text(ui, title, theme::medium(12.5), palette.secondary);
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 let label = crate::i18n::gettext(app.locale, "View all");
                 let galley = ui.painter().layout_no_wrap(

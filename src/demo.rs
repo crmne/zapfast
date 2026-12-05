@@ -3173,11 +3173,12 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     message.status = crate::model::Delivery::Failed;
                 }
             }
-            "info" | "info-media" | "info-docs" | "info-links" => {
+            "info" | "info-media" | "info-docs" | "info-links" | "info-members" => {
                 let view = match part {
                     "info-media" => InfoView::Media(MediaTab::Media),
                     "info-docs" => InfoView::Media(MediaTab::Docs),
                     "info-links" => InfoView::Media(MediaTab::Links),
+                    "info-members" => InfoView::Members,
                     _ => InfoView::Overview,
                 };
                 if let Some(chat) = app.open_chat.clone() {
@@ -10374,6 +10375,7 @@ mod tests {
             "info-media",
             "info-docs",
             "info-links",
+            "info-members",
             "group-info",
             "group-info-rename",
             "group-info-locked",
