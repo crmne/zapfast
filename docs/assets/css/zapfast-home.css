@@ -76,6 +76,7 @@ html:not(.dark) .zf .zf-dark-only { display: none; }
 }
 
 .zf .VPHeroSocial { margin-top: 24px; }
+.zf .zf-built { margin: 12px auto 0; font-size: 13px; color: var(--zf-muted); }
 
 .zf .zf-hero-media { margin: 56px auto 0; max-width: 1080px; }
 .zf-hero-media img, .zf-film {
