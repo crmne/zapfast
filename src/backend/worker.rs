@@ -10396,27 +10396,27 @@ impl Worker {
         let batches = read_receipt_batches(jid.is_group(), ids);
         let commands = self.commands.clone();
         tokio::spawn(async move {
-            // Fetch account privacy once for this task; the per-batch gate
-            // below uses these values so a broadcast destination is never
-            // sent a visible `read` when the account hides receipts.
-            let (allowed, hides) = if jid.is_group() {
-                (true, false)
-            } else {
-                match client.fetch_privacy_settings().await {
-                    Ok(settings) => {
-                        let a = account_allows_receipts(&settings);
-                        let _ = commands.send(Command::ReceiptsPrivacy { disabled: !a });
-                        let h = client
-                            .persistence_manager()
-                            .get_device_snapshot()
-                            .read_receipts_disabled;
-                        (a, h)
-                    }
-                    Err(_) => return,
-                }
-            };
             for ((list, sender), ids) in batches {
                 let is_broadcast = list.is_some() || jid.is_broadcast_list();
+                // Decide privacy right before sending, so a concurrent
+                // account-privacy change has the smallest possible window to
+                // turn a private `read-self` into a visible `read`.
+                let (allowed, hides) = if jid.is_group() {
+                    (true, false)
+                } else {
+                    match client.fetch_privacy_settings().await {
+                        Ok(settings) => {
+                            let a = account_allows_receipts(&settings);
+                            let _ = commands.send(Command::ReceiptsPrivacy { disabled: !a });
+                            let h = client
+                                .persistence_manager()
+                                .get_device_snapshot()
+                                .read_receipts_disabled;
+                            (a, h)
+                        }
+                        Err(_) => continue,
+                    }
+                };
                 // When the reader turned receipts off, direct chats may still
                 // send the private `read-self` form, but broadcast destinations
                 // would send a visible `read`, so skip them.
