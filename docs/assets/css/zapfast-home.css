@@ -53,24 +53,29 @@ html:not(.dark) .zf .zf-dark-only { display: none; }
 .dark .zf-name { background-image: -webkit-linear-gradient(120deg, #00a884 25%, #6fe3c8); }
 .zf .zf-sub { margin: 22px auto 0; max-width: 36em; font-size: 19px; line-height: 1.55; color: var(--zf-muted); }
 
-/* The download block, on the theme's hero call to action: one button for
-   this system, the Linux line, other ways. */
-.zf .zf-download { margin: 32px auto 0; max-width: 600px; text-align: center; }
-.zf .VPHeroDownload { min-width: 240px; }
+/* The install block: Linux, macOS and Windows tabs, the visitor's system
+   picked first. Linux is the one command; macOS and Windows the download.
+   Without scripts the tabs hide and every pane shows. */
+.zf .zf-install { margin: 32px auto 0; max-width: 600px; text-align: center; }
+.zf-install-tabs { display: none; justify-content: center; gap: 4px; margin-bottom: 14px; }
+.zf-install-tabbed .zf-install-tabs { display: flex; }
+.zf-install-tabs button {
+  font: inherit; font-size: 14px; font-weight: 500; color: var(--vp-c-text-2);
+  padding: 6px 14px; border: 1px solid transparent; border-radius: 999px; background: none; cursor: pointer;
+}
+.zf-install-tabs button:hover { color: var(--vp-c-text-1); }
+.zf-install-tabs button[aria-selected="true"] { color: var(--vp-c-text-1); border-color: var(--vp-c-divider); background: var(--vp-c-bg-soft); }
+.zf-install-pane + .zf-install-pane { margin-top: 18px; }
+.zf-install-tabbed .zf-install-pane + .zf-install-pane { margin-top: 0; }
+.zf .zf-install .VPButton { min-width: 240px; }
 .zf .zf-version { margin: 10px auto 0; font-size: 14px; color: var(--zf-muted); }
-.zf .zf-linux-label { margin: 20px auto 6px; font-size: 14px; color: var(--zf-muted); }
-.zf .zf .zf-download .VPHeroInstall { margin-top: 14px; text-align: left; }
-.zf .zf-linux-label + .VPHeroInstall { margin-top: 0; }
+.zf .zf-install .VPHeroInstall { margin-top: 0; text-align: left; }
 /* Phones: break the command at its spaces, never inside the address. */
 @media (max-width: 480px) {
-  .zf .zf-download .VPHeroInstallCommand { font-size: 13px; overflow-wrap: normal; word-break: normal; }
+  .zf .zf-install .VPHeroInstallCommand { font-size: 13px; overflow-wrap: normal; word-break: normal; }
 }
-.zf .zf-other { margin: 12px auto 0; font-size: 14px; }
 
 .zf .VPHeroSocial { margin-top: 24px; }
-.zf-after { margin-top: 8px; }
-.zf .zf-after p { margin: 0 auto; }
-.zf-after p { margin: 0; font-size: 14px; color: var(--zf-muted); }
 
 .zf .zf-hero-media { margin: 56px auto 0; max-width: 1080px; }
 .zf-hero-media img, .zf-film {

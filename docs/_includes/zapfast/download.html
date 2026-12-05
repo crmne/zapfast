@@ -1,16 +1,25 @@
 {%- assign v = site.zapfast_version -%}
 {%- assign base = "https://github.com/crmne/zapfast/releases/download/v" | append: v -%}
-<div class="VPHeroCta zf-download" data-zf-download data-version="v{{ v }}"
-  data-windows="{{ base }}/zapfast-v{{ v }}-x86_64-pc-windows-msvc.msi"
-  data-windows-arm="{{ base }}/zapfast-v{{ v }}-aarch64-pc-windows-msvc.msi"
-  data-macos="{{ base }}/zapfast-v{{ v }}-macos-universal.dmg"
-  data-linux="{{ '/download/#linux' | relative_url }}">
-  <a class="VPButton big brand VPHeroDownload" href="{{ '/download/' | relative_url }}" data-zf-dl>Download ZapFast</a>
-  <p class="zf-version" data-zf-note>v{{ v }} for Linux, Mac and Windows</p>
-  <p class="zf-linux-label" data-zf-linux-label>On Linux:</p>
-  <div class="VPHeroInstall">
-    <code class="VPHeroInstallCommand"><span class="VPHeroInstallPrompt" aria-hidden="true">$</span><span data-vp-hero-copy-text>curl -fsSL https://zapfast.rocks/install | sh</span></code>
-    <button type="button" class="VPHeroInstallCopy" data-vp-hero-copy aria-label="Copy the Linux install command">Copy</button>
+<div class="zf-install" data-zf-install>
+  <div class="zf-install-tabs" role="tablist" aria-label="Your system">
+    <button type="button" role="tab" aria-selected="true" data-zf-tab="linux">Linux</button>
+    <button type="button" role="tab" aria-selected="false" data-zf-tab="macos">macOS</button>
+    <button type="button" role="tab" aria-selected="false" data-zf-tab="windows">Windows</button>
   </div>
-  <p class="zf-other"><a href="{{ '/download/' | relative_url }}">Other ways to install</a></p>
+  <div class="zf-install-pane" role="tabpanel" data-zf-pane="linux">
+    <div class="VPHeroInstall">
+      <div class="VPHeroInstallLine">
+        <code class="VPHeroInstallCommand"><span class="VPHeroInstallPrompt" aria-hidden="true">$</span><span data-vp-hero-copy-text>curl -fsSL https://zapfast.rocks/install | sh</span></code>
+        <button type="button" class="VPHeroInstallCopy" data-vp-hero-copy aria-label="Copy the Linux install command">Copy</button>
+      </div>
+    </div>
+  </div>
+  <div class="zf-install-pane" role="tabpanel" data-zf-pane="macos">
+    <a class="VPButton big brand" href="{{ base }}/zapfast-v{{ v }}-macos-universal.dmg">Download for Mac</a>
+    <p class="zf-version">v{{ v }} · Apple Silicon and Intel (.dmg)</p>
+  </div>
+  <div class="zf-install-pane" role="tabpanel" data-zf-pane="windows">
+    <a class="VPButton big brand" href="{{ base }}/zapfast-v{{ v }}-x86_64-pc-windows-msvc.msi" data-zf-windows data-arm="{{ base }}/zapfast-v{{ v }}-aarch64-pc-windows-msvc.msi">Download for Windows</a>
+    <p class="zf-version" data-zf-windows-note>v{{ v }} · Windows installer (.msi)</p>
+  </div>
 </div>
