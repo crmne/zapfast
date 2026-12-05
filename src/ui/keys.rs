@@ -1204,6 +1204,7 @@ pub fn does(locale: crate::i18n::Locale, what: &'static str) -> std::borrow::Cow
         }
         "Chats" => gettext(locale, "Chats"),
         "Calls" => gettext(locale, "Calls"),
+        "Communities" => gettext(locale, "Communities"),
         "Edit the previous message (when the input is empty)" => gettext(
             locale,
             "Edit the previous message (when the input is empty)",
