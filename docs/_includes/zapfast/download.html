@@ -1,0 +1,18 @@
+{%- assign v = site.zapfast_version -%}
+{%- assign base = "https://github.com/crmne/zapfast/releases/download/v" | append: v -%}
+<div class="zf-download" data-zf-download data-version="v{{ v }}"
+  data-windows="{{ base }}/zapfast-v{{ v }}-x86_64-pc-windows-msvc.msi"
+  data-windows-arm="{{ base }}/zapfast-v{{ v }}-aarch64-pc-windows-msvc.msi"
+  data-macos="{{ base }}/zapfast-v{{ v }}-macos-universal.dmg"
+  data-linux="{{ '/download/#linux' | relative_url }}">
+  <a class="VPButton big brand zf-dl" href="{{ '/download/' | relative_url }}" data-zf-dl>Download ZapFast</a>
+  <p class="zf-version" data-zf-note>v{{ v }} for Linux, Mac and Windows</p>
+  <div class="zf-linux">
+    <span class="zf-linux-label" data-zf-linux-label>On Linux:</span>
+    <div class="zf-cmd">
+      <code data-zf-cmd>curl -fsSL https://zapfast.rocks/install | sh</code>
+      <button type="button" class="zf-copy" data-zf-copy>Copy</button>
+    </div>
+  </div>
+  <p class="zf-other"><a href="{{ '/download/' | relative_url }}">Other ways to install</a></p>
+</div>

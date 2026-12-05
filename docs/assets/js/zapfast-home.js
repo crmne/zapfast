@@ -1,5 +1,5 @@
-// The home page: a Download button for the visitor's system, install-line
-// tabs with Copy, and the launch film in the screenshot's place.
+// The home page: a Download button for the visitor's system, the Linux
+// install line's Copy button, and the launch film in the screenshots' place.
 (function () {
   "use strict";
 
@@ -14,23 +14,24 @@
   }
 
   var os = platform();
-  var version = document.querySelector("[data-zf-note]");
-  version = version ? (version.textContent.match(/v[\d.]+/) || [""])[0] : "";
 
   var labels = {
-    windows: ["Download for Windows", version + " · Windows installer (.msi)"],
-    macos: ["Download for macOS", version + " · Apple Silicon and Intel (.dmg)"],
-    linux: ["Download for Linux", version + " · .deb, .rpm, Flatpak, AppImage and more"]
+    windows: ["Download for Windows", "Windows installer (.msi)"],
+    macos: ["Download for Mac", "Apple Silicon and Intel (.dmg)"],
+    linux: ["Install on Linux", "run this in a terminal"]
   };
 
   document.querySelectorAll("[data-zf-download]").forEach(function (box) {
-    var label = labels[os];
-    if (!label) return;
+    var version = box.dataset.version;
     var link = box.querySelector("[data-zf-dl]");
     var note = box.querySelector("[data-zf-note]");
-    link.href = box.dataset[os];
-    link.textContent = label[0];
-    note.textContent = label[1];
+    var label = labels[os];
+    if (label) {
+      link.href = box.dataset[os];
+      link.textContent = label[0];
+      note.textContent = version + " · " + label[1];
+    }
+    if (os === "linux") box.querySelector("[data-zf-linux-label]").hidden = true;
     if (os === "windows" && navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
       navigator.userAgentData.getHighEntropyValues(["architecture"]).then(function (v) {
         if (v.architecture === "arm") {
@@ -39,28 +40,16 @@
         }
       }).catch(function () {});
     }
-  });
 
-  document.querySelectorAll("[data-zf-install]").forEach(function (box) {
-    var tabs = box.querySelectorAll("[role=tab]");
     var code = box.querySelector("[data-zf-cmd]");
     var copy = box.querySelector("[data-zf-copy]");
-    function pick(tab) {
-      tabs.forEach(function (t) { t.setAttribute("aria-selected", t === tab ? "true" : "false"); });
-      code.textContent = tab.dataset.cmd;
-      copy.textContent = "Copy";
-    }
-    tabs.forEach(function (tab) {
-      tab.addEventListener("click", function () { pick(tab); });
-      if (tab.dataset.os === os) pick(tab);
-    });
     copy.addEventListener("click", function () {
-      var text = code.textContent;
       var done = function () { copy.textContent = "Copied"; };
+      var fail = function () { copy.textContent = "Select and copy"; };
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(done, function () { copy.textContent = "Select and copy"; });
+        navigator.clipboard.writeText(code.textContent).then(done, fail);
       } else {
-        copy.textContent = "Select and copy";
+        fail();
       }
     });
   });

@@ -30,44 +30,44 @@
 html:not(.dark) .zf .zf-light-only { display: block; }
 html:not(.dark) .zf .zf-dark-only { display: none; }
 
-/* ---------- Hero ---------- */
+/* ---------- Hero: centred, the film below at full width ---------- */
 
-.zf-hero { display: grid; gap: 40px; align-items: center; }
-.zf-logo { width: 56px; height: 56px; margin-bottom: 20px; }
-.zf-hero h1 { font-size: 40px; line-height: 1.1; font-weight: 700; letter-spacing: -0.02em; margin: 0 0 18px; }
-.zf-sub { font-size: 19px; line-height: 1.55; color: var(--zf-muted); }
-.zf-download { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 24px 0 4px; }
-.zf-version { font-size: 14px; color: var(--zf-muted); }
-
-.zf-install { margin-top: 18px; max-width: 560px; }
-.zf-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
-.zf-tabs button {
-  font: 500 14px/1 var(--vp-font-family-base);
-  color: var(--zf-muted);
-  background: transparent;
-  border: 1px solid var(--zf-line);
-  border-radius: 8px;
-  padding: 8px 12px;
-  min-height: 34px;
-  cursor: pointer;
+.zf-hero { text-align: center; }
+.zf-logo { display: block; width: 64px; height: 64px; margin: 0 auto 24px; }
+.zf-hero h1 {
+  margin: 0 auto;
+  max-width: 14em;
+  font-size: clamp(36px, 5.6vw, 64px);
+  line-height: 1.06;
+  font-weight: 700;
+  letter-spacing: -0.03em;
 }
-.zf-tabs button:hover { color: var(--vp-c-text-1); }
-.zf-tabs button[aria-selected="true"] { color: var(--vp-c-text-1); border-color: var(--vp-c-brand-1); background: var(--vp-c-brand-soft); }
+.zf .zf-sub { margin: 22px auto 0; max-width: 36em; font-size: 19px; line-height: 1.55; color: var(--zf-muted); }
+
+/* The download block: one button for this system, the Linux line, other ways. */
+.zf-download { margin: 32px auto 0; max-width: 560px; text-align: center; }
+.zf .zf-dl { display: inline-block; min-width: 240px; }
+.zf .zf-version { margin: 10px auto 0; font-size: 14px; color: var(--zf-muted); }
+.zf-linux { margin: 20px auto 0; text-align: left; }
+.zf-linux-label { display: block; margin-bottom: 6px; font-size: 14px; color: var(--zf-muted); }
 .zf-cmd {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 8px 8px 14px;
+  padding: 8px 8px 8px 16px;
   border: 1px solid var(--zf-line);
   border-radius: 10px;
   background: var(--zf-soft);
 }
 .zf-cmd code {
   flex: 1;
-  font: 14px/1.5 var(--vp-font-family-mono);
+  font: 500 13px/1.5 var(--vp-font-family-mono);
   color: var(--vp-c-text-1);
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
+@media (min-width: 480px) { .zf-cmd code { font-size: 14px; } }
 .zf-copy {
   flex: none;
   font: 500 13px/1 var(--vp-font-family-base);
@@ -79,16 +79,18 @@ html:not(.dark) .zf .zf-dark-only { display: none; }
   cursor: pointer;
 }
 .zf-copy:hover { border-color: var(--vp-c-brand-1); }
+.zf .zf-other { margin: 12px auto 0; font-size: 14px; }
 
-.zf-after { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-top: 22px; }
+.zf-after { display: flex; flex-direction: column; align-items: center; gap: 14px; margin-top: 28px; }
 .zf-after p { margin: 0; font-size: 14px; color: var(--zf-muted); }
 
+.zf .zf-hero-media { margin: 56px auto 0; max-width: 1080px; }
 .zf-hero-media img, .zf-film {
   display: block;
   width: 100%;
   height: auto;
   border-radius: 12px;
-  box-shadow: 0 12px 48px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 16px 56px rgba(0, 0, 0, 0.28);
 }
 .zf-film { aspect-ratio: 16 / 9; background: #0b141a; }
 
@@ -164,28 +166,23 @@ html:not(.dark) .zf .zf-dark-only { display: none; }
 
 .zf-close { text-align: center; padding-top: 64px; border-top: 1px solid var(--zf-line); }
 .zf-close h2 { font-size: 32px; }
-.zf-close .zf-download { justify-content: center; }
-.zf-close .zf-install { margin-left: auto; margin-right: auto; text-align: left; }
-.zf-close .zf-tabs { justify-content: center; }
 .zf-sibling { margin: 32px auto 0 !important; color: var(--zf-muted); font-size: 15px; }
 
 /* ---------- Wider screens ---------- */
 
 @media (min-width: 768px) {
   .zf { padding: 64px 32px 120px; }
-  .zf-hero h1 { font-size: 48px; }
   .zf h2 { font-size: 32px; }
   .zf-rest dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .zf-never dl { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (min-width: 960px) {
-  .zf-hero { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 56px; }
   .zf-problem, .zf-scene, .zf .zf-band { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 56px; }
   .zf .zf-band { padding: 36px 40px; align-items: start; }
   .zf > section { margin-top: 104px; }
 }
 @media (min-width: 1440px) {
   .zf { max-width: 1320px; }
-  .zf-hero h1 { font-size: 56px; }
 }
 .zf > .zf-scene + .zf-band { margin-top: 56px; }
+.zf-linux-label[hidden] { display: none; }

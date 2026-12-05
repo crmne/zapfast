@@ -1,16 +1,13 @@
 <div class="zf">
 
 <header class="zf-hero">
-  <div class="zf-hero-text">
-    <img class="zf-logo" src="{{ '/assets/images/logo.svg' | relative_url }}" alt="" width="56" height="56">
-    <h1>ZapFast: WhatsApp, native and&nbsp;fast.</h1>
-    <p class="zf-sub">WhatsApp makes no app for Linux, and its Windows app is WhatsApp Web in a browser window. ZapFast is a desktop app with no browser inside. Link your phone, and your chats are on your computer.</p>
-    {% include zapfast/download_button.html %}
-    {% include zapfast/install_box.html %}
-    <div class="zf-after">
-      {% include github_star_button.html variant='hero' %}
-      <p>Free and open source · <a href="{{ '/download/' | relative_url }}">All downloads</a> · <a href="{{ '/what-is-zapfast/' | relative_url }}">What is ZapFast?</a> · Unofficial, not made by WhatsApp</p>
-    </div>
+  <img class="zf-logo" src="{{ '/assets/images/logo.svg' | relative_url }}" alt="" width="72" height="72">
+  <h1>ZapFast: WhatsApp, native and&nbsp;fast.</h1>
+  <p class="zf-sub">WhatsApp makes no app for Linux, and its Windows app is WhatsApp Web in a browser window. ZapFast is a desktop app with no browser inside. Link your phone, and your chats are on your computer.</p>
+  {% include zapfast/download.html %}
+  <div class="zf-after">
+    {% include github_star_button.html variant='hero' %}
+    <p>Free and open source · <a href="{{ '/what-is-zapfast/' | relative_url }}">What is ZapFast?</a> · Unofficial, not made by WhatsApp</p>
   </div>
   <figure class="zf-hero-media" data-zf-film
     data-src="{{ '/assets/videos/launch-film.mp4' | relative_url }}"
@@ -141,8 +138,7 @@
 
 <section class="zf-close">
   <h2>WhatsApp, native and fast.</h2>
-  {% include zapfast/download_button.html %}
-  {% include zapfast/install_box.html %}
+  {% include zapfast/download.html %}
   <p class="zf-sibling">Want Spotify the same way? <a href="https://spotifast.rocks" target="_blank" rel="noreferrer">Spotifast</a> is ZapFast's sibling. Both are written in Rust on <a href="https://fastframe.dev" target="_blank" rel="noreferrer">fastframe</a>.</p>
 </section>
 
