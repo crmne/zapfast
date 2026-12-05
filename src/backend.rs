@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
+use crate::group_admin::MemberTagFailure;
 use crate::model::{
     Chat, ChatActivity, ChatId, Contact, Gif, GifError, GifPage, Message, PollDraft, StickerPack,
     StorageStats,
@@ -705,6 +706,18 @@ pub enum Command {
     SetGroupDescription {
         chat: ChatId,
         description: String,
+    },
+    /// Sets our own member tag, or clears it when empty.
+    SaveMemberTag {
+        chat: ChatId,
+        tag: String,
+    },
+    /// Internal: a member tag was sent and is waiting to be acknowledged.
+    MemberTagSent {
+        chat: ChatId,
+        tag: String,
+        request: Arc<()>,
+        result: Result<String, MemberTagFailure>,
     },
     /// Asks for a picture and makes it the group's photo.
     PickGroupPicture(ChatId),
@@ -1661,6 +1674,10 @@ pub enum Event {
     GroupSaving {
         chat: ChatId,
         saving: bool,
+    },
+    MemberTagSaved {
+        chat: ChatId,
+        result: Result<(), MemberTagFailure>,
     },
     /// A disappearing-timer change went to WhatsApp (`saving`), or WhatsApp
     /// answered it, for a direct chat or a group. The chat keeps its current

@@ -11,6 +11,10 @@ pub(crate) fn modal_id() -> egui::Id {
     egui::Id::unique("dialog")
 }
 
+pub(crate) fn member_tag_field_id() -> egui::Id {
+    egui::Id::unique("member-tag-field")
+}
+
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let Some(dialog) = app.dialog.clone() else {
         return;
@@ -79,6 +83,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::ConfirmResetInviteLink(_)
                 | Dialog::ConfirmRemoveMember { .. }
                 | Dialog::ConfirmJoinCallLink { .. } => 380.0,
+                Dialog::EditMemberTag { .. } => {
+                    340.0_f32.min((ui.ctx().content_rect().width() - 56.0).max(1.0))
+                }
             });
             ui.spacing_mut().item_spacing.y = 8.0;
             match dialog {
@@ -148,6 +155,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::ConfirmRemoveMember { chat, member } => {
                     confirm_remove_member(app, ui, &chat, &member)
                 }
+                Dialog::EditMemberTag { chat, draft } => edit_member_tag(app, ui, &chat, draft),
                 Dialog::ConfirmJoinCallLink { token, video } => {
                     confirm_join_call_link(app, ui, token, video)
                 }
@@ -164,6 +172,103 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     }
     if response.should_close() {
         app.actions.push(Action::CloseDialog);
+    }
+}
+
+fn edit_member_tag(app: &mut App, ui: &mut egui::Ui, chat: &str, mut draft: String) {
+    use crate::group_admin::MemberTagFailure;
+
+    let palette = app.palette;
+    let locale = app.locale;
+    let row = app.chat(chat);
+    let owner = row.and_then(|row| row.editable_member_tag_owner(&app.our_ids()));
+    let current = row
+        .and_then(|row| row.member_tag(owner?))
+        .unwrap_or_default()
+        .to_owned();
+    let available = owner.is_some();
+    let saving = app.member_tag_saving.contains(chat);
+    let connected = app.link.is_connected();
+    let title_text = if current.is_empty() {
+        crate::i18n::gettext(locale, "Add member tag")
+    } else {
+        crate::i18n::gettext(locale, "Edit member tag")
+    };
+    title(ui, app, title_text.as_ref());
+    let hint = crate::i18n::gettext(locale, "Member tag");
+    let field = ui.add_enabled(
+        !saving,
+        egui::TextEdit::singleline(&mut draft)
+            .id(member_tag_field_id())
+            .hint_text(hint.as_ref())
+            .font(theme::regular(14.0))
+            .desired_width(f32::INFINITY),
+    );
+    ui.ctx()
+        .accesskit_node_builder(field.id, |node| node.set_label(hint.as_ref()));
+    let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+    if !saving && ui.memory(|memory| memory.focused().is_none()) {
+        field.request_focus();
+    }
+    let tag = draft.trim();
+    let valid = crate::model::valid_member_tag(tag);
+    let note = if !valid {
+        MemberTagFailure::Invalid.message(locale)
+    } else if saving {
+        crate::i18n::gettext(locale, "Saving…")
+    } else if !available {
+        MemberTagFailure::Unavailable.message(locale)
+    } else if !connected {
+        MemberTagFailure::Offline.message(locale)
+    } else {
+        crate::i18n::gettext(locale, "Everyone in this group can see your tag.")
+    };
+    theme::paragraph(ui, note, theme::regular(12.5), palette.secondary);
+    let ready = connected && available && !saving;
+    let can_save = ready && valid && !tag.is_empty() && tag != current;
+    ui.with_layout(
+        Layout::right_to_left(Align::Center).with_main_wrap(true),
+        |ui| {
+            let save = crate::i18n::gettext(locale, "Save");
+            let clicked = ui
+                .add_enabled_ui(can_save, |ui| {
+                    theme::pill_button(ui, &palette, save.as_ref(), true)
+                })
+                .inner
+                .clicked();
+            if can_save && (clicked || enter) {
+                app.actions.push(Action::SaveMemberTag {
+                    chat: chat.to_owned(),
+                    tag: tag.to_owned(),
+                });
+            }
+            let dismiss = if saving {
+                crate::i18n::gettext(locale, "Close")
+            } else {
+                crate::i18n::gettext(locale, "Cancel")
+            };
+            if theme::pill_button(ui, &palette, dismiss.as_ref(), false).clicked() {
+                app.actions.push(Action::CloseDialog);
+            }
+            if !current.is_empty() {
+                let remove = crate::i18n::gettext(locale, "Remove tag");
+                if ui
+                    .add_enabled_ui(ready, |ui| {
+                        theme::pill_button(ui, &palette, remove.as_ref(), false)
+                    })
+                    .inner
+                    .clicked()
+                {
+                    app.actions.push(Action::SaveMemberTag {
+                        chat: chat.to_owned(),
+                        tag: String::new(),
+                    });
+                }
+            }
+        },
+    );
+    if let Some(Dialog::EditMemberTag { draft: text, .. }) = &mut app.dialog {
+        *text = draft;
     }
 }
 

@@ -408,6 +408,10 @@ impl Worker {
             MemberChange::Demote => settings.admins.retain(|id| id != member),
             MemberChange::Remove => {
                 settings.admins.retain(|id| id != member);
+                if let Some(tags) = &mut settings.member_tags {
+                    tags.remove(member);
+                }
+                settings.member_tag_aliases.retain(|_, id| id != member);
                 let participants: Vec<String> = row
                     .participants
                     .into_iter()
@@ -420,12 +424,12 @@ impl Worker {
         self.emit_chat(chat);
     }
 
-    fn bump_settings(&mut self, chat: &str) {
+    pub(super) fn bump_settings(&mut self, chat: &str) {
         *self.settings_generation.entry(chat.to_owned()).or_default() += 1;
     }
 }
 
-/// A group's permissions and admins from its metadata, members under
+/// A group's permissions, admins and member tags from its metadata, under
 /// canonical chat ids. Only an explicit "all members" lets members add
 /// people or share the link: WhatsApp's default is admins only.
 pub(super) fn settings_of(
@@ -437,22 +441,55 @@ pub(super) fn settings_of(
         members_add: metadata.member_add_mode == Some(MemberAddMode::AllMemberAdd),
         approval: metadata.membership_approval,
         members_share_link: metadata.member_link_mode == Some(MemberLinkMode::AllMemberLink),
+        member_tags_enabled: Some(metadata.participant_label_enabled),
         ..GroupSettings::default()
     };
+    let mut tags = std::collections::BTreeMap::new();
     for participant in &metadata.participants {
-        if !participant.is_admin() {
-            continue;
-        }
-        let id = participant
-            .phone_number
+        let id = new_group::member_id(participant, lids);
+        if let Some(tag) = participant
+            .details
             .as_ref()
-            .map(|jid| new_group::canonical_jid(jid, lids))
-            .unwrap_or_else(|| new_group::canonical_jid(&participant.jid, lids));
+            .and_then(|details| details.participant_label.as_deref())
+            .map(str::trim)
+            .filter(|tag| !tag.is_empty())
+        {
+            tags.insert(id.clone(), tag.to_owned());
+            for jid in [&participant.jid]
+                .into_iter()
+                .chain(participant.lid.as_ref())
+                .filter(|jid| jid.is_lid())
+            {
+                let alias = jid.to_non_ad_string();
+                if alias != id {
+                    settings.member_tag_aliases.insert(alias, id.clone());
+                }
+            }
+        }
         if participant.is_super_admin() {
             settings.super_admins.push(id.clone());
         }
-        settings.admins.push(id);
+        if participant.is_admin() {
+            settings.admins.push(id);
+        }
     }
+    // A PN-only metadata entry can also have older messages under a LID
+    // we learned from another conversation or the phone's history.
+    let tagged_numbers: HashSet<&str> = tags
+        .keys()
+        .filter_map(|id| id.strip_suffix("@s.whatsapp.net"))
+        .collect();
+    if !tagged_numbers.is_empty() {
+        for (lid, pn) in lids {
+            if tagged_numbers.contains(pn.as_str()) {
+                settings
+                    .member_tag_aliases
+                    .entry(format!("{lid}@lid"))
+                    .or_insert_with(|| format!("{pn}@s.whatsapp.net"));
+            }
+        }
+    }
+    settings.member_tags = Some(tags);
     settings
 }
 
@@ -525,7 +562,7 @@ fn failure_of(error: &GroupError) -> Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use whatsapp_rust::{GroupParticipant, ParticipantType};
+    use whatsapp_rust::{GroupParticipant, GroupParticipantDetails, ParticipantType};
 
     const GROUP: &str = "120363000000000001@g.us";
     const ME: &str = "15550000000@s.whatsapp.net";
@@ -591,11 +628,112 @@ mod tests {
                 members_share_link: false,
                 admins: vec!["15550000003@s.whatsapp.net".into(), ADA.into()],
                 super_admins: vec!["15550000003@s.whatsapp.net".into()],
+                member_tags: Some(Default::default()),
+                member_tags_enabled: Some(false),
+                member_tag_aliases: Default::default(),
             }
         );
         // Unsaid modes are WhatsApp's default: admins only.
         let bare = settings_of(&GroupMetadata::new(GROUP.parse().unwrap()), &lids);
         assert!(!bare.members_add && !bare.members_share_link);
+    }
+
+    #[tokio::test]
+    async fn member_tags_refresh_old_metadata_and_stay_with_their_group() {
+        const OTHER: &str = "120363000000000002@g.us";
+        let (mut worker, events) = group_worker(false);
+        worker.archive.set_group_description(GROUP, "").unwrap();
+        worker.archive.ensure_chat(OTHER, "Team").unwrap();
+        assert!(row(&worker).group_settings.unwrap().member_tags.is_none());
+        worker.request_group_info(GROUP, false);
+        assert_eq!(worker.group_info_queue.pop_front().as_deref(), Some(GROUP));
+
+        let snapshot = |chat: &str, request_generation, tag: &str| {
+            let mut metadata = GroupMetadata::new(chat.parse().unwrap());
+            let (mut member, lids) = if chat == OTHER {
+                (
+                    GroupParticipant::new(ADA.parse().unwrap()),
+                    HashMap::from([("200".to_owned(), "15550000001".to_owned())]),
+                )
+            } else {
+                let mut member = GroupParticipant::new("200@lid".parse().unwrap());
+                member.phone_number = Some(ADA.parse().unwrap());
+                (member, HashMap::new())
+            };
+            let mut details = Box::<GroupParticipantDetails>::default();
+            details.participant_label = Some(tag.into());
+            member.details = Some(details);
+            metadata.participants = vec![member, GroupParticipant::new(GRACE.parse().unwrap())];
+            let (participants, admin) =
+                new_group::group_members(&metadata.participants, &[], &lids);
+            Command::GroupInfo {
+                chat: chat.into(),
+                request_generation,
+                name: Some("Fixture".into()),
+                description: String::new(),
+                description_generation: 0,
+                participants,
+                read_only: false,
+                ephemeral_expiration: None,
+                ephemeral_setting_timestamp: None,
+                leave_generation: 0,
+                info_locked: false,
+                admin,
+                subject_generation: 0,
+                settings: settings_of(&metadata, &lids),
+                settings_generation: 0,
+            }
+        };
+        let tags = |worker: &Worker, chat| {
+            worker
+                .archive
+                .chat(chat)
+                .unwrap()
+                .unwrap()
+                .group_settings
+                .unwrap()
+                .member_tags
+                .unwrap()
+        };
+        worker.handle_command(snapshot(GROUP, 0, "Treasurer")).await;
+        worker
+            .handle_command(snapshot(OTHER, 0, "Goalkeeper"))
+            .await;
+        assert_eq!(
+            tags(&worker, GROUP),
+            std::collections::BTreeMap::from([(ADA.into(), "Treasurer".into())])
+        );
+        assert_eq!(
+            tags(&worker, OTHER),
+            std::collections::BTreeMap::from([(ADA.into(), "Goalkeeper".into())])
+        );
+        assert_eq!(row(&worker).member_tag("200@lid"), Some("Treasurer"));
+        assert_eq!(
+            worker
+                .archive
+                .chat(OTHER)
+                .unwrap()
+                .unwrap()
+                .member_tag("200@lid"),
+            Some("Goalkeeper")
+        );
+        assert!(events.try_iter().any(|event| matches!(event,
+            Event::ChatUpdated(chat) if chat.id == GROUP && chat.participants == [ADA, GRACE]
+                && chat.group_settings.as_ref().unwrap().member_tags.as_ref().unwrap()[ADA] == "Treasurer"
+        )));
+
+        worker.group_info_generation.insert(GROUP.into(), 1);
+        worker.handle_command(snapshot(GROUP, 1, " \t")).await;
+        worker.handle_command(snapshot(GROUP, 0, "Treasurer")).await;
+        assert!(tags(&worker, GROUP).is_empty());
+        assert_eq!(row(&worker).member_tag("200@lid"), None);
+        assert_eq!(tags(&worker, OTHER)[ADA], "Goalkeeper");
+        worker.group_info_requested.clear();
+        worker.request_group_info(GROUP, false);
+        assert!(
+            worker.group_info_queue.is_empty(),
+            "an empty snapshot is complete"
+        );
     }
 
     #[test]
@@ -803,6 +941,9 @@ mod tests {
     #[tokio::test]
     async fn accepted_member_changes_move_admins_and_members() {
         let (mut worker, events) = group_worker(true);
+        let mut settings = row(&worker).group_settings.unwrap();
+        settings.member_tags = Some([(ADA.into(), "Treasurer".into())].into());
+        worker.archive.set_group_settings(GROUP, &settings).unwrap();
         for change in [
             MemberChange::Promote,
             MemberChange::Demote,
@@ -820,6 +961,10 @@ mod tests {
                 .await;
         }
         assert!(row(&worker).is_group_admin(ADA));
+        assert_eq!(
+            row(&worker).group_settings.unwrap().member_tags.unwrap()[ADA],
+            "Treasurer"
+        );
         worker
             .handle_command(Command::GroupManaged {
                 chat: GROUP.into(),
@@ -833,6 +978,14 @@ mod tests {
         let filed = row(&worker);
         assert_eq!(filed.participants, [ME]);
         assert!(!filed.is_group_admin(ADA));
+        assert!(
+            filed
+                .group_settings
+                .unwrap()
+                .member_tags
+                .unwrap()
+                .is_empty()
+        );
         events.try_iter().for_each(drop);
 
         // A per-person refusal is a failure, and nothing is filed.

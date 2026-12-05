@@ -101,6 +101,12 @@ chat's New group with two people picked and a search, `new-group-name` the
 group being named, and `new-group-creating` it on its way; `group-info`,
 `group-info-rename`, `group-info-saving`, and `group-info-locked` a group's
 editable info; `meta-ai` a Meta AI reply with code and a table.
+`--demo-page group-info-tags` opens Rust Berlin's member list with a tag beside
+Jonas. Open Family's info in the same demo to see his tag for that group. Use
+`--demo-page group-info-members` to capture the same panel without the tags.
+`--demo-page group-chat-tags` shows an inline tag beside the sender's name in
+a group chat. Use `--demo-page group-chat-tags-before` for the same chat without it.
+`--demo-page member-tag-edit` opens the editor for your own synthetic tag.
 The editable group includes a multiline description; the locked group has none.
 For deterministic theme screenshots, `--demo-page settings,omarchy` and
 `--demo-page settings,omarchy-light` preview following dark and light Omarchy

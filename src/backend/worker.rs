@@ -57,6 +57,7 @@ mod interactive;
 mod link_preview;
 mod link_preview_setting;
 mod link_watch;
+mod member_tags;
 mod new_group;
 mod poll_history;
 mod polls;
@@ -1313,6 +1314,7 @@ pub async fn run(
         leave_generation: HashMap::new(),
         subject_generation: HashMap::new(),
         settings_generation: HashMap::new(),
+        member_tag_sends: HashMap::new(),
         group_pictures_sent: HashMap::new(),
         description_generation: HashMap::new(),
         group_info_generation: HashMap::new(),
@@ -1502,6 +1504,7 @@ pub async fn run(
                 worker.pump_poll_history();
                 worker.pump_prefetch();
                 worker.expire_timer_acks();
+                worker.expire_member_tag_acks();
                 worker.prune_waiting_receipts();
                 worker.reconcile_call().await;
             }
@@ -1774,12 +1777,13 @@ struct FileSendOptions {
 }
 
 /// What a server ack settles.
-#[derive(Clone)]
 enum AwaitingAck {
     /// One of our sent messages, not yet placed at the server's time.
     Message(ChatId),
     /// A direct disappearing-timer change, not yet accepted.
     Timer(disappearing::TimerAck),
+    /// A group member tag change, not yet accepted.
+    MemberTag(member_tags::MemberTagAck),
 }
 
 struct Worker {
@@ -1832,8 +1836,8 @@ struct Worker {
     poll_sending: HashSet<(ChatId, String)>,
     interactive_sending: HashMap<(ChatId, String), String>,
     /// Everything WhatsApp has not acknowledged yet, by id: our sent messages,
-    /// whose first ack's server time replaces their local stamp, and direct
-    /// disappearing-timer changes, which are written only once accepted.
+    /// whose first ack's server time replaces their local stamp, and timer
+    /// or member tag changes, which are written only once accepted.
     awaiting_ack: HashMap<String, AwaitingAck>,
     /// Per chat, resolved when the attachment queued last has gone out.
     send_turns: HashMap<ChatId, oneshot::Receiver<()>>,
@@ -1897,12 +1901,13 @@ struct Worker {
     /// metadata asked for before it (the library joins a query already in
     /// flight) must not bring the old permissions or members back.
     settings_generation: HashMap<String, u64>,
+    /// One tag change per group, identified across connection stops and retries.
+    member_tag_sends: HashMap<ChatId, Arc<()>>,
     /// The photo each group was last sent, kept until WhatsApp answers so an
     /// accepted one shows at once rather than after a lookup the server may
     /// still answer with the old picture.
     group_pictures_sent: HashMap<ChatId, Vec<u8>>,
-    /// Message acks seen before their `TimerSet`, by message id and bounded in
-    /// time and count.
+    /// Message acks seen before a setting change's send returned its id.
     early_acks: HashMap<String, disappearing::EarlyAck>,
     /// Bumped when the account unlinks, so a late completion (a timer's or a
     /// group edit's) or ack from the old session is ignored rather than
@@ -2766,18 +2771,18 @@ impl Worker {
         }
     }
 
-    /// Settles what a server ack is for: a message of ours waiting for its
-    /// server time, a direct disappearing-timer change waiting for acceptance,
-    /// or neither yet, held briefly in case the timer change names it.
+    /// Settles a sent message or setting change. An unmatched ack is held
+    /// briefly for a send that has yet to return its message id.
     fn server_ack(&mut self, ack: &wa_events::ServerAck) {
         if ack.class.as_deref() != Some("message") {
             return;
         }
-        match self.awaiting_ack.get(&ack.id).cloned() {
-            Some(AwaitingAck::Message(chat)) => self.place_sent_message(chat, ack),
+        match self.awaiting_ack.get(&ack.id) {
+            Some(AwaitingAck::Message(chat)) => self.place_sent_message(chat.clone(), ack),
             Some(AwaitingAck::Timer(_)) => self.settle_timer_ack(ack),
-            // An ack can outrun the completion that names the timer change it
-            // belongs to; hold it briefly, bounded in time and count.
+            Some(AwaitingAck::MemberTag(_)) => {
+                self.settle_member_tag_ack(&ack.id, ack.from.as_ref(), ack.error.is_some())
+            }
             None => self.hold_early_ack(ack),
         }
     }
@@ -3859,6 +3864,7 @@ impl Worker {
         self.abandon_forwards();
         // Acks belong to the session that sent; the next one never answers.
         self.clear_timer_saving();
+        self.stop_member_tag_sends();
         self.awaiting_ack.clear();
         self.early_acks.clear();
         if let Some(handle) = self.handle.take()
@@ -4300,8 +4306,11 @@ impl Worker {
                     // edit a group's info; a group we left has nothing to ask.
                     && (chat.info_locked.is_some() || chat.left)
                     && (chat.group_description.is_some() || chat.left)
-                    // Nor its permissions and admins, before group management.
-                    && (chat.group_settings.is_some() || chat.left)
+                    // Older metadata may have permissions and admins but no
+                    // member tags. An empty tag map is a complete snapshot.
+                    && (chat.group_settings.is_some_and(|settings| settings.member_tags.is_some()
+                        && settings.member_tags_enabled.is_some())
+                        || chat.left)
             });
             if known {
                 return;
@@ -8423,6 +8432,13 @@ impl Worker {
             Command::SetGroupDescription { chat, description } => {
                 self.set_group_description(chat, description);
             }
+            Command::SaveMemberTag { chat, tag } => self.save_member_tag(chat, tag),
+            Command::MemberTagSent {
+                chat,
+                tag,
+                request,
+                result,
+            } => self.member_tag_sent(chat, tag, request, result),
             Command::GroupInviteLink { chat, reset } => self.group_invite_link(chat, reset),
             Command::AddGroupMembers { chat, members } => self.add_group_members(chat, members),
             Command::SetGroupPermission {
@@ -10973,7 +10989,7 @@ impl Worker {
             self.emit_pins(&chat);
         }
         if before.is_none() && ChatKind::from_id(&chat) == ChatKind::Group {
-            // Force group metadata when opening a group.
+            // Fill in missing group metadata when opening a group.
             self.request_group_info(&chat, false);
         }
         if before.is_none()
@@ -20630,7 +20646,11 @@ mod receipt_tests {
                 info_locked: true,
                 admin: true,
                 subject_generation: 0,
-                settings: Default::default(),
+                settings: crate::model::GroupSettings {
+                    member_tags: Some(Default::default()),
+                    member_tags_enabled: Some(false),
+                    ..Default::default()
+                },
                 settings_generation: 0,
             })
             .await;
@@ -20797,7 +20817,11 @@ mod receipt_tests {
                     info_locked: false,
                     admin: false,
                     subject_generation: 0,
-                    settings: Default::default(),
+                    settings: crate::model::GroupSettings {
+                        member_tags: Some(Default::default()),
+                        member_tags_enabled: Some(false),
+                        ..Default::default()
+                    },
                     settings_generation: 0,
                 })
                 .await;
@@ -21858,6 +21882,7 @@ mod receipt_tests {
             leave_generation: HashMap::new(),
             subject_generation: HashMap::new(),
             settings_generation: HashMap::new(),
+            member_tag_sends: HashMap::new(),
             group_pictures_sent: HashMap::new(),
             description_generation: HashMap::new(),
             group_info_generation: HashMap::new(),

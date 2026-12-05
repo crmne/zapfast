@@ -134,6 +134,7 @@ pub struct Account {
     pub blocklist: crate::blocking::Blocklist,
     pub interactive_sending: HashSet<(ChatId, String)>,
     pub group_saving: HashSet<ChatId>,
+    pub member_tag_saving: HashSet<ChatId>,
     /// Chats whose disappearing-timer change is on its way to WhatsApp. The
     /// control stays disabled and the old timer stays visible until it lands.
     pub timer_saving: HashSet<ChatId>,
@@ -254,6 +255,7 @@ impl Account {
             blocklist: Default::default(),
             interactive_sending: HashSet::new(),
             group_saving: HashSet::new(),
+            member_tag_saving: HashSet::new(),
             timer_saving: HashSet::new(),
             reported_online: None,
             pin_limit: crate::backend::PINNED_CHATS,
