@@ -4089,6 +4089,36 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.open_chat = None;
                 app.selected_community = Some("120363055566677788@g.us".into());
             }
+            "community-create" => {
+                communities_sample(app);
+                app.page = Page::Communities;
+                app.open_chat = None;
+                app.selected_community = Some("120363055566677788@g.us".into());
+                app.dialog = Some(Dialog::CreateCommunity);
+            }
+            "community-members" => {
+                communities_sample(app);
+                app.page = Page::Communities;
+                app.open_chat = None;
+                let community = "120363055566677788@g.us".to_owned();
+                app.selected_community = Some(community.clone());
+                app.community_ui.members_chat = Some(community.clone());
+                app.community_ui.members = vec![
+                    crate::model::CommunityMember {
+                        id: "491702222222@s.whatsapp.net".into(),
+                        is_admin: true,
+                    },
+                    crate::model::CommunityMember {
+                        id: "491701111111@s.whatsapp.net".into(),
+                        is_admin: false,
+                    },
+                    crate::model::CommunityMember {
+                        id: "491703333333@s.whatsapp.net".into(),
+                        is_admin: false,
+                    },
+                ];
+                app.dialog = Some(Dialog::CommunityMembers(community));
+            }
             "community-chat" => {
                 communities_sample(app);
                 app.page = Page::Chats;
@@ -10071,6 +10101,8 @@ mod tests {
             "archived",
             "communities",
             "communities,light",
+            "community-create",
+            "community-members",
             "community-chat",
             "community-chat,light",
             "chat-search",

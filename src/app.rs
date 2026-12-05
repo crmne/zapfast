@@ -4140,7 +4140,9 @@ impl App {
                         if let Some(warning) = error {
                             self.toast_error(warning);
                         } else {
-                            self.toast("Community created.");
+                            self.toast(
+                                crate::i18n::gettext(self.locale, "Community created.").as_ref(),
+                            );
                         }
                     }
                 } else if let Some(error) = error {
@@ -4174,16 +4176,35 @@ impl App {
                             self.community_ui.reset_forms();
                         }
                         if failed > 0 {
-                            self.toast(format!(
-                                "Added {linked} group(s) ({failed} could not be linked)."
-                            ));
+                            let message = crate::a11y::fill(
+                                crate::i18n::gettext(
+                                    self.locale,
+                                    "Added {linked} group(s) ({failed} could not be linked).",
+                                )
+                                .as_ref(),
+                                &[
+                                    ("linked", &linked.to_string()),
+                                    ("failed", &failed.to_string()),
+                                ],
+                            );
+                            self.toast(message);
                         } else {
-                            self.toast(format!("Added {linked} group(s) to community."));
+                            let message = crate::i18n::ngettext(
+                                self.locale,
+                                "Added {} group to community.",
+                                "Added {} groups to community.",
+                                u32::try_from(linked).unwrap_or(u32::MAX),
+                            )
+                            .replace("{}", &linked.to_string());
+                            self.toast(message);
                         }
                     }
                 } else {
-                    let message =
-                        "Could not link the selected groups to this community.".to_owned();
+                    let message = crate::i18n::gettext(
+                        self.locale,
+                        "Could not link the selected groups to this community.",
+                    )
+                    .into_owned();
                     if owns_dialog {
                         self.community_ui.error = Some(message.clone());
                     }
@@ -4205,7 +4226,9 @@ impl App {
                             self.dialog = None;
                             self.community_ui.reset_forms();
                         }
-                        self.toast("Created community group.");
+                        self.toast(
+                            crate::i18n::gettext(self.locale, "Created community group.").as_ref(),
+                        );
                         self.actions.push(Action::OpenChat(subgroup_id));
                     }
                 } else if let Some(error) = error {
@@ -4236,7 +4259,9 @@ impl App {
                         self.dialog = None;
                         self.community_ui.reset_forms();
                     }
-                    self.toast("Removed group from community.");
+                    self.toast(
+                        crate::i18n::gettext(self.locale, "Removed group from community.").as_ref(),
+                    );
                 }
             }
             Event::CommunityDeactivated {
@@ -4261,7 +4286,9 @@ impl App {
                             self.dialog = None;
                             self.community_ui.reset_forms();
                         }
-                        self.toast("Community deactivated.");
+                        self.toast(
+                            crate::i18n::gettext(self.locale, "Community deactivated.").as_ref(),
+                        );
                     }
                 }
             }
@@ -10000,9 +10027,13 @@ impl App {
             } => {
                 let name = name.trim().to_owned();
                 if name.is_empty() {
-                    self.community_ui.error = Some("Enter a community name.".to_owned());
+                    self.community_ui.error = Some(
+                        crate::i18n::gettext(self.locale, "Enter a community name.").into_owned(),
+                    );
                 } else if !self.is_connected() {
-                    self.community_ui.error = Some("Not connected to WhatsApp.".to_owned());
+                    self.community_ui.error = Some(
+                        crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                    );
                 } else if !self.community_ui.busy {
                     let dialog = self.dialog.clone();
                     let request = self.community_ui.start_request(dialog);
@@ -10019,9 +10050,14 @@ impl App {
                 subgroups,
             } => {
                 if subgroups.is_empty() {
-                    self.community_ui.error = Some("Select at least one group to add.".to_owned());
+                    self.community_ui.error = Some(
+                        crate::i18n::gettext(self.locale, "Select at least one group to add.")
+                            .into_owned(),
+                    );
                 } else if !self.is_connected() {
-                    self.community_ui.error = Some("Not connected to WhatsApp.".to_owned());
+                    self.community_ui.error = Some(
+                        crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                    );
                 } else if !self.community_ui.busy {
                     let dialog = self.dialog.clone();
                     let request = self.community_ui.start_request(dialog);
@@ -10039,9 +10075,12 @@ impl App {
             } => {
                 let name = name.trim().to_owned();
                 if name.is_empty() {
-                    self.community_ui.error = Some("Enter a group name.".to_owned());
+                    self.community_ui.error =
+                        Some(crate::i18n::gettext(self.locale, "Enter a group name.").into_owned());
                 } else if !self.is_connected() {
-                    self.community_ui.error = Some("Not connected to WhatsApp.".to_owned());
+                    self.community_ui.error = Some(
+                        crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                    );
                 } else if !self.community_ui.busy {
                     let dialog = self.dialog.clone();
                     let request = self.community_ui.start_request(dialog);
@@ -10059,7 +10098,9 @@ impl App {
                 remove_orphan_members,
             } => {
                 if !self.is_connected() {
-                    self.community_ui.error = Some("Not connected to WhatsApp.".to_owned());
+                    self.community_ui.error = Some(
+                        crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                    );
                 } else if !self.community_ui.busy {
                     let dialog = self.dialog.clone();
                     let request = self.community_ui.start_request(dialog);
@@ -10073,7 +10114,9 @@ impl App {
             }
             Action::DeactivateCommunity(community) => {
                 if !self.is_connected() {
-                    self.community_ui.error = Some("Not connected to WhatsApp.".to_owned());
+                    self.community_ui.error = Some(
+                        crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                    );
                 } else if !self.community_ui.busy {
                     let dialog = self.dialog.clone();
                     let request = self.community_ui.start_request(dialog);
@@ -10089,7 +10132,9 @@ impl App {
                     self.backend.send(Command::LoadCommunityMembers(community));
                 } else {
                     self.community_ui.members_loading = false;
-                    self.community_ui.members_error = Some("Not connected to WhatsApp.".to_owned());
+                    self.community_ui.members_error = Some(
+                        crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                    );
                 }
             }
             Action::TogglePinCommunity(community) => {

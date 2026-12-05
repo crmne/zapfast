@@ -2860,7 +2860,9 @@ impl Worker {
             self.emit(Event::CommunityCreated {
                 request,
                 community: None,
-                error: Some("Not connected to WhatsApp.".to_owned()),
+                error: Some(
+                    crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                ),
             });
             return;
         };
@@ -2891,6 +2893,7 @@ impl Worker {
         }
         let commands = self.commands.clone();
         let session = self.account_session;
+        let locale = self.locale;
         tokio::spawn(async move {
             let (community, error) = match client.community().create(options).await {
                 Ok(created) => (Some(created.metadata.id.to_string()), None),
@@ -2900,9 +2903,13 @@ impl Worker {
                     ..
                 }) => (
                     Some(created_jid.to_string()),
-                    Some(format!(
-                        "Community created, but description could not be saved: {source}"
-                    )),
+                    Some(
+                        crate::i18n::gettext(
+                            locale,
+                            "Community created, but description could not be saved: {error}",
+                        )
+                        .replace("{error}", &source.to_string()),
+                    ),
                 ),
                 Err(error) => (None, Some(error.to_string())),
             };
@@ -2928,7 +2935,9 @@ impl Worker {
                 community,
                 linked: 0,
                 failed: 0,
-                error: Some("Not connected to WhatsApp.".to_owned()),
+                error: Some(
+                    crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                ),
             });
             return;
         };
@@ -2939,7 +2948,10 @@ impl Worker {
                 community,
                 linked: 0,
                 failed: 0,
-                error: Some("Select at least one valid group.".to_owned()),
+                error: Some(
+                    crate::i18n::gettext(self.locale, "Select at least one valid group.")
+                        .into_owned(),
+                ),
             });
             return;
         }
@@ -2978,7 +2990,9 @@ impl Worker {
                 request,
                 community,
                 subgroup: None,
-                error: Some("Not connected to WhatsApp.".to_owned()),
+                error: Some(
+                    crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                ),
             });
             return;
         };
@@ -3029,12 +3043,15 @@ impl Worker {
                 request,
                 community,
                 subgroup,
-                error: Some("Not connected to WhatsApp.".to_owned()),
+                error: Some(
+                    crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                ),
             });
             return;
         };
         let commands = self.commands.clone();
         let session = self.account_session;
+        let locale = self.locale;
         tokio::spawn(async move {
             let error = match client
                 .community()
@@ -3042,7 +3059,10 @@ impl Worker {
                 .await
             {
                 Ok(res) if !res.unlinked_jids.is_empty() => None,
-                Ok(_) => Some("Could not remove the group from this community.".to_owned()),
+                Ok(_) => Some(
+                    crate::i18n::gettext(locale, "Could not remove the group from this community.")
+                        .into_owned(),
+                ),
                 Err(error) => Some(error.to_string()),
             };
             let _ = commands.send(Command::UnlinkCommunitySubgroupResult {
@@ -3061,7 +3081,9 @@ impl Worker {
             self.emit(Event::CommunityDeactivated {
                 request,
                 community,
-                error: Some("Not connected to WhatsApp.".to_owned()),
+                error: Some(
+                    crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                ),
             });
             return;
         };
@@ -3088,7 +3110,9 @@ impl Worker {
         else {
             self.emit(Event::CommunityMembersLoaded {
                 community,
-                members: Err("Not connected to WhatsApp.".to_owned()),
+                members: Err(
+                    crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                ),
             });
             return;
         };
