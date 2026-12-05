@@ -164,6 +164,15 @@ pub struct SendTurn {
     pub gate: crate::model::UploadGate,
 }
 
+/// Raw participant identity returned by `get_linked_groups_participants` before canonicalization.
+#[derive(Debug)]
+pub struct RawCommunityMember {
+    pub jid: String,
+    pub phone_number: Option<String>,
+    pub lid: Option<String>,
+    pub is_admin: bool,
+}
+
 #[derive(Debug)]
 pub enum Command {
     FetchBlocklist,
@@ -1179,6 +1188,126 @@ pub enum Command {
         /// cannot undo it.
         settings_generation: u64,
     },
+    /// Refreshes WhatsApp Communities and their linked subgroups from WhatsApp.
+    RefreshCommunities,
+    /// Internal community hierarchy metadata learned from `fetch_metadata`.
+    GroupCommunityMeta {
+        session: u64,
+        chat: ChatId,
+        request_generation: u64,
+        parent_group_jid: Option<ChatId>,
+        is_parent_group: bool,
+        is_default_sub_group: bool,
+    },
+    /// Internal result of refreshing participating communities and their subgroups.
+    CommunitiesLoaded {
+        session: u64,
+        generation: u64,
+        /// Each participating community paired with whether its subgroup list
+        /// was fetched successfully (`false` preserves cached subgroups).
+        communities: Vec<(crate::model::CommunityInfo, bool)>,
+    },
+    /// Internal failure when participating communities could not be refreshed.
+    CommunitiesRefreshFailed {
+        session: u64,
+        generation: u64,
+        error: String,
+    },
+    /// Joins a subgroup inside a community.
+    JoinCommunitySubgroup {
+        community: ChatId,
+        subgroup: ChatId,
+    },
+    /// Internal result of joining a community subgroup.
+    JoinSubgroupResult {
+        session: u64,
+        community: ChatId,
+        subgroup: ChatId,
+        result: Result<(), String>,
+    },
+    /// Creates a new WhatsApp Community.
+    CreateCommunity {
+        request: u64,
+        name: String,
+        description: String,
+        create_general_chat: bool,
+    },
+    /// Internal result of creating a community.
+    CreateCommunityResult {
+        session: u64,
+        request: u64,
+        community: Option<ChatId>,
+        error: Option<String>,
+    },
+    /// Links existing groups into a community.
+    LinkCommunitySubgroups {
+        request: u64,
+        community: ChatId,
+        subgroups: Vec<ChatId>,
+    },
+    /// Internal result of linking subgroups into a community.
+    LinkCommunitySubgroupsResult {
+        session: u64,
+        request: u64,
+        community: ChatId,
+        linked: usize,
+        failed: usize,
+        error: Option<String>,
+    },
+    /// Creates a new subgroup inside a community.
+    CreateCommunitySubgroup {
+        request: u64,
+        community: ChatId,
+        name: String,
+        participants: Vec<ChatId>,
+    },
+    /// Internal result of creating a subgroup inside a community.
+    CreateCommunitySubgroupResult {
+        session: u64,
+        request: u64,
+        community: ChatId,
+        subgroup: Option<ChatId>,
+        error: Option<String>,
+    },
+    /// Unlinks a subgroup from its community.
+    UnlinkCommunitySubgroup {
+        request: u64,
+        community: ChatId,
+        subgroup: ChatId,
+        remove_orphan_members: bool,
+    },
+    /// Internal result of unlinking a subgroup.
+    UnlinkCommunitySubgroupResult {
+        session: u64,
+        request: u64,
+        community: ChatId,
+        subgroup: ChatId,
+        error: Option<String>,
+    },
+    /// Deactivates a community.
+    DeactivateCommunity {
+        request: u64,
+        community: ChatId,
+    },
+    /// Internal result of deactivating a community.
+    DeactivateCommunityResult {
+        session: u64,
+        request: u64,
+        community: ChatId,
+        error: Option<String>,
+    },
+    /// Loads participants across all linked groups of a community.
+    LoadCommunityMembers {
+        request: u64,
+        community: ChatId,
+    },
+    /// Internal result of loading community members.
+    CommunityMembersResult {
+        session: u64,
+        request: u64,
+        community: ChatId,
+        result: Result<Vec<RawCommunityMember>, String>,
+    },
     /// Internal pairing-code result.
     PairCode {
         result: Result<String, String>,
@@ -1294,6 +1423,56 @@ pub enum Event {
     Chats(Vec<Chat>),
     /// Every label in creation order. Chats carry the labels they wear.
     Labels(Vec<crate::model::Label>),
+    /// Participating WhatsApp Communities and their linked subgroups.
+    Communities(Vec<crate::model::CommunityInfo>),
+    /// Failed attempt to refresh participating WhatsApp Communities.
+    CommunitiesRefreshFailed(String),
+    /// Outcome of joining a community subgroup.
+    SubgroupJoined {
+        community: ChatId,
+        subgroup: ChatId,
+        error: Option<String>,
+    },
+    /// Outcome of creating a new community.
+    CommunityCreated {
+        request: u64,
+        community: Option<ChatId>,
+        error: Option<String>,
+    },
+    /// Outcome of linking existing groups to a community.
+    CommunitySubgroupsLinked {
+        request: u64,
+        community: ChatId,
+        linked: usize,
+        failed: usize,
+        error: Option<String>,
+    },
+    /// Outcome of creating a new subgroup inside a community.
+    CommunitySubgroupCreated {
+        request: u64,
+        community: ChatId,
+        subgroup: Option<ChatId>,
+        error: Option<String>,
+    },
+    /// Outcome of unlinking a subgroup from a community.
+    CommunitySubgroupUnlinked {
+        request: u64,
+        community: ChatId,
+        subgroup: ChatId,
+        error: Option<String>,
+    },
+    /// Outcome of deactivating a community.
+    CommunityDeactivated {
+        request: u64,
+        community: ChatId,
+        error: Option<String>,
+    },
+    /// Loaded participants across all linked groups of a community.
+    CommunityMembersLoaded {
+        request: u64,
+        community: ChatId,
+        members: Result<Vec<crate::model::CommunityMember>, String>,
+    },
     /// Unsent text stored for each chat, sent once at startup.
     Drafts(Vec<(ChatId, String)>),
     /// The starred messages of one chat, for the mark in the conversation.
