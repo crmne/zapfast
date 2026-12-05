@@ -53,44 +53,23 @@ html:not(.dark) .zf .zf-dark-only { display: none; }
 .dark .zf-name { background-image: -webkit-linear-gradient(120deg, #00a884 25%, #6fe3c8); }
 .zf .zf-sub { margin: 22px auto 0; max-width: 36em; font-size: 19px; line-height: 1.55; color: var(--zf-muted); }
 
-/* The download block: one button for this system, the Linux line, other ways. */
-.zf-download { margin: 32px auto 0; max-width: 560px; text-align: center; }
-.zf .zf-dl { display: inline-block; min-width: 240px; }
+/* The download block, on the theme's hero call to action: one button for
+   this system, the Linux line, other ways. */
+.zf .zf-download { margin: 32px auto 0; max-width: 600px; text-align: center; }
+.zf .VPHeroDownload { min-width: 240px; }
 .zf .zf-version { margin: 10px auto 0; font-size: 14px; color: var(--zf-muted); }
-.zf-linux { margin: 20px auto 0; text-align: left; }
-.zf-linux-label { display: block; margin-bottom: 6px; font-size: 14px; color: var(--zf-muted); }
-.zf-cmd {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 8px 8px 16px;
-  border: 1px solid var(--zf-line);
-  border-radius: 10px;
-  background: var(--zf-soft);
+.zf .zf-linux-label { margin: 20px auto 6px; font-size: 14px; color: var(--zf-muted); }
+.zf .zf .zf-download .VPHeroInstall { margin-top: 14px; text-align: left; }
+.zf .zf-linux-label + .VPHeroInstall { margin-top: 0; }
+/* Phones: break the command at its spaces, never inside the address. */
+@media (max-width: 480px) {
+  .zf .zf-download .VPHeroInstallCommand { font-size: 13px; overflow-wrap: normal; word-break: normal; }
 }
-.zf-cmd code {
-  flex: 1;
-  font: 500 13px/1.5 var(--vp-font-family-mono);
-  color: var(--vp-c-text-1);
-  white-space: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-@media (min-width: 480px) { .zf-cmd code { font-size: 14px; } }
-.zf-copy {
-  flex: none;
-  font: 500 13px/1 var(--vp-font-family-base);
-  color: var(--vp-c-text-1);
-  background: var(--vp-c-bg);
-  border: 1px solid var(--zf-line);
-  border-radius: 8px;
-  padding: 8px 12px;
-  cursor: pointer;
-}
-.zf-copy:hover { border-color: var(--vp-c-brand-1); }
 .zf .zf-other { margin: 12px auto 0; font-size: 14px; }
 
-.zf-after { display: flex; flex-direction: column; align-items: center; gap: 14px; margin-top: 28px; }
+.zf .VPHeroSocial { margin-top: 24px; }
+.zf-after { margin-top: 8px; }
+.zf .zf-after p { margin: 0 auto; }
 .zf-after p { margin: 0; font-size: 14px; color: var(--zf-muted); }
 
 .zf .zf-hero-media { margin: 56px auto 0; max-width: 1080px; }
@@ -194,4 +173,3 @@ html:not(.dark) .zf .zf-dark-only { display: none; }
   .zf { max-width: 1320px; }
 }
 .zf > .zf-scene + .zf-band { margin-top: 56px; }
-.zf-linux-label[hidden] { display: none; }

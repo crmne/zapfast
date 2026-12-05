@@ -1,5 +1,5 @@
-// The home page: a Download button for the visitor's system, the Linux
-// install line's Copy button, and the launch film in the screenshots' place.
+// The home page: the Download button follows the visitor's system, and the
+// launch film takes the screenshots' place. The theme copies the Linux line.
 (function () {
   "use strict";
 
@@ -41,17 +41,6 @@
       }).catch(function () {});
     }
 
-    var code = box.querySelector("[data-zf-cmd]");
-    var copy = box.querySelector("[data-zf-copy]");
-    copy.addEventListener("click", function () {
-      var done = function () { copy.textContent = "Copied"; };
-      var fail = function () { copy.textContent = "Select and copy"; };
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(code.textContent).then(done, fail);
-      } else {
-        fail();
-      }
-    });
   });
 
   // The film takes the screenshots' place where scripts run; they stay
