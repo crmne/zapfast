@@ -582,6 +582,8 @@ pub struct App {
     pub chat_lock_confirm: String,
     pub chat_lock_error: bool,
     pub new_chat_search: String,
+    /// What the reader typed to find a contact to send as a card.
+    pub send_contact_search: String,
     /// Last answer from the slow code verifier, keyed by what was checked.
     chat_lock_check: std::cell::RefCell<Option<(String, Option<String>, bool)>>,
     /// Receipts of the message whose "Message info" is open.
@@ -1646,6 +1648,7 @@ impl App {
             chat_lock_confirm: String::new(),
             chat_lock_error: false,
             new_chat_search: String::new(),
+            send_contact_search: String::new(),
             chat_lock_check: Default::default(),
             message_receipts: None,
             receipts_watch: None,
@@ -2917,6 +2920,7 @@ impl App {
             Some(
                 Dialog::CreatePoll(chat)
                     | Dialog::SendLocation(chat)
+                    | Dialog::SendContact(chat)
                     | Dialog::ConfirmDeleteChat(chat)
                     | Dialog::ConfirmClearChat(chat)
             ) if chat == id
@@ -7476,6 +7480,7 @@ impl App {
         let destination = match &action {
             Action::SendText { chat, .. }
             | Action::SendLocation { chat, .. }
+            | Action::SendContact { chat, .. }
             | Action::ReplyInteractive { chat, .. }
             | Action::CreatePoll { chat, .. }
             | Action::VotePoll { chat, .. }
@@ -9125,6 +9130,18 @@ impl App {
             // The messages go once the phone confirmed, through
             // `Event::ChatCleared`; the chat stays either way.
             Action::ClearChat(chat) => self.backend.send(Command::ClearChat(chat)),
+            Action::SendContact {
+                chat,
+                contact,
+                name,
+            } => {
+                self.backend.send(Command::SendContact {
+                    chat,
+                    contact,
+                    name,
+                });
+                self.reply_to = None;
+            }
             Action::SetPinned(chat, pinned) => {
                 if pinned && self.pinned_count() >= self.pin_limit {
                     self.toast(format!("You can only pin {} chats", self.pin_limit));
@@ -9180,6 +9197,9 @@ impl App {
                 self.clear_chat_lock_entry();
                 if dialog == Dialog::BlockedContacts {
                     self.backend.send(Command::FetchBlocklist);
+                }
+                if matches!(dialog, Dialog::SendContact(_)) {
+                    self.send_contact_search.clear();
                 }
                 if dialog == Dialog::NewChat {
                     self.new_chat_search.clear();

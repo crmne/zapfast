@@ -2351,6 +2351,11 @@ fn composer_tools_menu(app: &mut App, chat: &Chat, plus: &egui::Response) {
                     app.actions
                         .push(Action::ShowDialog(Dialog::SendLocation(chat.id.clone())));
                 }
+                let send_contact = crate::i18n::gettext(app.locale, "Send contact");
+                if widgets::menu_item(ui, &app.palette, Some(Icon::Contact), &send_contact) {
+                    app.actions
+                        .push(Action::ShowDialog(Dialog::SendContact(chat.id.clone())));
+                }
                 let create_poll = crate::i18n::gettext(app.locale, "Create poll");
                 if widgets::menu_item(ui, &app.palette, Some(Icon::ListChecks), &create_poll) {
                     app.actions

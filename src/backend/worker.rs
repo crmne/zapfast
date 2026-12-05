@@ -7434,6 +7434,7 @@ impl Worker {
             | Command::SendSticker { chat, .. }
             | Command::SendGif { chat, .. }
             | Command::SendLocation { chat, .. }
+            | Command::SendContact { chat, .. }
             | Command::CreatePoll { chat, .. } => Some(chat),
             // A batch goes to every recipient or to none of them.
             Command::Forward { to_chats, .. } => to_chats
@@ -7545,6 +7546,11 @@ impl Worker {
                 preview,
             } => self.send_text(chat, text, quoting, mentions, preview),
             Command::FetchLinkPreview { url } => self.fetch_link_preview(url),
+            Command::SendContact {
+                chat,
+                contact,
+                name,
+            } => self.send_contact(chat, &contact, name),
             Command::SendLocation {
                 chat,
                 latitude,
@@ -9932,6 +9938,59 @@ impl Worker {
             let _ = events.send(Event::LinkPreview { url, preview });
             waker.wake();
         }));
+    }
+
+    /// Sends a contact card for one of the reader's contacts. It carries the
+    /// name as it is shown here and the number, which is all WhatsApp needs to
+    /// let the receiver save the contact or message them.
+    fn send_contact(&mut self, chat: ChatId, contact: &str, name: String) {
+        let Some(phone) = crate::model::phone_of(contact) else {
+            self.emit(Event::Error("This contact has no phone number".to_owned()));
+            return;
+        };
+        let (Some(client), Some(jid)) = (self.connected_client(), Self::jid_of(&chat)) else {
+            self.emit(Event::Error(
+                "Connect to WhatsApp to send this contact".to_owned(),
+            ));
+            return;
+        };
+        let vcard = contact_vcard(&name, phone);
+        let mut message = outgoing_contact(&name, &vcard);
+        let expiration = self.apply_ephemeral(&chat, &mut message);
+        let id = client.generate_message_id().into_string();
+        let row = Message {
+            id: id.clone(),
+            chat: chat.clone(),
+            sender: self.me(),
+            sender_name: None,
+            from_me: true,
+            timestamp: crate::util::now(),
+            content: Content::Contact {
+                display_name: name,
+                vcard,
+            },
+            status: Delivery::Pending,
+            delivered_at: None,
+            read_at: None,
+            quoted: None,
+            reactions: Vec::new(),
+            history_order: None,
+            edited: false,
+            mentions: Vec::new(),
+            forwarded: false,
+            thumbnail: None,
+        };
+        self.store_message(row, Some(message.encode_to_vec()), None);
+        tokio::spawn(send_outgoing(
+            client,
+            self.commands.clone(),
+            chat,
+            jid,
+            id,
+            message,
+            expiration,
+            None,
+        ));
     }
 
     /// Sends a spot as a location, keeping the row locally the way a phone
@@ -12986,6 +13045,25 @@ fn silence_everyone(context: &mut wa::ContextInfo) {
     }
 }
 
+/// The vCard of a contact sent as a card: a name and a mobile number tagged with
+/// its WhatsApp account, which is how WhatsApp builds one.
+fn contact_vcard(name: &str, phone: &str) -> String {
+    // A newline or a control character would end the property early.
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    format!(
+        "BEGIN:VCARD\nVERSION:3.0\nN:;{name};;;\nFN:{name}\nTEL;type=CELL;waid={phone}:+{phone}\nEND:VCARD"
+    )
+}
+
+fn outgoing_contact(name: &str, vcard: &str) -> wa::Message {
+    let mut message = wa::Message::default();
+    let mut contact = wa::message::ContactMessage::default();
+    contact.display_name = Some(name.to_owned());
+    contact.vcard = Some(vcard.to_owned());
+    message.contact_message = MessageField::some(contact);
+    message
+}
+
 /// A location message: the coordinates and nothing else, because a computer
 /// has no place name to send. A quote rides inside the location, where a
 /// phone puts it.
@@ -15665,6 +15743,25 @@ mod tests {
         assert!(played_receipt_goes(false, true));
         // Off, but the library does not know yet: it would tell the sender.
         assert!(!played_receipt_goes(false, false));
+    }
+
+    #[test]
+    fn a_contact_card_carries_the_name_and_the_whatsapp_number() {
+        let card = contact_vcard("Ana
+Silva", "5511999990000");
+        assert_eq!(
+            card,
+            "BEGIN:VCARD
+VERSION:3.0
+N:;AnaSilva;;;
+FN:AnaSilva
+             TEL;type=CELL;waid=5511999990000:+5511999990000
+END:VCARD"
+        );
+        let message = outgoing_contact("Ana", &card);
+        let sent = message.contact_message.as_option().expect("contact");
+        assert_eq!(sent.display_name.as_deref(), Some("Ana"));
+        assert_eq!(sent.vcard.as_deref(), Some(card.as_str()));
     }
 
     #[test]
