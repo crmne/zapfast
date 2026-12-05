@@ -1,0 +1,10 @@
+{%- assign v = site.zapfast_version -%}
+{%- assign base = "https://github.com/crmne/zapfast/releases/download/v" | append: v -%}
+<div class="zf-download" data-zf-download
+  data-windows="{{ base }}/zapfast-v{{ v }}-x86_64-pc-windows-msvc.msi"
+  data-windows-arm="{{ base }}/zapfast-v{{ v }}-aarch64-pc-windows-msvc.msi"
+  data-macos="{{ base }}/zapfast-v{{ v }}-macos-universal.dmg"
+  data-linux="{{ '/download/#linux' | relative_url }}">
+  <a class="VPButton medium brand zf-dl" href="{{ '/download/' | relative_url }}" data-zf-dl>Download</a>
+  <span class="zf-version" data-zf-note>v{{ v }} for Linux, macOS and Windows</span>
+</div>
