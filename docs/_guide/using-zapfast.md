@@ -21,7 +21,10 @@ to make Enter add a line and send with Ctrl+Enter (Command+Enter on macOS).
 After five seconds without input, the text cursor stays visible without
 blinking; it starts blinking again when you use the window.
 The emoji picker stays open while you choose emoji and closes when you send
-the text.
+the text. Typing `:` and at least two letters of a name (`:smi`) suggests
+emoji: arrow keys choose, Enter or Tab inserts, and Escape or a space leaves
+the text as typed. A single letter after the colon suggests nothing, so
+emoticons such as `:D` and `:P` send as typed.
 `*bold*`, `_italic_`, `~strike~`, and ```` ```monospace ```` ```` format
 like WhatsApp, and a message of nothing but emoji shows large. Select text in
 the composer and right-click (or press Shift+F10 while it is focused) for
