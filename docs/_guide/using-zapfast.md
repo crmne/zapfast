@@ -286,7 +286,10 @@ just as a held one does. Other text fields, such as search, paste only text,
 and nothing is staged while a menu, the picker, a recording, or a full-size
 video is open.
 Staged files open a review area below the chat header. The selected photo
-is shown large and fitted whole; other files show their name and size. Click
+is shown large and fitted whole; other files show their name and size. A
+picture with a side past the largest texture the graphics card takes (4096
+pixels on some) is shown scaled down to that size, as it is in the chat and in
+the viewer; the file itself is sent unchanged. Click
 a tile along the bottom to review another file, or **+** to add more. The
 normal composer stays below the preview for your caption, emoji and mentions;
 Send is at the right of the file strip. Enter still follows your send-key
