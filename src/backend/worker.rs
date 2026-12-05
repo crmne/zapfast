@@ -1136,6 +1136,27 @@ fn behind_a_search(queued: Vec<Command>) -> BehindASearch {
     sorted
 }
 
+/// The devices picked in Settings last among commands queued before the worker existed.
+fn newest_device_preferences(
+    queued: &VecDeque<Command>,
+) -> Option<crate::settings::DevicePreferences> {
+    queued.iter().rev().find_map(|command| match command {
+        Command::SetPreferredDevices(devices) => Some(devices.clone()),
+        _ => None,
+    })
+}
+
+/// The next command: those queued before the link started come first, in their order.
+async fn next_command(
+    early: &mut VecDeque<Command>,
+    inbox: &mut mpsc::UnboundedReceiver<Command>,
+) -> Option<Command> {
+    match early.pop_front() {
+        Some(command) => Some(command),
+        None => inbox.recv().await,
+    }
+}
+
 /// Runs the protocol worker, receiving commands and waking the interface for emitted events.
 pub async fn run(
     dirs: AccountDirs,
@@ -1203,6 +1224,12 @@ pub async fn run(
             }
         }
     };
+    // Commands sent while the archive opened stay queued in their order, but the devices picked in
+    // Settings apply before the link starts: a call can ring before the queue is read.
+    let mut early: VecDeque<Command> = std::iter::from_fn(|| inbox.try_recv().ok()).collect();
+    if let Some(devices) = newest_device_preferences(&early) {
+        preferred_devices = devices;
+    }
     let (wa_sender, wa_events) = mpsc::unbounded_channel();
     let privacy_confirmed = archive
         .meta("chat_privacy_ready_v1")
@@ -1421,7 +1448,7 @@ pub async fn run(
             .as_ref()
             .and_then(|runtime| runtime.frames.clone());
         tokio::select! {
-            command = inbox.recv() => {
+            command = next_command(&mut early, &mut inbox) => {
                 match command {
                     Some(Command::Shutdown) | None => break,
                     Some(Command::SearchMessages { query }) => {
@@ -1436,6 +1463,7 @@ pub async fn run(
                         let mut pending = None;
                         let mut removed = false;
                         loop {
+                            queued.extend(early.drain(..));
                             queued.extend(std::iter::from_fn(|| inbox.try_recv().ok()));
                             if queued.is_empty() {
                                 break;
@@ -16032,6 +16060,45 @@ mod tests {
             "the draft queued before the shutdown still runs: {:?}",
             behind.run
         );
+    }
+
+    /// Devices picked while the archive opened reach the worker before the link starts, and the
+    /// newest pick wins, while the other commands stay queued.
+    #[tokio::test]
+    async fn devices_picked_before_the_link_starts_apply_first() {
+        let (sender, mut inbox) = mpsc::unbounded_channel();
+        let older = crate::settings::DevicePreferences {
+            microphone: Some("old-mic".into()),
+            ..Default::default()
+        };
+        let newer = crate::settings::DevicePreferences {
+            microphone: Some("new-mic".into()),
+            ..Default::default()
+        };
+        sender.send(Command::SetPreferredDevices(older)).unwrap();
+        sender.send(Command::Reconnect).unwrap();
+        sender
+            .send(Command::SetPreferredDevices(newer.clone()))
+            .unwrap();
+        let mut early: VecDeque<Command> = std::iter::from_fn(|| inbox.try_recv().ok()).collect();
+        assert_eq!(newest_device_preferences(&early), Some(newer));
+        assert!(matches!(
+            next_command(&mut early, &mut inbox).await,
+            Some(Command::SetPreferredDevices(_))
+        ));
+        assert!(matches!(
+            next_command(&mut early, &mut inbox).await,
+            Some(Command::Reconnect)
+        ));
+        assert!(matches!(
+            next_command(&mut early, &mut inbox).await,
+            Some(Command::SetPreferredDevices(_))
+        ));
+        sender.send(Command::Shutdown).unwrap();
+        assert!(matches!(
+            next_command(&mut early, &mut inbox).await,
+            Some(Command::Shutdown)
+        ));
     }
 
     /// Removing the account ends the worker and the window joins it, so a

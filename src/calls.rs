@@ -410,6 +410,19 @@ pub fn default_camera(list: &DeviceList, camera: Option<String>) -> Option<Strin
     }
 }
 
+/// The camera picked that the machine no longer reports, which [`default_camera`] replaces with
+/// the first one it has. An empty list says nothing about what is plugged in, so it loses nothing.
+pub fn lost_camera(list: &DeviceList, camera: Option<&str>) -> Option<LostDevice> {
+    let id = camera.filter(|id| !id.is_empty())?;
+    if list.cameras.is_empty() || list.cameras.iter().any(|c| c.id == id) {
+        return None;
+    }
+    Some(LostDevice {
+        kind: DeviceKind::Camera,
+        name: device_name(list, DeviceKind::Camera, id),
+    })
+}
+
 /// The corner preview's size for a capture of `capture`, in the capture's own orientation.
 fn preview_size(capture: (usize, usize)) -> (usize, usize) {
     let bounds = if capture.1 > capture.0 {
@@ -2554,6 +2567,13 @@ impl Call {
     /// Says which picked devices are not the ones in use, for the call screen to word.
     pub fn set_lost_devices(&mut self, lost: Vec<LostDevice>) {
         self.lost_devices = lost;
+    }
+
+    /// Adds one device the machine no longer has, replacing an older warning of its kind and
+    /// keeping the others.
+    pub fn note_lost_device(&mut self, lost: LostDevice) {
+        self.lost_devices.retain(|known| known.kind != lost.kind);
+        self.lost_devices.push(lost);
     }
 
     /// Picks up streams that had to reopen on the system default, and forgets the selections they
