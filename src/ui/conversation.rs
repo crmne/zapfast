@@ -5826,15 +5826,35 @@ fn same_run(message: &Message, next: &Message) -> bool {
 fn bubble_margin(palette: &Palette, message: &Message, over_picture: bool) -> Margin {
     if bare_picture(palette, message) {
         Margin::ZERO
-    } else if palette.bubbles == theme::BubbleStyle::Messages {
-        MESSAGES_BUBBLE_MARGIN
-    } else if over_picture {
+    } else if over_picture && palette.bubbles != theme::BubbleStyle::Messages {
         Margin {
             left: 10,
             right: 10,
             top: 6,
             bottom: 6,
         }
+    } else {
+        text_margin(palette)
+    }
+}
+
+/// Whether a bubble's contents begin with a box of their own: a quote, a
+/// link's card, or a file's row.
+fn opens_with_box(message: &Message) -> bool {
+    message.quoted.is_some()
+        || match &message.content {
+            Content::Text { preview, .. } => preview.is_some(),
+            Content::Document { .. } => true,
+            Content::Video { note, .. } => !note && message.thumbnail.is_none(),
+            _ => false,
+        }
+}
+
+/// Room around a text bubble's words: Messages' insets in its style,
+/// WhatsApp's otherwise.
+fn text_margin(palette: &Palette) -> Margin {
+    if palette.bubbles == theme::BubbleStyle::Messages {
+        MESSAGES_BUBBLE_MARGIN
     } else {
         // As much room below the text as above it. WhatsApp's point more on
         // top read as top-heavy: with equal room a capital sits in the middle
@@ -5892,141 +5912,146 @@ fn bubble_frame(
     // the bubble closes under it as evenly as it opens above it.
     let over_picture = album.is_none() && time_over_picture(message);
     let mut tiles: Vec<(Rect, String)> = Vec::new();
-    let inner = Frame::new()
-        .inner_margin(bubble_margin(&palette, message, over_picture))
-        .show(ui, |ui| {
-            ui.set_max_width(max_width);
-            ui.spacing_mut().item_spacing.y = 4.0;
-            if show_sender && view.chat.is_group() {
-                let name = (view.names_or)(&message.sender, message.sender_name.as_deref());
-                let response = widgets::rich_text(
-                    ui,
-                    &name,
-                    theme::semibold(13.0),
-                    palette.sender(crate::util::hue(&message.sender)),
-                );
-                let response = ui
-                    .interact(
-                        response.rect,
-                        ui.scope_id().with(("sender", &message.id)),
-                        Sense::CLICK,
-                    )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                ui.ctx()
-                    .data_mut(|data| data.insert_temp(bubble_id.with("sender"), response.rect));
-                if response.clicked() {
-                    actions.push(sender_info_action(message));
-                }
-            } else {
-                // A name from an earlier frame must not trim the text's
-                // click target below.
-                ui.ctx()
-                    .data_mut(|data| data.remove::<Rect>(bubble_id.with("sender")));
+    let mut margin = bubble_margin(&palette, message, over_picture);
+    // A box at the very top (a quote, a link's card, a file) sits as far
+    // from the bubble's top as from its side, so the two read as one even
+    // frame; the bubble's text margin above a line of words would crowd it.
+    if !(show_sender && view.chat.is_group()) && !message.forwarded && opens_with_box(message) {
+        margin.top = margin.left;
+    }
+    let inner = Frame::new().inner_margin(margin).show(ui, |ui| {
+        ui.set_max_width(max_width);
+        ui.spacing_mut().item_spacing.y = 4.0;
+        if show_sender && view.chat.is_group() {
+            let name = (view.names_or)(&message.sender, message.sender_name.as_deref());
+            let response = widgets::rich_text(
+                ui,
+                &name,
+                theme::semibold(13.0),
+                palette.sender(crate::util::hue(&message.sender)),
+            );
+            let response = ui
+                .interact(
+                    response.rect,
+                    ui.scope_id().with(("sender", &message.id)),
+                    Sense::CLICK,
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(bubble_id.with("sender"), response.rect));
+            if response.clicked() {
+                actions.push(sender_info_action(message));
             }
-            // Reserve the label's line now and paint it once the contents
-            // are measured, at their start: an own bubble lays out from the
-            // right, and its width is known only then.
-            let forwarded = message
-                .forwarded
-                .then(|| forwarded_label(ui, view.locale, &palette));
-            // Cards share the bubble's settled width: at least CARD_WIDTH and
-            // no more than the cap. Text spans that width and stays left-aligned.
-            // Bubbles without cards use the natural text width.
-            let inset = if palette.bubbles == theme::BubbleStyle::Messages
-                && !bare_picture(&palette, message)
-            {
-                MESSAGES_BUBBLE_MARGIN.sum().x
-            } else {
-                20.0
-            };
-            let cap = ((max_width - inset).min(ui.available_width())).max(0.0);
-            let last = album
-                .and_then(|messages| messages.last())
-                .unwrap_or(message);
-            // An album's footer is its last member's, marks included.
-            let starred = view.starred.is_some_and(|ids| ids.contains(&last.id));
-            let pinned = view.pins.is_some_and(|ids| ids.contains(&last.id));
-            let reserve = footer_width(ui, view.locale, last, starred, pinned);
-            let settled = album
-                .map(|_| CARD_WIDTH.min(cap))
-                .or_else(|| settled_width(ui, view, message, cap));
-            if ui.input(|input| input.pointer.secondary_clicked()) {
-                ui.ctx()
-                    .data_mut(|data| data.remove::<String>(right_clicked_link_id()));
-            }
-            let slot = if let Some(messages) = album {
-                let mut quoted_targets = HashMap::new();
-                let mut quotes: Vec<(&Message, &crate::model::Quoted)> = Vec::new();
-                for member in messages {
-                    if let Some(quoted) = &member.quoted {
-                        // WhatsApp can repeat the same reply on every album
-                        // item. Show each target once, keeping distinct replies.
-                        let target = (
-                            quoted.chat.as_deref().unwrap_or(&view.chat.id),
-                            quoted.id.as_str(),
-                            quoted.sender.as_str(),
-                        );
-                        let index = *quoted_targets.entry(target).or_insert_with(|| {
-                            quotes.push((member, quoted));
-                            quotes.len() - 1
-                        });
-                        // Keep targets in their first-seen order, but let a
-                        // later copy supply text missing from the first one.
-                        if quotes[index].1.summary.trim().is_empty()
-                            && !quoted.summary.trim().is_empty()
-                        {
-                            quotes[index] = (member, quoted);
-                        }
+        } else {
+            // A name from an earlier frame must not trim the text's
+            // click target below.
+            ui.ctx()
+                .data_mut(|data| data.remove::<Rect>(bubble_id.with("sender")));
+        }
+        // Reserve the label's line now and paint it once the contents
+        // are measured, at their start: an own bubble lays out from the
+        // right, and its width is known only then.
+        let forwarded = message
+            .forwarded
+            .then(|| forwarded_label(ui, view.locale, &palette));
+        // Cards share the bubble's settled width: at least CARD_WIDTH and
+        // no more than the cap. Text spans that width and stays left-aligned.
+        // Bubbles without cards use the natural text width.
+        let inset = if palette.bubbles == theme::BubbleStyle::Messages
+            && !bare_picture(&palette, message)
+        {
+            MESSAGES_BUBBLE_MARGIN.sum().x
+        } else {
+            20.0
+        };
+        let cap = ((max_width - inset).min(ui.available_width())).max(0.0);
+        let last = album
+            .and_then(|messages| messages.last())
+            .unwrap_or(message);
+        // An album's footer is its last member's, marks included.
+        let starred = view.starred.is_some_and(|ids| ids.contains(&last.id));
+        let pinned = view.pins.is_some_and(|ids| ids.contains(&last.id));
+        let reserve = footer_width(ui, view.locale, last, starred, pinned);
+        let settled = album
+            .map(|_| CARD_WIDTH.min(cap))
+            .or_else(|| settled_width(ui, view, message, cap));
+        if ui.input(|input| input.pointer.secondary_clicked()) {
+            ui.ctx()
+                .data_mut(|data| data.remove::<String>(right_clicked_link_id()));
+        }
+        let slot = if let Some(messages) = album {
+            let mut quoted_targets = HashMap::new();
+            let mut quotes: Vec<(&Message, &crate::model::Quoted)> = Vec::new();
+            for member in messages {
+                if let Some(quoted) = &member.quoted {
+                    // WhatsApp can repeat the same reply on every album
+                    // item. Show each target once, keeping distinct replies.
+                    let target = (
+                        quoted.chat.as_deref().unwrap_or(&view.chat.id),
+                        quoted.id.as_str(),
+                        quoted.sender.as_str(),
+                    );
+                    let index = *quoted_targets.entry(target).or_insert_with(|| {
+                        quotes.push((member, quoted));
+                        quotes.len() - 1
+                    });
+                    // Keep targets in their first-seen order, but let a
+                    // later copy supply text missing from the first one.
+                    if quotes[index].1.summary.trim().is_empty()
+                        && !quoted.summary.trim().is_empty()
+                    {
+                        quotes[index] = (member, quoted);
                     }
                 }
-                for (member, quoted) in quotes {
-                    quote_block(ui, view, member, quoted, settled.unwrap_or(cap), actions);
-                }
-                tiles = album_content(ui, view, messages, settled.unwrap_or(cap), actions);
-                // The row puts each member's reactions on its tile.
-                ui.ctx()
-                    .data_mut(|data| data.insert_temp(album_tiles_id(bubble_id), tiles.clone()));
-                None
-            } else {
-                match settled {
-                    Some(width) => {
-                        if let Some(quoted) = &message.quoted {
-                            quote_block(ui, view, message, quoted, width, actions);
-                        }
-                        content(ui, view, message, width, reserve, actions)
+            }
+            for (member, quoted) in quotes {
+                quote_block(ui, view, member, quoted, settled.unwrap_or(cap), actions);
+            }
+            tiles = album_content(ui, view, messages, settled.unwrap_or(cap), actions);
+            // The row puts each member's reactions on its tile.
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(album_tiles_id(bubble_id), tiles.clone()));
+            None
+        } else {
+            match settled {
+                Some(width) => {
+                    if let Some(quoted) = &message.quoted {
+                        quote_block(ui, view, message, quoted, width, actions);
                     }
-                    None => content(ui, view, message, cap, reserve, actions),
+                    content(ui, view, message, width, reserve, actions)
                 }
-            };
-            if over_picture && let Some(picture) = slot {
-                footer_over_picture(ui, view, message, picture, starred, pinned, actions);
-            } else {
-                footer(ui, view, last, slot, starred, pinned, actions);
+                None => content(ui, view, message, cap, reserve, actions),
             }
-            if matches!(message.content, Content::Poll { .. }) {
-                super::polls::results_button(
-                    ui,
-                    &palette,
-                    view.locale,
-                    message,
-                    settled.unwrap_or(cap),
-                    actions,
-                );
-            }
-            if let Content::Interactive {
-                card: Some(card), ..
-            } = &message.content
-            {
-                interactive_buttons(ui, view, message, card, settled.unwrap_or(cap), actions);
-            }
-            if let Some((reserved, galley)) = forwarded {
-                let at = pos2(ui.min_rect().left(), reserved.top());
-                let painted = paint_forwarded_label(ui, &palette, at, galley);
-                ui.ctx().data_mut(|data| {
-                    data.insert_temp(bubble_id.with("forwarded"), painted);
-                });
-            }
-        });
+        };
+        if over_picture && let Some(picture) = slot {
+            footer_over_picture(ui, view, message, picture, starred, pinned, actions);
+        } else {
+            footer(ui, view, last, slot, starred, pinned, actions);
+        }
+        if matches!(message.content, Content::Poll { .. }) {
+            super::polls::results_button(
+                ui,
+                &palette,
+                view.locale,
+                message,
+                settled.unwrap_or(cap),
+                actions,
+            );
+        }
+        if let Content::Interactive {
+            card: Some(card), ..
+        } = &message.content
+        {
+            interactive_buttons(ui, view, message, card, settled.unwrap_or(cap), actions);
+        }
+        if let Some((reserved, galley)) = forwarded {
+            let at = pos2(ui.min_rect().left(), reserved.top());
+            let painted = paint_forwarded_label(ui, &palette, at, galley);
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(bubble_id.with("forwarded"), painted);
+            });
+        }
+    });
     if fill != Color32::TRANSPARENT && ui.is_rect_visible(inner.response.rect) {
         ui.painter().set(
             backdrop,
