@@ -2,7 +2,7 @@
 
 [`native-packages.yaml`](native-packages.yaml) is the packaging configuration:
 it pins the shared CLI and nFPM versions and declares Linux amd64/arm64 inputs,
-DEB/RPM/AppImage contents, dependencies, recipe templates and downstream repositories.
+DEB/RPM/Arch/AppImage contents, dependencies, recipe templates and downstream repositories.
 Application assets and native recipes stay in `packaging/`.
 
 Version 0.13.0 introduces the ZapFast name and `zapfast` binary. Its AUR recipes
@@ -12,7 +12,7 @@ configuration from the matching tag to rebuild an older FastsApp release.
 Existing release files keep their original names.
 
 ```sh
-gem install native-packages --version 0.8.1
+gem install native-packages --version 0.14.1
 native-packages validate
 native-packages doctor --target linux-amd64 --target linux-arm64
 native-packages build --release v1.2.3 --target linux-amd64 --target linux-arm64
@@ -52,11 +52,40 @@ Homebrew automation needs `PUBLISH_HOMEBREW=true` and
 The native macOS configuration, Windows and Flatpak build steps remain responsible
 for their native artifacts. Additional nFPM formats require suitable platform
 inputs and dependencies; adding a format does not port the application.
-See the [shared CLI documentation](https://github.com/crmne/native-packages/tree/v0.8.1)
+See the [shared CLI documentation](https://github.com/crmne/native-packages/tree/v0.14.1)
 for commands and supported formats.
 
 To upgrade the tool, change `tool.version` in `native-packages.yaml`, the matching immutable workflow reference, and any release-job gem installation
 pin together. Applications need no packaging Gemfile, lockfile or Ruby wrapper.
+
+## Package repositories
+
+Linux machines can install and update ZapFast with their own package manager
+from the signed repositories at `https://pkgs.plenty.is`, which ZapFast shares
+with Takt and the other apps published there under the name `plenty`: the DEB
+goes to apt at `/apt`, the RPM to dnf (and zypper) at `/rpm`, and the Arch
+package to pacman at `/arch`, all signed with the OpenPGP key
+`B0B95BF2B3E883399AD408210F7B5D50F63E25E8`. The `apt`, `dnf` and `pacman`
+sections of `native-packages.yaml` configure them: native-packages publishes
+straight into the R2 bucket `pkgs` behind the site, one folder per repository,
+under a lock so apps can release at the same time, and keeps the newest 5
+versions of each package. The AppImage is attached to the release only, and
+the AUR recipes are separate and unchanged.
+
+The shared workflow publishes them right after attaching the packages to the
+release, for a stable release only and only while the repository variable
+`PUBLISH_HOSTED` is `true`. It needs these repository secrets, the same ones
+Takt uses; the Takt session that set up the repositories sets them from
+1Password:
+
+- `NATIVE_PACKAGES_GPG_KEY`: the repositories' OpenPGP secret key,
+  ASCII-armoured (`NATIVE_PACKAGES_GPG_PASSPHRASE` too if it has a passphrase).
+- `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`: an R2 API token with Object
+  Read & Write on the `pkgs` bucket alone.
+
+The install script, `docs/install` on the `homepage-preview` branch, adds the
+same repositories: the same URL, prefixes, repository name and key. Change
+them together.
 
 ## Automatic macOS notarization
 
@@ -127,6 +156,18 @@ their users download the `.msi` once (`docs/_guide/download.md` says so).
 `packaging/windows/zapfast.iss` stays only so `test-installer.ps1` can make an
 Inno install for the package to take over.
 
+The package also registers the `whatsapp:` link scheme for the user, under
+`HKCU\Software\Classes`, as `zapfast.desktop` declares it on Linux: a link
+runs `zapfast.exe` with the link. When another program already registered
+`whatsapp:`, with a `whatsapp\shell\open\command` or a default verb of its
+own under `whatsapp\shell`, for the user or the whole machine, the package
+leaves the links to it; a registration that is exactly the command the
+replaced install wrote is renewed. Windows Installer removes these values by
+name on uninstall and when an update replaces the package, so a program that
+registered `whatsapp:` after ZapFast loses its registration then. `wa:`, which
+`zapfast.desktop` also declares, is left out because ZapFast does not read
+`wa:` links.
+
 ## Windows signing
 
 Tag releases sign `zapfast.exe` and the MSI with Azure Artifact Signing, as
@@ -138,7 +179,7 @@ checksum. Each
 signature is SHA-256 Authenticode with Microsoft's RFC 3161 timestamp, checked
 to be `Valid` and PlentyLabs' before anything is attested or uploaded (see
 native-packages'
-[Windows code signing](https://github.com/crmne/native-packages/blob/v0.11.0/docs/_guides/windows-signing.md)).
+[Windows code signing](https://github.com/crmne/native-packages/blob/v0.14.1/docs/_guides/windows-signing.md)).
 The account, `plentylabs` in West Europe,
 is shared by Carmine's Windows apps and managed in `crmne/terraform`
 (`azure/signing.tf`, its README's "Code signing").
