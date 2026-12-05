@@ -4045,7 +4045,9 @@ impl App {
                             self.invalidate_composer_undo();
                         }
                         self.open_chat = None;
-                        if matches!(&self.dialog, Some(Dialog::SendContact(chat)) if chat == &open)
+                        // The dialog belongs to the account on screen.
+                        if live
+                            && matches!(&self.dialog, Some(Dialog::SendContact(chat)) if chat == &open)
                         {
                             self.dialog = None;
                         }
@@ -26341,6 +26343,42 @@ mod tests {
         assert_eq!(app.dialog, None, "the picker goes with its chat");
         app.apply(send(), &ctx);
         assert!(!sent(&mut commands), "no card for a closed chat");
+    }
+
+    #[test]
+    fn a_hidden_account_chat_list_leaves_the_visible_contact_picker() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = two_accounts(directory.path());
+        let chat = "15550000003@s.whatsapp.net";
+        // Both accounts know the chat; the picker belongs to the visible one.
+        app.dialog = Some(Dialog::SendContact(chat.into()));
+        app.active = 1;
+        app.events_hidden = true;
+        app.open_chat = Some(chat.into());
+        let mut locked = Chat::new(chat.into(), "First".into());
+        locked.locked = true;
+        app.apply_backend_event(Event::Chats(vec![locked]), false);
+        assert_eq!(app.open_chat, None);
+        assert_eq!(app.dialog, Some(Dialog::SendContact(chat.into())));
+    }
+
+    #[test]
+    fn a_contact_is_found_by_its_number_as_shown() {
+        let mut app = app();
+        let id = "441632960123@s.whatsapp.net";
+        app.chats = vec![Chat::new(id.into(), "Zed".into())];
+        let found = |needle: &str| {
+            crate::ui::dialogs::shareable_contacts(&app, &crate::util::search_key(needle))
+                .iter()
+                .any(|contact| contact.id == id)
+        };
+        let shown = crate::util::phone("441632960123");
+        assert!(found(&shown), "{shown}");
+        assert!(found("+44 (163) 296-0123"));
+        assert!(found("296012"), "digits alone still match");
+        // Signs without a digit, or a name with one, are not a number.
+        assert!(!found("+"));
+        assert!(!found("nobody 4"));
     }
 
     #[test]

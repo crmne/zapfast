@@ -690,6 +690,7 @@ fn matching_contacts(
     needle: &str,
     offered: impl Fn(&str) -> bool,
 ) -> Vec<crate::model::Contact> {
+    let number = number_query(needle);
     let mut contacts = app.contacts.clone();
     for chat in &app.chats {
         if chat.kind == crate::model::ChatKind::Direct {
@@ -713,12 +714,24 @@ fn matching_contacts(
                         &crate::util::search_key(&app.display_name(&contact.id)),
                         needle,
                     )
-                    || crate::model::phone_of(&contact.id)
-                        .is_some_and(|phone| phone.contains(needle)))
+                    || number.as_deref().is_some_and(|digits| {
+                        crate::model::phone_of(&contact.id)
+                            .is_some_and(|phone| phone.contains(digits))
+                    }))
         })
         .collect();
     contacts.sort_by_key(|contact| crate::util::search_key(&app.display_name(&contact.id)));
     contacts
+}
+
+/// The digits of a query written as a phone number, such as `+55 (11) 9000-0000`.
+/// `None` when it has no digit or has anything a number is not written with.
+fn number_query(needle: &str) -> Option<String> {
+    let written_as_number = needle
+        .chars()
+        .all(|c| c.is_ascii_digit() || c.is_whitespace() || "+-().".contains(c));
+    let digits: String = needle.chars().filter(char::is_ascii_digit).collect();
+    (written_as_number && !digits.is_empty()).then_some(digits)
 }
 
 /// Draws recipient selection or, for two or more recipients, their
