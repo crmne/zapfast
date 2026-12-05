@@ -454,17 +454,20 @@ fn composer_link(text: &str) -> Option<String> {
     crate::safety::first_link(text).filter(|url| crate::safety::preview_url(url).is_some())
 }
 
+/// The draft the composer holds: its account, chat and edited message.
+pub(crate) type DraftOwner = (AccountId, Option<ChatId>, Option<String>);
+
 /// A conversion of a typed emoticon that Backspace can still undo: the
 /// draft and cursor it left, and the ones from before it.
 #[derive(Clone, Debug)]
 pub struct EmoticonUndo {
-    /// The account, chat and edited message whose draft it changed.
-    owner: (AccountId, Option<ChatId>, Option<String>),
+    /// The draft it changed.
+    owner: DraftOwner,
     after: String,
     after_cursor: usize,
     before: String,
     before_cursor: usize,
-    declined: crate::emoticon::Declined,
+    declined: crate::emoticon::Spot,
 }
 
 impl EmoticonUndo {
@@ -537,9 +540,12 @@ pub struct App {
     pub emoji_start: Option<usize>,
     /// The emoticon conversion that Backspace can still undo.
     pub emoticon_undo: Option<EmoticonUndo>,
-    /// An emoticon Backspace turned back into text, kept as text while the
-    /// draft keeps it in place.
-    pub emoticon_declined: Option<crate::emoticon::Declined>,
+    /// Emoticons Backspace turned back into text, each kept as text in its
+    /// own draft (chats keep separate drafts) until that draft is sent.
+    pub emoticon_declined: Vec<(DraftOwner, crate::emoticon::Spot)>,
+    /// The emoticon last typed by hand, so sending converts a last word that
+    /// was typed and never one that was pasted.
+    pub emoticon_typed: Option<(DraftOwner, crate::emoticon::Spot)>,
     /// Keyboard-highlighted emoji in suggestions or the full picker.
     pub emoji_selected: usize,
     /// Byte offset of the `@` starting the active mention query.
@@ -1642,7 +1648,8 @@ impl App {
             preview_staged: false,
             emoji_start: None,
             emoticon_undo: None,
-            emoticon_declined: None,
+            emoticon_declined: Vec::new(),
+            emoticon_typed: None,
             emoji_selected: 0,
             mention_start: None,
             mention_selected: 0,
@@ -8911,7 +8918,7 @@ impl App {
                         after_cursor,
                         before,
                         before_cursor: cursor,
-                        declined: crate::emoticon::Declined {
+                        declined: crate::emoticon::Spot {
                             before: self.composer[..start].to_owned(),
                             emoticon,
                         },
@@ -8926,7 +8933,11 @@ impl App {
                 {
                     self.composer = undo.before;
                     self.set_composer_cursor(ctx, undo.before_cursor);
-                    self.emoticon_declined = Some(undo.declined);
+                    self.emoticon_declined.push((undo.owner, undo.declined));
+                    // Bounded, oldest first: a draft keeps only so many.
+                    if self.emoticon_declined.len() > 256 {
+                        self.emoticon_declined.remove(0);
+                    }
                     self.focus_composer = true;
                 }
             }
@@ -11777,12 +11788,38 @@ impl App {
     }
 
     /// The account, chat and edited message the composer's draft belongs to.
-    fn composer_owner(&self) -> (AccountId, Option<ChatId>, Option<String>) {
+    pub(crate) fn composer_owner(&self) -> DraftOwner {
         (
             self.account().id.clone(),
             self.open_chat.clone(),
             self.editing.clone(),
         )
+    }
+
+    /// The emoticons kept as text in the composer's draft.
+    pub(crate) fn emoticons_declined_here(&self) -> Vec<crate::emoticon::Spot> {
+        let owner = self.composer_owner();
+        self.emoticon_declined
+            .iter()
+            .filter(|(of, _)| *of == owner)
+            .map(|(_, spot)| spot.clone())
+            .collect()
+    }
+
+    /// The emoticon last typed into the composer's draft.
+    pub(crate) fn emoticon_typed_here(&self) -> Option<crate::emoticon::Spot> {
+        self.emoticon_typed
+            .as_ref()
+            .filter(|(of, _)| *of == self.composer_owner())
+            .map(|(_, spot)| spot.clone())
+    }
+
+    /// Forgets the emoticon state of the composer's draft once it is sent.
+    pub(crate) fn forget_sent_emoticons(&mut self) {
+        let owner = self.composer_owner();
+        self.emoticon_declined.retain(|(of, _)| *of != owner);
+        self.emoticon_typed = None;
+        self.emoticon_undo = None;
     }
 
     fn invalidate_composer_undo(&mut self) {
