@@ -2912,11 +2912,19 @@ mod tests {
 
         // Seed undo history on the search field, leave Members, and verify undo is cleared on return.
         let search_id = members_search_id(group_id);
-        let seeded = egui::TextEdit::load_state(&ctx, search_id).unwrap_or_default();
-        seeded
-            .undoer()
-            .add_undo(&(egui::text::CCursorRange::default(), "jose".to_owned()));
+        let mut seeded = egui::TextEdit::load_state(&ctx, search_id).unwrap_or_default();
+        let mut undo = seeded.undoer();
+        undo.add_undo(&(egui::text::CCursorRange::default(), "jose".to_owned()));
+        seeded.set_undoer(undo);
         egui::TextEdit::store_state(&ctx, search_id, seeded);
+        assert!(
+            egui::TextEdit::load_state(&ctx, search_id)
+                .unwrap_or_default()
+                .undoer()
+                .undo(&(egui::text::CCursorRange::default(), String::new()))
+                .is_some(),
+            "seeded undo history must be stored before leaving Members"
+        );
 
         // Tab stops follow reading order in a group where adding members is allowed:
         // Search members before Add members in Members view, and View all before Add members in Overview.
@@ -2925,9 +2933,21 @@ mod tests {
         let _ = draw(&mut app);
         let stops = crate::ui::focus::stops(&ctx);
         let pos = |target: Stop| stops.iter().position(|(stop, _)| *stop == target);
+        let search_stop = pos(Stop::InfoControl(MEMBERS_SEARCH_STOP))
+            .expect("Search members must be drawn in Members view");
+        let members_add_stop = pos(Stop::InfoControl(ADD_MEMBERS_STOP))
+            .expect("Add members must be drawn in Members view");
         assert!(
-            pos(Stop::InfoControl(MEMBERS_SEARCH_STOP)) < pos(Stop::InfoControl(ADD_MEMBERS_STOP)),
+            search_stop < members_add_stop,
             "Search members must precede Add members in Tab order: {stops:?}"
+        );
+        assert!(
+            egui::TextEdit::load_state(&ctx, search_id)
+                .unwrap_or_default()
+                .undoer()
+                .undo(&(egui::text::CCursorRange::default(), String::new()))
+                .is_some(),
+            "seeded undo history must persist while staying in Members"
         );
 
         // Escape in the expanded members view returns to the info overview.
@@ -2956,12 +2976,24 @@ mod tests {
             |ui| app.frame_ui(ui),
         );
         apply_out.textures_delta.clear();
+        // The first frame draws Members before applying ShowInfo(Overview); draw one more frame for Overview stops.
+        let mut overview_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(960.0, 720.0))),
+                ..Default::default()
+            },
+            |ui| app.frame_ui(ui),
+        );
+        overview_out.textures_delta.clear();
         let overview_stops = crate::ui::focus::stops(&ctx);
         let overview_pos =
             |target: Stop| overview_stops.iter().position(|(stop, _)| *stop == target);
+        let view_all = overview_pos(Stop::InfoControl(MEMBERS_VIEW_STOP))
+            .expect("View all must be drawn in Overview");
+        let overview_add = overview_pos(Stop::InfoControl(ADD_MEMBERS_STOP))
+            .expect("Add members must be drawn in Overview");
         assert!(
-            overview_pos(Stop::InfoControl(MEMBERS_VIEW_STOP))
-                < overview_pos(Stop::InfoControl(ADD_MEMBERS_STOP)),
+            view_all < overview_add,
             "View all must precede Add members in Overview Tab order: {overview_stops:?}"
         );
 
