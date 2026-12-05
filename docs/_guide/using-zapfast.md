@@ -379,9 +379,12 @@ positions are available there, but cannot follow the moving location here.
 contacts, searchable by name or phone number. Choosing one sends a contact card
 to the open chat right away, with the name shown in ZapFast and the phone
 number, so the receiver can save the contact or message them. The card does not
-quote a message. The list leaves out yourself, the open chat, and contacts whose
-phone number ZapFast does not know. A saved contact stays in the list when its
-chat is locked; someone you know only through a locked chat does not appear.
+quote a message, and a reply you are writing stays as it is.
+
+The list holds your saved contacts and the people you have an unlocked
+one-to-one chat with, leaving out yourself, the open chat, and anyone whose phone
+number ZapFast does not know. A saved contact stays in the list when its chat is
+locked.
 
 ## Locations
 

@@ -9954,6 +9954,7 @@ impl Worker {
             ));
             return;
         };
+        let name = card_line(&name);
         let vcard = contact_vcard(&name, phone);
         let mut message = outgoing_contact(&name, &vcard);
         let expiration = self.apply_ephemeral(&chat, &mut message);
@@ -13045,11 +13046,22 @@ fn silence_everyone(context: &mut wa::ContextInfo) {
     }
 }
 
+/// A name on one line: a newline would end a vCard property early.
+fn card_line(name: &str) -> String {
+    name.split(char::is_control)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The vCard of a contact sent as a card: a name and a mobile number tagged with
 /// its WhatsApp account, which is how WhatsApp builds one.
 fn contact_vcard(name: &str, phone: &str) -> String {
-    // A newline or a control character would end the property early.
-    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    // `\`, `;` and `,` separate or escape parts of a vCard value.
+    let name = card_line(name)
+        .replace('\\', "\\\\")
+        .replace(';', "\\;")
+        .replace(',', "\\,");
     format!(
         "BEGIN:VCARD\nVERSION:3.0\nN:;{name};;;\nFN:{name}\nTEL;type=CELL;waid={phone}:+{phone}\nEND:VCARD"
     )
@@ -15746,6 +15758,15 @@ mod tests {
     }
 
     #[test]
+    fn a_contact_card_escapes_the_characters_a_vcard_reserves() {
+        let card = contact_vcard(r"Silva; João, Jr \ filho", "5511999990000");
+        assert!(
+            card.contains("\nFN:Silva\\; João\\, Jr \\\\ filho\n"),
+            "{card}"
+        );
+    }
+
+    #[test]
     fn a_contact_card_carries_the_name_and_the_whatsapp_number() {
         let card = contact_vcard("Ana\nSilva", "5511999990000");
         let lines: Vec<&str> = card.lines().collect();
@@ -15754,8 +15775,8 @@ mod tests {
             [
                 "BEGIN:VCARD",
                 "VERSION:3.0",
-                "N:;AnaSilva;;;",
-                "FN:AnaSilva",
+                "N:;Ana Silva;;;",
+                "FN:Ana Silva",
                 "TEL;type=CELL;waid=5511999990000:+5511999990000",
                 "END:VCARD",
             ]

@@ -631,8 +631,13 @@ fn send_contact(app: &mut App, ui: &mut egui::Ui, chat: &str) {
                             detail.as_deref(),
                             false,
                         );
+                        // The number tells apart two people with one name.
                         row.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::Role::Button, true, &name)
+                            let label = match &detail {
+                                Some(number) => format!("{name}, {number}"),
+                                None => name.clone(),
+                            };
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, label)
                         });
                         row.clicked()
                     })
@@ -641,7 +646,7 @@ fn send_contact(app: &mut App, ui: &mut egui::Ui, chat: &str) {
                     app.actions.push(Action::SendContact {
                         chat: chat.to_owned(),
                         contact: contact.id.clone(),
-                        name,
+                        name: app.card_name(&contact.id),
                     });
                     app.actions.push(Action::CloseDialog);
                 }
@@ -654,25 +659,23 @@ fn send_contact(app: &mut App, ui: &mut egui::Ui, chat: &str) {
 /// one-to-one chats, without ourselves or a locked chat, matching `needle`
 /// (a `search_key`) by name or number.
 pub(super) fn contact_choices(app: &App, needle: &str) -> Vec<crate::model::Contact> {
-    matching_contacts(app, needle, |id| !is_locked(app, id))
+    matching_contacts(app, needle, |id| {
+        !app.chat(id).is_some_and(|chat| chat.locked)
+    })
 }
 
-/// The people Send contact offers. A chat lock hides the conversation, not an
-/// address-book entry, so a saved contact stays; someone known only through a
-/// locked chat does not.
+/// The people Send contact offers: saved contacts, and people with an unlocked
+/// one-to-one chat. A chat lock hides the conversation, not an address-book
+/// entry, and someone only seen in a group is not offered.
 pub(crate) fn shareable_contacts(app: &App, needle: &str) -> Vec<crate::model::Contact> {
     matching_contacts(app, needle, |id| {
-        !is_locked(app, id)
+        app.chat(id).is_some_and(|chat| !chat.locked)
             || app
                 .contacts
                 .get(id)
                 .and_then(|contact| contact.full_name.as_deref())
                 .is_some_and(|name| !name.is_empty())
     })
-}
-
-fn is_locked(app: &App, id: &str) -> bool {
-    app.chat(id).is_some_and(|chat| chat.locked)
 }
 
 /// The contacts and one-to-one chats with a phone number, without ourselves,
