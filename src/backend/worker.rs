@@ -14630,7 +14630,7 @@ async fn prepare_voice(
 /// or `None` when phones cannot play it inline (WAV, FLAC, AIFF, WMA and the
 /// like), so it goes as a document and arrives as the original file (#162).
 /// WhatsApp's audio messages are MP3, AAC, M4A, AMR and OGG.
-fn whatsapp_audio_mime(mime: &str) -> Option<&'static str> {
+pub(crate) fn whatsapp_audio_mime(mime: &str) -> Option<&'static str> {
     match mime {
         "audio/mpeg" | "audio/mp3" => Some("audio/mpeg"),
         "audio/mp4" | "audio/m4a" | "audio/x-m4a" => Some("audio/mp4"),
@@ -14646,8 +14646,15 @@ fn whatsapp_audio_mime(mime: &str) -> Option<&'static str> {
 /// QuickTime `.mov`, WebM, MKV, AVI) without telling either side, so the
 /// recipient gets nothing (#553). Those go as documents and arrive as the
 /// original file; ZapFast does not transcode.
-fn whatsapp_video_mime(mime: &str) -> bool {
+pub(crate) fn whatsapp_video_mime(mime: &str) -> bool {
     mime == "video/mp4"
+}
+
+pub(crate) fn whatsapp_image_mime(mime: &str) -> bool {
+    matches!(
+        mime,
+        "image/jpeg" | "image/png" | "image/webp" | "image/bmp" | "image/tiff"
+    )
 }
 
 /// Uploads a file and builds its message. Images are encoded as JPEG.
@@ -14659,11 +14666,7 @@ async fn prepare_media(
     gif: bool,
     uploading: Option<&Uploading>,
 ) -> Result<Prepared, String> {
-    let is_picture = matches!(
-        mime,
-        "image/jpeg" | "image/png" | "image/webp" | "image/bmp" | "image/tiff"
-    );
-    if is_picture {
+    if whatsapp_image_mime(mime) {
         let decoded = tokio::task::spawn_blocking({
             let bytes = bytes.clone();
             move || image::load_from_memory(&bytes).map_err(|error| error.to_string())

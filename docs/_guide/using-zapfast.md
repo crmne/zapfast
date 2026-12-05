@@ -326,6 +326,9 @@ when you switch chats or accounts, and come back when you return. Unlike text
 drafts, they are kept only while ZapFast runs. A refused attachment send goes
 back to the chat it was meant for.
 
+In the chat list, an attachment-only draft shows the first attachment's type
+and icon. The filename is still visible when you reopen the draft.
+
 Pinned chats stay first. Other chats with unsent text or attachments appear
 below the pins once you leave their conversation. Opening a draft, typing,
 or clearing it keeps its draft priority until you leave again. Within each

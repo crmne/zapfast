@@ -27108,8 +27108,10 @@ mod bubble_detail_tests {
             "a draft reads on one line: {texts:?}"
         );
         assert_eq!(
-            app.draft_preview(SAMPLES[2].id).as_deref(),
-            Some("Sounds good, see you at the station")
+            app.draft_preview(SAMPLES[2].id),
+            Some(crate::app::DraftPreview::Text(
+                "Sounds good, see you at the station".into()
+            ))
         );
         assert_eq!(
             app.draft_preview(SAMPLES[0].id),
