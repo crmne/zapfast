@@ -709,9 +709,10 @@ async fn receipts_allowed(
     wanted: bool,
 ) -> bool {
     if jid.is_group() {
-        // Group read receipts are independent of the reader's direct-message
-        // receipt setting; keep allowing them as before.
-        return true;
+        // Group read receipts follow the reader's ZapFast toggle too: before
+        // the read-self change, mark_read collected no ids when the toggle
+        // was off, so none went out. `return wanted` preserves that.
+        return wanted;
     }
     match client.fetch_privacy_settings().await {
         Ok(settings) => {
