@@ -27051,15 +27051,12 @@ mod bubble_detail_tests {
         }
     }
 
-    /// The typing bubble is as tall as its dots or microphone and its
-    /// margins, no taller than a one-line message: a row laid out at a
-    /// control's height once made it twice that (#830).
+    /// The typing bubble is a one-line message's height, its margins around
+    /// a line of text, whether it shows dots or a microphone: a row laid out
+    /// at a control's height once made it twice that (#830).
     #[test]
     fn the_typing_bubble_is_as_short_as_a_message() {
-        for (flags, chat, content) in [
-            ("typers", SAMPLES[1].id, 9.0),
-            ("voice-presence", SAMPLES[0].id, 18.0),
-        ] {
+        for (flags, chat) in [("typers", SAMPLES[1].id), ("voice-presence", SAMPLES[0].id)] {
             let mut app = app();
             apply_flags(&mut app, Some(flags));
             let ctx = egui::Context::default();
@@ -27067,11 +27064,34 @@ mod bubble_detail_tests {
             frames(&mut app, &ctx, egui::vec2(1180.0, 780.0));
             let bubble = rect(&ctx, crate::ui::conversation::typing_bubble_id(chat))
                 .unwrap_or_else(|| panic!("{flags}: the typing bubble is drawn"));
+            let line = ctx.fonts_mut(|fonts| {
+                fonts.row_height(&crate::theme::regular(
+                    crate::ui::widgets::MESSAGE_TEXT_SIZE,
+                ))
+            });
             assert!(
-                (bubble.height() - (content + 18.0)).abs() < 0.5,
-                "{flags}: {bubble:?}"
+                (bubble.height() - (line + 10.0)).abs() < 0.5,
+                "{flags}: {bubble:?}, a line is {line}"
             );
         }
+        // Beside the real thing: the group's one-line "Heading over @all".
+        let mut app = app();
+        apply_flags(&mut app, Some("typers"));
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        frames(&mut app, &ctx, egui::vec2(1180.0, 780.0));
+        let chat = SAMPLES[1].id;
+        let typing = rect(&ctx, crate::ui::conversation::typing_bubble_id(chat))
+            .expect("the typing bubble is drawn");
+        let message = rect(
+            &ctx,
+            crate::ui::conversation::bubble_id(chat, "group-everyone").with("rect"),
+        )
+        .expect("the one-line message is drawn");
+        assert!(
+            (typing.height() - message.height()).abs() < 0.5,
+            "typing {typing:?}, one-line message {message:?}"
+        );
     }
 
     fn photos() -> (App, egui::Context) {

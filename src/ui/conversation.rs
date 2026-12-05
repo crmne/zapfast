@@ -4757,8 +4757,10 @@ fn typing_bubble(ui: &mut egui::Ui, view: &View<'_>, typers: &[(String, String, 
             ui.add_space(2.0);
         }
         let backdrop = ui.painter().add(egui::Shape::Noop);
+        // A one-line message's size: its margins around a line of its text.
+        let line = ui.fonts_mut(|fonts| fonts.row_height(&theme::regular(BODY_SIZE)));
         let rect = Frame::new()
-            .inner_margin(Margin::symmetric(12, 9))
+            .inner_margin(text_margin(&palette))
             .show(ui, |ui| {
                 let recording = typers
                     .iter()
@@ -4766,14 +4768,14 @@ fn typing_bubble(ui: &mut egui::Ui, view: &View<'_>, typers: &[(String, String, 
                 let typing = typers
                     .iter()
                     .any(|(_, _, activity)| *activity == ChatActivity::Typing);
-                // Only as tall as the icon or the dots: `ui.horizontal` would
-                // stretch the row to a control's height and the bubble to
-                // twice a message's (#830).
-                let height = if recording { MIC_ICON } else { TYPING_DOTS.y };
+                // As tall as a line of a message's text, with the icon or the
+                // dots in its middle: `ui.horizontal` would stretch the row to
+                // a control's height and the bubble to twice a message's (#830).
                 ui.allocate_ui_with_layout(
-                    vec2(ui.available_width(), height),
+                    vec2(ui.available_width(), line),
                     Layout::left_to_right(Align::Center),
                     |ui| {
+                        ui.set_min_height(line);
                         if recording {
                             theme::icon(ui, Icon::Mic, MIC_ICON, palette.secondary);
                         }
