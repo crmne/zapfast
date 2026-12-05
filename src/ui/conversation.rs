@@ -1199,6 +1199,46 @@ fn emoji_candidates(app: &App, query: &str) -> Vec<EmojiSuggestion> {
         .collect()
 }
 
+/// Takes a plain Backspace when it is the frame's only edit. With another
+/// key or text in the same frame (Ctrl+A first, or a letter after it) the
+/// cursor read before the frame may no longer hold, and an undo would drop
+/// that edit, so Backspace stays the text field's own.
+fn take_lone_backspace(ui: &mut egui::Ui) -> bool {
+    ui.input_mut(|input| {
+        let is_edit = |event: &egui::Event| {
+            matches!(
+                event,
+                egui::Event::Key { pressed: true, .. }
+                    | egui::Event::Text(_)
+                    | egui::Event::Paste(_)
+                    | egui::Event::Cut
+                    | egui::Event::Ime(_)
+            )
+        };
+        let mut edits = input
+            .events
+            .iter()
+            .enumerate()
+            .filter(|(_, event)| is_edit(event));
+        let (Some((at, only)), None) = (edits.next(), edits.next()) else {
+            return false;
+        };
+        let lone_backspace = matches!(
+            only,
+            egui::Event::Key {
+                key: Key::Backspace,
+                pressed: true,
+                modifiers,
+                ..
+            } if *modifiers == Modifiers::NONE
+        );
+        if lone_backspace {
+            input.events.remove(at);
+        }
+        lone_backspace
+    })
+}
+
 fn take_plain_key(ui: &mut egui::Ui, key: Key) -> bool {
     ui.input_mut(|input| {
         let mut taken = false;
@@ -1729,6 +1769,49 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                     });
                     sent
                 });
+            // A space or new line typed by hand (not pasted) may finish an
+            // emoticon; Backspace right after a conversion undoes it.
+            let pasted = ui.input(|input| {
+                input
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::Paste(_)))
+            });
+            let typed_text = has_focus
+                && !pasted
+                && ui.input(|input| {
+                    input
+                        .events
+                        .iter()
+                        .any(|event| matches!(event, egui::Event::Text(_)))
+                });
+            let typed_break = has_focus
+                && ui.input(|input| {
+                    !pasted
+                        && input.events.iter().any(|event| match event {
+                            egui::Event::Text(text) => {
+                                text.chars().next_back().is_some_and(char::is_whitespace)
+                            }
+                            egui::Event::Key {
+                                key: Key::Enter,
+                                pressed: true,
+                                ..
+                            } => true,
+                            _ => false,
+                        })
+                });
+            if has_focus
+                && let Some(undo) = &app.emoticon_undo
+                && undo.applies(app)
+                && egui::TextEdit::load_state(ui.ctx(), id)
+                    .and_then(|state| state.cursor.char_range())
+                    .is_some_and(|range| {
+                        range.is_empty() && range.primary.index.0 == undo.cursor()
+                    })
+                && take_lone_backspace(ui)
+            {
+                app.actions.push(Action::UndoEmoticon);
+            }
             let mut send_click = review_send.unwrap_or(false);
             let line_height = ui
                 .painter()
@@ -2041,7 +2124,36 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                         .cursor_range
                                         .map(|range| range.primary.index.0)
                                         .unwrap_or_else(|| app.composer.chars().count());
-                                    if typed_colon
+                                    // Any other edit ends the chance to undo
+                                    // the last conversion with Backspace.
+                                    app.emoticon_undo = None;
+                                    let finished = typed_break
+                                        .then(|| crate::emoticon::finished_before(&app.composer, cursor))
+                                        .flatten()
+                                        .filter(|found| {
+                                            !app.emoticons_declined_here()
+                                                .iter()
+                                                .any(|spot| spot.covers(&app.composer, found))
+                                        });
+                                    // Sending converts a last word only if it
+                                    // was typed here; a paste forgets it.
+                                    if pasted {
+                                        app.emoticon_typed = None;
+                                    } else if typed_text
+                                        && let Some(spot) =
+                                            crate::emoticon::typed_at(&app.composer, cursor)
+                                    {
+                                        app.emoticon_typed = Some((app.composer_owner(), spot));
+                                    }
+                                    if let Some(found) = finished {
+                                        app.actions.push(Action::ReplaceEmoticon {
+                                            start: found.start,
+                                            end: found.end,
+                                            emoticon: found.emoticon.to_owned(),
+                                            emoji: found.emoji.to_owned(),
+                                            cursor,
+                                        });
+                                    } else if typed_colon
                                         && let Some(at) = standalone_trigger(
                                             &app.composer,
                                             cursor,
@@ -2151,7 +2263,16 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
             if (send_key || send_click)
                 && (!app.composer.trim().is_empty() || !app.pending.is_empty())
             {
-                let text = std::mem::take(&mut app.composer);
+                let mut text = std::mem::take(&mut app.composer);
+                // Sending finishes a last emoticon as a typed space would.
+                if let Some(converted) = crate::emoticon::finish_message(
+                    &text,
+                    app.emoticon_typed_here().as_ref(),
+                    &app.emoticons_declined_here(),
+                ) {
+                    text = converted;
+                }
+                app.forget_sent_emoticons();
                 if app.pending.is_empty() {
                     app.actions.push(Action::SendText {
                         chat: chat.id.clone(),

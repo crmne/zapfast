@@ -22,6 +22,12 @@ After five seconds without input, the text cursor stays visible without
 blinking; it starts blinking again when you use the window.
 The emoji picker stays open while you choose emoji and closes when you send
 the text.
+Common emoticons become emoji as on the phone, once they are finished: type
+`<3`, `:)`, `;-)`, `:D`, `:P`, `:(` or `:'(` and then a space, a new line, or
+send. Only an emoticon standing on its own converts, so `<30`, `x<3`, a
+`https://` link and text in ```` `monospace` ```` stay as typed, and pasted
+text is never changed. Press Backspace right after a conversion to keep the
+emoticon as text.
 `*bold*`, `_italic_`, `~strike~`, and ```` ```monospace ```` ```` format
 like WhatsApp, and a message of nothing but emoji shows large. Select text in
 the composer and right-click (or press Shift+F10 while it is focused) for
