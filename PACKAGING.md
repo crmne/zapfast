@@ -12,7 +12,7 @@ configuration from the matching tag to rebuild an older FastsApp release.
 Existing release files keep their original names.
 
 ```sh
-gem install native-packages --version 0.8.1
+gem install native-packages --version 0.14.1
 native-packages validate
 native-packages doctor --target linux-amd64 --target linux-arm64
 native-packages build --release v1.2.3 --target linux-amd64 --target linux-arm64
@@ -52,7 +52,7 @@ Homebrew automation needs `PUBLISH_HOMEBREW=true` and
 The native macOS configuration, Windows and Flatpak build steps remain responsible
 for their native artifacts. Additional nFPM formats require suitable platform
 inputs and dependencies; adding a format does not port the application.
-See the [shared CLI documentation](https://github.com/crmne/native-packages/tree/v0.8.1)
+See the [shared CLI documentation](https://github.com/crmne/native-packages/tree/v0.14.1)
 for commands and supported formats.
 
 To upgrade the tool, change `tool.version` in `native-packages.yaml`, the matching immutable workflow reference, and any release-job gem installation
@@ -150,7 +150,7 @@ checksum. Each
 signature is SHA-256 Authenticode with Microsoft's RFC 3161 timestamp, checked
 to be `Valid` and PlentyLabs' before anything is attested or uploaded (see
 native-packages'
-[Windows code signing](https://github.com/crmne/native-packages/blob/v0.11.0/docs/_guides/windows-signing.md)).
+[Windows code signing](https://github.com/crmne/native-packages/blob/v0.14.1/docs/_guides/windows-signing.md)).
 The account, `plentylabs` in West Europe,
 is shared by Carmine's Windows apps and managed in `crmne/terraform`
 (`azure/signing.tf`, its README's "Code signing").
