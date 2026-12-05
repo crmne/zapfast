@@ -1461,7 +1461,7 @@ pub(super) fn action_row(app: &App, ui: &mut egui::Ui, icon: Icon, label: &str) 
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn person_row(
+pub(super) fn person_row(
     app: &mut App,
     ui: &mut egui::Ui,
     id: &str,

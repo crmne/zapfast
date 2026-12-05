@@ -231,6 +231,12 @@ pub enum Command {
         longitude: f64,
         quoting: Option<crate::model::ReplyTarget>,
     },
+    /// Sends a contact card for `contact`, named `name`, to `chat`.
+    SendContact {
+        chat: ChatId,
+        contact: ChatId,
+        name: String,
+    },
     ReplyInteractive {
         chat: ChatId,
         message: String,

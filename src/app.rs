@@ -582,6 +582,8 @@ pub struct App {
     pub chat_lock_confirm: String,
     pub chat_lock_error: bool,
     pub new_chat_search: String,
+    /// What the reader typed to find a contact to send as a card.
+    pub send_contact_search: String,
     /// Last answer from the slow code verifier, keyed by what was checked.
     chat_lock_check: std::cell::RefCell<Option<(String, Option<String>, bool)>>,
     /// Receipts of the message whose "Message info" is open.
@@ -1646,6 +1648,7 @@ impl App {
             chat_lock_confirm: String::new(),
             chat_lock_error: false,
             new_chat_search: String::new(),
+            send_contact_search: String::new(),
             chat_lock_check: Default::default(),
             message_receipts: None,
             receipts_watch: None,
@@ -2917,6 +2920,7 @@ impl App {
             Some(
                 Dialog::CreatePoll(chat)
                     | Dialog::SendLocation(chat)
+                    | Dialog::SendContact(chat)
                     | Dialog::ConfirmDeleteChat(chat)
                     | Dialog::ConfirmClearChat(chat)
             ) if chat == id
@@ -3226,6 +3230,15 @@ impl App {
             }
             None => "Unknown".to_owned(),
         }
+    }
+
+    /// The name written on a contact card sent to someone else: the saved or
+    /// profile name without the tilde our own lists put on the latter.
+    pub(crate) fn card_name(&self, id: &str) -> String {
+        self.contacts
+            .get(id)
+            .and_then(crate::model::Contact::display_name)
+            .map_or_else(|| self.display_name(id), str::to_owned)
     }
 
     /// Resolves message mentions for markup.
@@ -5030,6 +5043,15 @@ impl App {
                         "Only admins can change disappearing messages.",
                     )
                     .into_owned(),
+                    "Connect to WhatsApp to send this contact" => crate::i18n::gettext(
+                        self.locale,
+                        "Connect to WhatsApp to send this contact",
+                    )
+                    .into_owned(),
+                    "This contact has no phone number" => {
+                        crate::i18n::gettext(self.locale, "This contact has no phone number")
+                            .into_owned()
+                    }
                     _ => crate::blocking::localize_error(self.locale, message),
                 };
                 self.toast_error(shown);
@@ -7476,6 +7498,7 @@ impl App {
         let destination = match &action {
             Action::SendText { chat, .. }
             | Action::SendLocation { chat, .. }
+            | Action::SendContact { chat, .. }
             | Action::ReplyInteractive { chat, .. }
             | Action::CreatePoll { chat, .. }
             | Action::VotePoll { chat, .. }
@@ -9125,6 +9148,18 @@ impl App {
             // The messages go once the phone confirmed, through
             // `Event::ChatCleared`; the chat stays either way.
             Action::ClearChat(chat) => self.backend.send(Command::ClearChat(chat)),
+            Action::SendContact {
+                chat,
+                contact,
+                name,
+            } => {
+                self.backend.send(Command::SendContact {
+                    chat,
+                    contact,
+                    name,
+                });
+                self.follow_outgoing();
+            }
             Action::SetPinned(chat, pinned) => {
                 if pinned && self.pinned_count() >= self.pin_limit {
                     self.toast(format!("You can only pin {} chats", self.pin_limit));
@@ -9180,6 +9215,9 @@ impl App {
                 self.clear_chat_lock_entry();
                 if dialog == Dialog::BlockedContacts {
                     self.backend.send(Command::FetchBlocklist);
+                }
+                if matches!(dialog, Dialog::SendContact(_)) {
+                    self.send_contact_search.clear();
                 }
                 if dialog == Dialog::NewChat {
                     self.new_chat_search.clear();
@@ -25845,6 +25883,86 @@ mod tests {
             !app.offers_self(""),
             "a locked chat stays in the locked list"
         );
+    }
+
+    #[test]
+    fn sending_a_contact_keeps_the_reply_being_written() {
+        let mut app = app();
+        app.reply_to = Some("synthetic-quote".into());
+        app.apply(
+            Action::SendContact {
+                chat: "15550000003@s.whatsapp.net".into(),
+                contact: "15550000001@s.whatsapp.net".into(),
+                name: "Saved Person".into(),
+            },
+            &egui::Context::default(),
+        );
+        assert!(app.reply_to.is_some());
+    }
+
+    #[test]
+    fn a_contact_card_name_has_no_profile_tilde() {
+        let mut app = app();
+        let id = "15550000002@s.whatsapp.net";
+        app.contacts.insert(
+            id.into(),
+            crate::model::Contact {
+                id: id.into(),
+                push_name: Some("John".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(app.display_name(id), "~John");
+        assert_eq!(app.card_name(id), "John");
+    }
+
+    #[test]
+    fn send_contact_keeps_a_saved_contact_whose_chat_is_locked() {
+        let mut app = app();
+        let saved = "15550000001@s.whatsapp.net";
+        let unsaved = "15550000002@s.whatsapp.net";
+        app.contacts.clear();
+        app.contacts.insert(
+            saved.into(),
+            crate::model::Contact {
+                id: saved.into(),
+                full_name: Some("Saved Person".into()),
+                ..Default::default()
+            },
+        );
+        app.contacts.insert(
+            unsaved.into(),
+            crate::model::Contact {
+                id: unsaved.into(),
+                push_name: Some("Unsaved Person".into()),
+                ..Default::default()
+            },
+        );
+        // Known only by a profile name, as a group member is.
+        let group_only = "15550000003@s.whatsapp.net";
+        app.contacts.insert(
+            group_only.into(),
+            crate::model::Contact {
+                id: group_only.into(),
+                push_name: Some("Group Member".into()),
+                ..Default::default()
+            },
+        );
+        let unlocked = "15550000004@s.whatsapp.net";
+        app.chats = [saved, unsaved]
+            .map(|id| {
+                let mut chat = Chat::new(id.into(), "Locked".into());
+                chat.locked = true;
+                chat
+            })
+            .into();
+        app.chats
+            .push(Chat::new(unlocked.into(), "Unlocked".into()));
+        let offered: Vec<_> = crate::ui::dialogs::shareable_contacts(&app, "")
+            .into_iter()
+            .map(|contact| contact.id)
+            .collect();
+        assert_eq!(offered, [saved, unlocked]);
     }
 
     #[test]
