@@ -4612,7 +4612,7 @@ msgstr "Domyślnie ({})"
 #: src/ui/conversation.rs:1024
 #, rust-format
 msgid "{names} and {last} are typing…"
-msgstr "{names} i {last} pisą…"
+msgstr "{names} i {last} piszą…"
 
 # Translated ahead of the template
 #: src/ui/conversation.rs:1061 src/app.rs:3159
@@ -4860,12 +4860,12 @@ msgstr "Wczytywanie lokalnych motywów…"
 msgid ""
 "The selected theme is unavailable. Keeping the last usable appearance. See "
 "the log for details."
-msgstr "Wybrany motyw jest niedostępny. Zachowano ostatni użyteczny wygląd. Szczegły są w dzienniku."
+msgstr "Wybrany motyw jest niedostępny. Zachowano ostatni użyteczny wygląd. Szczegóły są w dzienniku."
 
 # Translated ahead of the template
 #: src/ui/settings.rs:352
 msgid "The themes folder could not be read. See the log for details."
-msgstr "Nie udało się odczytać folderu motywów. Szczegły są w dzienniku."
+msgstr "Nie udało się odczytać folderu motywów. Szczegóły są w dzienniku."
 
 # Translated ahead of the template
 #: src/ui/settings.rs:356
@@ -4886,7 +4886,7 @@ msgstr "Można wyświetlić maksymalnie 128 niestandardowych palet. Usuń częś
 msgid ""
 "The Omarchy palette could not be loaded. Keeping the last usable appearance. "
 "See the log for details."
-msgstr "Nie udało się wczytać palety Omarchy. Zachowano ostatni użyteczny wygląd. Szczegły są w dzienniku."
+msgstr "Nie udało się wczytać palety Omarchy. Zachowano ostatni użyteczny wygląd. Szczegóły są w dzienniku."
 
 # Translated ahead of the template
 #: src/ui/settings.rs:368
