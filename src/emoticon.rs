@@ -102,13 +102,16 @@ pub fn finished_before(text: &str, cursor: usize) -> Option<Finished> {
 }
 
 /// The message to send with its last word converted when that word is an
-/// emoticon: sending finishes it as a typed space would. `declined` is an
-/// emoticon the person turned back into text with Backspace, as
-/// [`Declined`] records it, which stays text.
-pub fn finish_message(text: &str, declined: Option<&Declined>) -> Option<String> {
+/// emoticon typed by hand: sending finishes it as a typed space would.
+/// `typed` is the emoticon last typed into this draft; a pasted one never
+/// matches it, so pasted text is sent as it is. `declined` are the
+/// emoticons Backspace turned back into text in this draft, which stay text.
+pub fn finish_message(text: &str, typed: Option<&Spot>, declined: &[Spot]) -> Option<String> {
     let end = text.trim_end().len();
     let found = word_ending_at(text, end)?;
-    if declined.is_some_and(|declined| declined.covers(text, &found)) {
+    if !typed.is_some_and(|typed| typed.covers(text, &found))
+        || declined.iter().any(|spot| spot.covers(text, &found))
+    {
         return None;
     }
     let mut converted = text.to_owned();
@@ -116,16 +119,39 @@ pub fn finish_message(text: &str, declined: Option<&Declined>) -> Option<String>
     Some(converted)
 }
 
-/// An emoticon the person kept as text by pressing Backspace right after
-/// it converted: the draft's text before it and the emoticon itself.
+/// The emoticon whose last character was just typed at `cursor` (a
+/// character offset): a whole word ending there, outside monospace.
+pub fn typed_at(text: &str, cursor: usize) -> Option<Spot> {
+    let end = byte_at(text, cursor);
+    if text[end..]
+        .chars()
+        .next()
+        .is_some_and(|next| !next.is_whitespace())
+    {
+        return None;
+    }
+    let found = word_ending_at(text, end)?;
+    Some(Spot::of(text, &found))
+}
+
+/// An emoticon at one place in a draft: the draft's text before it and the
+/// emoticon itself. It stays the same emoticon while the text before it
+/// does not change.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Declined {
+pub struct Spot {
     pub before: String,
     pub emoticon: String,
 }
 
-impl Declined {
-    /// Whether `found` in `text` is that same emoticon, still in place.
+impl Spot {
+    pub fn of(text: &str, found: &Finished) -> Self {
+        Self {
+            before: text[..found.start].to_owned(),
+            emoticon: found.emoticon.to_owned(),
+        }
+    }
+
+    /// Whether `found` in `text` is this same emoticon, still in place.
     pub fn covers(&self, text: &str, found: &Finished) -> bool {
         text.get(..found.start) == Some(self.before.as_str()) && found.emoticon == self.emoticon
     }
@@ -152,16 +178,20 @@ fn word_ending_at(text: &str, end: usize) -> Option<Finished> {
     })
 }
 
-/// Whether text continuing after `before` sits inside a monospace span:
-/// an open ```` ``` ```` block, or an open inline `` ` `` on the same line.
+/// Whether text continuing after `before` sits inside monospace, by the
+/// rules `markup::parse` draws with: a line holding only ```` ``` ```` opens
+/// or closes a block, and on the current line an unclosed ```` ``` ```` or
+/// `` ` `` opens a span.
 fn in_monospace(before: &str) -> bool {
-    let fences = before.matches("```").count();
-    if fences % 2 == 1 {
+    let mut lines = before.split('\n');
+    let line = lines.next_back().unwrap_or("");
+    let in_block = lines.fold(false, |open, line| open ^ (line.trim() == "```"));
+    if in_block {
         return true;
     }
-    let line = before.rsplit('\n').next().unwrap_or(before);
+    let triples = line.matches("```").count();
     let ticks = line.replace("```", "").matches('`').count();
-    ticks % 2 == 1
+    triples % 2 == 1 || ticks % 2 == 1
 }
 
 fn byte_at(text: &str, cursor: usize) -> usize {
@@ -216,7 +246,7 @@ mod tests {
 
     #[test]
     fn monospace_text_is_left_alone() {
-        for text in ["`<3 ", "say `a <3 ", "```\n<3 ", "```code\nx :) "] {
+        for text in ["`<3 ", "say `a <3 ", "```\n<3 ", "```\ncode\nx :) "] {
             assert_eq!(converts(text), None, "{text:?} should stay text");
         }
         assert_eq!(converts("`code` <3 "), Some("❤️"));
@@ -247,35 +277,74 @@ mod tests {
 
     #[test]
     fn sending_finishes_the_last_word() {
-        assert_eq!(finish_message("<3", None).as_deref(), Some("❤️"));
-        assert_eq!(
-            finish_message("see you :)", None).as_deref(),
-            Some("see you 🙂")
-        );
-        assert_eq!(
-            finish_message("night <3  ", None).as_deref(),
-            Some("night ❤️  ")
-        );
-        assert_eq!(finish_message("<30", None), None);
-        assert_eq!(finish_message("x<3", None), None);
-        assert_eq!(finish_message("https://", None), None);
-        assert_eq!(finish_message("`<3", None), None);
-        assert_eq!(finish_message(":) hi", None), None, "only the last word");
+        // Each draft's last word typed by hand, as the composer records it.
+        let send = |text: &str| {
+            let typed = typed_at(text.trim_end(), text.trim_end().chars().count());
+            finish_message(text, typed.as_ref(), &[])
+        };
+        assert_eq!(send("<3").as_deref(), Some("❤️"));
+        assert_eq!(send("see you :)").as_deref(), Some("see you 🙂"));
+        assert_eq!(send("night <3  ").as_deref(), Some("night ❤️  "));
+        assert_eq!(send("<30"), None);
+        assert_eq!(send("x<3"), None);
+        assert_eq!(send("https://"), None);
+        assert_eq!(send("`<3"), None);
+        assert_eq!(send(":) hi"), None, "only the last word");
     }
 
     #[test]
-    fn a_declined_emoticon_stays_text_when_sent() {
-        let declined = Declined {
+    fn a_pasted_last_word_is_sent_as_it_is() {
+        // Nothing was typed at the end of this draft: it was pasted.
+        assert_eq!(finish_message("hello <3", None, &[]), None);
+        // Typed elsewhere, at another place, is not this one either.
+        let typed = typed_at("<3", 2);
+        assert_eq!(finish_message("<3 hello <3", typed.as_ref(), &[]), None);
+    }
+
+    #[test]
+    fn typed_at_needs_the_whole_word_to_end_at_the_cursor() {
+        assert!(typed_at("hi <3", 5).is_some());
+        assert!(typed_at("hi <3 x", 5).is_some(), "a space follows");
+        assert_eq!(typed_at("hi <3x", 5), None, "the word goes on");
+        assert_eq!(typed_at("hi <", 4), None);
+        assert_eq!(typed_at("`<3", 3), None);
+    }
+
+    #[test]
+    fn declined_emoticons_stay_text_when_sent() {
+        let typed = typed_at("hi <3", 5);
+        let declined = [Spot {
             before: "hi ".into(),
             emoticon: "<3".into(),
-        };
-        assert_eq!(finish_message("hi <3", Some(&declined)), None);
-        assert_eq!(finish_message("hi <3 ", Some(&declined)), None);
+        }];
+        assert_eq!(finish_message("hi <3", typed.as_ref(), &declined), None);
+        assert_eq!(finish_message("hi <3 ", typed.as_ref(), &declined), None);
+        let typed = typed_at("hey <3", 6);
         assert_eq!(
-            finish_message("hey <3", Some(&declined)).as_deref(),
+            finish_message("hey <3", typed.as_ref(), &declined).as_deref(),
             Some("hey ❤️"),
             "another draft's text is not the declined one"
         );
+    }
+
+    #[test]
+    fn every_declined_emoticon_in_a_draft_is_kept() {
+        let declined = [
+            Spot {
+                before: "".into(),
+                emoticon: "<3".into(),
+            },
+            Spot {
+                before: "<3 ".into(),
+                emoticon: ":)".into(),
+            },
+        ];
+        let text = "<3 :)";
+        let typed = typed_at(text, 5);
+        assert_eq!(finish_message(text, typed.as_ref(), &declined), None);
+        // With `:)` deleted, `<3` is the last word, and still declined.
+        let typed = typed_at("<3", 2);
+        assert_eq!(finish_message("<3", typed.as_ref(), &declined), None);
     }
 
     #[test]

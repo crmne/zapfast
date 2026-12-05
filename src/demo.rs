@@ -17188,6 +17188,102 @@ mod tests {
         assert_eq!(app.composer, "");
     }
 
+    fn other_chat(app: &App) -> crate::model::ChatId {
+        app.chats
+            .iter()
+            .map(|chat| chat.id.clone())
+            .find(|id| Some(id) != app.open_chat.as_ref())
+            .expect("the demo has a second chat")
+    }
+
+    /// Review of #1319: a pasted emoticon is not converted on send either.
+    #[test]
+    fn a_pasted_last_word_is_sent_as_pasted() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+
+        frame_with(&mut app, &ctx, vec![egui::Event::Paste("hello <3".into())]);
+        render(&mut app, &ctx);
+        assert_eq!(send_with_enter(&mut app, &ctx), ["hello <3"]);
+        // Typing after the paste is typing again.
+        frame_with(&mut app, &ctx, vec![egui::Event::Paste("hello ".into())]);
+        type_by_hand(&mut app, &ctx, "<3");
+        assert_eq!(send_with_enter(&mut app, &ctx), ["hello ❤️"]);
+    }
+
+    /// Review of #1319: Backspace and a letter in one frame both land, as
+    /// ordinary editing, rather than the letter cancelling the undo.
+    #[test]
+    fn backspace_and_a_letter_in_one_frame_both_land() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+
+        type_by_hand(&mut app, &ctx, "<3 ");
+        assert_eq!(app.composer, "❤️ ");
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![
+                key(egui::Key::Backspace, egui::Modifiers::NONE),
+                egui::Event::Text("x".into()),
+            ],
+        );
+        render(&mut app, &ctx);
+        assert_eq!(app.composer, "❤️x");
+    }
+
+    /// Review of #1319: an emoticon kept as text belongs to its own chat's
+    /// draft, and outlives a visit to another chat.
+    #[test]
+    fn a_declined_emoticon_stays_with_its_chat() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        let first = app.open_chat.clone().expect("a chat is open");
+        let second = other_chat(&app);
+
+        type_by_hand(&mut app, &ctx, "<3 ");
+        backspace(&mut app, &ctx);
+        assert_eq!(app.composer, "<3 ");
+
+        app.actions.push(crate::model::Action::OpenChat(second));
+        render(&mut app, &ctx);
+        type_by_hand(&mut app, &ctx, "<3 ");
+        assert_eq!(app.composer, "❤️ ", "the other chat converts as usual");
+        assert_eq!(send_with_enter(&mut app, &ctx), ["❤️"]);
+
+        app.actions.push(crate::model::Action::OpenChat(first));
+        render(&mut app, &ctx);
+        assert_eq!(app.composer, "<3 ", "the first chat keeps its draft");
+        backspace(&mut app, &ctx);
+        assert_eq!(send_with_enter(&mut app, &ctx), ["<3"], "and its choice");
+    }
+
+    /// Review of #1319: every emoticon kept as text in a draft stays text.
+    #[test]
+    fn two_declined_emoticons_in_one_draft_both_stay_text() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+
+        type_by_hand(&mut app, &ctx, "<3 ");
+        backspace(&mut app, &ctx);
+        type_by_hand(&mut app, &ctx, ":) ");
+        backspace(&mut app, &ctx);
+        assert_eq!(app.composer, "<3 :) ");
+        for _ in 0..4 {
+            backspace(&mut app, &ctx);
+        }
+        assert_eq!(app.composer, "<3");
+        assert_eq!(send_with_enter(&mut app, &ctx), ["<3"]);
+    }
+
     #[test]
     fn pasted_emoticons_stay_text() {
         let mut app = app();

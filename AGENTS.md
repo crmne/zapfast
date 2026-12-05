@@ -393,10 +393,13 @@ protocol. These notes are for coding agents and new contributors.
 - `src/emoticon.rs` turns a typed emoticon (`<3`, `;-)`) into its emoji only
   once it is finished: a whole word, outside monospace, followed by a space or
   new line typed by hand (`Action::ReplaceEmoticon`), or the message's last
-  word when it is sent. Never as each character arrives (`<30` stays text,
-  #442) and never on paste. Backspace right after a conversion undoes it
-  (`Action::UndoEmoticon`, `App::emoticon_undo`) and the emoticon stays text
-  for that draft (`App::emoticon_declined`), which is why there is no setting.
+  word when it is sent, if that word was typed here (`App::emoticon_typed`).
+  Never as each character arrives (`<30` stays text, #442) and never on
+  paste. Monospace follows `markup::parse` (a line of just ```` ``` ````
+  opens a block). A lone Backspace right after a conversion undoes it
+  (`Action::UndoEmoticon`, `App::emoticon_undo`), and that emoticon stays
+  text in its own draft (`App::emoticon_declined`, per account, chat and
+  edit) until the draft is sent, which is why there is no setting.
 - `src/animation.rs` plays animated stickers and GIFs: WebP/GIF frames
   decode in-process, and so do MP4s (the `mp4` crate demuxes, `openh264`
   decodes the H.264 WhatsApp uses, samples converted from AVCC to Annex
