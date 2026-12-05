@@ -21,14 +21,18 @@ to make Enter add a line and send with Ctrl+Enter (Command+Enter on macOS).
 After five seconds without input, the text cursor stays visible without
 blinking; it starts blinking again when you use the window.
 The emoji picker stays open while you choose emoji and closes when you send
-the text.
+the text. Its search field finds emoji by name, by shortcode, and by
+English keyword.
 `*bold*`, `_italic_`, `~strike~`, and ```` ```monospace ```` ```` format
-like WhatsApp, and a message of nothing but emoji shows large. Select text in
-the composer and right-click (or press Shift+F10 while it is focused) for
-**Bold**, **Italic**, **Strikethrough**, or
-**Monospace**. Spaces at the edges of the selection stay outside the markers,
-and bold, italic and strikethrough mark each selected line. Formatting keeps
-the text selected and can be undone.
+like WhatsApp, and a message of nothing but emoji shows large. Right-click in
+the composer (or press Shift+F10 while it is focused) for **Cut**, **Copy**,
+**Select all** and **Paste**. Cut and Copy need a selection; Select all and
+Paste are always available, and Paste here stages copied files and pictures the
+same way Ctrl+V (Command+V on macOS) does. Below them are the formatting items:
+select text for **Bold**, **Italic**, **Strikethrough**, or **Monospace**.
+Spaces at the edges of the selection stay outside the markers, and bold, italic
+and strikethrough mark each selected line. Formatting keeps the text selected
+and can be undone.
 A line beginning with `> ` (greater-than and a space) is a block quote.
 Without the space, text such as `>.<` stays literal.
 Paste text with Ctrl+V (Command+V on macOS) or Shift+Insert, as in other
@@ -82,8 +86,11 @@ someone reacts to one of your messages, the chat moves to the top of the list.
 
 **Development builds** show a compact badge with the three most-used reaction
 emojis and the total count. Hover for a quick list, or click the badge to see
-every person grouped by emoji. Click **You** in that list to remove your
-reaction; use React to add or change it.
+every person grouped by emoji, each with their emoji at the right when people
+chose different ones. In a chat you can send to, click an emoji in the
+summary at the top of that list to react with the same emoji (yours is
+ringed, and clicking it takes your reaction back), or click **You** in the
+list to remove your reaction.
 Editing uses the composer. Press Escape to cancel. If WhatsApp refuses an
 edit, the message keeps its earlier text.
 
@@ -198,10 +205,10 @@ with a small bar at its left marking how many pins there are and which one is
 shown. Click the line to open that message; the line then moves on to the next
 pin, so repeated clicks walk through them all.
 A pinned message carries a pin beside its time, and the chat shows a notice
-where the pin was made, naming who made it. Pins made on your phone or by
-others arrive the same way. A pin leaves when it expires, and a message
-deleted here or for everyone stops being a pin, even if its pin arrives
-again later.
+where the pin was made, naming who made it when known. ZapFast also restores
+pins included in the history your phone shares when you link. A pin leaves
+when it expires. Deleting a message here or for everyone removes its pin,
+even if that pin arrives again later.
 
 ## Stickers
 
@@ -227,8 +234,9 @@ Right-click a sticker in a chat or the picker to add it to your
 or unfavorite on either side follows on the other.
 
 Click a downloaded sticker in a chat to see it on its own, larger and playing
-if it is animated, with **Add to favorites** or **Remove from favorites** below
-it. Click the sticker or outside it, or press Escape, to close it.
+if it is animated, with the name and publisher of its pack when the sticker
+carries them, and **Add to favorites** or **Remove from favorites** below it.
+Click the sticker or outside it, or press Escape, to close it.
 
 Type in the search field to find stickers by emoji (😂), by a word that names
 an emoji ("laugh", "duck"), or by pack name, ignoring case and accents (`cafe`
@@ -284,8 +292,10 @@ normal composer stays below the preview for your caption, emoji and mentions;
 Send is at the right of the file strip. Enter still follows your send-key
 setting. To reply with an attachment, start a reply and then attach the file.
 When sending several files, the caption and reply quote belong to the first
-one. Hover a tile to remove that file. Escape or the review area's close button
-discards all staged files, the caption and its reply quote.
+one. Hover a tile to remove that file. Click the review area's close button or
+press Escape to remove all staged files. If emoji or mention suggestions are
+open, Escape closes those first. Press Escape again to remove the files. Any
+text, mentions and reply quote stay in the composer.
 
 With exactly one supported photo (JPEG, PNG, or WebP) staged, select
 the **View once** icon (a 1 inside a dashed circle) beside the caption. It lights
@@ -344,7 +354,8 @@ starts from your original with the crop you chose, so you can widen it back out
 without a second pass over the picture.
 
 Pictures and videos sent as a WhatsApp album appear together in a grid, and so
-do four or more photos in a row from one person on one day, without captions.
+do four or more photos in a row from one person on one day, without captions,
+when each one follows the previous within two minutes.
 Otherwise only
 items with the same protocol album identity, sender and local calendar date
 are grouped. A reply shared by several items appears once above the grid;
@@ -358,6 +369,10 @@ individual failures; **Save all…** copies downloaded files to a folder
 without replacing existing files. Open an item to view it individually, and
 right-click it to reply to, react to, forward or delete that item alone. A
 download that fails marks only its own item; click it to retry.
+
+A document shows its name on up to two lines, so files whose long names start
+alike can be told apart. A name longer than that is cut at the end of the
+second line; point at the document to see it whole.
 
 Incoming attachments up to 64 MiB download when they enter view if automatic
 downloads are on, or on click. Visible stickers download automatically even
@@ -507,13 +522,16 @@ videos and interactive-card images run along the bottom: click one, press the
 Left and Right arrow keys, or hover over the viewer and click the previous and
 next arrows at the window’s edges to move between them. Downloaded photos and
 videos get a small local preview when the message did not include a thumbnail.
-Very large sources may keep a placeholder in the strip to limit memory use. The
-header replies, reacts,
-forwards, saves or downloads, and shows the message in the chat. A click on the
-empty space around the picture, or Escape, closes the viewer. It also closes
+Very large sources may keep a placeholder in the strip to limit memory use. In a
+group the header names the sender before the group’s own name, so an album that
+mixes several people’s pictures says who sent the one on screen; a one-to-one
+chat keeps its person’s name. The header replies, reacts, forwards, saves or
+downloads, and shows the message in the chat. A click on the
+empty space around the picture, at any zoom, or Escape, closes the viewer. It also closes
 when its chat is removed, becomes locked outside the unlocked folder, or when
 you close the locked folder. **Save as…** in a downloaded attachment's
-right-click menu keeps a copy wherever you choose.
+right-click menu keeps a copy wherever you choose. **Show in folder** opens
+the attachment's folder and selects the file when the file manager supports it.
 
 A motion photo has a play button in its corner. Click it to download the short
 clip to the local cache and play it over the photo, muted and in a loop; click
@@ -731,6 +749,17 @@ anything else, such as an extension, is refused rather than dropped. ZapFast
 asks WhatsApp whether the number is registered before it opens the chat, and
 a failed check can be retried. Add a name instead to save the contact.
 
+A number that starts with `+` or `00` is used as it is. A number typed or
+clicked without either is read the way someone in your account's country
+would dial it, so a local number such as `06 12 34 56 78` on a French account
+gets France's code, and a leading `0` that is part of the number, as on
+Italian landlines, stays. Digits that only make sense as an international
+number, such as `44 7400 123456`, stay international. When a number makes
+sense both ways, the local reading wins only if it starts with your country's
+trunk prefix (the `0` or `8` dialled before an area code) or only it can be a
+mobile number; otherwise it stays international. A `+` and the country code
+always settle it.
+
 To make a group, open **New chat** and choose **New group**. Each contact gets a
 check box: search for a name, check the person, and search for the next; the
 people you pick appear above the list, and clicking one there takes them off
@@ -915,7 +944,9 @@ with that number or to copy the number as it is written.
 
 ZapFast registers the `whatsapp:` and `wa:` schemes, so a link that names a
 chat opens that chat here. This works from a terminal, a script, or anything
-else that hands a link to the desktop.
+else that hands a link to the desktop. On Windows the `.msi` installer
+registers `whatsapp:` links, unless another program already opens them; a
+copy run from the `.zip` registers nothing.
 
 ```sh
 xdg-open 'whatsapp://send?phone=20123456789'
@@ -1030,6 +1061,10 @@ lets you open the first window from the menu-bar menu. On Linux and
 Windows, notifications show the chat picture. On Linux, Windows, and macOS, a
 click on a notification opens the chat at the message it announced. This holds for the 32 most recent tracked notifications on all three platforms;
 older notifications remain in system history without a message click listener.
+On Linux, when the click brings the window back from the tray, or reopens it
+on Wayland to bring it forward, the window uses the activation token the
+desktop sent with the click, so GNOME's busy cursor stops as soon as it
+appears.
 Reading a chat removes its tracked notifications, including Windows toasts.
 On Windows, while every display is off, ZapFast leaves new-message notifications
 to the phone instead of queuing desktop banners to appear when the display turns on.
