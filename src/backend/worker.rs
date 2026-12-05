@@ -2697,7 +2697,7 @@ impl Worker {
     fn refresh_communities(&mut self) {
         let Some(client) = self.client.clone() else {
             self.emit(Event::CommunitiesRefreshFailed(
-                "Not connected to WhatsApp.".to_owned(),
+                crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
             ));
             return;
         };
@@ -2825,7 +2825,9 @@ impl Worker {
             self.emit(Event::SubgroupJoined {
                 community,
                 subgroup,
-                error: Some("Not connected to WhatsApp.".to_owned()),
+                error: Some(
+                    crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                ),
             });
             return;
         };

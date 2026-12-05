@@ -5,12 +5,32 @@ use egui::{
 };
 
 use crate::app::App;
-use crate::i18n::gettext;
+use crate::i18n::{Locale, gettext, ngettext};
 use crate::model::{Action, Chat, CommunityInfo, CommunitySubgroup};
 use crate::theme::{self, Icon, Palette};
 
 use super::focus::{Stop, TabStop};
 use super::widgets;
+
+fn groups_count_label(locale: Locale, count: usize) -> String {
+    ngettext(
+        locale,
+        "{} group",
+        "{} groups",
+        u32::try_from(count).unwrap_or(u32::MAX),
+    )
+    .replace("{}", &count.to_string())
+}
+
+fn members_count_label(locale: Locale, count: usize) -> String {
+    ngettext(
+        locale,
+        "{} member",
+        "{} members",
+        u32::try_from(count).unwrap_or(u32::MAX),
+    )
+    .replace("{}", &count.to_string())
+}
 
 /// Accent tint for Announcements badges (emerald/teal).
 pub const ANNOUNCEMENTS_COLOR: Color32 = Color32::from_rgb(20, 184, 166);
@@ -234,6 +254,7 @@ fn community_card(
     } else {
         palette.surface
     };
+    let locale = app.locale;
     let visible_count = visible_subgroups(app, community).len();
 
     Frame::new()
@@ -254,7 +275,11 @@ fn community_card(
                     egui::Role::Button,
                     ui.is_enabled(),
                     selected,
-                    format!("{} ({} groups)", community.name, visible_count),
+                    format!(
+                        "{} ({})",
+                        community.name,
+                        groups_count_label(locale, visible_count)
+                    ),
                 )
             });
             if ui.is_rect_visible(header_rect) {
@@ -293,10 +318,14 @@ fn community_card(
                 title.paint(ui, pos2(text_left, header_rect.top() + 7.0), palette.text);
 
                 let meta = match (visible_count, community.participant_count) {
-                    (g, Some(m)) if g > 0 => format!("{g} groups · {m} members"),
-                    (g, None) if g > 0 => format!("{g} groups"),
-                    (_, Some(m)) => format!("{m} members"),
-                    _ => "Community".to_owned(),
+                    (g, Some(m)) if g > 0 => format!(
+                        "{} · {}",
+                        groups_count_label(locale, g),
+                        members_count_label(locale, m as usize)
+                    ),
+                    (g, None) if g > 0 => groups_count_label(locale, g),
+                    (_, Some(m)) => members_count_label(locale, m as usize),
+                    _ => gettext(locale, "Community").into_owned(),
                 };
                 let meta_line =
                     widgets::line(ui, &meta, theme::regular(11.5), palette.dim, text_width, 1);
@@ -359,12 +388,12 @@ fn community_card(
                     ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
                 let view_resp = view_resp.tab_stop(next_stop(stop_index, Stop::CommunityList));
                 theme::reveal_focus(&view_resp);
-                let view_label = format!("View all ({visible_count})");
+                let view_label = format!("{} ({visible_count})", gettext(locale, "View all"));
                 view_resp.widget_info(|| {
                     egui::WidgetInfo::labeled(
                         egui::Role::Button,
                         ui.is_enabled(),
-                        format!("{view_label} in {}", community.name),
+                        format!("{view_label} · {}", community.name),
                     )
                 });
                 if ui.is_rect_visible(view_rect) {
@@ -424,6 +453,7 @@ fn subgroup_compact_row(
     if is_locked(app, &sg.id) {
         return;
     }
+    let locale = app.locale;
     let active = app.open_chat.as_deref() == Some(sg.id.as_str());
     let chat = visible_chat(app, &sg.id).filter(|c| !c.left).cloned();
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
@@ -434,12 +464,12 @@ fn subgroup_compact_row(
     };
     theme::reveal_focus(&resp);
     let title_text = if is_announcements {
-        "Announcements"
+        gettext(locale, "Announcements").into_owned()
     } else {
-        sg.name.as_str()
+        sg.name.clone()
     };
     resp.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, title_text)
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, &title_text)
     });
     if ui.is_rect_visible(rect) {
         if active {
@@ -502,7 +532,7 @@ fn subgroup_compact_row(
         } else {
             theme::medium(13.0)
         };
-        let title_line = widgets::line(ui, title_text, title_font, palette.text, title_width, 1);
+        let title_line = widgets::line(ui, &title_text, title_font, palette.text, title_width, 1);
         title_line.paint(ui, pos2(left, rect.top() + 6.0), palette.text);
 
         let mut badge_right = right;
@@ -528,8 +558,8 @@ fn subgroup_compact_row(
             }
         } else {
             sg.participant_count
-                .map(|n| format!("{n} members"))
-                .unwrap_or_else(|| "Not joined".to_owned())
+                .map(|n| members_count_label(locale, n as usize))
+                .unwrap_or_else(|| gettext(locale, "Not joined").into_owned())
         };
         if !preview_text.is_empty() {
             let preview_color = if unread {
@@ -567,6 +597,7 @@ fn subgroup_compact_row(
 /// Central-pane overview for the Communities tab when no chat is open.
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
+    let locale = app.locale;
     let selected = app
         .selected_community
         .as_deref()
@@ -578,8 +609,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ui,
             &palette,
             Icon::Users,
-            "Communities",
-            "Choose a community on the left to inspect its announcements and groups.",
+            gettext(locale, "Communities").as_ref(),
+            gettext(
+                locale,
+                "Choose a community on the left to inspect its announcements and groups.",
+            )
+            .as_ref(),
         );
         return;
     };
@@ -641,10 +676,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         ui.add_space(12.0);
                         ui.vertical(|ui| {
                             theme::text(ui, &community.name, theme::bold(20.0), palette.text);
-                            let mut meta = vec!["Community".to_owned()];
-                            meta.push(format!("{visible_count} groups"));
+                            let mut meta = vec![gettext(locale, "Community").into_owned()];
+                            meta.push(groups_count_label(locale, visible_count));
                             if let Some(members) = community.participant_count {
-                                meta.push(format!("{members} members"));
+                                meta.push(members_count_label(locale, members as usize));
                             }
                             theme::text(
                                 ui,
@@ -656,7 +691,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     });
 
                     // Action bar
-                    let locale = app.locale;
                     ui.horizontal(|ui| {
                         if let Some(announce) = visible_announcements(app, &community) {
                             let joined_announce = is_joined(app, &announce.id);
@@ -727,7 +761,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     if !joined.is_empty() {
                         theme::text(
                             ui,
-                            format!("Groups you're in ({})", joined.len()),
+                            format!("{} ({})", gettext(locale, "Groups you're in"), joined.len()),
                             theme::semibold(13.5),
                             palette.secondary,
                         );
@@ -756,7 +790,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     if !unjoined.is_empty() {
                         theme::text(
                             ui,
-                            format!("Groups you can join ({})", unjoined.len()),
+                            format!(
+                                "{} ({})",
+                                gettext(locale, "Groups you can join"),
+                                unjoined.len()
+                            ),
                             theme::semibold(13.5),
                             palette.secondary,
                         );
@@ -786,6 +824,7 @@ fn unjoined_subgroup_row(
     sg: &CommunitySubgroup,
     stop: Stop,
 ) {
+    let locale = app.locale;
     let joining = app.joining_subgroups.contains(&sg.id);
     ui.horizontal(|ui| {
         let picture = app.avatar(&sg.id);
@@ -796,30 +835,25 @@ fn unjoined_subgroup_row(
             if let Some(count) = sg.participant_count {
                 theme::text(
                     ui,
-                    format!("{count} members"),
+                    members_count_label(locale, count as usize),
                     theme::regular(11.5),
                     palette.dim,
                 );
             }
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let button = theme::pill_button(
-                ui,
-                palette,
-                if joining { "Joining…" } else { "Join" },
-                !joining,
-            )
-            .tab_stop(stop);
+            let label = if joining {
+                gettext(locale, "Joining…")
+            } else {
+                gettext(locale, "Join")
+            };
+            let button = theme::pill_button(ui, palette, label.as_ref(), !joining).tab_stop(stop);
             theme::reveal_focus(&button);
             button.widget_info(|| {
                 egui::WidgetInfo::labeled(
                     egui::Role::Button,
                     !joining,
-                    if joining {
-                        format!("Joining {}", sg.name)
-                    } else {
-                        format!("Join {}", sg.name)
-                    },
+                    format!("{label} {}", sg.name),
                 )
             });
             if !joining && button.clicked() {
@@ -840,6 +874,7 @@ pub fn switcher_popup(
     active_chat_id: &str,
 ) {
     let palette = app.palette;
+    let locale = app.locale;
     let visible = visible_subgroups(app, community);
     ui.spacing_mut().item_spacing.y = 4.0;
 
@@ -868,7 +903,11 @@ pub fn switcher_popup(
             name.paint(ui, rect.min, palette.text);
             theme::text(
                 ui,
-                format!("Community · {} groups", visible.len()),
+                format!(
+                    "{} · {}",
+                    gettext(locale, "Community"),
+                    groups_count_label(locale, visible.len())
+                ),
                 theme::regular(11.0),
                 palette.dim,
             );
@@ -889,16 +928,16 @@ pub fn switcher_popup(
                     ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
                 theme::reveal_focus(&resp);
                 let title_text = if sg.is_default_sub_group {
-                    "Announcements"
+                    gettext(locale, "Announcements").into_owned()
                 } else {
-                    sg.name.as_str()
+                    sg.name.clone()
                 };
                 resp.widget_info(|| {
                     egui::WidgetInfo::selected(
                         egui::Role::Button,
                         ui.is_enabled(),
                         is_active,
-                        title_text,
+                        &title_text,
                     )
                 });
                 if ui.is_rect_visible(rect) {
@@ -955,7 +994,7 @@ pub fn switcher_popup(
                         badge_right -= w + 6.0;
                     } else if !joined {
                         let tag = ui.painter().layout_no_wrap(
-                            "Join".to_owned(),
+                            gettext(locale, "Join").into_owned(),
                             theme::medium(11.0),
                             palette.accent,
                         );
@@ -972,7 +1011,7 @@ pub fn switcher_popup(
 
                     let title = widgets::line(
                         ui,
-                        title_text,
+                        &title_text,
                         theme::medium(12.5),
                         palette.text,
                         (badge_right - left).max(30.0),
@@ -987,8 +1026,8 @@ pub fn switcher_popup(
                             .unwrap_or_default()
                     } else {
                         sg.participant_count
-                            .map(|n| format!("{n} members"))
-                            .unwrap_or_else(|| "Not joined".to_owned())
+                            .map(|n| members_count_label(locale, n as usize))
+                            .unwrap_or_else(|| gettext(locale, "Not joined").into_owned())
                     };
                     if !sub.is_empty() {
                         let sub_line = widgets::line(
@@ -1020,7 +1059,12 @@ pub fn switcher_popup(
         });
 
     widgets::menu_separator(ui, &palette);
-    if widgets::menu_item(ui, &palette, Some(Icon::Users), "View community") {
+    if widgets::menu_item(
+        ui,
+        &palette,
+        Some(Icon::Users),
+        gettext(locale, "View community").as_ref(),
+    ) {
         app.actions
             .push(Action::OpenCommunity(community.id.clone()));
         ui.close();
@@ -1036,9 +1080,15 @@ pub fn info_section(
     is_announcements: bool,
 ) {
     let palette = app.palette;
+    let locale = app.locale;
     let visible = visible_subgroups(app, community);
     ui.add_space(6.0);
-    theme::text(ui, "Community", theme::medium(12.5), palette.secondary);
+    theme::text(
+        ui,
+        gettext(locale, "Community").as_ref(),
+        theme::medium(12.5),
+        palette.secondary,
+    );
     Frame::new()
         .fill(palette.surface)
         .stroke(Stroke::new(1.0, palette.outline))
@@ -1059,9 +1109,12 @@ pub fn info_section(
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
                     theme::text(ui, &community.name, theme::semibold(13.5), palette.text);
+                    let groups = groups_count_label(locale, visible.len());
                     let meta = match community.participant_count {
-                        Some(m) => format!("{} groups · {m} members", visible.len()),
-                        None => format!("{} groups", visible.len()),
+                        Some(m) => {
+                            format!("{groups} · {}", members_count_label(locale, m as usize))
+                        }
+                        None => groups,
                     };
                     theme::text(ui, &meta, theme::regular(11.5), palette.dim);
                 });
@@ -1073,7 +1126,12 @@ pub fn info_section(
 
             if !is_announcements
                 && let Some(announce) = visible_announcements(app, community)
-                && widgets::menu_item(ui, &palette, Some(Icon::Bell), "Open Announcements")
+                && widgets::menu_item(
+                    ui,
+                    &palette,
+                    Some(Icon::Bell),
+                    gettext(locale, "Open Announcements").as_ref(),
+                )
             {
                 if is_joined(app, &announce.id) {
                     app.actions.push(Action::OpenChat(announce.id.clone()));
@@ -1100,7 +1158,7 @@ pub fn info_section(
                 widgets::menu_separator(ui, &palette);
                 theme::text(
                     ui,
-                    format!("Other groups ({other_total})"),
+                    format!("{} ({other_total})", gettext(locale, "Other groups")),
                     theme::medium(11.5),
                     palette.dim,
                 );
@@ -1109,7 +1167,7 @@ pub fn info_section(
                     let label = if joined {
                         sg.name.clone()
                     } else {
-                        format!("{} (Join)", sg.name)
+                        format!("{} ({})", sg.name, gettext(locale, "Join"))
                     };
                     if widgets::menu_item(ui, &palette, Some(Icon::Users), &label) {
                         if joined {
@@ -1125,7 +1183,12 @@ pub fn info_section(
             }
 
             widgets::menu_separator(ui, &palette);
-            if widgets::menu_item(ui, &palette, Some(Icon::ChevronRight), "View community") {
+            if widgets::menu_item(
+                ui,
+                &palette,
+                Some(Icon::ChevronRight),
+                gettext(locale, "View community").as_ref(),
+            ) {
                 app.actions
                     .push(Action::OpenCommunity(community.id.clone()));
             }

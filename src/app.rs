@@ -3992,7 +3992,10 @@ impl App {
             Event::CommunitiesRefreshFailed(error) => {
                 self.communities_loading = false;
                 if live {
-                    self.toast_error(format!("Could not refresh communities: {error}"));
+                    let message =
+                        crate::i18n::gettext(self.locale, "Could not refresh communities: {error}")
+                            .replace("{error}", &error);
+                    self.toast_error(message);
                 }
             }
             Event::SubgroupJoined {
@@ -4005,7 +4008,9 @@ impl App {
                     if let Some(error) = error {
                         self.toast_error(error);
                     } else {
-                        self.toast("Joined community group.");
+                        self.toast(
+                            crate::i18n::gettext(self.locale, "Joined community group.").as_ref(),
+                        );
                         self.actions.push(Action::OpenChat(subgroup));
                     }
                 }
