@@ -21913,6 +21913,108 @@ mod tests {
         assert!(!button_disabled(&mut app, &ctx, "Save contact"));
     }
 
+    /// Settings > Account keeps its buttons off our name and number in every
+    /// language and window width: beside the profile when they fit, on a row
+    /// of their own when not (#1303). The name is long, so it fills the room
+    /// it is given and any button drawn into that room touches it.
+    #[test]
+    fn account_buttons_never_cover_the_profile() {
+        fn texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => out.push((
+                    text.galley.text().to_owned(),
+                    egui::Rect::from_min_size(text.pos, text.galley.size()),
+                )),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+                _ => {}
+            }
+        }
+        let name = "Maria Eduarda dos Santos Oliveira Pereira";
+        for locale in crate::i18n::Locale::ALL {
+            // Down to the narrowest window ZapFast allows.
+            for width in [1180.0, 900.0, 720.0, 400.0] {
+                let mut app = app();
+                app.locale = locale;
+                app.me_name = Some(name.to_owned());
+                let ctx = egui::Context::default();
+                app.attach(&ctx);
+                apply_flags(&mut app, Some("settings"));
+                let me = app.me.clone().expect("the demo is linked");
+                let phone = crate::model::phone_of(&me)
+                    .map(crate::util::phone)
+                    .unwrap_or(me);
+                let mut drawn = Vec::new();
+                // Tall enough that the Account section is on screen in every
+                // language, whose longer labels make the page longer.
+                for _ in 0..3 {
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 10_000.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            let ctx = ui.ctx().clone();
+                            app.background_frame(&ctx);
+                            app.frame_ui(ui);
+                        },
+                    );
+                    output.textures_delta.clear();
+                    drawn = output.shapes.iter().fold(Vec::new(), |mut out, clipped| {
+                        texts(&clipped.shape, &mut out);
+                        out
+                    });
+                }
+                let find = |text: &str| {
+                    drawn
+                        .iter()
+                        .find(|(drawn, _)| drawn == text)
+                        .map(|(_, rect)| *rect)
+                        .unwrap_or_else(|| panic!("{locale:?} at {width}: {text:?} is not drawn"))
+                };
+                let named = find(name);
+                let profile = [named, find(&phone)];
+                let buttons: Vec<(String, egui::Rect)> = ["Add account", "Unlink this computer"]
+                    .into_iter()
+                    .map(|label| {
+                        let label = crate::i18n::gettext(locale, label).to_string();
+                        let rect = find(&label);
+                        (label, rect)
+                    })
+                    .collect();
+                for (label, button) in &buttons {
+                    for line in profile {
+                        assert!(
+                            !button.intersects(line),
+                            "{locale:?} at {width}: {label:?} at {button:?} covers {line:?}"
+                        );
+                    }
+                    assert!(
+                        button.right() <= width,
+                        "{locale:?} at {width}: {label:?} at {button:?} runs off the window"
+                    );
+                    // Beside the name, the pencil after it keeps its room up
+                    // to the button's own edge: `soft_button` draws 12 points
+                    // of padding and a 15-point icon with a 6-point gap before
+                    // its label.
+                    let edge = button.left() - (12.0 + 15.0 + 6.0);
+                    if button.y_range().intersects(named.y_range()) {
+                        assert!(
+                            edge >= named.right() + crate::ui::settings::ACCOUNT_PENCIL_ROOM,
+                            "{locale:?} at {width}: {label:?} from {edge} leaves the pencil after {named:?} no room"
+                        );
+                    }
+                }
+                assert!(
+                    !buttons[0].1.intersects(buttons[1].1),
+                    "{locale:?} at {width}: the buttons overlap: {buttons:?}"
+                );
+            }
+        }
+    }
+
     /// The chat list's menu is as wide as its longest label in the reader's
     /// language, so a label that runs longer than its English is drawn whole
     /// (#1162).
