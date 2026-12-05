@@ -681,12 +681,18 @@ pub fn search_key(text: &str) -> String {
     );
     // A word-final Σ lowercases to ς, which would never match a query typed
     // with Σ: both forms become σ so one sigma matches the other. ß becomes
-    // ss, as full case folding does, so "Weiß" matches "WEISS" typed.
+    // ss, as full case folding does, so "Weiß" matches "WEISS" typed. The
+    // Turkish dotless ı becomes i, as İ already does once its dot is
+    // stripped, so "Aydın" matches "aydin" or "AYDIN" typed on any layout.
     stripped
         .to_lowercase()
         .replace('ß', "ss")
         .chars()
-        .map(|c| if c == 'ς' { 'σ' } else { c })
+        .map(|c| match c {
+            'ς' => 'σ',
+            'ı' => 'i',
+            _ => c,
+        })
         .collect()
 }
 
@@ -1336,6 +1342,11 @@ mod tests {
             ("がくと", "かくと"),
             ("Weiß", "WEISS"),
             ("STRAẞE", "strasse"),
+            ("Aydın Yıldız", "aydin yildiz"),
+            ("Işık", "IŞIK"),
+            ("Çağrı", "cagri"),
+            ("İzmir", "izmir"),
+            ("Ilgın", "ılgın"),
         ] {
             assert_eq!(search_key(name), search_key(typed), "{name}");
         }
