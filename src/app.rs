@@ -597,6 +597,9 @@ pub struct App {
     pub(crate) info_members: Option<(ChatId, Vec<(String, String)>)>,
     /// Live filter typed inside the expanded group members view.
     pub(crate) info_members_search: String,
+    /// Monotonic counter bumped whenever `info_members_search` is cleared so
+    /// the search field drops its egui undo history before the next edit.
+    pub(crate) info_members_search_epoch: u64,
     /// The shown group's invite link, asked for when its row is drawn and
     /// dropped with the panel: it is a secret, never kept longer.
     pub info_invite: Option<(ChatId, crate::group_admin::LinkState)>,
@@ -1690,6 +1693,7 @@ impl App {
             info_media_failed: false,
             info_members: None,
             info_members_search: String::new(),
+            info_members_search_epoch: 0,
             info_invite: None,
             info_focus: None,
             chat_search: String::new(),
@@ -6010,7 +6014,7 @@ impl App {
             // when this chat cannot be asked for yet.
             self.reset_info_media();
             self.info_members = None;
-            self.info_members_search.clear();
+            self.clear_info_members_search();
             self.info_invite = None;
             self.revalidate_avatar(&chat, true, Instant::now());
             self.info = Some(InfoPanel {
@@ -6019,9 +6023,18 @@ impl App {
             });
             self.request_info_media();
         } else if let Some(info) = self.info.as_mut() {
+            let left_members = info.view != InfoView::Overview;
             info.view = InfoView::Overview;
+            if left_members {
+                self.clear_info_members_search();
+            }
             self.request_info_media_if_unloaded();
         }
+    }
+
+    fn clear_info_members_search(&mut self) {
+        self.info_members_search.clear();
+        self.info_members_search_epoch = self.info_members_search_epoch.wrapping_add(1);
     }
 
     /// Asks for the panel's listing when it may be listed and nothing is
@@ -6052,7 +6065,7 @@ impl App {
         self.info = None;
         self.reset_info_media();
         self.info_members = None;
-        self.info_members_search.clear();
+        self.clear_info_members_search();
         self.info_invite = None;
         self.info_focus = None;
         self.contact_edit = None;
@@ -10460,10 +10473,11 @@ impl App {
                         (InfoView::Members, InfoView::Overview) => Some(InfoFocus::MembersRow),
                         _ => None,
                     };
-                    if info.view != view {
-                        self.info_members_search.clear();
-                    }
+                    let changed = info.view != view;
                     info.view = view;
+                    if changed {
+                        self.clear_info_members_search();
+                    }
                 }
             }
             Action::RetryInfoMedia => self.request_info_media(),

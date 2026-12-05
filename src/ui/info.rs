@@ -35,11 +35,11 @@ const ACTION_STOP: u8 = 3;
 const BLOCK_STOP: u8 = 9;
 pub const MEDIA_ROW_STOP: u8 = 10;
 const PERMISSIONS_STOP: u8 = 11;
-const ADD_MEMBERS_STOP: u8 = 12;
-const COPY_LINK_STOP: u8 = 13;
-const RESET_LINK_STOP: u8 = 14;
-const MEMBERS_VIEW_STOP: u8 = 15;
-const MEMBERS_SEARCH_STOP: u8 = 16;
+const MEMBERS_VIEW_STOP: u8 = 12;
+const MEMBERS_SEARCH_STOP: u8 = 13;
+const ADD_MEMBERS_STOP: u8 = 14;
+const COPY_LINK_STOP: u8 = 15;
+const RESET_LINK_STOP: u8 = 16;
 const TAB_STOP: u8 = 20;
 const LEAVE_STOP: u8 = 30;
 const RETRY_STOP: u8 = 31;
@@ -1083,11 +1083,17 @@ fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: 
     }
 }
 
+fn members_search_id(id: &str) -> egui::Id {
+    egui::Id::unique(("info-members-search", id))
+}
+
 /// Full-height, searchable member list for a group or community subgroup.
 fn members_view(app: &mut App, ui: &mut egui::Ui, id: &str) {
     let palette = app.palette;
     let locale = app.locale;
-    let shown = Shown::of(app, id);
+    let can_add = app
+        .chat(id)
+        .is_some_and(crate::model::Chat::can_add_members);
     let Some(members) = take_info_members(app, id) else {
         return;
     };
@@ -1111,13 +1117,24 @@ fn members_view(app: &mut App, ui: &mut egui::Ui, id: &str) {
         .inner_margin(Margin::symmetric(MARGIN as i8, 10))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
+            let search_id = members_search_id(id);
+            let epoch_id = search_id.with("undo-epoch");
+            let prev_epoch = ui.ctx().data(|data| data.get_temp::<u64>(epoch_id));
+            if prev_epoch != Some(app.info_members_search_epoch) {
+                if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), search_id) {
+                    state.clear_undoer();
+                    egui::TextEdit::store_state(ui.ctx(), search_id, state);
+                }
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(epoch_id, app.info_members_search_epoch));
+            }
             let search_hint = crate::i18n::gettext(locale, "Search members");
             let mut query = std::mem::take(&mut app.info_members_search);
             widgets::search_field(
                 ui,
                 locale,
                 &palette,
-                egui::Id::unique(("info-members-search", id)),
+                search_id,
                 &mut query,
                 &search_hint,
                 ui.available_width(),
@@ -1128,15 +1145,17 @@ fn members_view(app: &mut App, ui: &mut egui::Ui, id: &str) {
             let trimmed = app.info_members_search.trim();
             let needle = crate::util::search_key(trimmed);
             let phone_shaped = !trimmed.is_empty()
-                && trimmed
-                    .chars()
-                    .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | ' ' | '(' | ')' | '.'));
+                && trimmed.chars().all(|c| {
+                    c.is_ascii_digit()
+                        || c.is_whitespace()
+                        || matches!(c, '+' | '-' | '(' | ')' | '.')
+                });
             let digits: String = if phone_shaped {
                 trimmed.chars().filter(char::is_ascii_digit).collect()
             } else {
                 String::new()
             };
-            if shown.can_add && needle.is_empty() {
+            if can_add && needle.is_empty() {
                 let label = crate::i18n::gettext(locale, "Add members");
                 let response = nav_row(app, ui, Icon::UserPlus, &label, ADD_MEMBERS_STOP);
                 if response.clicked() {
@@ -2795,8 +2814,8 @@ mod tests {
             "member search field must be reachable via Tab"
         );
 
-        // Formatted phone-number search matches the member's JID digits.
-        app.info_members_search = "+1 555 000 0015".into();
+        // Formatted phone-number search (including nonbreaking spaces) matches JID digits.
+        app.info_members_search = "+1\u{00A0}555\u{00A0}000\u{00A0}0015".into();
         let _ = draw(&mut app);
         let by_phone = draw(&mut app);
         let phone_labels: Vec<String> = by_phone
@@ -2864,6 +2883,26 @@ mod tests {
             "{filtered_labels:?}"
         );
 
+        // Seed undo history on the search field, leave Members, and verify undo is cleared on return.
+        let search_id = members_search_id(group_id);
+        let seeded = egui::TextEdit::load_state(&ctx, search_id).unwrap_or_default();
+        seeded
+            .undoer()
+            .add_undo(&(egui::text::CCursorRange::default(), "jose".to_owned()));
+        egui::TextEdit::store_state(&ctx, search_id, seeded);
+
+        // Tab stops follow reading order in a group where adding members is allowed:
+        // Search members before Add members in Members view, and View all before Add members in Overview.
+        app.chats[0].admin = true;
+        app.info_members_search.clear();
+        let _ = draw(&mut app);
+        let stops = crate::ui::focus::stops(&ctx);
+        let pos = |target: Stop| stops.iter().position(|(stop, _)| *stop == target);
+        assert!(
+            pos(Stop::InfoControl(MEMBERS_SEARCH_STOP)) < pos(Stop::InfoControl(ADD_MEMBERS_STOP)),
+            "Search members must precede Add members in Tab order: {stops:?}"
+        );
+
         // Escape in the expanded members view returns to the info overview.
         let mut escape = ctx.run_ui(
             egui::RawInput {
@@ -2880,5 +2919,38 @@ mod tests {
         );
         escape.textures_delta.clear();
         assert_eq!(app.actions, vec![Action::ShowInfo(InfoView::Overview)]);
+
+        // Applying ShowInfo(Overview) clears the query and bumps undo epoch; Overview orders View all before Add members.
+        let mut apply_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(960.0, 720.0))),
+                ..Default::default()
+            },
+            |ui| app.frame_ui(ui),
+        );
+        apply_out.textures_delta.clear();
+        let overview_stops = crate::ui::focus::stops(&ctx);
+        let overview_pos =
+            |target: Stop| overview_stops.iter().position(|(stop, _)| *stop == target);
+        assert!(
+            overview_pos(Stop::InfoControl(MEMBERS_VIEW_STOP))
+                < overview_pos(Stop::InfoControl(ADD_MEMBERS_STOP)),
+            "View all must precede Add members in Overview Tab order: {overview_stops:?}"
+        );
+
+        // Reopening Members discards the old undo history before the user can undo into it.
+        app.info = Some(InfoPanel {
+            chat: group_id.into(),
+            view: InfoView::Members,
+        });
+        let _ = draw(&mut app);
+        let after_reopen = egui::TextEdit::load_state(&ctx, search_id).unwrap_or_default();
+        assert!(
+            after_reopen
+                .undoer()
+                .undo(&(egui::text::CCursorRange::default(), String::new()))
+                .is_none(),
+            "leaving Members must clear the search editor's undo history"
+        );
     }
 }
