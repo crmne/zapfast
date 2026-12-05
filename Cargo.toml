@@ -180,75 +180,66 @@ webp-animation = "0.10"
 # through webp-animation, whose animation encoder always writes an animation.
 libwebp-sys2 = { version = "0.2", features = ["1_2"] }
 # Shared foundation of Carmine's egui apps (github.com/crmne/fastframe). Every
-# crate comes from the same revision: fastframe main after 0.18.0, on egui
-# 0.38, with fastframe-ui's API review (one look that follows the appearance,
-# tokens grouped by component, the pill and bare icon button styles), menu
-# headers, widths and scrolling sections, keyboard-only focus rings, and
-# per-button sizes and colours, fastframe-shell's hidden loop sleeping until
-# the soonest repaint asked for, and busy indicators kept to a frame budget
-# (`motion::indicator_time`, a stepped spinner) with a way for tests to read
-# the frame a pass asked for, menu icons in a colour of their own, plus
-# fastframe-scroll leaving the Linux touchpad scale to egui-winit,
-# fastframe-fonts drawing each script with the face chosen for it (#1264) and
-# finding faces for Tai Le, Limbu and other scripts (#1159),
-# fastframe-notifications handing over the activation token sent with a click
-# (#1072), and Inter drawn at its display optical size, until fastframe
-# releases them.
+# crate comes from the same release, 0.19.0: egui 0.38, fastframe-ui, the
+# hidden loop sleeping until the soonest repaint asked for, busy indicators
+# kept to a frame budget, scripts drawn with the face chosen for them (#1264)
+# and faces for Tai Le, Limbu and other scripts (#1159), and the activation
+# token sent with a notification click (#1072).
 # Bundled gettext catalogs: lookups and system language detection.
-fastframe-i18n = { git = "https://github.com/crmne/fastframe", rev = "e3040b0def691edda16992e2e8c7a6038e375daf" }
+fastframe-i18n = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 # The icons! table, a loader that survives reduce_texture_memory, and the Lucide
 # icons shared with Spotifast.
-fastframe-icons = { git = "https://github.com/crmne/fastframe", rev = "e3040b0def691edda16992e2e8c7a6038e375daf" }
+fastframe-icons = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 # The platform's interface font (Inter where there is none), and installed
 # fonts for other scripts.
-fastframe-fonts = { git = "https://github.com/crmne/fastframe", rev = "e3040b0def691edda16992e2e8c7a6038e375daf" }
+fastframe-fonts = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 # Colour emoji in the platform's own style, with the bundled Noto behind
 # them, drawn off the interface thread.
-fastframe-emoji = { git = "https://github.com/crmne/fastframe", rev = "e3040b0def691edda16992e2e8c7a6038e375daf" }
+fastframe-emoji = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 # Follows the desktop's hinting and glyph coverage, live through the portal.
-fastframe-text = { git = "https://github.com/crmne/fastframe", rev = "e3040b0def691edda16992e2e8c7a6038e375daf", features = ["watch"] }
+fastframe-text = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0", features = ["watch"] }
 # Palette files, the shared presets, and following Omarchy's theme live.
-fastframe-theme = { git = "https://github.com/crmne/fastframe", rev = "e3040b0def691edda16992e2e8c7a6038e375daf" }
+fastframe-theme = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 # Logs to stderr and a per-run file, and records panics without their payload.
-fastframe-log = { git = "https://github.com/crmne/fastframe", rev = "e3040b0def691edda16992e2e8c7a6038e375daf" }
+fastframe-log = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 # The tray item: StatusNotifier on Linux, tray-icon on Windows and macOS.
-fastframe-tray = { git = "https://github.com/crmne/fastframe", rev = "e3040b0def691edda16992e2e8c7a6038e375daf" }
+fastframe-tray = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 # Keeps ZapFast running without a window, remembers its geometry, recovers it
 # off screen, and brings it forward on niri.
-fastframe-shell = { git = "https://github.com/crmne/fastframe", rev = "e3040b0def691edda16992e2e8c7a6038e375daf" }
+fastframe-shell = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 # Window chrome: centres the macOS traffic lights on ZapFast's own header and
 # lets its headers move the window.
-fastframe-titlebar = { git = "https://github.com/crmne/fastframe", rev = "e3040b0def691edda16992e2e8c7a6038e375daf" }
+fastframe-titlebar = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 # One running copy per user: the lock, and the channel a second launch uses.
-fastframe-instance = { git = "https://github.com/crmne/fastframe", rev = "e3040b0def691edda16992e2e8c7a6038e375daf" }
+fastframe-instance = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 # The wheel step, and on Linux touchpad scale, glide and axis lock.
-fastframe-scroll = { git = "https://github.com/crmne/fastframe", rev = "e3040b0def691edda16992e2e8c7a6038e375daf" }
+fastframe-scroll = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 # The desktop entry name (Flatpak-aware), the GNOME check, and GNOME's clock
 # format through the desktop portal.
-fastframe-desktop = { git = "https://github.com/crmne/fastframe", rev = "e3040b0def691edda16992e2e8c7a6038e375daf" }
+fastframe-desktop = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 # Process-wide Dock icon and unread badge, plus the Windows taskbar overlay.
-fastframe-dock = { git = "https://github.com/crmne/fastframe", rev = "e3040b0def691edda16992e2e8c7a6038e375daf" }
+fastframe-dock = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 # Starting in the tray at login: XDG autostart or the background portal,
 # SMAppService with the bundled agent, the Windows Run key.
-fastframe-autostart = { git = "https://github.com/crmne/fastframe", rev = "e3040b0def691edda16992e2e8c7a6038e375daf" }
+fastframe-autostart = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 # One native notification API for delivery, permissions, clicks and withdrawal.
-fastframe-notifications = { git = "https://github.com/crmne/fastframe", rev = "e3040b0def691edda16992e2e8c7a6038e375daf" }
+fastframe-notifications = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 # Sleep and wake as the system reports them, so the link reconnects after a
 # wake (Linux and Windows).
-fastframe-power = { git = "https://github.com/crmne/fastframe", rev = "e3040b0def691edda16992e2e8c7a6038e375daf" }
+fastframe-power = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 # Saves that are never half written: settings and the chosen wallpaper.
-fastframe-file = { git = "https://github.com/crmne/fastframe", rev = "e3040b0def691edda16992e2e8c7a6038e375daf" }
+fastframe-file = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 # Every sound and recording: one device stream that idles while nothing plays,
 # follows the default device and reopens after failures. On Linux it plays to
 # PipeWire or PulseAudio itself, so Linux builds need libpipewire's headers and
 # clang.
-fastframe-audio = { git = "https://github.com/crmne/fastframe", rev = "e3040b0def691edda16992e2e8c7a6038e375daf" }
+fastframe-audio = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 # Self-update from GitHub releases with signed checksums, a helper and rollback.
-fastframe-update = { git = "https://github.com/crmne/fastframe", rev = "e3040b0def691edda16992e2e8c7a6038e375daf", features = ["reqwest"] }
+fastframe-update = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0", features = ["reqwest"] }
 # The painters fastframe-ui's components draw with, taken from ZapFast's own
 # (Apple's Messages balloon, raised surfaces, where capitals centre), and the
 # pacing of decorative animations while a screen reader is attached.
-fastframe-ui = { git = "https://github.com/crmne/fastframe", rev = "e3040b0def691edda16992e2e8c7a6038e375daf" }
+fastframe-ui = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 
 [patch.crates-io]
 # crmne/egui apps-0.38, shared with Spotifast, RekordFlash and TonePush: egui
@@ -405,4 +396,4 @@ opt-level = 2
 [build-dependencies]
 # Compiles the PO catalogs to Rust, leaving out unfinished entries. Ordinary
 # builds do not need gettext tools.
-fastframe-i18n = { git = "https://github.com/crmne/fastframe", rev = "e3040b0def691edda16992e2e8c7a6038e375daf", features = ["build"] }
+fastframe-i18n = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0", features = ["build"] }
