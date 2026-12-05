@@ -25868,6 +25868,42 @@ mod tests {
     }
 
     #[test]
+    fn send_contact_keeps_a_saved_contact_whose_chat_is_locked() {
+        let mut app = app();
+        let saved = "15550000001@s.whatsapp.net";
+        let unsaved = "15550000002@s.whatsapp.net";
+        app.contacts.clear();
+        app.contacts.insert(
+            saved.into(),
+            crate::model::Contact {
+                id: saved.into(),
+                full_name: Some("Saved Person".into()),
+                ..Default::default()
+            },
+        );
+        app.contacts.insert(
+            unsaved.into(),
+            crate::model::Contact {
+                id: unsaved.into(),
+                push_name: Some("Unsaved Person".into()),
+                ..Default::default()
+            },
+        );
+        app.chats = [saved, unsaved]
+            .map(|id| {
+                let mut chat = Chat::new(id.into(), "Locked".into());
+                chat.locked = true;
+                chat
+            })
+            .into();
+        let offered: Vec<_> = crate::ui::dialogs::shareable_contacts(&app, "")
+            .into_iter()
+            .map(|contact| contact.id)
+            .collect();
+        assert_eq!(offered, [saved]);
+    }
+
+    #[test]
     fn message_yourself_creates_one_chat_and_respects_its_lock() {
         let mut app = app();
         let ctx = egui::Context::default();

@@ -601,7 +601,7 @@ fn send_contact(app: &mut App, ui: &mut egui::Ui, chat: &str) {
         search.request_focus();
     }
     let needle = crate::util::search_key(app.send_contact_search.trim());
-    let contacts: Vec<_> = contact_choices(app, &needle)
+    let contacts: Vec<_> = shareable_contacts(app, &needle)
         .into_iter()
         .filter(|contact| contact.id != chat)
         .collect();
@@ -623,15 +623,18 @@ fn send_contact(app: &mut App, ui: &mut egui::Ui, chat: &str) {
                 let detail = crate::model::phone_of(&contact.id).map(crate::util::phone);
                 let clicked = ui
                     .push_id(&contact.id, |ui| {
-                        super::chats::person_row(
+                        let row = super::chats::person_row(
                             app,
                             ui,
                             &contact.id,
                             &name,
                             detail.as_deref(),
                             false,
-                        )
-                        .clicked()
+                        );
+                        row.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, &name)
+                        });
+                        row.clicked()
                     })
                     .inner;
                 if clicked {
@@ -651,6 +654,34 @@ fn send_contact(app: &mut App, ui: &mut egui::Ui, chat: &str) {
 /// one-to-one chats, without ourselves or a locked chat, matching `needle`
 /// (a `search_key`) by name or number.
 pub(super) fn contact_choices(app: &App, needle: &str) -> Vec<crate::model::Contact> {
+    matching_contacts(app, needle, |id| !is_locked(app, id))
+}
+
+/// The people Send contact offers. A chat lock hides the conversation, not an
+/// address-book entry, so a saved contact stays; someone known only through a
+/// locked chat does not.
+pub(crate) fn shareable_contacts(app: &App, needle: &str) -> Vec<crate::model::Contact> {
+    matching_contacts(app, needle, |id| {
+        !is_locked(app, id)
+            || app
+                .contacts
+                .get(id)
+                .and_then(|contact| contact.full_name.as_deref())
+                .is_some_and(|name| !name.is_empty())
+    })
+}
+
+fn is_locked(app: &App, id: &str) -> bool {
+    app.chat(id).is_some_and(|chat| chat.locked)
+}
+
+/// The contacts and one-to-one chats with a phone number, without ourselves,
+/// that `offered` accepts and `needle` matches, by name.
+fn matching_contacts(
+    app: &App,
+    needle: &str,
+    offered: impl Fn(&str) -> bool,
+) -> Vec<crate::model::Contact> {
     let mut contacts = app.contacts.clone();
     for chat in &app.chats {
         if chat.kind == crate::model::ChatKind::Direct {
@@ -668,7 +699,7 @@ pub(super) fn contact_choices(app: &App, needle: &str) -> Vec<crate::model::Cont
         .filter(|contact| {
             crate::model::phone_of(&contact.id).is_some()
                 && app.me.as_deref() != Some(contact.id.as_str())
-                && !app.chat(&contact.id).is_some_and(|chat| chat.locked)
+                && offered(&contact.id)
                 && (needle.is_empty()
                     || crate::util::search_matches(
                         &crate::util::search_key(&app.display_name(&contact.id)),
