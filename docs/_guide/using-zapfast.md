@@ -1023,7 +1023,7 @@ the button under **Calls** brings the full list back.
 
 ## Communities
 
-Open **Communities** from the left rail (`Ctrl+Shift+3`, or `Cmd+Shift+3` on
+Open **Communities** from the left rail (`Ctrl+Shift+3`, or `Control+Shift+3` on
 macOS) to browse and manage the WhatsApp Communities you participate in, along
 with their **Announcements** group and linked subgroups. ZapFast syncs
 participating communities and their subgroups from WhatsApp on connect and

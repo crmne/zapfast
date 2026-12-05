@@ -765,8 +765,8 @@ impl Archive {
         self.connection.execute(
             "UPDATE chats
              SET parent_group_jid = NULL, is_parent_group = 0, is_default_sub_group = 0
-             WHERE id = ?1",
-            params![subgroup_id],
+             WHERE id = ?1 AND parent_group_jid = ?2",
+            params![subgroup_id, community_id],
         )?;
         batch.commit()?;
         Ok(())
@@ -7606,6 +7606,16 @@ mod media_path_tests {
         let stored = archive.chat("fresh@g.us").unwrap().unwrap();
         assert_eq!(stored.parent_group_jid.as_deref(), Some("comm-a@g.us"));
         assert!(!stored.is_default_sub_group);
+
+        // Unlinking from an older community after ownership moved must not wipe the newer parent link.
+        archive
+            .unlink_community_subgroup("comm-a@g.us", "sg@g.us")
+            .unwrap();
+        let still_linked = archive.chat("sg@g.us").unwrap().unwrap();
+        assert_eq!(
+            still_linked.parent_group_jid.as_deref(),
+            Some("comm-b@g.us")
+        );
 
         // Unlinking removes both the cached community_subgroups entry and chat metadata atomically.
         archive

@@ -1157,7 +1157,7 @@ fn unjoined_subgroup_row(
     let joining = app.joining_subgroups.contains(&sg.id);
     let connected = app.is_connected();
     let can_join = !joining && connected;
-    let show_remove = can_manage && connected && !sg.is_default_sub_group;
+    let show_remove = can_manage && connected && !joining && !sg.is_default_sub_group;
     let remove_stop = show_remove.then(|| next_stop(overview_stop, Stop::CommunityOverview));
     let join_stop = next_stop(overview_stop, Stop::CommunityOverview);
     ui.horizontal(|ui| {
@@ -3519,19 +3519,19 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         app.attach(&ctx);
-        let mut draw = || {
+        let draw = |app: &mut App| {
             let mut out = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0))),
                     ..Default::default()
                 },
-                |ui| crate::ui::show(&mut app, ui),
+                |ui| app.frame_ui(ui),
             );
             out.textures_delta.clear();
             out
         };
-        let _ = draw();
-        let out = draw();
+        let _ = draw(&mut app);
+        let out = draw(&mut app);
         let labels: Vec<String> = out
             .platform_output
             .accesskit_update
@@ -3554,5 +3554,35 @@ mod tests {
                 .any(|l| l == "Remove from community Announcements"),
             "{labels:?}"
         );
+
+        // While joining the subgroup, Remove is hidden and an unlink request is rejected.
+        app.joining_subgroups.insert("unjoined@g.us".into());
+        let _ = draw(&mut app);
+        let joining_out = draw(&mut app);
+        let joining_labels: Vec<String> = joining_out
+            .platform_output
+            .accesskit_update
+            .map(|u| {
+                u.nodes
+                    .into_iter()
+                    .filter_map(|(_, n)| n.label().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            !joining_labels
+                .iter()
+                .any(|l| l == "Remove from community Topic Chat"),
+            "Remove must stay hidden while joining: {joining_labels:?}"
+        );
+
+        app.actions.push(Action::UnlinkCommunitySubgroup {
+            community: "comm@g.us".into(),
+            subgroup: "unjoined@g.us".into(),
+            remove_orphan_members: false,
+        });
+        let _ = draw(&mut app);
+        assert!(!app.community_ui.busy);
+        assert!(app.community_ui.error.is_some());
     }
 }

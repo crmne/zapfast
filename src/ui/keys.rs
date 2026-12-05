@@ -649,10 +649,10 @@ fn take_chat_number(input: &mut egui::InputState) -> Option<usize> {
     number
 }
 
-/// Takes Ctrl+Shift+1, Ctrl+Shift+2, or Ctrl+Shift+3 (Cmd on macOS), the
-/// rail's Chats, Calls, and Communities, and says which. It goes by the key's
-/// place on the keyboard: with Shift held, each layout reports the digit as a
-/// symbol of its own.
+/// Takes Ctrl+Shift+1 or Ctrl+Shift+2 (Cmd on macOS) for Chats and Calls, and
+/// Ctrl+Shift+3 (Control+Shift+3 on macOS, avoiding Command+Shift+3 screenshots)
+/// for Communities. It goes by the key's place on the keyboard: with Shift
+/// held, each layout reports the digit as a symbol of its own.
 fn take_destination(input: &mut egui::InputState) -> Option<u8> {
     let mut destination = None;
     input.events.retain(|event| {
@@ -664,12 +664,15 @@ fn take_destination(input: &mut egui::InputState) -> Option<u8> {
                 modifiers,
                 ..
             } = event
-            && modifiers.matches_exact(Modifiers::COMMAND | Modifiers::SHIFT)
         {
             destination = match physical_key.unwrap_or(*key) {
-                Key::Num1 => Some(1),
-                Key::Num2 => Some(2),
-                Key::Num3 => Some(3),
+                Key::Num1 if modifiers.matches_exact(Modifiers::COMMAND | Modifiers::SHIFT) => {
+                    Some(1)
+                }
+                Key::Num2 if modifiers.matches_exact(Modifiers::COMMAND | Modifiers::SHIFT) => {
+                    Some(2)
+                }
+                Key::Num3 if communities_destination_modifiers(*modifiers) => Some(3),
                 _ => None,
             };
             return destination.is_none();
@@ -677,6 +680,21 @@ fn take_destination(input: &mut egui::InputState) -> Option<u8> {
         true
     });
     destination
+}
+
+/// Modifiers for the Communities rail shortcut: Control+Shift on macOS so
+/// Command+Shift+3 remains free for macOS full-screen screenshots, and
+/// Ctrl+Shift elsewhere.
+fn communities_destination_modifiers(modifiers: Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        modifiers.ctrl
+            && modifiers.shift
+            && !modifiers.command
+            && !modifiers.mac_cmd
+            && !modifiers.alt
+    } else {
+        modifiers.matches_exact(Modifiers::COMMAND | Modifiers::SHIFT)
+    }
 }
 
 /// Removes this frame's first plain (unmodified) press of `key`, if any, and
@@ -1099,6 +1117,14 @@ const MESSAGES_KEYS: &str = if cfg!(target_os = "macos") {
     "Alt+2"
 };
 
+/// The Communities rail shortcut: Control+Shift+3 on macOS because
+/// Command+Shift+3 is reserved by macOS for full-screen screenshots.
+pub const COMMUNITIES_KEYS: &str = if cfg!(target_os = "macos") {
+    "Control+Shift+3"
+} else {
+    "Ctrl+Shift+3"
+};
+
 /// Deletes the current message for me. A Mac's Delete key is Backspace, and
 /// Fn+Delete is Delete.
 const DELETE_KEYS: &str = if cfg!(target_os = "macos") {
@@ -1128,7 +1154,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+1..9", "Open a chat by its position in the chat list"),
     ("Ctrl+Shift+1", "Chats"),
     ("Ctrl+Shift+2", "Calls"),
-    ("Ctrl+Shift+3", "Communities"),
+    (COMMUNITIES_KEYS, "Communities"),
     ("↑", "Edit the previous message (when the input is empty)"),
     ("Enter", "Send (Shift+Enter for a new line)"),
     (
@@ -2533,7 +2559,7 @@ mod tests {
         let (_root, mut app, ids) = app_with_chats(2);
         app.link = crate::backend::LinkStatus::Connected;
         let ctx = egui::Context::default();
-        let shifted = |app: &mut App, key: Key, physical: Key| {
+        let shifted_with = |app: &mut App, key: Key, physical: Key, modifiers: Modifiers| {
             app.actions.clear();
             let mut output = ctx.run_ui(
                 egui::RawInput {
@@ -2542,7 +2568,7 @@ mod tests {
                         physical_key: Some(physical),
                         pressed: true,
                         repeat: false,
-                        modifiers: Modifiers::COMMAND | Modifiers::SHIFT,
+                        modifiers,
                     }],
                     ..Default::default()
                 },
@@ -2550,6 +2576,14 @@ mod tests {
             );
             output.textures_delta.clear();
             std::mem::take(&mut app.actions)
+        };
+        let shifted = |app: &mut App, key: Key, physical: Key| {
+            shifted_with(app, key, physical, Modifiers::COMMAND | Modifiers::SHIFT)
+        };
+        let communities_mods = if cfg!(target_os = "macos") {
+            Modifiers::CTRL | Modifiers::SHIFT
+        } else {
+            Modifiers::COMMAND | Modifiers::SHIFT
         };
         // US layouts report Shift+2 as "@", which egui has no key for, and
         // Shift+1 as "!".
@@ -2563,14 +2597,26 @@ mod tests {
             "Calls is not a toggle"
         );
         assert_eq!(
-            shifted(&mut app, Key::Num3, Key::Num3),
+            shifted_with(&mut app, Key::Num3, Key::Num3, communities_mods),
             [Action::Open(Page::Communities)]
         );
         app.page = Page::Communities;
         assert!(
-            shifted(&mut app, Key::Num3, Key::Num3).is_empty(),
+            shifted_with(&mut app, Key::Num3, Key::Num3, communities_mods).is_empty(),
             "Communities is not a toggle"
         );
+        if cfg!(target_os = "macos") {
+            assert!(
+                shifted_with(
+                    &mut app,
+                    Key::Num3,
+                    Key::Num3,
+                    Modifiers::MAC_CMD | Modifiers::SHIFT,
+                )
+                .is_empty(),
+                "Command+Shift+3 must stay reserved for macOS screenshots"
+            );
+        }
         assert_eq!(
             shifted(&mut app, Key::Exclamationmark, Key::Num1),
             [Action::Open(Page::Chats)]

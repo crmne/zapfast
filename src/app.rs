@@ -10144,6 +10144,14 @@ impl App {
                     self.community_ui.error = Some(
                         crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
                     );
+                } else if self.joining_subgroups.contains(&subgroup) {
+                    self.community_ui.error = Some(
+                        crate::i18n::gettext(
+                            self.locale,
+                            "Wait for the group join to finish before removing it.",
+                        )
+                        .into_owned(),
+                    );
                 } else if !self.community_ui.busy {
                     let dialog = self.dialog.clone();
                     let request = self.community_ui.start_request(dialog);

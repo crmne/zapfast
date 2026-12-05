@@ -638,6 +638,11 @@ fn macos_header(app: &mut App, ui: &mut egui::Ui) {
         });
 }
 
+/// Stable interaction ID for a chat row (drawn or off-screen placeholder) in a given list.
+fn chat_row_interact_id(list_salt: &str, chat_id: &str) -> egui::Id {
+    egui::Id::unique(("chat-row-interact", list_salt, chat_id))
+}
+
 /// Stable main-list row id used by interaction tests.
 pub fn chat_row_id(chat: &str) -> egui::Id {
     egui::Id::unique(("chat-row", chat))
@@ -1406,8 +1411,13 @@ fn results(app: &mut App, ui: &mut egui::Ui) {
                         // the results as it does everywhere else.
                         let title = app.chat_title(chat);
                         ui.push_id(("chat", &chat.id), |ui| {
-                            let (_, placed) = ui.allocate_exact_size(
+                            let (rect, _) = ui.allocate_exact_size(
                                 vec2(ui.available_width(), height),
+                                Sense::hover(),
+                            );
+                            let placed = ui.interact(
+                                rect,
+                                chat_row_interact_id("search", &chat.id),
                                 Sense::click(),
                             );
                             placed.widget_info(|| {
@@ -1731,7 +1741,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat, list_salt: &str) -> egui::
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::hover());
     // Key the clickable row widget ID explicitly by list and chat so scrolled
     // viewport range shifts never renumber a visible chat row.
-    let row_id = egui::Id::unique(("chat-row-interact", list_salt, &chat.id));
+    let row_id = chat_row_interact_id(list_salt, &chat.id);
     let response = ui.interact(rect, row_id, Sense::click());
     theme::reveal_focus(&response);
     // The preview area and the whole last message, when the row cuts it short.
