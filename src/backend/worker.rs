@@ -7914,6 +7914,7 @@ impl Worker {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
                 let commands = self.commands.clone();
+                let locale = self.locale;
                 tokio::task::spawn_blocking(move || match crate::opener::show_in_folder(&path) {
                     Ok(()) => {}
                     Err(crate::opener::RevealError::Missing) => {
@@ -7924,7 +7925,11 @@ impl Worker {
                             path,
                         });
                         let _ = events.send(Event::Error(
-                            "This file is no longer on this computer. Download it again.".into(),
+                            crate::i18n::gettext(
+                                locale,
+                                "This file is no longer on this computer. Download it again.",
+                            )
+                            .into_owned(),
                         ));
                         waker.wake();
                     }
