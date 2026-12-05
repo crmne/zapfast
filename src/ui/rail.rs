@@ -17,8 +17,7 @@ use super::widgets;
 
 /// Width of the rail, on every platform.
 pub const WIDTH: f32 = 52.0;
-/// Height of one destination at the top: the list header's title and
-/// search field sit level with Chats and Calls.
+/// Height of the cell that holds the button bringing the chat list back.
 const CELL: f32 = 48.0;
 /// The lit square behind a destination's icon.
 const PLATE: f32 = 36.0;
@@ -26,8 +25,9 @@ const PLATE: f32 = 36.0;
 const ICON: f32 = 20.0;
 /// Our avatar at the foot of the rail.
 const AVATAR: f32 = 32.0;
-/// Space above the first destination, as the list header's own margin, and
-/// between the bottom group's plates, the avatar and the window's edge.
+/// Room around every plate: above the first, between each and the next, below
+/// the avatar, and beside each (the rail is a plate and twice this wide), so a
+/// plate sits as far from the window's top and bottom as from its side.
 const GAP: f32 = 8.0;
 /// The least height the chats' avatars take. If the rail cannot fit this
 /// and both groups, the whole rail scrolls below the window buttons.
@@ -193,7 +193,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
         .filter(|destination| destination.offered(app))
         .collect();
         let foot = bottom.len() as f32 * (PLATE + GAP) + GAP + AVATAR + GAP;
-        let minimum = 2.0 * CELL
+        let minimum = 2.0 * PLATE
+            + GAP
             + foot
             + if hidden {
                 CELL + GAP + MIN_AVATARS
@@ -210,8 +211,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
                 // the content keeps its minimum height and scrolls instead
                 // of leaving the bottom buttons beyond the window.
                 ui.set_height(height);
-                for destination in [Destination::Chats, Destination::Calls] {
-                    destination_button(app, ui, &palette, destination, CELL);
+                for (index, destination) in [Destination::Chats, Destination::Calls]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if index > 0 {
+                        ui.add_space(GAP);
+                    }
+                    destination_button(app, ui, &palette, destination, PLATE);
                 }
                 if hidden {
                     // A cell of its own under Calls: nothing above it moves

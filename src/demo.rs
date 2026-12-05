@@ -28167,8 +28167,14 @@ mod rail_tests {
                 // way for them.
                 assert!(header.left() + 14.0 + crate::ui::rail::lights_overhang(&ctx) >= 84.0);
             } else {
-                // Chats sits level with the list header's title row.
-                assert!((top[0].center().y - header.center().y).abs() < 3.0);
+                // Chats sits as far below the window's top as from the
+                // rail's sides.
+                let side = top[0].left() - rail.left();
+                assert!(
+                    (top[0].top() - rail.top() - side).abs() < 0.5,
+                    "{macos}: Chats as far from the top as from the side: {:?} {rail:?}",
+                    top[0]
+                );
             }
             assert!(Destination::Chats.lit(&app));
             // Beside the list the rail does not repeat its chats.
