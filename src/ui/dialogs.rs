@@ -588,7 +588,7 @@ fn send_contact(app: &mut App, ui: &mut egui::Ui, chat: &str) {
     title(ui, app, &crate::i18n::gettext(app.locale, "Send contact"));
     let width = ui.available_width();
     let search_hint = crate::i18n::gettext(app.locale, "Search contacts");
-    let field = egui::Id::new("send-contact-search");
+    let field = egui::Id::unique("send-contact-search");
     let search = super::widgets::search_field(
         ui,
         &palette,
