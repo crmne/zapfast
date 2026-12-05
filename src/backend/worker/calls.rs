@@ -579,7 +579,11 @@ impl Worker {
                         .selections()
                         .2
                         .or_else(|| self.preferred_devices.camera.clone());
+                    let lost = calls::lost_camera(&self.call_devices, picked.as_deref());
                     let camera = calls::default_camera(&self.call_devices, picked);
+                    if let Some(lost) = lost {
+                        runtime.call.note_lost_device(lost);
+                    }
                     match runtime.call.upgrade_to_video(camera).await {
                         Ok(frames) => {
                             if frames.is_some() {
@@ -1601,6 +1605,39 @@ mod tests {
         assert_eq!(
             kinds,
             vec![calls::DeviceKind::Microphone, calls::DeviceKind::Camera]
+        );
+    }
+
+    /// Turning a voice call into video with a camera that is gone names it, and a camera that is
+    /// still there names nothing.
+    #[test]
+    fn an_unplugged_camera_is_named_when_a_voice_call_gains_video() {
+        let lost = calls::lost_camera(&machine(), Some("gone-camera")).expect("named");
+        assert_eq!(lost.kind, calls::DeviceKind::Camera);
+        assert_eq!(calls::lost_camera(&machine(), Some("1")), None);
+        assert_eq!(calls::lost_camera(&machine(), None), None);
+        assert_eq!(
+            calls::lost_camera(&calls::DeviceList::default(), Some("gone-camera")),
+            None,
+            "an empty list knows nothing about what is plugged in"
+        );
+
+        let mut call = Call::test_snapshot("5511999999999@s.whatsapp.net");
+        call.set_lost_devices(vec![calls::LostDevice {
+            kind: calls::DeviceKind::Microphone,
+            name: "USB mic".into(),
+        }]);
+        call.note_lost_device(lost);
+        let kinds: Vec<_> = call
+            .update()
+            .lost_devices
+            .iter()
+            .map(|lost| lost.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![calls::DeviceKind::Microphone, calls::DeviceKind::Camera],
+            "the microphone's warning stays"
         );
     }
 
