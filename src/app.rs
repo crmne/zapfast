@@ -5573,7 +5573,14 @@ impl App {
         if self.open_chat != id {
             self.close_info();
         }
-        self.open_chat = id;
+        self.open_chat = id.clone();
+        // Re-arm a pending read sync for an already-read chat that is being
+        // reopened, so a backed-off or failed read is not stranded.
+        if let Some(id) = id
+            && self.chat(&id).is_some_and(|chat| chat.unread == 0)
+        {
+            self.mark_read(&id);
+        }
     }
 
     /// Whether the panel may list its chat's media: a locked chat's stays
@@ -11564,7 +11571,7 @@ impl App {
         if regained_focus
             && self.chat_view()
             && let Some(open) = self.open_chat.clone()
-            && self.chat(&open).is_some_and(|chat| chat.unread > 0)
+            && self.chat(&open).is_some()
         {
             self.mark_read(&open);
         }
