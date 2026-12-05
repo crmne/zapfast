@@ -205,12 +205,14 @@ fn header(
         ui.add_space(short);
     }
     // A vibrant chat header has no edge (its messages scroll on under it),
-    // so this one draws none either.
+    // so this one draws none either. Otherwise its hairline sits inside the
+    // header, as the chat header's does, so the two meet in one line at
+    // every display scale.
     if !palette.vibrant() {
-        ui.painter().hline(
-            ui.max_rect().x_range(),
-            bottom,
-            Stroke::new(1.0, palette.outline),
+        ui.painter().rect_filled(
+            Rect::from_x_y_ranges(ui.max_rect().x_range(), (bottom - 1.0)..=bottom),
+            0.0,
+            palette.outline,
         );
     }
 }

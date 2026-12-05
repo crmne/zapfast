@@ -205,11 +205,17 @@ fn search(app: &mut App, ui: &mut egui::Ui, overlay: bool) {
     let (scroll_to, mut picked) = keyboard(app, ui);
     let mut calendar_button = Rect::NOTHING;
     Frame::new()
-        .inner_margin(Margin::symmetric(14, 10))
+        .inner_margin(Margin {
+            left: 14,
+            right: 14,
+            top: 8,
+            bottom: 10,
+        })
         .show(ui, |ui| {
-            let room = caption_header(ui, vec2(14.0, 10.0));
+            let room = caption_header(ui, vec2(14.0, 8.0));
+            // The title's row is the chat header's, so the two titles line up.
             ui.horizontal(|ui| {
-                ui.set_min_height(32.0);
+                ui.set_min_height(super::conversation::HEADER_ROW);
                 ui.add_space(room.left);
                 let close = crate::i18n::gettext(app.locale, "Close search");
                 if theme::icon_button(ui, Icon::X, 18.0, palette.secondary, palette.text, &close)
@@ -226,7 +232,7 @@ fn search(app: &mut App, ui: &mut egui::Ui, overlay: bool) {
                     palette.text,
                 );
             });
-            ui.add_space(10.0);
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.set_min_height(36.0);
                 let calendar = theme::icon_button(
