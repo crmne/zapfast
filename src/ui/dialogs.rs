@@ -620,9 +620,18 @@ fn send_contact(app: &mut App, ui: &mut egui::Ui, chat: &str) {
             }
             for contact in contacts {
                 let name = app.display_name(&contact.id);
+                let detail = crate::model::phone_of(&contact.id).map(crate::util::phone);
                 let clicked = ui
                     .push_id(&contact.id, |ui| {
-                        super::chats::action_row(app, ui, Icon::User, &name).clicked()
+                        super::chats::person_row(
+                            app,
+                            ui,
+                            &contact.id,
+                            &name,
+                            detail.as_deref(),
+                            false,
+                        )
+                        .clicked()
                     })
                     .inner;
                 if clicked {

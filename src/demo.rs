@@ -2938,6 +2938,9 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.dialog = app.open_chat.clone().map(Dialog::SendLocation);
                 app.location_draft = "-23.5505, -46.6333".into();
             }
+            "send-contact" => {
+                app.dialog = app.open_chat.clone().map(Dialog::SendContact);
+            }
             "shortcuts" => app.dialog = Some(Dialog::Shortcuts),
             "about" => app.dialog = Some(Dialog::About),
             "failed" => {
@@ -9786,6 +9789,8 @@ mod tests {
             "delete-selection",
             "select-delete",
             "new-contact",
+            "send-contact",
+            "send-contact,light",
             "accounts",
             "accounts,light",
             "accounts-closed",
