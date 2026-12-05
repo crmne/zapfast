@@ -10,7 +10,7 @@ seo:
   share_description: A WhatsApp client for Linux, Mac and Windows with no browser engine inside. Free and open source.
   image:
     path: /assets/images/social-card.png
-    alt: "ZapFast: WhatsApp, native and fast. The app beside the line, showing a demo chat with voice messages, a quoted reply and a link preview."
+    alt: "ZapFast: WhatsApp, native and fast. A desktop app with no browser inside, with the ZapFast window below showing a demo group chat."
     width: 1200
     height: 630
 permalink: /
