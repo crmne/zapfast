@@ -120,18 +120,30 @@ html:not(.dark) .zf .zf-dark-only { display: none; }
   border: 1px solid var(--zf-line);
 }
 
-.zf-placeholder {
+/* Two themes, one behind the other. */
+.zf-themes { position: relative; padding-bottom: 18%; }
+.zf-themes img {
+  display: block;
+  width: 78%;
+  height: auto;
+  border-radius: 10px;
+  border: 1px solid var(--zf-line);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.22);
+}
+.zf-themes .zf-theme-front { position: absolute; right: 0; bottom: 0; }
+
+/* A scene without a picture: its heading and text side by side in a band. */
+.zf .zf-band {
   display: grid;
-  place-items: center;
-  aspect-ratio: 16 / 10;
-  padding: 24px;
-  border: 2px dashed var(--zf-line);
+  gap: 4px 56px;
+  padding: 22px 20px;
+  border: 1px solid var(--zf-line);
   border-radius: 12px;
   background: var(--zf-soft);
-  color: var(--zf-muted);
-  font: 14px/1.5 var(--vp-font-family-mono);
-  text-align: center;
 }
+.zf-band h2 { margin-bottom: 8px; }
+.zf-band p:last-child { margin-bottom: 0; }
+.zf-band h2 { margin-top: 0; }
 
 .zf-code {
   margin: 0 0 14px;
@@ -168,10 +180,12 @@ html:not(.dark) .zf .zf-dark-only { display: none; }
 }
 @media (min-width: 960px) {
   .zf-hero { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 56px; }
-  .zf-problem, .zf-scene { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 56px; }
+  .zf-problem, .zf-scene, .zf .zf-band { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 56px; }
+  .zf .zf-band { padding: 36px 40px; align-items: start; }
   .zf > section { margin-top: 104px; }
 }
 @media (min-width: 1440px) {
   .zf { max-width: 1320px; }
   .zf-hero h1 { font-size: 56px; }
 }
+.zf > .zf-scene + .zf-band { margin-top: 56px; }
