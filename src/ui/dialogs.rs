@@ -42,7 +42,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::NewChat | Dialog::AddGroupMembers(_) if app.new_group.is_some() => {
                     420.0_f32.min((ui.ctx().content_rect().width() - 48.0).max(1.0))
                 }
-                Dialog::NewChat | Dialog::SendContact(_) => 420.0,
+                Dialog::NewChat => 420.0,
+                Dialog::SendContact(_) => {
+                    420.0_f32.min((ui.ctx().content_rect().width() - 48.0).max(180.0))
+                }
                 Dialog::UnlockLockedChats | Dialog::ConfirmLockChat(_) => 380.0,
                 Dialog::ConfirmDeleteChat(_) | Dialog::JoinGroup | Dialog::ConfirmStartOver => {
                     380.0

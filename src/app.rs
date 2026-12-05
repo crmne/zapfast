@@ -3238,7 +3238,14 @@ impl App {
         self.contacts
             .get(id)
             .and_then(crate::model::Contact::display_name)
-            .map_or_else(|| self.display_name(id), str::to_owned)
+            .map_or_else(
+                || {
+                    // A chat can be stored under the tilded name itself.
+                    let name = self.display_name(id);
+                    name.strip_prefix('~').map(str::to_owned).unwrap_or(name)
+                },
+                str::to_owned,
+            )
     }
 
     /// Resolves message mentions for markup.
@@ -6337,6 +6344,11 @@ impl App {
             self.search_hits.clear();
         }
         self.reset_notification_throttle(&id);
+        // The contact picker sends to the chat it was opened from, so it does
+        // not stay over another one.
+        if matches!(&self.dialog, Some(Dialog::SendContact(chat)) if chat != &id) {
+            self.dialog = None;
+        }
         if self.open_chat.as_deref() != Some(id.as_str()) {
             self.invalidate_composer_undo();
             self.reaction_target = None;
@@ -25914,6 +25926,93 @@ mod tests {
         );
         assert_eq!(app.display_name(id), "~John");
         assert_eq!(app.card_name(id), "John");
+    }
+
+    #[test]
+    fn a_contact_card_drops_the_tilde_of_a_chat_name() {
+        let mut app = app();
+        // A direct chat stored by Reply privately, with no contact entry.
+        let id = "15550000009@s.whatsapp.net";
+        app.contacts.remove(id);
+        app.chats = vec![Chat::new(id.into(), "~John".into())];
+        assert_eq!(app.display_name(id), "~John");
+        assert_eq!(app.card_name(id), "John");
+        // A saved name is sent exactly as it was saved.
+        app.contacts.insert(
+            id.into(),
+            crate::model::Contact {
+                id: id.into(),
+                full_name: Some("~Saved".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(app.card_name(id), "~Saved");
+    }
+
+    #[test]
+    fn the_contact_picker_does_not_stay_over_another_chat() {
+        let mut app = app();
+        let (backend, _commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let first = "15550000003@s.whatsapp.net";
+        let other = "15550000001@s.whatsapp.net";
+        app.chats = vec![Chat::new(first.into(), "First".into())];
+        app.open_chat(first.into());
+        // A number looked up outside the New contact dialog, still pending.
+        app.apply(
+            Action::NewContact {
+                phone: "15550000001".into(),
+                first: String::new(),
+                last: String::new(),
+                to_phone: None,
+            },
+            &ctx,
+        );
+        let request = app.new_contact_request.unwrap();
+        app.apply(Action::ShowDialog(Dialog::SendContact(first.into())), &ctx);
+        app.open_chat(first.into());
+        assert_eq!(app.dialog, Some(Dialog::SendContact(first.into())));
+        events
+            .send(Event::ContactReady {
+                request,
+                id: other.into(),
+                name: None,
+            })
+            .unwrap();
+        app.handle_events();
+        app.apply_actions(&ctx);
+        assert_eq!(app.open_chat.as_deref(), Some(other));
+        assert_eq!(app.dialog, None);
+    }
+
+    #[test]
+    fn the_contact_picker_fits_the_narrowest_window() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let chat = "15550000003@s.whatsapp.net";
+        app.apply(Action::ShowDialog(Dialog::SendContact(chat.into())), &ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 600.0));
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| crate::ui::dialogs::show(&mut app, ui.ctx()),
+            );
+            output.textures_delta.clear();
+        }
+        let drawn = ctx
+            .memory(|memory| memory.area_rect(crate::ui::dialogs::modal_id()))
+            .expect("a drawn dialog");
+        assert!(
+            drawn.left() >= screen.left() - 0.5 && drawn.right() <= screen.right() + 0.5,
+            "the picker spans {} to {}",
+            drawn.left(),
+            drawn.right()
+        );
     }
 
     #[test]
