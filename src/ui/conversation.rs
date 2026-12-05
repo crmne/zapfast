@@ -7324,13 +7324,19 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
                 .id_salt("reaction-summary")
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let own = own_reaction(message);
                         for (emoji, people) in &groups {
-                            widgets::rich_text(
-                                ui,
-                                &format!("{emoji} {}", people.len()),
-                                theme::regular(13.0),
-                                palette.text,
-                            );
+                            if summary_chip(ui, view, message, emoji, people.len(), own) {
+                                // Ours removes it, any other sends it, as
+                                // the menu's quick reactions do.
+                                actions.push(Action::React {
+                                    chat: view.chat.id.clone(),
+                                    message: message.id.clone(),
+                                    emoji: reaction_choice(own, emoji),
+                                });
+                                ui.close();
+                            }
                         }
                     });
                 });
@@ -7413,6 +7419,78 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
 }
 
 /// Where the reaction list drew each row's emoji, for layout tests.
+/// Stable id of an emoji's chip in a reaction list's summary, for tests.
+pub fn reaction_chip_id(chat: &str, message: &str, emoji: &str) -> egui::Id {
+    bubble_id(chat, message).with(("reaction-chip", emoji))
+}
+
+/// One emoji of a reaction list's summary with how many sent it, as a chip
+/// that reacts with the same emoji, or takes ours back when it is ours (then
+/// ringed in the accent). Returns whether it was clicked.
+fn summary_chip(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    emoji: &str,
+    count: usize,
+    own: Option<&str>,
+) -> bool {
+    let palette = view.palette;
+    let ours = own == Some(emoji);
+    let enabled = view.chat.can_send();
+    let line = widgets::line(
+        ui,
+        &format!("{emoji} {count}"),
+        theme::regular(13.0),
+        palette.text,
+        120.0,
+        1,
+    );
+    let (rect, _) = ui.allocate_exact_size(line.size() + vec2(16.0, 8.0), Sense::hover());
+    let response = ui.interact(
+        rect,
+        reaction_chip_id(&message.chat, &message.id, emoji),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let label = if ours {
+        crate::i18n::gettext(view.locale, "Remove your reaction").into_owned()
+    } else {
+        crate::i18n::gettext(view.locale, "React with {emoji}").replace("{emoji}", emoji)
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
+    // A chip past the summary's edge scrolls into view when it takes focus.
+    theme::reveal_focus(&response);
+    theme::focus_outline(ui, response.id, rect, rect.height() / 2.0);
+    if ui.is_rect_visible(rect) {
+        let radius = rect.height() / 2.0;
+        if ours {
+            ui.painter()
+                .rect_filled(rect, radius, palette.surface_active);
+            ui.painter().rect_stroke(
+                rect,
+                radius,
+                Stroke::new(1.5, palette.accent),
+                egui::StrokeKind::Inside,
+            );
+        } else if enabled && response.hovered() {
+            ui.painter()
+                .rect_filled(rect, radius, palette.surface_hover);
+        }
+        line.paint(ui, rect.center() - line.size() / 2.0, palette.text);
+    }
+    if !enabled {
+        return false;
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label)
+        .clicked()
+}
+
 pub fn reaction_list_emoji_id(chat: &str, message: &str) -> egui::Id {
     bubble_id(chat, message).with("reaction-list-emoji")
 }
