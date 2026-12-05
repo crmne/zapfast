@@ -364,6 +364,10 @@ without replacing existing files. Open an item to view it individually, and
 right-click it to reply to, react to, forward or delete that item alone. A
 download that fails marks only its own item; click it to retry.
 
+A document shows its name on up to two lines, so files whose long names start
+alike can be told apart. A name longer than that is cut at the end of the
+second line; point at the document to see it whole.
+
 Incoming attachments up to 64 MiB download when they enter view if automatic
 downloads are on, or on click. Visible stickers download automatically even
 when that setting is off. Larger attachments never download on their own:
