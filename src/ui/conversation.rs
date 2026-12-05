@@ -2019,6 +2019,23 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                     use crate::model::ComposerFormat;
                                     let range = output.state.cursor.char_range().map(|range| range.as_sorted_char_range());
                                     let selected = range.as_ref().is_some_and(|range| !range.is_empty());
+                                    let (start, end) = range.as_ref().map_or((0, 0), |range| (range.start.0, range.end.0));
+                                    for (enabled, label, action) in [
+                                        (selected, crate::i18n::gettext(app.locale, "Cut"), Action::CutComposer { start, end }),
+                                        (selected, crate::i18n::gettext(app.locale, "Copy"), Action::CopyComposer { start, end }),
+                                        (true, crate::i18n::gettext(app.locale, "Select all"), Action::SelectComposerAll),
+                                        (true, crate::i18n::gettext(app.locale, "Paste"), Action::PasteComposer),
+                                    ] {
+                                        let button = ui.add_enabled(enabled, egui::Button::new(label));
+                                        if enabled && first_item.is_none() {
+                                            first_item = Some(button.id);
+                                        }
+                                        if button.clicked() {
+                                            app.actions.push(action);
+                                            ui.close();
+                                        }
+                                    }
+                                    ui.separator();
                                     ui.add_enabled_ui(selected, |ui| {
                                         for (format, label) in [
                                             (ComposerFormat::Bold, crate::i18n::gettext(app.locale, "Bold")),
@@ -2027,7 +2044,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                             (ComposerFormat::Monospace, crate::i18n::gettext(app.locale, "Monospace")),
                                         ] {
                                             let button = ui.button(label);
-                                            if format == ComposerFormat::Bold && ui.is_visible() {
+                                            if first_item.is_none() && ui.is_visible() {
                                                 first_item = Some(button.id);
                                             }
                                             if button.clicked() {

@@ -23,12 +23,15 @@ blinking; it starts blinking again when you use the window.
 The emoji picker stays open while you choose emoji and closes when you send
 the text.
 `*bold*`, `_italic_`, `~strike~`, and ```` ```monospace ```` ```` format
-like WhatsApp, and a message of nothing but emoji shows large. Select text in
-the composer and right-click (or press Shift+F10 while it is focused) for
-**Bold**, **Italic**, **Strikethrough**, or
-**Monospace**. Spaces at the edges of the selection stay outside the markers,
-and bold, italic and strikethrough mark each selected line. Formatting keeps
-the text selected and can be undone.
+like WhatsApp, and a message of nothing but emoji shows large. Right-click in
+the composer (or press Shift+F10 while it is focused) for **Cut**, **Copy**,
+**Select all** and **Paste**. Cut and Copy need a selection; Select all and
+Paste are always available, and Paste here stages copied files and pictures the
+same way Ctrl+V (Command+V on macOS) does. Below them are the formatting items:
+select text for **Bold**, **Italic**, **Strikethrough**, or **Monospace**.
+Spaces at the edges of the selection stay outside the markers, and bold, italic
+and strikethrough mark each selected line. Formatting keeps the text selected
+and can be undone.
 A line beginning with `> ` (greater-than and a space) is a block quote.
 Without the space, text such as `>.<` stays literal.
 Paste text with Ctrl+V (Command+V on macOS) or Shift+Insert, as in other
