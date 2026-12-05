@@ -1110,7 +1110,7 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
             let chat = &chats[index];
             // Key by chat so an open menu survives list reordering.
             let response = ui
-                .push_id(("chat", &chat.id), |ui| row(app, ui, chat))
+                .push_id(("chat", &chat.id), |ui| row(app, ui, chat, "chats"))
                 .inner;
             // Store the row rect for interaction tests.
             ui.ctx()
@@ -1270,7 +1270,7 @@ fn locked_list(app: &mut App, ui: &mut egui::Ui) {
             ui.allocate_space(vec2(ui.available_width(), top_space));
         }
         for chat in &chats[range.clone()] {
-            ui.push_id(("chat", &chat.id), |ui| row(app, ui, chat));
+            ui.push_id(("chat", &chat.id), |ui| row(app, ui, chat, "locked"));
         }
         let drawn_bottom = if range.is_empty() {
             top_space
@@ -1426,7 +1426,7 @@ fn results(app: &mut App, ui: &mut egui::Ui) {
                         continue;
                     }
                     let response = ui
-                        .push_id(("chat", &chat.id), |ui| row(app, ui, chat))
+                        .push_id(("chat", &chat.id), |ui| row(app, ui, chat, "search"))
                         .inner;
                     if reveal {
                         response.scroll_to_me(None);
@@ -1707,7 +1707,7 @@ fn person_row(
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
+fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat, list_salt: &str) -> egui::Response {
     let palette = app.palette;
     let locale = app.locale;
     let title = app.chat_title(chat);
@@ -1728,8 +1728,11 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
     } else {
         theme::ROW_HEIGHT
     };
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::click());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::hover());
+    // Key the clickable row widget ID explicitly by list and chat so scrolled
+    // viewport range shifts never renumber a visible chat row.
+    let row_id = egui::Id::unique(("chat-row-interact", list_salt, &chat.id));
+    let response = ui.interact(rect, row_id, Sense::click());
     theme::reveal_focus(&response);
     // The preview area and the whole last message, when the row cuts it short.
     let mut full_preview: Option<(Rect, String, String)> = None;
@@ -2752,7 +2755,7 @@ mod tests {
                         events,
                         ..Default::default()
                     },
-                    |ui| response = Some(row(&mut app, ui, &chat)),
+                    |ui| response = Some(row(&mut app, ui, &chat, "test")),
                 );
                 output.textures_delta.clear();
                 response.unwrap()
@@ -2796,7 +2799,7 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| response = Some(row(app, ui, chat)),
+                |ui| response = Some(row(app, ui, chat, "test")),
             );
             output.textures_delta.clear();
             (response.unwrap(), output.shapes)
@@ -3476,5 +3479,61 @@ mod tests {
         let center = compact_badge_center(avatar);
         assert!(center.x + width / 2.0 <= rail.right(), "{width} too wide");
         assert!(center.y - 10.0 >= rail.top(), "the badge fits its cell");
+    }
+
+    #[test]
+    fn scrolled_chat_row_keeps_same_widget_id_when_visible_range_shifts() {
+        let (_directory, mut app, ids, ctx) = rail_app(25);
+        let target = &ids[5];
+        let mut run_list = |events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 560.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(&mut app, ui),
+            );
+            output.textures_delta.clear();
+        };
+
+        run_list(vec![]);
+        run_list(vec![]);
+        let rect_before = ctx
+            .data(|data| data.get_temp::<Rect>(chat_row_id(target)))
+            .expect("target row rect must be recorded");
+        let id_before = ctx
+            .data(|data| data.get_temp::<egui::Id>(chat_row_id(target).with("widget")))
+            .expect("target row widget ID must be recorded");
+
+        let pointer = rect_before.center();
+        for _ in 0..3 {
+            run_list(vec![
+                egui::Event::PointerMoved(pointer),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -200.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                },
+            ]);
+        }
+        run_list(vec![]);
+
+        let rect_after = ctx
+            .data(|data| data.get_temp::<Rect>(chat_row_id(target)))
+            .expect("target row must stay visible after scroll");
+        let id_after = ctx
+            .data(|data| data.get_temp::<egui::Id>(chat_row_id(target).with("widget")))
+            .expect("target row widget ID after scroll");
+        assert!(
+            rect_after.top() < rect_before.top() - 150.0,
+            "list must actually scroll so range.start advances: before={rect_before:?} after={rect_after:?}"
+        );
+        assert_eq!(
+            id_before, id_after,
+            "chat row widget ID must stay stable across scrolled range shifts"
+        );
     }
 }

@@ -3170,6 +3170,27 @@ impl App {
             .count()
     }
 
+    /// Total unread community subgroups across all participating communities in O(chats + subgroups).
+    pub fn communities_unread(&self) -> usize {
+        if self.communities.is_empty() {
+            return 0;
+        }
+        let unread: std::collections::HashSet<&str> = self
+            .chats
+            .iter()
+            .filter(|chat| !chat.archived && !chat.locked && !chat.left && chat.looks_unread())
+            .map(|chat| chat.id.as_str())
+            .collect();
+        if unread.is_empty() {
+            return 0;
+        }
+        self.communities
+            .iter()
+            .flat_map(|community| community.subgroups.iter())
+            .filter(|sg| unread.contains(sg.id.as_str()))
+            .count()
+    }
+
     /// Whether a chat wears a label id.
     pub fn chat_wears(&self, chat: &Chat, label: &str) -> bool {
         chat.labels.iter().any(|worn| worn == label)
@@ -4292,8 +4313,14 @@ impl App {
                     }
                 }
             }
-            Event::CommunityMembersLoaded { community, members } => {
-                if self.community_ui.members_chat.as_deref() == Some(community.as_str()) {
+            Event::CommunityMembersLoaded {
+                request,
+                community,
+                members,
+            } => {
+                if request == self.community_ui.members_request
+                    && self.community_ui.members_chat.as_deref() == Some(community.as_str())
+                {
                     self.community_ui.members_loading = false;
                     match members {
                         Ok(list) => {
@@ -6070,6 +6097,7 @@ impl App {
             }
             self.store_draft(&chat, self.drafts.get(&chat).map_or("", String::as_str));
         }
+        self.recording = None;
         self.reply_to = None;
         // A pending quote belongs to the chat being left, like the
         // quote it would start.
@@ -9762,15 +9790,20 @@ impl App {
                             self.community_ui.members.clear();
                             self.community_ui.members_chat = Some(community.clone());
                         }
+                        let request = self.community_ui.next_members_request();
                         if self.is_connected() {
                             self.community_ui.members_loading = true;
-                            self.backend
-                                .send(Command::LoadCommunityMembers(community.clone()));
+                            self.backend.send(Command::LoadCommunityMembers {
+                                request,
+                                community: community.clone(),
+                            });
                         } else {
                             self.community_ui.members_loading = false;
                             if self.community_ui.members.is_empty() {
-                                self.community_ui.members_error =
-                                    Some("Not connected to WhatsApp.".to_owned());
+                                self.community_ui.members_error = Some(
+                                    crate::i18n::gettext(self.locale, "Not connected to WhatsApp")
+                                        .into_owned(),
+                                );
                             }
                         }
                     }
@@ -10049,6 +10082,16 @@ impl App {
                 community,
                 subgroups,
             } => {
+                let eligible: HashSet<ChatId> = self
+                    .linkable_groups_for_community()
+                    .into_iter()
+                    .filter(|chat| chat.can_manage_group())
+                    .map(|chat| chat.id.clone())
+                    .collect();
+                let subgroups: Vec<ChatId> = subgroups
+                    .into_iter()
+                    .filter(|id| eligible.contains(id))
+                    .collect();
                 if subgroups.is_empty() {
                     self.community_ui.error = Some(
                         crate::i18n::gettext(self.locale, "Select at least one group to add.")
@@ -10127,9 +10170,11 @@ impl App {
             Action::LoadCommunityMembers(community) => {
                 self.community_ui.members_chat = Some(community.clone());
                 self.community_ui.members_error = None;
+                let request = self.community_ui.next_members_request();
                 if self.is_connected() {
                     self.community_ui.members_loading = true;
-                    self.backend.send(Command::LoadCommunityMembers(community));
+                    self.backend
+                        .send(Command::LoadCommunityMembers { request, community });
                 } else {
                     self.community_ui.members_loading = false;
                     self.community_ui.members_error = Some(
@@ -28890,5 +28935,40 @@ mod app_lock_tests {
         assert!(!actions.contains(&Action::FocusComposer));
         let mut app = app_with(settings(None));
         assert!(!press(&mut app).contains(&Action::LockApp));
+    }
+
+    #[test]
+    fn stale_community_members_load_does_not_overwrite_newer_request() {
+        let mut app = unlocked_app();
+        app.community_ui.members_chat = Some("comm@g.us".into());
+        let req1 = app.community_ui.next_members_request();
+        let req2 = app.community_ui.next_members_request();
+        app.community_ui.members_loading = true;
+
+        app.apply_backend_event(
+            Event::CommunityMembersLoaded {
+                request: req2,
+                community: "comm@g.us".into(),
+                members: Ok(vec![crate::model::CommunityMember {
+                    id: "15550002@s.whatsapp.net".into(),
+                    is_admin: true,
+                }]),
+            },
+            true,
+        );
+        assert!(!app.community_ui.members_loading);
+        assert_eq!(app.community_ui.members.len(), 1);
+
+        app.community_ui.members_loading = true;
+        app.apply_backend_event(
+            Event::CommunityMembersLoaded {
+                request: req1,
+                community: "comm@g.us".into(),
+                members: Ok(Vec::new()),
+            },
+            true,
+        );
+        assert!(app.community_ui.members_loading);
+        assert_eq!(app.community_ui.members.len(), 1);
     }
 }

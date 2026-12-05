@@ -341,6 +341,8 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             // A narrow window shows the picked call's chat over the history:
             // Escape goes back to it, as the chat's Back does.
             actions.push(Action::CloseChat);
+        } else if app.page == Page::Communities && app.chat_search_visible() {
+            actions.push(Action::CloseChatSearch);
         } else if app.page == Page::Communities && app.open_chat.is_some() {
             actions.push(Action::CloseChat);
         } else if app.page == Page::Communities && app.selected_community.is_some() {
@@ -2964,5 +2966,25 @@ mod tests {
             assert!(press(&mut app, &ctx, key, Modifiers::NONE));
             assert!(app.actions.is_empty());
         }
+    }
+
+    #[test]
+    fn escape_closes_chat_search_before_closing_communities_conversation() {
+        let (_root, mut app, ids) = app_with_chats(1);
+        app.page = Page::Communities;
+        app.open_chat = Some(ids[0].clone());
+        app.chat_search_open = true;
+        let ctx = egui::Context::default();
+
+        app.actions.clear();
+        let survived = press(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+        assert!(!survived);
+        assert_eq!(app.actions, vec![Action::CloseChatSearch]);
+
+        app.chat_search_open = false;
+        app.actions.clear();
+        let survived = press(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+        assert!(!survived);
+        assert_eq!(app.actions, vec![Action::CloseChat]);
     }
 }

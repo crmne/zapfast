@@ -2834,12 +2834,19 @@ impl Worker {
         let commands = self.commands.clone();
         let session = self.account_session;
         tokio::spawn(async move {
-            let result = client
-                .community()
-                .join_subgroup(&community_jid, &subgroup_jid)
+            let result = match client
+                .execute(whatsapp_rust::wacore::iq::groups::JoinLinkedGroupIq::new(
+                    &community_jid,
+                    &subgroup_jid,
+                ))
                 .await
-                .map(|_| ())
-                .map_err(|error| error.to_string());
+            {
+                Ok(whatsapp_rust::JoinGroupResult::Joined(_)) => Ok(()),
+                Ok(whatsapp_rust::JoinGroupResult::PendingApproval(jid)) => {
+                    Err(whatsapp_rust::CommunityError::MembershipApprovalRequired(jid).to_string())
+                }
+                Err(error) => Err(error.to_string()),
+            };
             let _ = commands.send(Command::JoinSubgroupResult {
                 session,
                 community,
@@ -3105,10 +3112,11 @@ impl Worker {
         });
     }
 
-    fn load_community_members(&mut self, community: ChatId) {
+    fn load_community_members(&mut self, request: u64, community: ChatId) {
         let (Some(client), Some(community_jid)) = (self.client.clone(), Self::jid_of(&community))
         else {
             self.emit(Event::CommunityMembersLoaded {
+                request,
                 community,
                 members: Err(
                     crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
@@ -3140,6 +3148,7 @@ impl Worker {
                 .map_err(|error| error.to_string());
             let _ = commands.send(Command::CommunityMembersResult {
                 session,
+                request,
                 community,
                 result,
             });
@@ -4872,6 +4881,7 @@ impl Worker {
             .flatten()
             .collect();
         let lids = self.lid_to_pn.clone();
+        let session = self.account_session;
         tokio::spawn(async move {
             match client.groups().fetch_metadata(&jid).await {
                 Ok(metadata) => {
@@ -4883,6 +4893,7 @@ impl Worker {
                         let _ = commands.send(Command::LearnNumbers(numbers));
                     }
                     let _ = commands.send(Command::GroupCommunityMeta {
+                        session,
                         chat: chat.clone(),
                         request_generation,
                         parent_group_jid: metadata
@@ -10299,13 +10310,16 @@ impl Worker {
             }
             Command::RefreshCommunities => self.refresh_communities(),
             Command::GroupCommunityMeta {
+                session,
                 chat,
                 request_generation,
                 parent_group_jid,
                 is_parent_group,
                 is_default_sub_group,
             } => {
-                if request_generation != self.group_info_generation.get(&chat).copied().unwrap_or(0)
+                if session != self.account_session
+                    || request_generation
+                        != self.group_info_generation.get(&chat).copied().unwrap_or(0)
                 {
                     return;
                 }
@@ -10328,6 +10342,8 @@ impl Worker {
                 }
                 if let Err(error) = self.archive.save_communities(&communities) {
                     log::warn!("could not save communities: {error}");
+                    self.emit(Event::CommunitiesRefreshFailed(error.to_string()));
+                    return;
                 }
                 self.emit_chats();
             }
@@ -10502,7 +10518,7 @@ impl Worker {
                         .or_default() += 1;
                     let _ = self
                         .archive
-                        .set_group_community_meta(&subgroup, None, false, false);
+                        .unlink_community_subgroup(&community, &subgroup);
                     self.emit_chats();
                     self.refresh_communities();
                 }
@@ -10534,9 +10550,12 @@ impl Worker {
                     error,
                 });
             }
-            Command::LoadCommunityMembers(community) => self.load_community_members(community),
+            Command::LoadCommunityMembers { request, community } => {
+                self.load_community_members(request, community)
+            }
             Command::CommunityMembersResult {
                 session,
+                request,
                 community,
                 result,
             } => {
@@ -10544,15 +10563,25 @@ impl Worker {
                     return;
                 }
                 let members = result.map(|rows| {
+                    // Learn all LID/PN pairs first across all fields so earlier LID-only
+                    // rows canonicalize identically to paired rows that appear later.
+                    for row in &rows {
+                        let jid = Self::jid_of(&row.jid);
+                        let lid = row.lid.as_deref().and_then(Self::jid_of);
+                        let pn = row.phone_number.as_deref().and_then(Self::jid_of);
+                        if let (Some(lid), Some(pn)) = (&lid, &pn) {
+                            self.learn_pair(lid, pn);
+                        }
+                        if let (Some(jid), Some(pn)) = (&jid, &pn) {
+                            self.learn_pair(jid, pn);
+                        }
+                        if let (Some(jid), Some(lid)) = (&jid, &lid) {
+                            self.learn_pair(jid, lid);
+                        }
+                    }
                     let mut by_id: std::collections::HashMap<ChatId, bool> =
                         std::collections::HashMap::new();
                     for row in rows {
-                        if let (Some(lid), Some(pn)) = (
-                            row.lid.as_deref().and_then(Self::jid_of),
-                            row.phone_number.as_deref().and_then(Self::jid_of),
-                        ) {
-                            self.learn_pair(&lid, &pn);
-                        }
                         let raw = row.phone_number.unwrap_or(row.jid);
                         let canonical = self.canonical_id(&raw);
                         by_id
@@ -10567,7 +10596,11 @@ impl Worker {
                     list.sort_by(|a, b| b.is_admin.cmp(&a.is_admin).then_with(|| a.id.cmp(&b.id)));
                     list
                 });
-                self.emit(Event::CommunityMembersLoaded { community, members });
+                self.emit(Event::CommunityMembersLoaded {
+                    request,
+                    community,
+                    members,
+                });
             }
             Command::GroupInfo {
                 chat,

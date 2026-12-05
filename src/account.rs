@@ -190,6 +190,7 @@ pub struct CommunityUiState {
     pub members_error: Option<String>,
     pub members_search: String,
     pub members: Vec<crate::model::CommunityMember>,
+    pub members_request: u64,
 }
 
 impl Default for CommunityUiState {
@@ -214,11 +215,18 @@ impl Default for CommunityUiState {
             members_error: None,
             members_search: String::new(),
             members: Vec::new(),
+            members_request: 0,
         }
     }
 }
 
 impl CommunityUiState {
+    /// Allocates a monotonically increasing request ID for loading community members.
+    pub fn next_members_request(&mut self) -> u64 {
+        self.members_request = self.members_request.wrapping_add(1).max(1);
+        self.members_request
+    }
+
     /// Allocates a monotonically increasing request ID for an in-flight community mutation.
     pub fn start_request(&mut self, dialog: Option<crate::model::Dialog>) -> u64 {
         self.request_seq = self.request_seq.wrapping_add(1).max(1);

@@ -1192,6 +1192,7 @@ pub enum Command {
     RefreshCommunities,
     /// Internal community hierarchy metadata learned from `fetch_metadata`.
     GroupCommunityMeta {
+        session: u64,
         chat: ChatId,
         request_generation: u64,
         parent_group_jid: Option<ChatId>,
@@ -1296,10 +1297,14 @@ pub enum Command {
         error: Option<String>,
     },
     /// Loads participants across all linked groups of a community.
-    LoadCommunityMembers(ChatId),
+    LoadCommunityMembers {
+        request: u64,
+        community: ChatId,
+    },
     /// Internal result of loading community members.
     CommunityMembersResult {
         session: u64,
+        request: u64,
         community: ChatId,
         result: Result<Vec<RawCommunityMember>, String>,
     },
@@ -1464,6 +1469,7 @@ pub enum Event {
     },
     /// Loaded participants across all linked groups of a community.
     CommunityMembersLoaded {
+        request: u64,
         community: ChatId,
         members: Result<Vec<crate::model::CommunityMember>, String>,
     },
