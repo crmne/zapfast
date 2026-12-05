@@ -10501,12 +10501,15 @@ impl Worker {
     /// let the receiver save the contact or message them.
     fn send_contact(&mut self, chat: ChatId, contact: &str, name: String) {
         let Some(phone) = crate::model::phone_of(contact) else {
-            self.emit(Event::Error("This contact has no phone number".to_owned()));
+            self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "This contact has no phone number").into_owned(),
+            ));
             return;
         };
         let (Some(client), Some(jid)) = (self.connected_client(), Self::jid_of(&chat)) else {
             self.emit(Event::Error(
-                "Connect to WhatsApp to send this contact".to_owned(),
+                crate::i18n::gettext(self.locale, "Connect to WhatsApp to send this contact")
+                    .into_owned(),
             ));
             return;
         };
