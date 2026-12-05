@@ -15747,16 +15747,18 @@ mod tests {
 
     #[test]
     fn a_contact_card_carries_the_name_and_the_whatsapp_number() {
-        let card = contact_vcard("Ana
-Silva", "5511999990000");
+        let card = contact_vcard("Ana\nSilva", "5511999990000");
+        let lines: Vec<&str> = card.lines().collect();
         assert_eq!(
-            card,
-            "BEGIN:VCARD
-VERSION:3.0
-N:;AnaSilva;;;
-FN:AnaSilva
-             TEL;type=CELL;waid=5511999990000:+5511999990000
-END:VCARD"
+            lines,
+            [
+                "BEGIN:VCARD",
+                "VERSION:3.0",
+                "N:;AnaSilva;;;",
+                "FN:AnaSilva",
+                "TEL;type=CELL;waid=5511999990000:+5511999990000",
+                "END:VCARD",
+            ]
         );
         let message = outgoing_contact("Ana", &card);
         let sent = message.contact_message.as_option().expect("contact");
