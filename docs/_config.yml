@@ -16,9 +16,6 @@ kramdown:
 
 permalink: pretty
 theme: jekyll-vitepress-theme
-# A theme checkout used through Bundler's path: carries the theme's own
-# docs config; never merge it into ours.
-ignore_theme_config: true
 
 collections:
   guide:
