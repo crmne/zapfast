@@ -397,7 +397,8 @@ quote a message, and a reply you are writing stays as it is.
 The list holds your saved contacts and the people you have an unlocked
 one-to-one chat with, leaving out yourself, the open chat, and anyone whose phone
 number ZapFast does not know. A saved contact stays in the list when its chat is
-locked.
+locked. History sync can record a chat's title as the saved name, so someone you
+did not save may count as saved and stay listed with their chat locked.
 
 ## Locations
 

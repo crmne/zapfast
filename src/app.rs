@@ -4045,6 +4045,10 @@ impl App {
                             self.invalidate_composer_undo();
                         }
                         self.open_chat = None;
+                        if matches!(&self.dialog, Some(Dialog::SendContact(chat)) if chat == &open)
+                        {
+                            self.dialog = None;
+                        }
                     } else {
                         // Show archived messages immediately, including offline.
                         self.ensure_loaded(&open);
@@ -9259,11 +9263,13 @@ impl App {
             // The messages go once the phone confirmed, through
             // `Event::ChatCleared`; the chat stays either way.
             Action::ClearChat(chat) => self.backend.send(Command::ClearChat(chat)),
+            // A card goes only to the chat on screen, which may have closed
+            // between the click and here.
             Action::SendContact {
                 chat,
                 contact,
                 name,
-            } => {
+            } if self.open_chat.as_deref() == Some(chat.as_str()) => {
                 self.backend.send(Command::SendContact {
                     chat,
                     contact,
@@ -9271,6 +9277,7 @@ impl App {
                 });
                 self.follow_outgoing();
             }
+            Action::SendContact { .. } => {}
             Action::SetPinned(chat, pinned) => {
                 if pinned && self.pinned_count() >= self.pin_limit {
                     self.toast(format!("You can only pin {} chats", self.pin_limit));
@@ -26217,6 +26224,7 @@ mod tests {
     #[test]
     fn sending_a_contact_keeps_the_reply_being_written() {
         let mut app = app();
+        app.open_chat = Some("15550000003@s.whatsapp.net".into());
         app.reply_to = Some("synthetic-quote".into());
         app.apply(
             Action::SendContact {
@@ -26304,32 +26312,67 @@ mod tests {
     }
 
     #[test]
+    fn a_contact_is_not_sent_once_its_chat_has_closed() {
+        let mut app = app();
+        let (backend, mut commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let chat = "15550000003@s.whatsapp.net";
+        let send = || Action::SendContact {
+            chat: chat.into(),
+            contact: "15550000001@s.whatsapp.net".into(),
+            name: "Saved Person".into(),
+        };
+        app.chats = vec![Chat::new(chat.into(), "First".into())];
+        app.open_chat(chat.into());
+        app.apply(Action::ShowDialog(Dialog::SendContact(chat.into())), &ctx);
+        app.apply(send(), &ctx);
+        let sent = |commands: &mut tokio::sync::mpsc::UnboundedReceiver<Command>| {
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|command| matches!(command, Command::SendContact { .. }))
+        };
+        assert!(sent(&mut commands), "the open chat takes the card");
+        // A full chat list closes a locked chat without leaving it.
+        let mut locked = app.chats[0].clone();
+        locked.locked = true;
+        events.send(Event::Chats(vec![locked])).unwrap();
+        app.handle_events();
+        assert_eq!(app.open_chat, None);
+        assert_eq!(app.dialog, None, "the picker goes with its chat");
+        app.apply(send(), &ctx);
+        assert!(!sent(&mut commands), "no card for a closed chat");
+    }
+
+    #[test]
     fn the_contact_picker_fits_the_narrowest_window() {
         let mut app = app();
         let ctx = egui::Context::default();
         app.attach(&ctx);
         let chat = "15550000003@s.whatsapp.net";
         app.apply(Action::ShowDialog(Dialog::SendContact(chat.into())), &ctx);
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 600.0));
-        for _ in 0..3 {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(screen),
-                    ..Default::default()
-                },
-                |ui| crate::ui::dialogs::show(&mut app, ui.ctx()),
+        // The narrowest window, and the same one zoomed to 200%.
+        for width in [400.0, 200.0] {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.0));
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| crate::ui::dialogs::show(&mut app, ui.ctx()),
+                );
+                output.textures_delta.clear();
+            }
+            let drawn = ctx
+                .memory(|memory| memory.area_rect(crate::ui::dialogs::modal_id()))
+                .expect("a drawn dialog");
+            assert!(
+                drawn.left() >= screen.left() - 0.5 && drawn.right() <= screen.right() + 0.5,
+                "at {width} the picker spans {} to {}",
+                drawn.left(),
+                drawn.right()
             );
-            output.textures_delta.clear();
         }
-        let drawn = ctx
-            .memory(|memory| memory.area_rect(crate::ui::dialogs::modal_id()))
-            .expect("a drawn dialog");
-        assert!(
-            drawn.left() >= screen.left() - 0.5 && drawn.right() <= screen.right() + 0.5,
-            "the picker spans {} to {}",
-            drawn.left(),
-            drawn.right()
-        );
     }
 
     #[test]
