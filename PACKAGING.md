@@ -2,7 +2,7 @@
 
 [`native-packages.yaml`](native-packages.yaml) is the packaging configuration:
 it pins the shared CLI and nFPM versions and declares Linux amd64/arm64 inputs,
-DEB/RPM/AppImage contents, dependencies, recipe templates and downstream repositories.
+DEB/RPM/Arch/AppImage contents, dependencies, recipe templates and downstream repositories.
 Application assets and native recipes stay in `packaging/`.
 
 Version 0.13.0 introduces the ZapFast name and `zapfast` binary. Its AUR recipes

@@ -99,6 +99,25 @@ nfpm:
       - libXcursor.so.1()(64bit)
       - libXi.so.6()(64bit)
       - libXrandr.so.2()(64bit)
+    # The Arch package, for the pacman repository below; the AUR recipes
+    # (templates) are separate and unchanged. native-packages adds nothing
+    # to an Arch package's dependencies, so they are all named here: the
+    # AUR zapfast-bin's, plus the C library and the C++ runtime (gcc-libs).
+    archlinux:
+      depends:
+      - glibc
+      - gcc-libs
+      - alsa-lib
+      - libpipewire
+      - libglvnd
+      - libxkbcommon
+      - libxkbcommon-x11
+      - wayland
+      - libx11
+      - libxcb
+      - libxcursor
+      - libxi
+      - libxrandr
   rpm:
     buildhost: github-actions
 # Windows code and installers are signed through Azure Artifact Signing as
@@ -148,6 +167,7 @@ targets:
     formats:
     - deb
     - rpm
+    - archlinux
     - appimage
     input:
       local: dist/zapfast-v@VERSION@-x86_64-unknown-linux-gnu.tar.gz
@@ -160,6 +180,7 @@ targets:
     formats:
     - deb
     - rpm
+    - archlinux
     - appimage
     input:
       local: dist/zapfast-v@VERSION@-aarch64-unknown-linux-gnu.tar.gz
