@@ -38,7 +38,7 @@ pub const CONFIG: UpdateConfig = UpdateConfig {
 pub fn updater() -> anyhow::Result<Updater> {
     crate::proxy::https_ready();
     let mut builder = reqwest::blocking::Client::builder();
-    if let Some(proxy) = crate::proxy::reqwest_proxy() {
+    if let Some(proxy) = crate::proxy::reqwest_proxy().map_err(anyhow::Error::msg)? {
         builder = builder.proxy(proxy);
     }
     Ok(Updater::new(CONFIG, ReqwestTransport::new(builder)?))
