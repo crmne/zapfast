@@ -1341,16 +1341,17 @@ impl Content {
     }
 
     /// The first line of the text the archive search looks at that contains
-    /// `query`, trimmed, or `None` when no line has it.
+    /// `query`, trimmed, or `None` when no line has it. Case and accents do
+    /// not matter, as in the archive's search.
     pub fn text_matching(&self, query: &str) -> Option<String> {
-        let needle = query.trim().to_lowercase();
+        let needle = crate::util::search_key(query.trim());
         if needle.is_empty() {
             return None;
         }
         self.searchable_fields()
             .into_iter()
             .flat_map(str::lines)
-            .find(|line| line.to_lowercase().contains(&needle))
+            .find(|line| crate::util::search_key(line).contains(&needle))
             .map(|line| line.trim().to_owned())
     }
 
@@ -3701,6 +3702,13 @@ mod tests {
             "case does not matter"
         );
         assert_eq!(text.text_matching("nowhere"), None);
+        assert_eq!(
+            super::Content::text("Oi\nVocê vem?")
+                .text_matching("voce")
+                .as_deref(),
+            Some("Você vem?"),
+            "accents do not matter either"
+        );
         assert_eq!(
             text.text_matching("  "),
             None,

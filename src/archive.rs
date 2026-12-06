@@ -415,10 +415,11 @@ const SEARCH_COLUMNS: &str = "chat, id, sender, sender_name, from_me, timestamp,
 /// never drawn.
 const BARE_COLUMNS: &str = "chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, NULL AS thumbnail, mentions, forwarded, delivered_at, read_at, history_order";
 
-/// The lowercased text a search matches: text, captions, file names, poll
-/// questions, contact names and places, one per line.
-/// `Content::text_matching` previews from the same fields.
-const SEARCHED_TEXT: &str = "lower(
+/// The text a search matches, folded by [`SEARCH_KEY`] so case and accents
+/// do not matter: text, captions, file names, poll questions, contact names
+/// and places, one per line. `Content::text_matching` previews from the same
+/// fields.
+const SEARCHED_TEXT: &str = "search_key(
     coalesce(json_extract(content, '$.text'), '') || char(10) ||
     coalesce(json_extract(content, '$.caption'), '') || char(10) ||
     coalesce(json_extract(content, '$.file_name'), '') || char(10) ||
@@ -427,16 +428,44 @@ const SEARCHED_TEXT: &str = "lower(
     coalesce(json_extract(content, '$.name'), '')
 )";
 
-/// A `LIKE` pattern that finds `needle` anywhere, with its wildcards taken
-/// as text, or `None` for a blank needle.
+/// The SQL function that folds text as [`crate::util::search_key`] does, so
+/// "voce" finds "Você" in the archive as it does in the chat list.
+const SEARCH_KEY: &str = "search_key";
+
+/// Lets the archive's SQL call [`SEARCH_KEY`].
+fn register_search_key(connection: &Connection) -> Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    connection.create_scalar_function(
+        SEARCH_KEY,
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |context| {
+            let text = context
+                .get_raw(0)
+                .as_str_or_null()
+                .map_err(|error| rusqlite::Error::UserFunctionError(error.into()))?;
+            Ok(text.map(crate::util::search_key))
+        },
+    )
+}
+
+/// A `LIKE` pattern that finds `needle` anywhere, folded as the searched
+/// text is and with its wildcards taken as text, or `None` for a blank
+/// needle.
 fn search_pattern(needle: &str) -> Option<String> {
     let needle = needle.trim();
     (!needle.is_empty()).then(|| {
+        // A lone accent folds to nothing; kept as typed, it matches nothing
+        // rather than every message.
+        let key = crate::util::search_key(needle);
+        let key = if key.is_empty() {
+            needle.to_owned()
+        } else {
+            key
+        };
         format!(
             "%{}%",
-            needle
-                .to_lowercase()
-                .replace('\\', "\\\\")
+            key.replace('\\', "\\\\")
                 .replace('%', "\\%")
                 .replace('_', "\\_")
         )
@@ -593,6 +622,7 @@ impl Archive {
 
     fn prepare(connection: Connection) -> Result<Self> {
         connection.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+        register_search_key(&connection)?;
         connection.execute_batch(SCHEMA)?;
         connection.execute_batch(labels::SCHEMA)?;
         connection.execute_batch(polls::SCHEMA)?;
@@ -1942,8 +1972,8 @@ impl Archive {
         rows.collect()
     }
 
-    /// Searches visible message text, filenames, polls, contacts, and places.
-    /// ASCII matching is case-insensitive; other text follows SQLite behavior.
+    /// Searches visible message text, filenames, polls, contacts, and places,
+    /// ignoring case and accents as the chat list's search does.
     pub fn search_messages(&self, needle: &str, limit: usize) -> Result<Vec<Message>> {
         let sql = format!(
             "SELECT {SEARCH_COLUMNS}
@@ -4155,6 +4185,63 @@ pub(crate) mod tests {
         let hits = archive.search_messages("e", 1).expect("search");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, "m3", "newest first");
+    }
+
+    /// Checks that the archive's search ignores accents and case beyond
+    /// ASCII, on both sides, as the chat list's search does.
+    #[test]
+    fn search_ignores_accents_and_case() {
+        let archive = Archive::in_memory().expect("opens");
+        let chat = "1@s.whatsapp.net";
+        archive.ensure_chat(chat, "Ada").expect("chat");
+        for (id, timestamp, text) in [
+            ("m1", 10, "Você vem amanhã?"),
+            ("m2", 20, "A AÇÃO começa às seis"),
+            ("m3", 30, "Cafe\u{301} da manhã"),
+            ("m4", 40, "Nada a ver"),
+        ] {
+            let mut row = message(chat, id, timestamp, false);
+            row.content = Content::text(text);
+            archive.insert_message(&row, None).expect("insert");
+        }
+        let ids =
+            |hits: Vec<Message>| -> Vec<String> { hits.into_iter().map(|hit| hit.id).collect() };
+        for (typed, expected) in [
+            ("voce", vec!["m1"]),
+            ("VOCÊ", vec!["m1"]),
+            ("acao", vec!["m2"]),
+            ("ação", vec!["m2"]),
+            ("café", vec!["m3"]),
+            ("manha", vec!["m3", "m1"]),
+            ("as seis", vec!["m2"]),
+        ] {
+            assert_eq!(
+                ids(archive.search_messages(typed, 10).expect("search")),
+                expected,
+                "global search for {typed:?}"
+            );
+            assert_eq!(
+                ids(archive
+                    .search_chat_messages(chat, typed, None, None, 10)
+                    .expect("search")),
+                expected,
+                "chat search for {typed:?}"
+            );
+        }
+        // A lone accent folds to nothing, and matches nothing rather than
+        // every message.
+        assert!(
+            archive
+                .search_messages("\u{301}", 10)
+                .expect("search")
+                .is_empty()
+        );
+        assert!(
+            archive
+                .search_chat_messages(chat, "\u{301}", None, None, 10)
+                .expect("search")
+                .is_empty()
+        );
     }
 
     #[test]
