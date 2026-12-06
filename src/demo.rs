@@ -3012,13 +3012,23 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     message.status = crate::model::Delivery::Failed;
                 }
             }
-            "info" | "info-media" | "info-docs" | "info-links" => {
+            "info" | "info-media" | "info-docs" | "info-links" | "info-members" => {
                 let view = match part {
                     "info-media" => InfoView::Media(MediaTab::Media),
                     "info-docs" => InfoView::Media(MediaTab::Docs),
                     "info-links" => InfoView::Media(MediaTab::Links),
+                    "info-members" => InfoView::Members,
                     _ => InfoView::Overview,
                 };
+                if part == "info-members"
+                    && !app
+                        .open_chat
+                        .as_deref()
+                        .and_then(|id| app.chat(id))
+                        .is_some_and(crate::model::Chat::is_group)
+                {
+                    app.open_chat = Some(FAMILY.to_owned());
+                }
                 if let Some(chat) = app.open_chat.clone() {
                     info_sample(app, &chat, view);
                 }
@@ -9962,6 +9972,7 @@ mod tests {
             "info-media",
             "info-docs",
             "info-links",
+            "info-members",
             "group-info",
             "group-info-rename",
             "group-info-locked",
@@ -11675,6 +11686,54 @@ mod tests {
         apply_flags(&mut app, Some("group-info"));
         let listing = app.info_media.as_ref().expect("the group is listed");
         assert!(!listing.media.is_empty(), "the group's photo");
+
+        // Standalone `info-members` selects a populated group and draws the Members view,
+        // while composed flags preserve an explicitly selected group.
+        let mut standalone = self::app();
+        apply_flags(&mut standalone, Some("info-members"));
+        let info = standalone
+            .info
+            .as_ref()
+            .expect("info-members opens the panel");
+        assert_eq!(info.chat, FAMILY);
+        assert_eq!(info.view, InfoView::Members);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        standalone.attach(&ctx);
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1040.0, 720.0),
+                )),
+                ..Default::default()
+            },
+            |ui| crate::ui::show(&mut standalone, ui),
+        );
+        out.textures_delta.clear();
+        let labels: Vec<String> = out
+            .platform_output
+            .accesskit_update
+            .map(|u| {
+                u.nodes
+                    .into_iter()
+                    .filter_map(|(_, n)| n.label().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            labels.iter().any(|l| l == "Jonas"),
+            "standalone info-members must render the group's members: {labels:?}"
+        );
+
+        let mut composed = self::app();
+        apply_flags(&mut composed, Some("group-info,info-members"));
+        let composed_info = composed
+            .info
+            .as_ref()
+            .expect("composed info-members opens the panel");
+        assert_eq!(composed_info.chat, SAMPLES[1].id);
+        assert_eq!(composed_info.view, InfoView::Members);
     }
 
     /// The info panel's header ends where the chat header beside it ends, so
