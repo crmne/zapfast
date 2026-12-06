@@ -334,6 +334,9 @@ pub struct StickerPreview {
     animated: bool,
     /// The content hash, which names the favorite copy of the same sticker.
     hash: Option<String>,
+    /// The open chat's message this audio sticker came from, whose sound
+    /// the card plays.
+    pub sound: Option<String>,
     /// The pack's name and publisher from the file's metadata, as WhatsApp
     /// shows them under a sticker.
     pack_name: Option<String>,
@@ -394,6 +397,7 @@ impl StickerPreview {
                 .as_deref()
                 .map(crate::backend::sticker_store::content_hash),
             path,
+            sound: None,
             pack_name: sticker_label(&info.pack_name),
             publisher: sticker_label(&info.publisher),
         }
