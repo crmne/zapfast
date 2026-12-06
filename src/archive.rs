@@ -2964,6 +2964,29 @@ impl Archive {
         Ok(changed > 0)
     }
 
+    /// Replaces a streaming bot reply's body, mentions, and raw protobuf without
+    /// marking the message as user-edited (`edited = 0`).
+    pub fn set_bot_stream_content(
+        &self,
+        chat: &str,
+        id: &str,
+        content: &Content,
+        mentions: &[crate::model::MentionRef],
+        raw: &[u8],
+    ) -> Result<bool> {
+        let changed = self.connection.execute(
+            "UPDATE messages SET content = ?3, mentions = ?4, raw = ?5, edited = 0 WHERE chat = ?1 AND id = ?2",
+            params![
+                chat,
+                id,
+                serde_json::to_string(content).unwrap_or_default(),
+                serde_json::to_string(mentions).unwrap_or_default(),
+                raw,
+            ],
+        )?;
+        Ok(changed > 0)
+    }
+
     /// Upserts a reaction, or removes it when the emoji is empty.
     pub fn set_reaction(
         &self,

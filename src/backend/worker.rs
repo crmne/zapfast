@@ -5758,16 +5758,61 @@ impl Worker {
                         if let Some(existing) = &existing {
                             content.keep_local_paths(&existing.content);
                         }
-                        if let Ok(true) = self
-                            .archive
-                            .set_edited_content(&chat, &target, &content, &mentions)
-                        {
+                        let updated = if info.source.chat.is_bot() && !from_me {
+                            self.archive.set_bot_stream_content(
+                                &chat,
+                                &target,
+                                &content,
+                                &mentions,
+                                &edited.encode_to_vec(),
+                            )
+                        } else {
+                            self.archive
+                                .set_edited_content(&chat, &target, &content, &mentions)
+                        };
+                        if let Ok(true) = updated {
                             self.emit_message(&chat, &target);
                             self.emit_chat(&chat);
                             self.media_changed(
                                 &chat,
                                 existing.as_ref().map(|existing| &existing.content),
                                 Some(&content),
+                            );
+                        } else if existing.is_none() && info.source.chat.is_bot() {
+                            let base_edit = edited.get_base_message();
+                            let row = Message {
+                                id: target.clone(),
+                                chat: chat.clone(),
+                                sender: sender.clone(),
+                                sender_name: if from_me {
+                                    None
+                                } else {
+                                    push_name.as_ref().map(ToString::to_string)
+                                },
+                                from_me,
+                                timestamp: info.timestamp.timestamp(),
+                                content,
+                                status: if from_me {
+                                    Delivery::Sent
+                                } else {
+                                    Delivery::None
+                                },
+                                delivered_at: None,
+                                read_at: None,
+                                quoted: self.quoted_of(base_edit),
+                                reactions: Vec::new(),
+                                history_order: None,
+                                edited: false,
+                                mentions,
+                                forwarded: forwarded_of(base_edit),
+                                thumbnail: thumbnail_of(base_edit),
+                            };
+                            self.archive_list_message(
+                                list,
+                                row,
+                                Some(edited.encode_to_vec()),
+                                push_name.as_deref(),
+                                false,
                             );
                         }
                     }
@@ -5838,8 +5883,42 @@ impl Worker {
         }
         let quoted = self.quoted_of(base);
         let mentions = self.mentions_of(&recorded_mention_ids(base));
+        if info.source.chat.is_bot()
+            && let Some(target_id) = info
+                .bot_info
+                .as_deref()
+                .and_then(|b| b.edit_target_id.as_ref())
+        {
+            let target = target_id.as_str();
+            let existing = self.archive.message(&chat, target).ok().flatten();
+            if let Some(existing) = &existing {
+                content.keep_local_paths(&existing.content);
+                if let Ok(true) = self.archive.set_bot_stream_content(
+                    &chat,
+                    target,
+                    &content,
+                    &mentions,
+                    &message.encode_to_vec(),
+                ) {
+                    self.emit_message(&chat, target);
+                    self.emit_chat(&chat);
+                    self.media_changed(&chat, Some(&existing.content), Some(&content));
+                }
+                return;
+            }
+        }
+        let row_id = if info.source.chat.is_bot()
+            && let Some(target_id) = info
+                .bot_info
+                .as_deref()
+                .and_then(|b| b.edit_target_id.as_ref())
+        {
+            target_id.as_str().to_owned()
+        } else {
+            info.id.to_string()
+        };
         let row = Message {
-            id: info.id.to_string(),
+            id: row_id,
             chat: chat.clone(),
             sender,
             sender_name: if from_me {
@@ -11003,6 +11082,17 @@ impl Worker {
 
     /// Refreshes stored quote ids and names with current mappings.
     fn polish(&self, message: &mut Message) {
+        if matches!(&message.content, Content::Unsupported { what } if what == "Meta AI reply")
+            && let Ok(Some(raw)) = self.archive.raw(&message.chat, &message.id)
+            && let Ok(proto) = wa::Message::decode_from_slice(&raw)
+            && let Some(content) = classify(&proto)
+            && !matches!(content, Content::Unsupported { .. })
+        {
+            message.content = content;
+        }
+        if crate::model::is_bot(&message.chat) && !message.from_me {
+            message.edited = false;
+        }
         self.polish_poll(message);
         if let Some(quoted) = message.quoted.as_mut() {
             if let Some(chat) = quoted.chat.as_mut() {
