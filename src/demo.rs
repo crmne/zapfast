@@ -426,6 +426,13 @@ fn sample_files(app: &App) -> (std::path::PathBuf, std::path::PathBuf) {
     (photo, sticker)
 }
 
+fn sample_pdf_path(app: &App) -> std::path::PathBuf {
+    let path = app.dirs.media_cache_dir().join("demo-document.pdf");
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
+    let _ = std::fs::write(&path, crate::pdf::demo_pdf());
+    path
+}
+
 /// Loads the sample account and opens its first chat.
 pub fn populate(app: &mut App) {
     app.backend.set_offline(true);
@@ -2180,6 +2187,35 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     message: "demo-video".into(),
                     path: app.dirs.media_cache_dir().join("demo-video.mp4"),
                 });
+            }
+            "pdf-preview" => {
+                app.demo_pdf_selection = None;
+                let mut preview = crate::pdf_preview::PreviewState::new(
+                    sample_pdf_path(app),
+                    app.open_chat
+                        .clone()
+                        .unwrap_or_else(|| SAMPLES[0].id.into()),
+                );
+                // Leave the next sheet visible in the synthetic preview capture.
+                preview.zoom_by(0.75);
+                app.pdf_preview = Some(preview);
+            }
+            "pdf-find" => {
+                if let Some(preview) = app.pdf_preview.as_mut() {
+                    preview.set_text(crate::pdf::demo_text());
+                    preview.set_query("find".into());
+                    preview.step_match(1);
+                }
+            }
+            "pdf-selection" => {
+                if app.pdf_preview.is_some() {
+                    let text = crate::pdf::demo_text();
+                    // The worker indexes this same document. Seed the document
+                    // points now, but select only after its final text batch,
+                    // so a replaced glyph cannot clear the demo selection.
+                    app.demo_pdf_selection =
+                        Some((text[0][0].rect.center(), text[0][6].rect.center()));
+                }
             }
             "media-album" => media_album_sample(app, true),
             "media-album-replies" => {
@@ -10065,6 +10101,9 @@ mod tests {
             "voice,voice-menu",
             "recording",
             "preview",
+            "pdf-preview",
+            "pdf-preview,pdf-find",
+            "pdf-preview,pdf-selection",
             "gifs",
             "gifs-badkey",
             "react-menu",
@@ -10247,6 +10286,9 @@ mod tests {
             ("info", wide),
             ("chat-search", wide),
             ("empty", wide),
+            ("pdf-preview", wide),
+            ("pdf-preview,pdf-find", wide),
+            ("pdf-preview,pdf-selection", wide),
             ("chat", narrow),
             ("info", narrow),
             ("empty", narrow),
@@ -13739,6 +13781,88 @@ mod tests {
         };
         assert_eq!(texture.size(), [1024, 512]);
         assert!(new_ctx.tex_manager().read().meta(texture.id()).is_some());
+    }
+
+    #[test]
+    fn pdf_wheel_scrolls_to_the_next_page() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("pdf-preview"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.pdf_preview.as_ref().unwrap().page_count() != 2 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "PDF metadata did not load"
+            );
+            render(&mut app, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(app.pdf_preview.as_ref().unwrap().page(), 0);
+        for _ in 0..8 {
+            frame_sized(
+                &mut app,
+                &ctx,
+                780.0,
+                vec![
+                    egui::Event::PointerMoved(egui::pos2(590.0, 390.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Line,
+                        delta: egui::vec2(0.0, -12.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ],
+            );
+        }
+        assert_eq!(app.pdf_preview.as_ref().unwrap().page(), 1);
+    }
+
+    #[test]
+    fn a_seeded_pdf_selection_survives_the_worker_text_batches() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("pdf-preview,pdf-selection"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !app.pdf_preview.as_ref().unwrap().index_complete() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "PDF indexing did not finish"
+            );
+            render(&mut app, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        render(&mut app, &ctx);
+        assert!(
+            app.pdf_preview
+                .as_ref()
+                .unwrap()
+                .selection_text()
+                .is_some_and(|text| !text.is_empty()),
+            "the final text batch cleared the seeded selection"
+        );
+    }
+
+    #[test]
+    fn pdf_copy_is_not_rewritten_as_a_chat_transcript() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("pdf-preview"));
+        render(&mut app, &ctx);
+        assert!(app.pdf_preview.is_some());
+        assert!(
+            app.copy_rows.lock().unwrap().is_empty(),
+            "the modal keeps drawn chat bodies out of the copy annotator"
+        );
+        app.actions.push(crate::model::Action::ClosePdfPreview);
+        render(&mut app, &ctx);
+        assert!(
+            !app.copy_rows.lock().unwrap().is_empty(),
+            "the transcript returns when the modal closes"
+        );
     }
 
     /// Tab reaches review controls and Space activates the focused close button.

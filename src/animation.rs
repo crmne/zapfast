@@ -24,6 +24,8 @@ const IDLE: Duration = Duration::from_secs(20);
 const VISIBLE: Duration = Duration::from_millis(500);
 /// Maximum concurrent decoders.
 const MAX_DECODERS: usize = 2;
+/// Decoder threads whose panics are handled by their own `catch_unwind`.
+pub const DECODE_THREAD_NAME: &str = "animation-decode";
 /// Bound source pixels before either poster decoder allocates its full canvas.
 const MAX_IMAGE_SIDE: u32 = 4096;
 /// Encoded sources and each image decoder use at most this allocation allowance.
@@ -381,7 +383,7 @@ fn start_decode(ctx: &egui::Context, inbox: &Inbox, path: &Path, all: bool) -> S
     let inbox = inbox.clone();
     let limit = if all { MAX_FRAMES } else { 1 };
     let spawned = std::thread::Builder::new()
-        .name("animation-decode".into())
+        .name(DECODE_THREAD_NAME.into())
         .spawn(move || {
             let _slot = slot;
             // Convert decoder panics to failed results.

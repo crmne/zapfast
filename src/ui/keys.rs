@@ -32,12 +32,27 @@ pub(super) fn take_quit(input: &mut egui::InputState) -> bool {
     quit
 }
 
+/// The app lock is a process-wide shortcut, so it stays available above the
+/// modal dispatch. Ctrl+L alone remains a normal shortcut for chat links.
+fn take_lock_app(app: &App, ctx: &egui::Context) -> bool {
+    app.settings.app_lock_hash.is_some()
+        && ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::L))
+}
+
 /// Routes keyboard commands to actions, respecting overlays and text focus.
 pub fn handle(app: &mut App, ctx: &egui::Context) {
     // A focused menu takes what is typed before any shortcut sees it.
     super::widgets::menu_letters(ctx);
     if app.picture_edit.is_some() {
         editor_keys(app, ctx);
+        return;
+    }
+    if take_lock_app(app, ctx) {
+        app.actions.push(Action::LockApp);
+        return;
+    }
+    if app.pdf_preview.is_some() {
+        pdf_keys(app, ctx);
         return;
     }
     if app.image_preview.is_some() {
@@ -90,14 +105,6 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             Action::FocusSearch,
         );
         key(Modifiers::COMMAND, Key::F, find);
-        // Before Ctrl+L, which would also match it with Shift held.
-        if app.settings.app_lock_hash.is_some() {
-            key(
-                Modifiers::COMMAND | Modifiers::SHIFT,
-                Key::L,
-                Action::LockApp,
-            );
-        }
         key(Modifiers::COMMAND, Key::K, Action::FocusSearch);
         if let Some(next_account) = next_account {
             key(Modifiers::COMMAND | Modifiers::SHIFT, Key::A, next_account);
@@ -457,6 +464,106 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
     if let Some(id) = edit_previous.then(|| app.previous_own_editable()).flatten() {
         actions.push(Action::Edit(id));
     }
+    app.actions.extend(actions);
+}
+
+/// Keeps chat shortcuts and text input behind the PDF modal; arrows turn pages.
+fn pdf_keys(app: &mut App, ctx: &egui::Context) {
+    let search_open = app
+        .pdf_preview
+        .as_ref()
+        .is_some_and(crate::pdf_preview::PreviewState::search_open);
+    let search_focused =
+        ctx.memory(|memory| memory.has_focus(crate::pdf_preview::PreviewState::search_id()));
+    let copy_available = !search_focused
+        && app
+            .pdf_preview
+            .as_ref()
+            .is_some_and(|preview| preview.has_selection());
+    // A focused header button gets Enter for itself. Otherwise its click and
+    // the match shortcut would both run, and cancel each other out. The
+    // document canvas is not a button, so Enter still steps a match there.
+    let button_focused = ctx.memory(|memory| {
+        memory.focused().is_some_and(|id| {
+            id != crate::pdf_preview::PreviewState::search_id()
+                && id != crate::pdf_preview::PreviewState::document_id()
+        })
+    });
+    let actions = ctx.input_mut(|input| {
+        let mut actions = Vec::new();
+        let mut consumed = Vec::new();
+        if input.consume_key(Modifiers::NONE, Key::Escape) {
+            actions.push(if search_open {
+                Action::ClosePdfSearch
+            } else {
+                Action::ClosePdfPreview
+            });
+        }
+        let mut copied = false;
+        for (index, event) in input.events.iter().enumerate() {
+            if copy_available && is_copy_event(event) {
+                if !copied {
+                    actions.push(Action::PdfCopySelection);
+                    copied = true;
+                }
+                continue;
+            }
+            if let egui::Event::Key {
+                key,
+                modifiers,
+                pressed: true,
+                ..
+            } = event
+                && let Some(action) = crate::pdf_preview::key_action(*key, *modifiers)
+            {
+                let search_key = matches!(&action, Action::PdfFind | Action::PdfMatch(_));
+                let is_match = matches!(&action, Action::PdfMatch(_));
+                let button_owns_enter = button_focused
+                    && matches!(
+                        event,
+                        egui::Event::Key {
+                            key: Key::Enter,
+                            ..
+                        }
+                    );
+                if (!search_focused || search_key)
+                    && !matches!(&action, Action::PdfCopySelection)
+                    && !button_owns_enter
+                {
+                    let take_event = search_focused
+                        && is_match
+                        && matches!(
+                            event,
+                            egui::Event::Key {
+                                key: Key::Enter,
+                                pressed: true,
+                                ..
+                            }
+                        );
+                    actions.push(action);
+                    if take_event {
+                        consumed.push(index);
+                    }
+                }
+            }
+        }
+        if !consumed.is_empty() {
+            let mut index = 0;
+            input.events.retain(|_| {
+                let keep = !consumed.contains(&index);
+                index += 1;
+                keep
+            });
+        }
+        // The search field needs its text, caret and clipboard events; no
+        // chat handler runs behind the modal.
+        if !search_focused {
+            input.events.retain(|event| {
+                !is_copy_event(event) && !crate::image_preview::consumes_key(event)
+            });
+        }
+        actions
+    });
     app.actions.extend(actions);
 }
 
@@ -2909,6 +3016,94 @@ mod tests {
         assert!(!jump_keys_reach_chat(true, true, false));
         assert!(!jump_keys_reach_chat(true, false, true));
         assert!(!jump_keys_reach_chat(true, false, false));
+    }
+
+    fn pdf_app() -> (tempfile::TempDir, App) {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("preview.pdf");
+        std::fs::write(&path, crate::pdf::demo_pdf()).unwrap();
+        let mut app = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        app.pdf_preview = Some(crate::pdf_preview::PreviewState::new(path, "chat".into()));
+        (root, app)
+    }
+
+    fn press_in_pdf(
+        app: &mut App,
+        ctx: &egui::Context,
+        focus: egui::Id,
+        key: Key,
+        modifiers: Modifiers,
+    ) -> (Vec<Action>, usize) {
+        app.actions.clear();
+        ctx.memory_mut(|memory| memory.request_focus(focus));
+        let mut left = 0;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                pdf_keys(app, ui.ctx());
+                left = ui.input(|input| input.events.len());
+            },
+        );
+        output.textures_delta.clear();
+        (std::mem::take(&mut app.actions), left)
+    }
+
+    #[test]
+    fn a_focused_pdf_button_owns_enter() {
+        let (_root, mut app) = pdf_app();
+        let ctx = egui::Context::default();
+        let (actions, left) = press_in_pdf(
+            &mut app,
+            &ctx,
+            egui::Id::unique("pdf-next-match"),
+            Key::Enter,
+            Modifiers::NONE,
+        );
+        assert!(actions.is_empty(), "the button steps its own match");
+        assert_eq!(left, 1, "the focused button keeps its Enter event");
+    }
+
+    #[test]
+    fn search_enter_steps_a_match_and_keeps_the_event_to_itself() {
+        let (_root, mut app) = pdf_app();
+        let ctx = egui::Context::default();
+        let (actions, left) = press_in_pdf(
+            &mut app,
+            &ctx,
+            crate::pdf_preview::PreviewState::search_id(),
+            Key::Enter,
+            Modifiers::NONE,
+        );
+        assert_eq!(actions, [Action::PdfMatch(1)]);
+        assert_eq!(left, 0, "TextEdit must not surrender search focus");
+    }
+
+    #[test]
+    fn a_focused_pdf_canvas_owns_enter() {
+        let (_root, mut app) = pdf_app();
+        let ctx = egui::Context::default();
+        let (actions, left) = press_in_pdf(
+            &mut app,
+            &ctx,
+            crate::pdf_preview::PreviewState::document_id(),
+            Key::Enter,
+            Modifiers::NONE,
+        );
+        assert_eq!(actions, [Action::PdfMatch(1)]);
+        assert_eq!(left, 1, "the canvas has no text to protect");
     }
 
     #[test]
