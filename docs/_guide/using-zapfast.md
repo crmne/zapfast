@@ -697,6 +697,26 @@ window the list takes the whole window beside the rail, and a picked call's
 chat opens over both, with a Back button. Group calls show up in the history
 under their group, named by who called; they are started on the phone.
 
+## Updates
+
+**Updates** in the rail (`Ctrl+Shift+3`, Command on macOS) shows the
+number's status updates, the stories WhatsApp keeps for 24 hours. Each person
+who posted appears once, newest first, with a ring while there is something
+you have not seen; click a row to open their posts and step through them with
+the arrows, the buttons, or the left and right arrow keys. Opening a post marks
+it seen here and sends the read receipt, so the poster sees you watched it. A
+status you posted from any of your devices appears under your own name.
+Posts older than 24 hours disappear on their own.
+
+The pencil button in the list's header opens the composer. Write text and
+pick one of the background colours, or add a picture with the picture button
+and an optional caption. **Post** sends it to the audience your phone's status
+privacy setting names: all contacts, only some, or everyone but some. Statuses
+from your contacts arrive as text or pictures, and their pictures download to
+the media cache like any attachment. If your phone has not sent its status
+privacy setting to this computer yet, posting says so rather than guessing who
+may see it.
+
 ## Copying
 
 Select and copy any message text. You can begin dragging in the padding around

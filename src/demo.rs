@@ -2883,6 +2883,77 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.call_log = log;
                 app.call_log_loaded = true;
             }
+            // The Updates page: the list of posters, the viewer on one of
+            // them, and the composer for a new status.
+            "updates" | "updates-viewer" | "updates-composer" => {
+                app.page = Page::Updates;
+                let now = crate::util::now();
+                let first = app
+                    .chats
+                    .first()
+                    .map(|chat| chat.id.clone())
+                    .unwrap_or_default();
+                let second = app
+                    .chats
+                    .get(1)
+                    .map(|chat| chat.id.clone())
+                    .unwrap_or_else(|| first.clone());
+                let status =
+                    |id: &str,
+                     sender: &str,
+                     name: &str,
+                     at: i64,
+                     text: &str,
+                     background: u32,
+                     viewed: bool| crate::model::StatusUpdate {
+                        id: id.into(),
+                        sender: sender.into(),
+                        sender_name: Some(name.into()),
+                        timestamp: at,
+                        from_me: false,
+                        content: Content::text(text),
+                        background: Some(background),
+                        viewed,
+                    };
+                app.statuses = vec![
+                    status(
+                        "status-1",
+                        &first,
+                        "Ada",
+                        now - 3_600,
+                        "A first update",
+                        crate::ui::updates::BACKGROUNDS[0],
+                        true,
+                    ),
+                    status(
+                        "status-2",
+                        &first,
+                        "Ada",
+                        now - 1_800,
+                        "A newer update",
+                        crate::ui::updates::BACKGROUNDS[1],
+                        false,
+                    ),
+                    status(
+                        "status-3",
+                        &second,
+                        "Grace",
+                        now - 600,
+                        "An update from someone else",
+                        crate::ui::updates::BACKGROUNDS[2],
+                        false,
+                    ),
+                ];
+                app.statuses_loaded = true;
+                if part == "updates-viewer" {
+                    app.status_viewer = Some(first);
+                    app.status_index = 1;
+                }
+                if part == "updates-composer" {
+                    app.status_composing = true;
+                    app.status_text = "What a day".into();
+                }
+            }
             "call-video" => call_sample(app, false, true),
             "call-video-incoming" => call_sample(app, true, true),
             "call-video-off" => {
@@ -24884,6 +24955,7 @@ mod tests {
                 Stop::Messages,
                 Stop::Chats,
                 Stop::Calls,
+                Stop::Updates,
                 Stop::Starred,
                 Stop::Archived,
                 Stop::Locked,
@@ -25001,6 +25073,7 @@ mod tests {
                         Stop::Messages,
                         Stop::Chats,
                         Stop::Calls,
+                        Stop::Updates,
                         Stop::Starred,
                         Stop::Archived,
                         Stop::Locked,
@@ -28027,6 +28100,7 @@ mod rail_tests {
                     let mut expected = vec![
                         Stop::Chats,
                         Stop::Calls,
+                        Stop::Updates,
                         Stop::Starred,
                         Stop::Archived,
                         Stop::Locked,

@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use crate::model::{
-    Chat, ChatActivity, ChatId, Contact, Gif, GifError, GifPage, Message, PollDraft, StickerPack,
-    StorageStats,
+    Chat, ChatActivity, ChatId, Contact, Content, Gif, GifError, GifPage, Message, PollDraft,
+    StatusUpdate, StickerPack, StorageStats,
 };
 use crate::paths::AccountDirs;
 
@@ -585,6 +585,41 @@ pub enum Command {
     RefreshCallDevices,
     /// Reads the account's call entries for the Calls page.
     LoadCallLog,
+    /// Reads the account's status updates for the Updates page.
+    LoadStatuses,
+    /// Posts a text status, painted on `background` (0xAARRGGBB).
+    SendStatusText {
+        text: String,
+        background: u32,
+    },
+    /// Posts a picture status, `path` pointing at the picture; `caption` rides
+    /// along with it.
+    SendStatusImage {
+        path: PathBuf,
+        caption: Option<String>,
+    },
+    /// Picks a picture for a status post with the desktop picker.
+    PickStatusImage,
+    /// Marks one status viewed here and tells WhatsApp.
+    MarkStatusViewed {
+        id: String,
+        sender: String,
+    },
+    /// Internal: a status we posted went out.
+    StatusPosted {
+        id: String,
+        content: Content,
+        background: Option<u32>,
+    },
+    /// Internal: a status picture finished downloading, or failed.
+    StatusDownloaded {
+        id: String,
+        result: Result<PathBuf, String>,
+    },
+    /// Internal: posting a status failed.
+    StatusFailed {
+        error: String,
+    },
     /// Sends a played receipt for a voice message.
     MarkPlayed {
         chat: ChatId,
@@ -1623,6 +1658,10 @@ pub enum Event {
     CallDevices(Box<crate::calls::DeviceList>),
     /// The account's call entries, newest first, for the Calls page.
     CallLog(Vec<Message>),
+    /// The account's status updates, newest first, for the Updates page.
+    Statuses(Vec<StatusUpdate>),
+    /// The picture picked for a status post, or none when the picker closed.
+    StatusImagePicked(Option<PathBuf>),
     /// One video frame for the call screen: our own preview, the peer's picture, or both.
     CallVideo {
         local: Option<Arc<egui::ColorImage>>,

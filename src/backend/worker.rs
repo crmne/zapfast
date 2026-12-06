@@ -62,6 +62,7 @@ mod poll_history;
 mod polls;
 mod prefetch;
 mod star_recovery;
+mod statuses;
 mod sticker_pace;
 mod stickers;
 #[cfg(test)]
@@ -5612,6 +5613,7 @@ impl Worker {
     fn ingest(&mut self, message: &Arc<wa::Message>, info: &MessageInfo) {
         self.learn_source(&info.source);
         if info.source.chat.is_status_broadcast() {
+            self.ingest_status(message, info);
             return;
         }
         let Some(chat) = self.message_chat(info) else {
@@ -7857,6 +7859,18 @@ impl Worker {
                 self.emit_call_devices().await;
             }
             Command::LoadCallLog => self.emit_call_log(),
+            Command::LoadStatuses => self.emit_statuses(),
+            Command::SendStatusText { text, background } => self.send_status_text(text, background),
+            Command::SendStatusImage { path, caption } => self.send_status_image(path, caption),
+            Command::PickStatusImage => self.pick_status_image(),
+            Command::MarkStatusViewed { id, sender } => self.mark_status_viewed(id, sender),
+            Command::StatusPosted {
+                id,
+                content,
+                background,
+            } => self.status_posted(id, content, background),
+            Command::StatusDownloaded { id, result } => self.status_downloaded(id, result),
+            Command::StatusFailed { error } => self.emit(Event::Error(error)),
             Command::RefreshPoll { chat, message } => self.refresh_poll(chat, message),
             Command::PollHistoryFailed {
                 chat,

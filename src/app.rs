@@ -2997,6 +2997,31 @@ impl App {
             .is_some_and(|(chat, _)| self.open_chat.as_deref() == Some(chat.as_str()))
     }
 
+    /// Marks the status the viewer shows as seen here and on WhatsApp.
+    fn view_status(&mut self) {
+        let Some(sender) = self.status_viewer.clone() else {
+            return;
+        };
+        let groups = crate::ui::updates::grouped(&self.statuses);
+        let Some(group) = groups.iter().find(|group| group.sender == sender) else {
+            return;
+        };
+        let Some(status) = group.statuses.get(
+            self.status_index
+                .min(group.statuses.len().saturating_sub(1)),
+        ) else {
+            return;
+        };
+        if status.viewed {
+            return;
+        }
+        let id = status.id.clone();
+        if let Some(status) = self.statuses.iter_mut().find(|status| status.id == id) {
+            status.viewed = true;
+        }
+        self.backend.send(Command::MarkStatusViewed { id, sender });
+    }
+
     pub fn current_chat(&self) -> Option<&Chat> {
         self.open_chat
             .as_deref()
@@ -3903,6 +3928,11 @@ impl App {
                 self.call_log = entries;
                 self.call_log_loaded = true;
             }
+            Event::Statuses(statuses) => {
+                self.statuses = statuses;
+                self.statuses_loaded = true;
+            }
+            Event::StatusImagePicked(path) => self.status_image = path,
             Event::Labels(labels) => {
                 self.labels = labels;
                 self.prune_labels();
@@ -7593,6 +7623,14 @@ impl App {
                     // starred messages as it replaces the chats.
                     self.show_starred = false;
                 }
+                if page == Page::Updates {
+                    self.backend.send(Command::LoadStatuses);
+                    if self.page != Page::Updates {
+                        self.status_viewer = None;
+                        self.status_composing = false;
+                    }
+                    self.show_starred = false;
+                }
                 // Typed passwords do not wait in a form nobody sees.
                 if page != Page::Settings && !self.app_lock.checking() {
                     self.app_lock.form = None;
@@ -7672,6 +7710,50 @@ impl App {
             Action::ShowNewCall(open) => {
                 self.new_call = open;
                 self.new_call_search.clear();
+            }
+            Action::OpenStatusSender(sender) => {
+                self.status_composing = false;
+                self.status_viewer = Some(sender);
+                self.status_index = 0;
+                self.view_status();
+            }
+            Action::CloseStatusViewer => self.status_viewer = None,
+            Action::NextStatus => {
+                self.status_index += 1;
+                self.view_status();
+            }
+            Action::PreviousStatus => {
+                self.status_index = self.status_index.saturating_sub(1);
+                self.view_status();
+            }
+            Action::ComposeStatus => {
+                self.status_composing = !self.status_composing;
+                if self.status_composing {
+                    self.status_viewer = None;
+                    self.status_text.clear();
+                    self.status_image = None;
+                    self.status_caption.clear();
+                }
+            }
+            Action::PostStatusText { text, background } => {
+                self.backend
+                    .send(Command::SendStatusText { text, background });
+                self.status_text.clear();
+                self.status_composing = false;
+            }
+            Action::PickStatusImage => self.backend.send(Command::PickStatusImage),
+            Action::PostStatusImage { path, caption } => {
+                self.backend
+                    .send(Command::SendStatusImage { path, caption });
+                self.status_image = None;
+                self.status_caption.clear();
+                self.status_composing = false;
+            }
+            Action::MarkStatusViewed { id, sender } => {
+                if let Some(status) = self.statuses.iter_mut().find(|status| status.id == id) {
+                    status.viewed = true;
+                }
+                self.backend.send(Command::MarkStatusViewed { id, sender });
             }
             Action::NavigateBack => self.navigate_back(ctx),
             Action::NavigateForward => self.navigate_forward(ctx),

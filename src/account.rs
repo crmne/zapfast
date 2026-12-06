@@ -13,7 +13,7 @@ use crate::app::{AttachmentDraft, ComposerMention, Conversation};
 use crate::backend::{Backend, LinkStatus, Waker};
 use crate::model::{
     AccountId, Chat, ChatActivity, ChatFilter, ChatId, Contact, Label, Message, PollDraft,
-    StickerPack,
+    StatusUpdate, StickerPack,
 };
 use crate::paths::{AccountDirs, AppDirs};
 use crate::settings::AccountSettings;
@@ -152,6 +152,19 @@ pub struct Account {
     pub calls_search: String,
     /// What the new-call list's search field holds.
     pub new_call_search: String,
+    /// The status updates the Updates page lists, newest first, once read.
+    pub statuses: Vec<StatusUpdate>,
+    pub statuses_loaded: bool,
+    /// The poster whose statuses the viewer shows, and where in them it is.
+    pub status_viewer: Option<ChatId>,
+    pub status_index: usize,
+    /// Whether the composer for a new status is open, with its text,
+    /// background, and picked picture and caption.
+    pub status_composing: bool,
+    pub status_text: String,
+    pub status_background: u32,
+    pub status_image: Option<PathBuf>,
+    pub status_caption: String,
 }
 
 impl Account {
@@ -263,6 +276,15 @@ impl Account {
             new_call: false,
             calls_search: String::new(),
             new_call_search: String::new(),
+            statuses: Vec::new(),
+            statuses_loaded: false,
+            status_viewer: None,
+            status_index: 0,
+            status_composing: false,
+            status_text: String::new(),
+            status_background: crate::ui::updates::BACKGROUNDS[0],
+            status_image: None,
+            status_caption: String::new(),
         }
     }
 

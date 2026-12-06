@@ -37,6 +37,7 @@ pub enum Stop {
     /// list is hidden, and keeps Hide the chat list's place in the order.
     Chats,
     Calls,
+    Updates,
     Starred,
     Archived,
     Locked,

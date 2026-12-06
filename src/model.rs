@@ -2140,9 +2140,58 @@ pub enum Page {
     Chats,
     /// Every call of the account, newest first.
     Calls,
+    /// The account's status ("story") updates, newest first.
+    Updates,
     Settings,
     Wallpaper,
 }
+
+/// One status update in the account's status feed. Statuses live for 24
+/// hours after they are posted; the worker prunes the ones past that.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StatusUpdate {
+    /// The protocol message id of the post.
+    pub id: String,
+    /// Who posted it: a contact, or us for our own posts.
+    pub sender: ChatId,
+    /// The poster's display name when the post carried one.
+    pub sender_name: Option<String>,
+    /// Unix seconds the post was made.
+    pub timestamp: i64,
+    /// Whether we posted it, from this device or another of ours.
+    pub from_me: bool,
+    /// The post itself: text or a picture, with a caption for the picture.
+    pub content: Content,
+    /// A text status's background, as 0xAARRGGBB, when it carried one.
+    pub background: Option<u32>,
+    /// Whether this device has already shown the post.
+    pub viewed: bool,
+}
+
+impl StatusUpdate {
+    /// The poster's name to show, falling back to the id's number.
+    pub fn display_name(&self) -> String {
+        self.sender_name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .map(|name| name.to_owned())
+            .unwrap_or_else(|| {
+                self.sender
+                    .split('@')
+                    .next()
+                    .unwrap_or(&self.sender)
+                    .to_owned()
+            })
+    }
+
+    /// Whether the post is still within its 24-hour life at `now` (unix secs).
+    pub fn is_live(&self, now: i64) -> bool {
+        now - self.timestamp < STATUS_LIFE_SECS
+    }
+}
+
+/// How long a status update stays in the feed, in seconds.
+pub const STATUS_LIFE_SECS: i64 = 24 * 60 * 60;
 
 /// Which side of a call this account was on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2856,6 +2905,32 @@ pub enum Action {
     },
     /// Opens the new-call list over the Calls list, or closes it.
     ShowNewCall(bool),
+    /// Opens one poster's statuses in the Updates page's viewer.
+    OpenStatusSender(ChatId),
+    /// Closes the status viewer.
+    CloseStatusViewer,
+    /// Steps through the open poster's statuses.
+    NextStatus,
+    PreviousStatus,
+    /// Opens the status composer, or closes it.
+    ComposeStatus,
+    /// Posts the composer's text status on its background.
+    PostStatusText {
+        text: String,
+        background: u32,
+    },
+    /// Picks a picture for the status composer.
+    PickStatusImage,
+    /// Posts the composer's picture with its caption.
+    PostStatusImage {
+        path: PathBuf,
+        caption: Option<String>,
+    },
+    /// Marks one status viewed here and on WhatsApp.
+    MarkStatusViewed {
+        id: String,
+        sender: ChatId,
+    },
     /// Answers the ringing incoming call.
     AnswerCall,
     /// Declines the ringing incoming call.
