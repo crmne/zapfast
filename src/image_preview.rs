@@ -220,6 +220,13 @@ impl PreviewState {
         &self.chat
     }
 
+    /// Whether this picture belongs to no chat, as a profile picture opened
+    /// from the info panel does: it has no album to browse, and nothing done
+    /// to a chat closes it.
+    pub fn stands_alone(&self) -> bool {
+        self.chat.is_empty()
+    }
+
     /// The message this picture came from.
     pub fn message(&self) -> &str {
         &self.message
