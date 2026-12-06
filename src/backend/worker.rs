@@ -1318,6 +1318,7 @@ pub async fn run(
         group_info_generation: HashMap::new(),
         edits: HashMap::new(),
         edit_sequence: 0,
+        bot_stream_origins: HashMap::new(),
         group_info_queue: std::collections::VecDeque::new(),
         group_info_tries: HashMap::new(),
         group_info_retry: Vec::new(),
@@ -1394,6 +1395,7 @@ pub async fn run(
     worker.backfill_hd_copies();
     worker.backfill_group_status_mentions();
     worker.backfill_interactive();
+    worker.backfill_bot_replies();
     worker.adopt_broadcast_lists();
     worker.relocate_media();
     discard_attachment_staging(&worker.dirs.media_cache_dir());
@@ -1926,6 +1928,9 @@ struct Worker {
     /// message. The archive changes only when WhatsApp accepts an edit.
     edits: HashMap<(ChatId, String), EditGenerations>,
     edit_sequence: u64,
+    /// Original timestamps of incoming `@bot` replies so streaming edits never
+    /// bypass chat clear/delete removal boundaries.
+    bot_stream_origins: HashMap<(ChatId, String), i64>,
     group_info_tries: HashMap<String, u32>,
     /// Next retry time for failed group metadata requests.
     group_info_retry: Vec<(Instant, String)>,
@@ -2637,6 +2642,45 @@ impl Worker {
                 false
             }
         }
+    }
+
+    /// Tracks the earliest observed timestamp for an incoming `@bot` reply so
+    /// subsequent stream edits keep honoring chat clear/delete boundaries.
+    fn record_bot_stream_origin(&mut self, chat: &str, id: &str, timestamp: i64) {
+        let key = (chat.to_owned(), id.to_owned());
+        if let Some(existing) = self.bot_stream_origins.get_mut(&key) {
+            *existing = (*existing).min(timestamp);
+            return;
+        }
+        if self.bot_stream_origins.len() >= 256
+            && let Some(oldest) = self
+                .bot_stream_origins
+                .iter()
+                .min_by_key(|(_, ts)| **ts)
+                .map(|(k, _)| k.clone())
+        {
+            self.bot_stream_origins.remove(&oldest);
+        }
+        self.bot_stream_origins.insert(key, timestamp);
+    }
+
+    /// Returns the effective creation timestamp if a missing-target bot stream
+    /// edit is allowed to materialize a row, or `None` if removed/cleared.
+    fn bot_stream_origin_timestamp(&self, chat: &str, target: &str, fallback: i64) -> Option<i64> {
+        let origin_ts = self
+            .bot_stream_origins
+            .get(&(chat.to_owned(), target.to_owned()))
+            .copied()
+            .unwrap_or(fallback);
+        let removed_chat = self.archive.chat(chat).ok().flatten().is_none()
+            && self.archive.removal_point(chat).ok().flatten().is_some();
+        if removed_chat
+            || self.message_was_removed(chat, target)
+            || self.predates_removal(chat, origin_ts)
+        {
+            return None;
+        }
+        Some(origin_ts)
     }
 
     /// Whether a message predates the deletion or clear of its chat.
@@ -3489,6 +3533,59 @@ impl Worker {
             group_status_mention,
             "group status mentions",
         );
+    }
+
+    /// Recovers previously stored unedited `"Unsupported: Meta AI reply"` rows
+    /// whose protobuf payload is now decodable (#948).
+    pub(super) fn backfill_bot_replies(&mut self) {
+        const KEY: &str = "bot_replies_text";
+        if self.archive.meta(KEY).ok().flatten().as_deref() == Some("1") {
+            return;
+        }
+        let rows = match self.archive.bot_reply_placeholders() {
+            Ok(rows) => rows,
+            Err(error) => {
+                log::warn!("could not read archived bot replies: {error}");
+                return;
+            }
+        };
+        let mut updated = 0;
+        let mut failed = false;
+        for (chat, id, raw) in rows {
+            let Ok(message) = wa::Message::decode_from_slice(&raw) else {
+                continue;
+            };
+            let base = message.get_base_message();
+            let Some(mut content) = classify(base) else {
+                continue;
+            };
+            if matches!(content, Content::Unsupported { .. }) {
+                continue;
+            }
+            if let Ok(Some(old)) = self.archive.message(&chat, &id) {
+                content.keep_local_paths(&old.content);
+            }
+            if let Err(error) = self.archive.set_derived(
+                &chat,
+                &id,
+                &content,
+                &self.mentions_of(&recorded_mention_ids(base)),
+                thumbnail_of(base).as_deref(),
+                forwarded_of(base),
+            ) {
+                log::warn!("could not recover an archived bot reply: {error}");
+                failed = true;
+                continue;
+            }
+            updated += 1;
+        }
+        if !failed {
+            let _ = self.archive.set_meta(KEY, "1");
+        }
+        if updated > 0 {
+            log::info!("recovered text for {updated} archived bot replies");
+            self.emit_chats();
+        }
     }
 
     /// Removes, once (`key` records it), the archived unsupported messages
@@ -5173,6 +5270,7 @@ impl Worker {
         // later write its record into the archive this logout is about to clear.
         self.shutdown_call().await;
         self.edits.clear();
+        self.bot_stream_origins.clear();
         self.sticker_download_failed.clear();
         self.sticker_clicked.clear();
         self.sticker_retried.clear();
@@ -5680,6 +5778,15 @@ impl Worker {
             let _ = self.archive.set_ephemeral(&chat, expiration, 0);
         }
 
+        if info.source.chat.is_bot() && !from_me && base.protocol_message.is_unset() {
+            let origin_id = info
+                .bot_info
+                .as_deref()
+                .and_then(|b| b.edit_target_id.as_deref())
+                .unwrap_or(&info.id);
+            self.record_bot_stream_origin(&chat, origin_id, info.timestamp.timestamp());
+        }
+
         if let Some(protocol) = base.protocol_message.as_option() {
             use wa::message::protocol_message::Type;
             if protocol.r#type == Some(Type::EPHEMERAL_SETTING) {
@@ -5778,7 +5885,15 @@ impl Worker {
                                 existing.as_ref().map(|existing| &existing.content),
                                 Some(&content),
                             );
-                        } else if existing.is_none() && info.source.chat.is_bot() {
+                        } else if existing.is_none()
+                            && info.source.chat.is_bot()
+                            && let Some(origin_ts) = self.bot_stream_origin_timestamp(
+                                &chat,
+                                &target,
+                                info.timestamp.timestamp(),
+                            )
+                        {
+                            self.record_bot_stream_origin(&chat, &target, origin_ts);
                             let base_edit = edited.get_base_message();
                             let row = Message {
                                 id: target.clone(),
@@ -5790,7 +5905,7 @@ impl Worker {
                                     push_name.as_ref().map(ToString::to_string)
                                 },
                                 from_me,
-                                timestamp: info.timestamp.timestamp(),
+                                timestamp: origin_ts,
                                 content,
                                 status: if from_me {
                                     Delivery::Sent
@@ -5802,7 +5917,7 @@ impl Worker {
                                 quoted: self.quoted_of(base_edit),
                                 reactions: Vec::new(),
                                 history_order: None,
-                                edited: false,
+                                edited: !from_me,
                                 mentions,
                                 forwarded: forwarded_of(base_edit),
                                 thumbnail: thumbnail_of(base_edit),
@@ -5907,15 +6022,22 @@ impl Worker {
                 return;
             }
         }
-        let row_id = if info.source.chat.is_bot()
+        let (row_id, row_timestamp, row_edited) = if info.source.chat.is_bot()
             && let Some(target_id) = info
                 .bot_info
                 .as_deref()
                 .and_then(|b| b.edit_target_id.as_ref())
         {
-            target_id.as_str().to_owned()
+            let target = target_id.as_str();
+            let Some(origin_ts) =
+                self.bot_stream_origin_timestamp(&chat, target, info.timestamp.timestamp())
+            else {
+                return;
+            };
+            self.record_bot_stream_origin(&chat, target, origin_ts);
+            (target.to_owned(), origin_ts, !from_me)
         } else {
-            info.id.to_string()
+            (info.id.to_string(), info.timestamp.timestamp(), false)
         };
         let row = Message {
             id: row_id,
@@ -5927,7 +6049,7 @@ impl Worker {
                 push_name.as_ref().map(ToString::to_string)
             },
             from_me,
-            timestamp: info.timestamp.timestamp(),
+            timestamp: row_timestamp,
             content,
             status: if from_me {
                 Delivery::Sent
@@ -5939,7 +6061,7 @@ impl Worker {
             quoted,
             reactions: Vec::new(),
             history_order: None,
-            edited: false,
+            edited: row_edited,
             mentions,
             forwarded: forwarded_of(base),
             thumbnail: thumbnail_of(base),
@@ -11082,14 +11204,6 @@ impl Worker {
 
     /// Refreshes stored quote ids and names with current mappings.
     fn polish(&self, message: &mut Message) {
-        if matches!(&message.content, Content::Unsupported { what } if what == "Meta AI reply")
-            && let Ok(Some(raw)) = self.archive.raw(&message.chat, &message.id)
-            && let Ok(proto) = wa::Message::decode_from_slice(&raw)
-            && let Some(content) = classify(&proto)
-            && !matches!(content, Content::Unsupported { .. })
-        {
-            message.content = content;
-        }
         if crate::model::is_bot(&message.chat) && !message.from_me {
             message.edited = false;
         }
@@ -22162,6 +22276,7 @@ mod receipt_tests {
             group_info_generation: HashMap::new(),
             edits: HashMap::new(),
             edit_sequence: 0,
+            bot_stream_origins: HashMap::new(),
             group_info_queue: std::collections::VecDeque::new(),
             group_info_tries: HashMap::new(),
             group_info_retry: Vec::new(),
@@ -30117,5 +30232,215 @@ mod extended_poll_tests {
         let mut message = wa::Message::default();
         message.poll_creation_message_v5 = MessageField::some(poll());
         assert!(matches!(classify(&message), Some(Content::Poll { .. })));
+    }
+}
+
+#[cfg(test)]
+mod bot_stream_and_backfill_tests {
+    use super::receipt_tests::worker;
+    use super::*;
+    use whatsapp_rust::waproto::whatsapp::{AIRichResponseMessage, AIRichResponseUnifiedResponse};
+
+    const BOT: &str = "1807000000000001@bot";
+
+    fn unified_bot_message(text: &str) -> wa::Message {
+        let json = serde_json::json!({
+            "sections": [{
+                "view_model": {
+                    "__typename": "GenAIMarkdownTextUXPrimitive",
+                    "payload": text,
+                }
+            }]
+        });
+        let mut msg = wa::Message::default();
+        msg.rich_response_message = MessageField::some({
+            let mut rich = AIRichResponseMessage::default();
+            rich.unified_response = MessageField::some({
+                let mut u = AIRichResponseUnifiedResponse::default();
+                u.data = Some(serde_json::to_vec(&json).unwrap());
+                u
+            });
+            rich
+        });
+        msg
+    }
+
+    fn edit_protocol_message(target_id: &str, new_text: &str) -> wa::Message {
+        let mut key = wa::MessageKey::default();
+        key.remote_jid = Some(BOT.to_owned());
+        key.from_me = Some(false);
+        key.id = Some(target_id.to_owned());
+        let mut protocol = wa::message::ProtocolMessage::default();
+        protocol.key = MessageField::some(key);
+        protocol.r#type = Some(wa::message::protocol_message::Type::MESSAGE_EDIT);
+        protocol.edited_message = MessageField::some(unified_bot_message(new_text));
+        let mut wrapper = wa::Message::default();
+        wrapper.protocol_message = MessageField::some(protocol);
+        wrapper
+    }
+
+    fn bot_info_stanza(id: &str, at: i64) -> MessageInfo {
+        let jid: Jid = BOT.parse().unwrap();
+        MessageInfo {
+            id: id.into(),
+            source: MessageSource {
+                chat: jid.clone(),
+                sender: jid,
+                is_from_me: false,
+                ..Default::default()
+            },
+            timestamp: whatsapp_rust::wacore::time::from_secs(at).unwrap(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn bot_stream_updates_keep_replay_protection_while_hiding_edited_badge() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        worker.ensure_chat(BOT, Some("Muse"));
+
+        // Initial partial reply arrives at ts=100.
+        let initial = unified_bot_message("Partial");
+        worker.ingest(&Arc::new(initial.clone()), &bot_info_stanza("STREAM1", 100));
+
+        // Stream edit updates it to the full answer.
+        let edit = edit_protocol_message("STREAM1", "Full completed answer");
+        worker.ingest(&Arc::new(edit), &bot_info_stanza("STREAM1-EDIT", 101));
+
+        // Stored row retains edited=true so late history replay of initial does not clobber it.
+        let stored = worker.archive.message(BOT, "STREAM1").unwrap().unwrap();
+        assert_eq!(stored.content, Content::text("Full completed answer"));
+        assert!(stored.edited);
+
+        // Display polish hides the edited badge for incoming @bot replies.
+        let mut displayed = stored.clone();
+        worker.polish(&mut displayed);
+        assert!(!displayed.edited);
+
+        // Late history replay of the initial partial row preserves the completed text and raw bytes.
+        worker.apply_history(
+            ParsedHistory {
+                chats: vec![parse_conversation({
+                    let mut proto = wa::Conversation::default();
+                    proto.id = BOT.into();
+                    proto.messages = vec![{
+                        let mut proto = wa::HistorySyncMsg::default();
+                        proto.message = MessageField::some({
+                            let mut proto = wa::WebMessageInfo::default();
+                            proto.key = MessageField::some({
+                                let mut proto = wa::MessageKey::default();
+                                proto.id = Some("STREAM1".into());
+                                proto.from_me = Some(false);
+                                proto.remote_jid = Some(BOT.into());
+                                proto
+                            });
+                            proto.message = MessageField::some(initial);
+                            proto.message_timestamp = Some(100);
+                            proto
+                        });
+                        proto
+                    }];
+                    proto
+                })],
+                push_names: Vec::new(),
+                lids: Vec::new(),
+                stickers: Vec::new(),
+            },
+            false,
+        );
+        let after_replay = worker.archive.message(BOT, "STREAM1").unwrap().unwrap();
+        assert_eq!(after_replay.content, Content::text("Full completed answer"));
+        let raw_after_replay = worker.archive.raw(BOT, "STREAM1").unwrap().unwrap();
+        let decoded_after_replay = wa::Message::decode_from_slice(&raw_after_replay).unwrap();
+        assert_eq!(
+            classify(&decoded_after_replay),
+            Some(Content::text("Full completed answer"))
+        );
+    }
+
+    #[test]
+    fn bot_stream_missing_target_creates_row_but_respects_clear_chat_boundary() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        worker.ensure_chat(BOT, Some("Muse"));
+
+        // Missing-target stream edit creates the row cleanly.
+        let first_edit = edit_protocol_message("MISSING1", "Created from stream");
+        worker.ingest(&Arc::new(first_edit), &bot_info_stanza("E1", 200));
+        let created = worker.archive.message(BOT, "MISSING1").unwrap().unwrap();
+        assert_eq!(created.content, Content::text("Created from stream"));
+        assert_eq!(created.timestamp, 200);
+
+        // Start a second stream at ts=300, then clear chat at ts=310.
+        let unparsed_base = wa::Message::default();
+        worker.ingest(&Arc::new(unparsed_base), &bot_info_stanza("STREAM2", 300));
+        worker.archive.remove_chat_through(BOT, 310, false).unwrap();
+
+        // Subsequent stream edit at ts=320 uses the recorded origin ts=300 and does NOT resurrect.
+        let post_clear_edit = edit_protocol_message("STREAM2", "Should stay cleared");
+        worker.ingest(&Arc::new(post_clear_edit), &bot_info_stanza("E2", 320));
+        assert!(worker.archive.message(BOT, "STREAM2").unwrap().is_none());
+    }
+
+    #[test]
+    fn backfill_bot_replies_upgrades_unedited_rows_and_skips_edited_ones() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        worker.ensure_chat(BOT, Some("Muse"));
+
+        let unedited_proto = unified_bot_message("Recovered answer");
+        let legacy_edited_proto = unified_bot_message("Stale original before edit");
+
+        let mk_row = |id: &str, edited: bool| Message {
+            id: id.into(),
+            chat: BOT.into(),
+            sender: BOT.into(),
+            sender_name: Some("Muse".into()),
+            from_me: false,
+            timestamp: 100,
+            content: Content::Unsupported {
+                what: "Meta AI reply".into(),
+            },
+            status: Delivery::None,
+            delivered_at: None,
+            read_at: None,
+            quoted: None,
+            reactions: Vec::new(),
+            history_order: None,
+            edited,
+            mentions: Vec::new(),
+            forwarded: false,
+            thumbnail: None,
+        };
+
+        worker
+            .archive
+            .insert_message(
+                &mk_row("BOT-UNEDITED", false),
+                Some(&unedited_proto.encode_to_vec()),
+            )
+            .unwrap();
+        worker
+            .archive
+            .insert_message(
+                &mk_row("BOT-EDITED", true),
+                Some(&legacy_edited_proto.encode_to_vec()),
+            )
+            .unwrap();
+
+        worker.backfill_bot_replies();
+
+        let upgraded = worker
+            .archive
+            .message(BOT, "BOT-UNEDITED")
+            .unwrap()
+            .unwrap();
+        assert_eq!(upgraded.content, Content::text("Recovered answer"));
+
+        let skipped = worker.archive.message(BOT, "BOT-EDITED").unwrap().unwrap();
+        assert_eq!(
+            skipped.content,
+            Content::Unsupported {
+                what: "Meta AI reply".into()
+            }
+        );
     }
 }

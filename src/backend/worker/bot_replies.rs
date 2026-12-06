@@ -93,7 +93,21 @@ fn is_bare_url(s: &str) -> bool {
 
 fn format_code_block(body: &str) -> Option<String> {
     let trimmed = body.trim_matches('\n');
-    (!trimmed.trim().is_empty()).then(|| format!("```\n{trimmed}\n```"))
+    if trimmed.trim().is_empty() {
+        return None;
+    }
+    let mut max_run = 0usize;
+    let mut run = 0usize;
+    for b in trimmed.bytes() {
+        if b == b'`' {
+            run += 1;
+            max_run = max_run.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    let fence = "`".repeat(max_run.max(2) + 1);
+    Some(format!("{fence}\n{trimmed}\n{fence}"))
 }
 
 fn format_table_rows(map: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
@@ -274,14 +288,6 @@ fn log_unreadable_reply(reply: &AIRichResponseMessage) {
         .as_option()
         .and_then(|u| u.data.as_deref());
     let data_len = unified.map_or(0, <[u8]>::len);
-    let prefix_hex = unified
-        .map(|d| {
-            d.iter()
-                .take(4)
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-        })
-        .unwrap_or_default();
     let json_shape = unified.and_then(decode_unified_json).map(|v| {
         let top_keys: Vec<String> = v
             .as_object()
@@ -293,11 +299,11 @@ fn log_unreadable_reply(reply: &AIRichResponseMessage) {
     });
     match json_shape {
         Some((top_keys, typenames)) => log::info!(
-            "unreadable Meta AI reply: submessages={sub_len} unified_set={} data_len={data_len} prefix_hex={prefix_hex} top_keys={top_keys:?} typenames={typenames:?}",
+            "unreadable Meta AI reply: submessages={sub_len} unified_set={} data_len={data_len} top_keys={top_keys:?} typenames={typenames:?}",
             reply.unified_response.is_set()
         ),
         None => log::info!(
-            "unreadable Meta AI reply: submessages={sub_len} unified_set={} data_len={data_len} prefix_hex={prefix_hex} (non-JSON)",
+            "unreadable Meta AI reply: submessages={sub_len} unified_set={} data_len={data_len} (non-JSON)",
             reply.unified_response.is_set()
         ),
     }
@@ -647,6 +653,41 @@ mod tests {
             Some(Content::text(
                 "Resumo:\n\n```\nprintln!(\"hi\");\n```\n\nPrevisão\nDia | Clima\nHoje | Sol"
             ))
+        );
+    }
+
+    #[test]
+    fn a_unified_code_block_preserves_embedded_triple_backticks() {
+        use whatsapp_rust::waproto::whatsapp::AIRichResponseUnifiedResponse;
+        let json = serde_json::json!({
+            "sections": [
+                {
+                    "view_model": {
+                        "__typename": "GenAICodeUXPrimitive",
+                        "code": "before\n```\nafter"
+                    }
+                },
+                {
+                    "view_model": {
+                        "__typename": "GenAIMarkdownTextUXPrimitive",
+                        "payload": "Done."
+                    }
+                }
+            ]
+        });
+        let mut msg = wa::Message::default();
+        msg.rich_response_message = MessageField::some({
+            let mut rich = AIRichResponseMessage::default();
+            rich.unified_response = MessageField::some({
+                let mut u = AIRichResponseUnifiedResponse::default();
+                u.data = Some(serde_json::to_vec(&json).unwrap());
+                u
+            });
+            rich
+        });
+        assert_eq!(
+            classify(&msg),
+            Some(Content::text("````\nbefore\n```\nafter\n````\n\nDone."))
         );
     }
 }
