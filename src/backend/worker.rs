@@ -1136,6 +1136,27 @@ fn behind_a_search(queued: Vec<Command>) -> BehindASearch {
     sorted
 }
 
+/// The devices picked in Settings last among commands queued before the worker existed.
+fn newest_device_preferences(
+    queued: &VecDeque<Command>,
+) -> Option<crate::settings::DevicePreferences> {
+    queued.iter().rev().find_map(|command| match command {
+        Command::SetPreferredDevices(devices) => Some(devices.clone()),
+        _ => None,
+    })
+}
+
+/// The next command: those queued before the link started come first, in their order.
+async fn next_command(
+    early: &mut VecDeque<Command>,
+    inbox: &mut mpsc::UnboundedReceiver<Command>,
+) -> Option<Command> {
+    match early.pop_front() {
+        Some(command) => Some(command),
+        None => inbox.recv().await,
+    }
+}
+
 /// Runs the protocol worker, receiving commands and waking the interface for emitted events.
 pub async fn run(
     dirs: AccountDirs,
@@ -1148,6 +1169,10 @@ pub async fn run(
     // The interface's language, from before there is a worker to keep it: an
     // archive that will not open is reported in it too.
     let mut locale = locale;
+    // The devices picked in Settings can arrive while the archive is still locked; the newest is
+    // kept for the worker built once it opens, since the window sends it only at start and on a
+    // change.
+    let mut preferred_devices = crate::settings::DevicePreferences::default();
     let archive = loop {
         let path = dirs.archive_db();
         let opened = tokio::task::spawn_blocking(move || Archive::open(&path)).await;
@@ -1192,12 +1217,19 @@ pub async fn run(
                         Some(Command::Shutdown) | None => return,
                         // No worker exists yet to keep it.
                         Some(Command::SetLocale(told)) => locale = told,
+                        Some(Command::SetPreferredDevices(devices)) => preferred_devices = devices,
                         _ => {}
                     }
                 }
             }
         }
     };
+    // Commands sent while the archive opened stay queued in their order, but the devices picked in
+    // Settings apply before the link starts: a call can ring before the queue is read.
+    let mut early: VecDeque<Command> = std::iter::from_fn(|| inbox.try_recv().ok()).collect();
+    if let Some(devices) = newest_device_preferences(&early) {
+        preferred_devices = devices;
+    }
     let (wa_sender, wa_events) = mpsc::unbounded_channel();
     let privacy_confirmed = archive
         .meta("chat_privacy_ready_v1")
@@ -1296,6 +1328,7 @@ pub async fn run(
         call: None,
         phone_only_calls: Vec::new(),
         call_devices: crate::calls::DeviceList::default(),
+        preferred_devices,
         wa_sender,
         me_pn: None,
         me_lid: None,
@@ -1415,7 +1448,7 @@ pub async fn run(
             .as_ref()
             .and_then(|runtime| runtime.frames.clone());
         tokio::select! {
-            command = inbox.recv() => {
+            command = next_command(&mut early, &mut inbox) => {
                 match command {
                     Some(Command::Shutdown) | None => break,
                     Some(Command::SearchMessages { query }) => {
@@ -1430,6 +1463,7 @@ pub async fn run(
                         let mut pending = None;
                         let mut removed = false;
                         loop {
+                            queued.extend(early.drain(..));
                             queued.extend(std::iter::from_fn(|| inbox.try_recv().ok()));
                             if queued.is_empty() {
                                 break;
@@ -2036,6 +2070,8 @@ struct Worker {
     /// The devices the call screen was last handed, kept so a device that goes away can be named
     /// by the description the user saw in the picker rather than by its node name.
     call_devices: crate::calls::DeviceList,
+    /// The microphone, speaker and camera picked in Settings, which every call starts on.
+    preferred_devices: crate::settings::DevicePreferences,
 }
 
 /// A queued forward: where it goes, the protobuf, and its disappearing timer.
@@ -7859,6 +7895,7 @@ impl Worker {
             Command::DeclineCall => self.decline_call().await,
             Command::HangupCall => self.hangup_call().await,
             Command::SetCallMuted(muted) => self.set_call_muted(muted).await,
+            Command::SetCallSpeakerMuted(muted) => self.set_call_speaker_muted(muted),
             Command::SetCallCamera(on) => self.set_call_camera(on).await,
             Command::SetCallMicrophone(device) => self.set_call_microphone(device),
             Command::SetCallSpeaker(device) => self.set_call_speaker(device),
@@ -8298,6 +8335,7 @@ impl Worker {
                     self.start_bot().await;
                 }
             }
+            Command::SetPreferredDevices(devices) => self.preferred_devices = devices,
             Command::SetDownloadFolder(folder) => {
                 // Interrupted downloads leave hidden staging files behind.
                 if let Some(folder) = &folder
@@ -16073,6 +16111,45 @@ mod tests {
         );
     }
 
+    /// Devices picked while the archive opened reach the worker before the link starts, and the
+    /// newest pick wins, while the other commands stay queued.
+    #[tokio::test]
+    async fn devices_picked_before_the_link_starts_apply_first() {
+        let (sender, mut inbox) = mpsc::unbounded_channel();
+        let older = crate::settings::DevicePreferences {
+            microphone: Some("old-mic".into()),
+            ..Default::default()
+        };
+        let newer = crate::settings::DevicePreferences {
+            microphone: Some("new-mic".into()),
+            ..Default::default()
+        };
+        sender.send(Command::SetPreferredDevices(older)).unwrap();
+        sender.send(Command::Reconnect).unwrap();
+        sender
+            .send(Command::SetPreferredDevices(newer.clone()))
+            .unwrap();
+        let mut early: VecDeque<Command> = std::iter::from_fn(|| inbox.try_recv().ok()).collect();
+        assert_eq!(newest_device_preferences(&early), Some(newer));
+        assert!(matches!(
+            next_command(&mut early, &mut inbox).await,
+            Some(Command::SetPreferredDevices(_))
+        ));
+        assert!(matches!(
+            next_command(&mut early, &mut inbox).await,
+            Some(Command::Reconnect)
+        ));
+        assert!(matches!(
+            next_command(&mut early, &mut inbox).await,
+            Some(Command::SetPreferredDevices(_))
+        ));
+        sender.send(Command::Shutdown).unwrap();
+        assert!(matches!(
+            next_command(&mut early, &mut inbox).await,
+            Some(Command::Shutdown)
+        ));
+    }
+
     /// Removing the account ends the worker and the window joins it, so a
     /// scan queued behind the removal is dropped rather than freezing it.
     #[test]
@@ -22050,6 +22127,7 @@ mod receipt_tests {
             call: None,
             phone_only_calls: Vec::new(),
             call_devices: crate::calls::DeviceList::default(),
+            preferred_devices: crate::settings::DevicePreferences::default(),
             wa_sender,
             me_pn: Some(ME.to_owned()),
             me_lid: None,
