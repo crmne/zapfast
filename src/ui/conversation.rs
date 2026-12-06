@@ -4379,6 +4379,50 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                     .data_mut(|data| data.insert_temp(natural_id, measured));
                 ui.ctx().request_repaint();
             }
+            // A right-click inside a message row's range belongs to that
+            // message, the empty strip beside its bubble included. A row the
+            // layout skipped keeps the rect it had when it was last drawn, so
+            // count only rows drawn in this pass: otherwise unused space
+            // where such a row used to be would hide Close chat. Decide
+            // before showing the popup, since one opened here would sit over
+            // a row's own menu and hide it.
+            let secondary = ui.input(|input| {
+                input
+                    .pointer
+                    .secondary_clicked()
+                    .then(|| input.pointer.interact_pos())
+                    .flatten()
+            });
+            let over_row = secondary.is_some_and(|pos| {
+                conversation.messages.iter().any(|message| {
+                    rows.get(&message.id)
+                        .is_some_and(|row| row.pass == Some(pass))
+                        && ui
+                            .ctx()
+                            .data(|data| {
+                                data.get_temp::<Rect>(bubble_id(&chat.id, &message.id).with("rect"))
+                            })
+                            .is_some_and(|rect| {
+                                Rect::from_x_y_ranges(viewport.x_range(), rect.y_range())
+                                    .intersect(viewport)
+                                    .contains(pos)
+                            })
+                })
+            });
+            if secondary.is_some() && over_row {
+                egui::Popup::close_id(ui.ctx(), background_menu_id(&chat.id));
+            } else {
+                egui::Popup::context_menu(&background)
+                    .id(background_menu_id(&chat.id))
+                    .frame(widgets::menu_frame(&palette))
+                    .show(|ui| {
+                        let close_label = crate::i18n::gettext(view.locale, "Close chat");
+                        if widgets::menu_item(ui, &palette, Some(Icon::X), close_label.as_ref()) {
+                            actions.push(Action::CloseChat);
+                            ui.close();
+                        }
+                    });
+            }
             if background.clicked() {
                 actions.push(Action::FocusComposer);
             }
@@ -5688,6 +5732,11 @@ pub fn message_row_id(chat: &str, message: &str) -> egui::Id {
 /// The open chat's message list: its one Tab stop and its ListBox node.
 pub fn messages_list_id(chat: &str) -> egui::Id {
     egui::Id::unique(("messages-list", chat))
+}
+
+/// The conversation background's menu, whose Close chat item leaves the chat.
+pub fn background_menu_id(chat: &str) -> egui::Id {
+    egui::Id::unique(("message-background-menu", chat))
 }
 
 /// Where a voice or audio player keeps the rect around its controls this
