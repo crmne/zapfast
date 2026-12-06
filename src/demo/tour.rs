@@ -121,6 +121,7 @@ pub fn prepare(app: &mut App) {
         row.thumbnail = None;
         let summary = row.summary();
         if let Some(last) = app.chats.first_mut().and_then(|chat| chat.last.as_mut()) {
+            last.full = summary.clone();
             last.summary = summary;
         }
     }
@@ -556,7 +557,7 @@ impl Tour {
         match target {
             Target::Label(label) => self.labels.get(label).copied(),
             Target::Widget(id) => ctx
-                .read_response(egui::Id::new(id))
+                .read_response(egui::Id::unique(id))
                 .map(|r| r.rect.center()),
             Target::Bubble(message) => Self::bubble(app, ctx, message).map(|rect| rect.center()),
             Target::BubbleCorner(message) => {
@@ -565,7 +566,7 @@ impl Tour {
             }
             Target::Picker => app.picker_anchor.map(|rect| rect.center()),
             Target::Gif => ctx
-                .read_response(egui::Id::new("gif-search"))
+                .read_response(egui::Id::unique("gif-search"))
                 .map(|r| r.rect.left_bottom() + vec2(60.0, 55.0)),
             Target::Sticker => ctx
                 .data(|d| d.get_temp::<Rect>(crate::ui::picker::first_tile_id()))
@@ -575,7 +576,7 @@ impl Tour {
                 .map(|r| r.rect.center()),
             Target::NewestHitDay => {
                 let day = crate::util::day_key(app.chat_search_hits.first()?.timestamp)?;
-                let id = egui::Id::new(("chat-search-day", day.year(), day.month(), day.day()));
+                let id = egui::Id::unique(("chat-search-day", day.year(), day.month(), day.day()));
                 ctx.read_response(id).map(|r| r.rect.center())
             }
             // The pane's row for the oldest result, by where it was drawn
@@ -678,6 +679,7 @@ impl Tour {
                     delta: vec2(0.0, points),
                     modifiers: Modifiers::NONE,
                     phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
                 }),
                 Gesture::Remote(act) => act(app),
                 Gesture::Drop(names, label) => {
@@ -710,6 +712,7 @@ impl Tour {
                     delta: vec2(0.0, scroll),
                     modifiers: Modifiers::NONE,
                     phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
                 });
             }
         }
@@ -1014,7 +1017,7 @@ mod tests {
             .collect();
         assert_eq!(app.chat_search_hits.len(), 3);
         frame(&mut app, &mut tour, &ctx, Vec::new());
-        let field = egui::Id::new("chat-message-search");
+        let field = egui::Id::unique("chat-message-search");
         assert!(ctx.memory(|memory| memory.has_focus(field)));
         let key = |key: egui::Key| Event::Key {
             key,
@@ -1095,7 +1098,7 @@ mod tests {
         let overlay = ctx.memory(|memory| {
             memory
                 .layer_ids()
-                .any(|layer| layer.id == egui::Id::new("chat-search-overlay"))
+                .any(|layer| layer.id == egui::Id::unique("chat-search-overlay"))
         });
         assert!(overlay, "the pane is laid over the chat");
         let enter = Event::Key {
@@ -1393,8 +1396,8 @@ mod tests {
         for _ in 0..3 {
             frame_sized(&mut app, &mut tour, &ctx, size, Vec::new());
         }
-        let first = egui::Id::new("contact-first");
-        let last = egui::Id::new("contact-last");
+        let first = egui::Id::unique("contact-first");
+        let last = egui::Id::unique("contact-last");
         ctx.memory_mut(|memory| memory.request_focus(first));
         frame_sized(&mut app, &mut tour, &ctx, size, Vec::new());
         assert!(ctx.memory(|memory| memory.has_focus(first)));
@@ -1608,6 +1611,7 @@ mod tests {
                             delta: vec2(0.0, -2000.0),
                             modifiers: Modifiers::NONE,
                             phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Unknown,
                         },
                     ],
                 );
@@ -1754,6 +1758,7 @@ mod tests {
                     delta: vec2(0.0, delta),
                     modifiers: Modifiers::NONE,
                     phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
                 },
             ]
         };
@@ -1844,6 +1849,7 @@ mod tests {
                             delta: vec2(0.0, -30.0),
                             modifiers: Modifiers::NONE,
                             phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Unknown,
                         },
                     ],
                 );
@@ -1868,6 +1874,7 @@ mod tests {
                         delta: vec2(0.0, 30.0),
                         modifiers: Modifiers::NONE,
                         phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
                     },
                 ],
             );

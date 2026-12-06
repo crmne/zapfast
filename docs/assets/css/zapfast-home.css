@@ -1,0 +1,163 @@
+/* The home page (docs/_includes/zapfast/home.html), in the theme's own
+   colours and type. Everything is under .zf. */
+
+.zf {
+  --zf-line: var(--vp-c-divider);
+  --zf-soft: var(--vp-c-bg-soft);
+  --zf-muted: var(--vp-c-text-2);
+  color: var(--vp-c-text-1);
+  font-size: 17px;
+  line-height: 1.6;
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 48px 24px 96px;
+}
+.zf *, .zf *::before, .zf *::after { box-sizing: border-box; min-width: 0; }
+.zf a { color: var(--vp-c-brand-1); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.zf a:hover { color: var(--vp-c-brand-2); }
+.zf a.VPButton { text-decoration: none; }
+.zf a.VPButton.brand, .zf a.VPButton.brand:hover { color: var(--vp-button-brand-text); }
+.zf a.VPButton.alt, .zf a.VPButton.alt:hover { color: var(--vp-button-alt-text); }
+.zf h1, .zf h2, .zf h3 { color: var(--vp-c-text-1); text-wrap: balance; }
+.zf h2 { font-size: 28px; line-height: 1.2; font-weight: 700; letter-spacing: -0.01em; margin: 0 0 14px; }
+.zf h3 { font-size: 19px; line-height: 1.3; font-weight: 600; margin: 28px 0 8px; }
+.zf p { margin: 0 0 14px; max-width: 64ch; }
+.zf figure { margin: 0; }
+.zf .zf-note { font-size: 14px; color: var(--zf-muted); }
+.zf .zf-more { font-size: 15px; font-weight: 500; }
+
+.zf .zf-light-only { display: none; }
+html:not(.dark) .zf .zf-light-only { display: block; }
+html:not(.dark) .zf .zf-dark-only { display: none; }
+
+/* ---------- Hero: centred, the film below at full width ---------- */
+
+.zf-hero { text-align: center; }
+.zf-logo { display: block; width: 64px; height: 64px; margin: 0 auto 24px; }
+.zf-hero h1 {
+  margin: 0 auto;
+  max-width: 14em;
+  font-size: clamp(36px, 5.6vw, 64px);
+  line-height: 1.06;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+/* The product's name in the logo's greens, as the theme's hero name is drawn
+   on the other sites. */
+.zf-name {
+  background: -webkit-linear-gradient(120deg, #006b55 25%, #00a884);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.dark .zf-name { background-image: -webkit-linear-gradient(120deg, #00a884 25%, #6fe3c8); }
+.zf .zf-sub { margin: 22px auto 0; max-width: 36em; font-size: 19px; line-height: 1.55; color: var(--zf-muted); }
+
+/* The install block is the theme's hero.download markup and styles; this
+   only places it in our hero. */
+.zf .zf-install { margin: 32px auto 0; max-width: 640px; }
+
+.zf .VPHeroSocial { margin-top: 24px; }
+.zf .zf-built { margin: 12px auto 0; font-size: 13px; color: var(--zf-muted); }
+
+.zf .zf-hero-media { margin: 56px auto 0; max-width: 1080px; }
+.zf-hero-media img, .zf-film {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 12px;
+  box-shadow: 0 16px 56px rgba(0, 0, 0, 0.28);
+}
+.zf-film { aspect-ratio: 16 / 9; background: #0b141a; }
+
+/* ---------- Sections ---------- */
+
+.zf > section { margin-top: 80px; }
+.zf-problem, .zf-scene { display: grid; gap: 28px; align-items: center; }
+
+.zf-chart {
+  padding: 22px 22px 18px;
+  border: 1px solid var(--zf-line);
+  border-radius: 12px;
+  background: var(--zf-soft);
+}
+.zf-chart-title { font-size: 14px; font-weight: 600; color: var(--zf-muted); margin-bottom: 18px; }
+.zf-bar-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "label value" "track track"; gap: 6px 12px; margin-bottom: 16px; }
+.zf-bar-label { grid-area: label; font-size: 15px; }
+.zf-bar-value { grid-area: value; font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.zf-bar-track { grid-area: track; display: block; height: 14px; border-radius: 7px; background: var(--vp-c-default-soft); }
+.zf-bar { display: block; width: var(--w); height: 100%; border-radius: 7px; background: var(--vp-c-text-3); }
+.zf-bar-us { background: var(--vp-c-brand-1); }
+.zf-chart figcaption { font-size: 13px; line-height: 1.5; color: var(--zf-muted); margin-top: 6px; }
+
+.zf-figure img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 12px;
+  border: 1px solid var(--zf-line);
+}
+
+/* Two themes, one behind the other. */
+.zf-themes { position: relative; padding-bottom: 18%; }
+.zf-themes img {
+  display: block;
+  width: 78%;
+  height: auto;
+  border-radius: 10px;
+  border: 1px solid var(--zf-line);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.22);
+}
+.zf-themes .zf-theme-front { position: absolute; right: 0; bottom: 0; }
+
+/* A scene without a picture: its heading and text side by side in a band. */
+.zf .zf-band {
+  display: grid;
+  gap: 4px 56px;
+  padding: 22px 20px;
+  border: 1px solid var(--zf-line);
+  border-radius: 12px;
+  background: var(--zf-soft);
+}
+.zf-band h2 { margin-bottom: 8px; }
+.zf-band p:last-child { margin-bottom: 0; }
+.zf-band h2 { margin-top: 0; }
+
+.zf-code {
+  margin: 0 0 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--zf-line);
+  border-radius: 10px;
+  background: var(--zf-soft);
+  overflow-x: auto;
+}
+.zf-code code { font: 14px/1.55 var(--vp-font-family-mono); color: var(--vp-c-text-1); }
+
+.zf-proof { padding-top: 48px; border-top: 1px solid var(--zf-line); }
+
+.zf-rest dl, .zf-never dl { display: grid; gap: 4px 32px; margin: 10px 0 0; }
+.zf-rest dl > div, .zf-never dl > div { padding: 12px 0; border-top: 1px solid var(--zf-line); }
+.zf dt { font-weight: 600; margin-bottom: 2px; }
+.zf dd { margin: 0; color: var(--zf-muted); font-size: 16px; }
+
+.zf-close { text-align: center; padding-top: 64px; border-top: 1px solid var(--zf-line); }
+.zf-close h2 { font-size: 32px; }
+.zf-sibling { margin: 32px auto 0 !important; color: var(--zf-muted); font-size: 15px; }
+
+/* ---------- Wider screens ---------- */
+
+@media (min-width: 768px) {
+  .zf { padding: 64px 32px 120px; }
+  .zf h2 { font-size: 32px; }
+  .zf-rest dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .zf-never dl { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (min-width: 960px) {
+  .zf-problem, .zf-scene, .zf .zf-band { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 56px; }
+  .zf .zf-band { padding: 36px 40px; align-items: start; }
+  .zf > section { margin-top: 104px; }
+}
+@media (min-width: 1440px) {
+  .zf { max-width: 1320px; }
+}
+.zf > .zf-scene + .zf-band { margin-top: 56px; }

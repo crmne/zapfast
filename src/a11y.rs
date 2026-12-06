@@ -40,7 +40,7 @@ pub struct MessageLabel<'a> {
 /// placeholders in whatever order its language needs, and a value that itself
 /// contains `{name}` is never filled again. Braces that name no value stay as
 /// written.
-pub(crate) fn fill(template: &str, values: &[(&str, &str)]) -> String {
+pub fn fill(template: &str, values: &[(&str, &str)]) -> String {
     let mut out = String::with_capacity(template.len());
     let mut rest = template;
     while let Some(open) = rest.find('{') {
@@ -267,7 +267,7 @@ pub fn content_description(locale: Locale, content: &Content, text: &str) -> Str
         Content::Revoked => gettext(locale, "This message was deleted").into_owned(),
         Content::Unsupported { what } => fill(
             &gettext(locale, "Unsupported message ({what})"),
-            &[("what", what)],
+            &[("what", &crate::model::unsupported_kind(locale, what))],
         ),
         Content::PhoneOnly {
             live_location: true,

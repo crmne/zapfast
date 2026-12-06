@@ -99,7 +99,7 @@ mod tests {
     fn the_echo_leaves_a_focused_field_idle() {
         let ctx = egui::Context::default();
         ctx.add_plugin(ImeEcho::default());
-        let field = egui::Id::new("field");
+        let field = egui::Id::unique("field");
         ctx.memory_mut(|memory| memory.request_focus(field));
         let mut text = String::new();
         let mut events_seen = 0;

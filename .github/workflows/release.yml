@@ -107,7 +107,7 @@ jobs:
           ruby-version: '4.0'
       - name: Install native-packages
         if: runner.os == 'Windows'
-        run: gem install native-packages --version 0.11.0 --no-document
+        run: gem install native-packages --version 0.14.1 --no-document
       - name: Sign in to Azure for code signing
         if: runner.os == 'Windows' && vars.AZURE_SIGNING_PROFILE != ''
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
@@ -228,7 +228,7 @@ jobs:
         with:
           ruby-version: '4.0'
       - name: Install native packaging
-        run: gem install native-packages --version 0.11.0 --no-document
+        run: gem install native-packages --version 0.14.1 --no-document
 
       - name: App bundle
         run: |
@@ -337,7 +337,7 @@ jobs:
             echo "::error::Write $notes and push it before tagging a stable release."
             exit 1
           fi
-      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
         with:
           files: dist/*
           name: ZapFast ${{ github.ref_name }}

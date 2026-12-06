@@ -38,12 +38,19 @@ rasterlottie = { version = "0.2.4", default-features = false, features = ["image
 clap = { version = "4.5", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+phonenumber = "0.3.10"
 log = "0.4"
 directories = "6"
-# UI framework. glow avoids the larger wgpu dependency.
-eframe = { version = "0.36.2", default-features = false, features = ["accesskit", "glow", "default_fonts", "links", "wayland", "x11", "persistence"] }
-egui = "0.36.2"
-egui_extras = { version = "0.36.2", features = ["file", "image", "svg", "webp", "gif"] }
+# UI framework. glow avoids the larger wgpu dependency. The clipboard is a
+# feature of its own since 0.37.
+eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "clipboard", "glow", "default_fonts", "links", "wayland", "x11", "persistence"] }
+# egui 0.37 bundles its monochrome emoji faces only behind
+# `monochrome_emoji_fonts`. fastframe-emoji paints the colour picture over
+# their glyphs, which give each emoji its width and stand in while a picture
+# is drawn. eframe's `system_fonts` and epaint's `color_fonts` stay off, so
+# egui never draws a colour emoji of its own under fastframe-emoji's.
+egui = { version = "0.37.0", features = ["monochrome_emoji_fonts"] }
+egui_extras = { version = "0.37.0", features = ["file", "image", "svg", "webp", "gif"] }
 # Reads the colour emoji font's bitmaps for the demo tour's GIF fixtures. Keep
 # skrifa aligned with epaint to avoid compiling two versions.
 skrifa = "0.44"
@@ -97,13 +104,19 @@ keyring-core = "1"
 getrandom = "0.4"
 zeroize = "1"
 rand = "0.10"
-# The updater's HTTP client, with the proxy setting.
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "socks"] }
+# The updater's and link previews' HTTP client, with the proxy setting. The
+# version fastframe-update's transport takes. rustls without reqwest's
+# aws-lc-rs provider: `proxy::https_ready` installs ring's, which ureq and the
+# protocol already use.
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider", "socks"] }
+# The TLS stack behind reqwest, ureq and the protocol, for its ring provider.
+# Already in the tree at this version.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 qrcode = { version = "0.14", default-features = false }
 # Downloads profile pictures. The protocol library already includes this crate
 # and TLS stack.
 ureq = { version = "3", default-features = false, features = ["rustls", "socks-proxy"] }
-jiff = "0.2"
+jiff = "1.0"
 # Treats joined emoji as one grapheme. Already included through egui.
 unicode-segmentation = "1"
 # Unicode bidi properties; already included through URL/IDNA handling.
@@ -167,87 +180,91 @@ webp-animation = "0.10"
 # through webp-animation, whose animation encoder always writes an animation.
 libwebp-sys2 = { version = "0.2", features = ["1_2"] }
 # Shared foundation of Carmine's egui apps (github.com/crmne/fastframe). Every
-# crate comes from the same revision.
+# crate comes from the same revision: fastframe 0.18.0 on egui 0.37, plus
+# fastframe-scroll leaving the Linux touchpad scale to egui-winit,
+# fastframe-fonts drawing each script with the face chosen for it (#1264) and
+# finding faces for Tai Le, Limbu and other scripts (#1159), and
+# fastframe-notifications handing over the activation token sent with a click
+# (#1072), until fastframe releases them.
 # Bundled gettext catalogs: lookups and system language detection.
-fastframe-i18n = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
+fastframe-i18n = { git = "https://github.com/crmne/fastframe", rev = "eef40140a09bd362f63dccdb658604dcc3f4216a" }
 # The icons! table, a loader that survives reduce_texture_memory, and the Lucide
 # icons shared with Spotifast.
-fastframe-icons = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
+fastframe-icons = { git = "https://github.com/crmne/fastframe", rev = "eef40140a09bd362f63dccdb658604dcc3f4216a" }
 # The platform's interface font (Inter where there is none), and installed
 # fonts for other scripts.
-fastframe-fonts = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
+fastframe-fonts = { git = "https://github.com/crmne/fastframe", rev = "eef40140a09bd362f63dccdb658604dcc3f4216a" }
 # Colour emoji in the platform's own style, with the bundled Noto behind
 # them, drawn off the interface thread.
-fastframe-emoji = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
+fastframe-emoji = { git = "https://github.com/crmne/fastframe", rev = "eef40140a09bd362f63dccdb658604dcc3f4216a" }
 # Follows the desktop's hinting and glyph coverage, live through the portal.
-fastframe-text = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1", features = ["watch"] }
+fastframe-text = { git = "https://github.com/crmne/fastframe", rev = "eef40140a09bd362f63dccdb658604dcc3f4216a", features = ["watch"] }
 # Palette files, the shared presets, and following Omarchy's theme live.
-fastframe-theme = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
+fastframe-theme = { git = "https://github.com/crmne/fastframe", rev = "eef40140a09bd362f63dccdb658604dcc3f4216a" }
 # Logs to stderr and a per-run file, and records panics without their payload.
-fastframe-log = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
+fastframe-log = { git = "https://github.com/crmne/fastframe", rev = "eef40140a09bd362f63dccdb658604dcc3f4216a" }
 # The tray item: StatusNotifier on Linux, tray-icon on Windows and macOS.
-fastframe-tray = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
+fastframe-tray = { git = "https://github.com/crmne/fastframe", rev = "eef40140a09bd362f63dccdb658604dcc3f4216a" }
 # Keeps ZapFast running without a window, remembers its geometry, recovers it
 # off screen, and brings it forward on niri.
-fastframe-shell = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
+fastframe-shell = { git = "https://github.com/crmne/fastframe", rev = "eef40140a09bd362f63dccdb658604dcc3f4216a" }
 # Window chrome: centres the macOS traffic lights on ZapFast's own header and
 # lets its headers move the window.
-fastframe-titlebar = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
+fastframe-titlebar = { git = "https://github.com/crmne/fastframe", rev = "eef40140a09bd362f63dccdb658604dcc3f4216a" }
 # One running copy per user: the lock, and the channel a second launch uses.
-fastframe-instance = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
+fastframe-instance = { git = "https://github.com/crmne/fastframe", rev = "eef40140a09bd362f63dccdb658604dcc3f4216a" }
 # The wheel step, and on Linux touchpad scale, glide and axis lock.
-fastframe-scroll = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
+fastframe-scroll = { git = "https://github.com/crmne/fastframe", rev = "eef40140a09bd362f63dccdb658604dcc3f4216a" }
 # The desktop entry name (Flatpak-aware), the GNOME check, and GNOME's clock
 # format through the desktop portal.
-fastframe-desktop = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
+fastframe-desktop = { git = "https://github.com/crmne/fastframe", rev = "eef40140a09bd362f63dccdb658604dcc3f4216a" }
 # Process-wide Dock icon and unread badge, plus the Windows taskbar overlay.
-fastframe-dock = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
+fastframe-dock = { git = "https://github.com/crmne/fastframe", rev = "eef40140a09bd362f63dccdb658604dcc3f4216a" }
 # Starting in the tray at login: XDG autostart or the background portal,
 # SMAppService with the bundled agent, the Windows Run key.
-fastframe-autostart = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
+fastframe-autostart = { git = "https://github.com/crmne/fastframe", rev = "eef40140a09bd362f63dccdb658604dcc3f4216a" }
 # One native notification API for delivery, permissions, clicks and withdrawal.
-fastframe-notifications = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
+fastframe-notifications = { git = "https://github.com/crmne/fastframe", rev = "eef40140a09bd362f63dccdb658604dcc3f4216a" }
 # Sleep and wake as the system reports them, so the link reconnects after a
 # wake (Linux and Windows).
-fastframe-power = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
+fastframe-power = { git = "https://github.com/crmne/fastframe", rev = "eef40140a09bd362f63dccdb658604dcc3f4216a" }
 # Saves that are never half written: settings and the chosen wallpaper.
-fastframe-file = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
+fastframe-file = { git = "https://github.com/crmne/fastframe", rev = "eef40140a09bd362f63dccdb658604dcc3f4216a" }
 # Every sound and recording: one device stream that idles while nothing plays,
 # follows the default device and reopens after failures. On Linux it plays to
 # PipeWire or PulseAudio itself, so Linux builds need libpipewire's headers and
 # clang.
-fastframe-audio = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1" }
+fastframe-audio = { git = "https://github.com/crmne/fastframe", rev = "eef40140a09bd362f63dccdb658604dcc3f4216a" }
 # Self-update from GitHub releases with signed checksums, a helper and rollback.
-fastframe-update = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1", features = ["reqwest"] }
+fastframe-update = { git = "https://github.com/crmne/fastframe", rev = "eef40140a09bd362f63dccdb658604dcc3f4216a", features = ["reqwest"] }
 
 [patch.crates-io]
-# crmne/egui apps-0.36.2, shared with Spotifast, RekordFlash and TonePush: egui
-# 0.36.2 with right-to-left shaping and glyph clusters from crmne/zapfast#144
+# crmne/egui apps-0.37, shared with Spotifast, RekordFlash and TonePush: egui
+# 0.37.0 with right-to-left shaping and glyph clusters from crmne/zapfast#144
 # and digits shaped left to right in text without right-to-left letters (#184)
-# (emilk/egui#8577), egui's busy-loop fix (emilk/egui#8398), and eframe pacing
-# Wayland frames by the compositor's frame callbacks so a window the
-# compositor stops showing never blocks in a vsync swap (emilk/egui#8631).
-# Each emoji cluster (families, skin tones, keycaps, flags) lays out one emoji
-# wide, and the Wayland clipboard shares winit's data device (see below).
-# Focus on a widget without an accessibility node goes to the root
-# (emilk/egui#8621, the group rename crash in #313), glow falls back to a
-# compatibility-profile context on old Windows drivers (#349,
-# emilk/egui#8655), and a saved window size keeps its zoom factor so a window
-# no longer shrinks each time it reopens (#293, emilk/egui#8656). Right-to-left
-# runs wrap in reading order with the caret, arrows and selection beside them
-# (crmne/egui#2), and winit's `Ime::DeleteSurrounding` reaches egui (crmne/egui#4).
-# Every egui crate comes from the same revision so they share one emath and
-# epaint. Drop this once egui releases all three.
-ecolor = { git = "https://github.com/crmne/egui", rev = "06da5ee2b57c16d5b2fb5240c7b22aaf305e1cfa" }
-eframe = { git = "https://github.com/crmne/egui", rev = "06da5ee2b57c16d5b2fb5240c7b22aaf305e1cfa" }
-egui = { git = "https://github.com/crmne/egui", rev = "06da5ee2b57c16d5b2fb5240c7b22aaf305e1cfa" }
-egui-wgpu = { git = "https://github.com/crmne/egui", rev = "06da5ee2b57c16d5b2fb5240c7b22aaf305e1cfa" }
-egui-winit = { git = "https://github.com/crmne/egui", rev = "06da5ee2b57c16d5b2fb5240c7b22aaf305e1cfa" }
-egui_extras = { git = "https://github.com/crmne/egui", rev = "06da5ee2b57c16d5b2fb5240c7b22aaf305e1cfa" }
-egui_glow = { git = "https://github.com/crmne/egui", rev = "06da5ee2b57c16d5b2fb5240c7b22aaf305e1cfa" }
-emath = { git = "https://github.com/crmne/egui", rev = "06da5ee2b57c16d5b2fb5240c7b22aaf305e1cfa" }
-epaint = { git = "https://github.com/crmne/egui", rev = "06da5ee2b57c16d5b2fb5240c7b22aaf305e1cfa" }
-epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "06da5ee2b57c16d5b2fb5240c7b22aaf305e1cfa" }
+# (emilk/egui#8577), right-to-left runs wrapped in reading order with the
+# caret, arrows and selection beside them (crmne/egui#2), and each emoji
+# cluster (families, skin tones, keycaps, flags) laid out one emoji wide. The
+# Wayland clipboard shares winit's data device (see below), eframe lets winit
+# commit for an occluded Wayland window, a saved window size keeps its zoom
+# factor so a window no longer shrinks each time it reopens (#293,
+# emilk/egui#8656), and winit's `Ime::DeleteSurrounding` reaches egui
+# (crmne/egui#4). On Windows, glow paces frames with DwmFlush and a
+# transparent undecorated window gets no shadow unless asked; eframe's glow
+# path reports a Wayland connection the compositor closed instead of
+# panicking (crmne/spotifast#1067), and a Wayland touchpad scrolls as far as
+# GTK 4 does (emilk/egui#8985). Every egui crate comes from the same revision
+# so they share one emath and epaint. Drop this once egui releases them all.
+ecolor = { git = "https://github.com/crmne/egui", rev = "a22fbd80c536088db084aa607d2ddce85d495270" }
+eframe = { git = "https://github.com/crmne/egui", rev = "a22fbd80c536088db084aa607d2ddce85d495270" }
+egui = { git = "https://github.com/crmne/egui", rev = "a22fbd80c536088db084aa607d2ddce85d495270" }
+egui-wgpu = { git = "https://github.com/crmne/egui", rev = "a22fbd80c536088db084aa607d2ddce85d495270" }
+egui-winit = { git = "https://github.com/crmne/egui", rev = "a22fbd80c536088db084aa607d2ddce85d495270" }
+egui_extras = { git = "https://github.com/crmne/egui", rev = "a22fbd80c536088db084aa607d2ddce85d495270" }
+egui_glow = { git = "https://github.com/crmne/egui", rev = "a22fbd80c536088db084aa607d2ddce85d495270" }
+emath = { git = "https://github.com/crmne/egui", rev = "a22fbd80c536088db084aa607d2ddce85d495270" }
+epaint = { git = "https://github.com/crmne/egui", rev = "a22fbd80c536088db084aa607d2ddce85d495270" }
+epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "a22fbd80c536088db084aa607d2ddce85d495270" }
 # crmne/winit apps-0.30, shared with the same apps: winit 0.30.13 plus Wayland
 # `Occluded` for the xdg-shell suspended state with commits on the app's behalf
 # while it isn't presenting (rust-windowing/winit#4709, #4710), macOS Quit
@@ -263,7 +280,12 @@ epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "06da5ee2b
 # window opens after the headless AppKit loop has already launched (#4770).
 # Wayland clipboard MIME bytes are read on that one data device (crmne/winit#7),
 # and macOS's accent picker replaces the typed character (crmne/winit#5).
-winit = { git = "https://github.com/crmne/winit", rev = "dc09323e032a405a8a165aeda9ceb48b3251cebd" }
+# Outputs and seats a Wayland compositor adds at runtime are bound after a
+# round trip, macOS redraws wait for a pending scale change, and Windows keeps
+# a window's minimum size when it moves off a removed monitor; eframe's glow
+# path reports a Wayland connection the compositor closed instead of
+# panicking (crmne/spotifast#1067).
+winit = { git = "https://github.com/crmne/winit", rev = "e85070917e34c420b6273785820a9e29ca10dae1" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-tokio-crypto-rust"] }
@@ -294,7 +316,7 @@ winit = { version = "0.30", default-features = false, features = ["wayland-csd-a
 apple-native-keyring-store = { version = "1.0.2", features = ["keychain"] }
 # The application menu bar, built with tray-icon's muda at the version
 # fastframe-tray uses.
-tray-icon = { version = "0.25", default-features = false }
+tray-icon = { version = "0.27", default-features = false }
 # AppKit calls for the application menus and editing commands on the main thread.
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAppearance", "NSApplication", "NSGraphics", "NSResponder", "NSText", "NSView", "NSVisualEffectView", "NSWindow"] }
@@ -363,4 +385,4 @@ opt-level = 2
 [build-dependencies]
 # Compiles the PO catalogs to Rust, leaving out unfinished entries. Ordinary
 # builds do not need gettext tools.
-fastframe-i18n = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1", features = ["build"] }
+fastframe-i18n = { git = "https://github.com/crmne/fastframe", rev = "eef40140a09bd362f63dccdb658604dcc3f4216a", features = ["build"] }

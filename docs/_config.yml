@@ -71,6 +71,9 @@ jekyll_vitepress:
       Covers installation, phone linking, everyday use, settings, and the
       WhatsApp connection. Source is on
       [GitHub](https://github.com/crmne/zapfast).
+  nav_cta:
+    text: Get started
+    url: /getting-started/
   branding:
     site_title: ZapFast
     logo:

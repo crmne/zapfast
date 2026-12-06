@@ -158,6 +158,16 @@ If you use [Homebrew](https://brew.sh), you can install it with:
 brew install --cask crmne/tap/zapfast
 ```
 
+For an existing Homebrew installation, quit {{ app }} and update it with:
+
+```sh
+brew update
+brew upgrade --cask crmne/tap/zapfast
+```
+
+Open {{ app }} again after the upgrade. Homebrew installations update through
+Homebrew rather than the [in-app updater](/settings-and-files/#updates).
+
 The app is signed with Developer ID and notarized by Apple. The DMG includes
 a validated notarization ticket.
 
@@ -172,6 +182,10 @@ or aarch64 for Windows on ARM:
 
 - [{{ name }}-v{{ v }}-x86_64-pc-windows-msvc.msi]({{ base }}/{{ name }}-v{{ v }}-x86_64-pc-windows-msvc.msi)
 - [{{ name }}-v{{ v }}-aarch64-pc-windows-msvc.msi]({{ base }}/{{ name }}-v{{ v }}-aarch64-pc-windows-msvc.msi)
+
+Double-click the downloaded `.msi` to install {{ app }}. Installation may
+finish without a setup wizard or a completion message. To open {{ app }},
+search for it in the Windows Start menu and select it.
 
 If you installed {{ app }} with the older setup program (`-setup.exe`), 0.20.0
 and later move to the package through their own updates. On 0.19.0 or earlier,

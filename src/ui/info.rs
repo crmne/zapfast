@@ -124,7 +124,7 @@ pub fn show_overlay(app: &mut App, ctx: &egui::Context, region: Rect) {
 /// Whether the panel was docked (`true`) or laid over the chat (`false`)
 /// this frame, for interaction tests.
 pub fn docked_id() -> egui::Id {
-    egui::Id::new("chat-info-docked")
+    egui::Id::unique("chat-info-docked")
 }
 
 /// The panel's contents. Over a narrow conversation (`overlay`) an item
@@ -217,7 +217,7 @@ fn header(
 
 /// Where the pane header's edge was last drawn, for layout tests.
 pub(crate) fn header_edge_id() -> egui::Id {
-    egui::Id::new("info-header-edge")
+    egui::Id::unique("info-header-edge")
 }
 
 /// What the overview shows of the chat, read once per frame from the chat
@@ -338,6 +338,7 @@ fn view_photo(picture: &std::path::Path) -> Action {
 /// The picture, name, details, actions and members, top to bottom.
 fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
     let palette = app.palette;
+    let locale = app.locale;
     let id = shown.id.as_str();
     let name = shown.name.as_str();
     // The photo takes the panel's width, up to a portrait size.
@@ -458,7 +459,7 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
                         .show(ui, |ui| {
                             ui.add(
                                 egui::TextEdit::singleline(buffer)
-                                    .id(egui::Id::new(salt))
+                                    .id(egui::Id::unique(salt))
                                     .hint_text(
                                         egui::RichText::new(hint)
                                             .color(palette.dim)
@@ -468,7 +469,7 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
                                     .text_color(palette.text)
                                     .frame(Frame::NONE)
                                     .desired_width(108.0)
-                                    .horizontal_align(align)
+                                    .align(egui::Align2([align, egui::Align::TOP]))
                                     .layouter(&mut layouter),
                             )
                         });
@@ -480,8 +481,10 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
                     );
                     field.inner
                 };
-                let first_field = name_field(ui, first, "contact-first", "First name");
-                let last_field = name_field(ui, last, "contact-last", "Surname");
+                let first_hint = crate::i18n::gettext(locale, "First name");
+                let last_hint = crate::i18n::gettext(locale, "Surname");
+                let first_field = name_field(ui, first, "contact-first", first_hint.as_ref());
+                let last_field = name_field(ui, last, "contact-last", last_hint.as_ref());
                 if ui.memory(|memory| memory.focused().is_none()) {
                     first_field.request_focus();
                 }
@@ -493,7 +496,7 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
                     18.0,
                     palette.secondary,
                     palette.accent,
-                    "Save name (Enter)",
+                    &crate::i18n::gettext(locale, "Save name (Enter)"),
                 )
                 .tab_stop(Stop::InfoControl(NAME_CHECK_STOP))
                 .clicked()
@@ -545,16 +548,13 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
             }
         }
         if let Some(until) = shown.muted_until {
-            theme::text(
-                ui,
-                if until == 0 {
-                    "Muted".to_owned()
-                } else {
-                    format!("Muted until {}", crate::util::chat_stamp(app.locale, until))
-                },
-                theme::regular(12.5),
-                palette.secondary,
-            );
+            let muted = if until == 0 {
+                crate::i18n::gettext(locale, "Muted").into_owned()
+            } else {
+                crate::i18n::gettext(locale, "Muted until {}")
+                    .replace("{}", &crate::util::chat_stamp(locale, until))
+            };
+            theme::text(ui, muted, theme::regular(12.5), palette.secondary);
         }
         // Keep a known timer visible even when the group's permissions make
         // it read-only. An editable chat with no known timer still offers the
@@ -589,7 +589,7 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
             let can_change = changeable && !saving;
             let response = ui.interact(
                 drawn.rect.expand2(vec2(8.0, 4.0)),
-                egui::Id::new(("disappearing-timer-control", id)),
+                egui::Id::unique(("disappearing-timer-control", id)),
                 if can_change {
                     Sense::click()
                 } else {
@@ -601,9 +601,8 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
             } else {
                 response
             };
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, can_change, text)
-            });
+            response
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can_change, text));
             // Keyboard focus shows the same way the media row's does.
             theme::reveal_focus(&response);
             theme::focus_outline(ui, response.id, drawn.rect.expand2(vec2(8.0, 4.0)), 6.0);
@@ -806,12 +805,13 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
 /// The actions the chat offers, as many per row as fit, centred.
 fn actions(app: &mut App, ui: &mut egui::Ui, shown: &Shown, mine: bool, editable: bool) {
     let palette = app.palette;
+    let locale = app.locale;
     let id = shown.id.as_str();
-    let mut buttons: Vec<(Icon, &str, Vec<Action>)> = Vec::new();
+    let mut buttons: Vec<(Icon, String, Vec<Action>)> = Vec::new();
     if !shown.group && !mine {
         buttons.push((
             Icon::MessageCircle,
-            "Message",
+            crate::i18n::gettext(locale, "Message").into_owned(),
             vec![
                 Action::StartChat {
                     id: id.to_owned(),
@@ -831,7 +831,12 @@ fn actions(app: &mut App, ui: &mut egui::Ui, shown: &Shown, mine: bool, editable
             .is_some_and(|full| !full.is_empty());
         buttons.push((
             Icon::User,
-            if known { "Rename" } else { "Add to contacts" },
+            if known {
+                crate::i18n::gettext(locale, "Rename")
+            } else {
+                crate::i18n::gettext(locale, "Add to contacts")
+            }
+            .into_owned(),
             vec![Action::EditContact {
                 id: id.to_owned(),
                 name: shown.name.trim_start_matches('~').to_owned(),
@@ -841,7 +846,7 @@ fn actions(app: &mut App, ui: &mut egui::Ui, shown: &Shown, mine: bool, editable
     if let Some(phone) = &shown.phone {
         buttons.push((
             Icon::Copy,
-            "Copy number",
+            crate::i18n::gettext(locale, "Copy number").into_owned(),
             vec![Action::CopyText(format!("+{phone}"))],
         ));
     }
@@ -849,13 +854,13 @@ fn actions(app: &mut App, ui: &mut egui::Ui, shown: &Shown, mine: bool, editable
         buttons.push(if shown.muted {
             (
                 Icon::Bell,
-                "Unmute",
+                crate::i18n::gettext(locale, "Unmute").into_owned(),
                 vec![Action::SetMuted(id.to_owned(), None)],
             )
         } else {
             (
                 Icon::BellOff,
-                "Mute",
+                crate::i18n::gettext(locale, "Mute").into_owned(),
                 vec![Action::SetMuted(id.to_owned(), Some(0))],
             )
         });
@@ -865,16 +870,22 @@ fn actions(app: &mut App, ui: &mut egui::Ui, shown: &Shown, mine: bool, editable
             } else {
                 Icon::Pin
             },
-            if shown.pinned { "Unpin" } else { "Pin" },
+            if shown.pinned {
+                crate::i18n::gettext(locale, "Unpin")
+            } else {
+                crate::i18n::gettext(locale, "Pin")
+            }
+            .into_owned(),
             vec![Action::SetPinned(id.to_owned(), !shown.pinned)],
         ));
         buttons.push((
             Icon::Archive,
             if shown.archived {
-                "Unarchive"
+                crate::i18n::gettext(locale, "Unarchive")
             } else {
-                "Archive"
-            },
+                crate::i18n::gettext(locale, "Archive")
+            }
+            .into_owned(),
             vec![
                 Action::SetArchived(id.to_owned(), !shown.archived),
                 Action::CloseInfo,
@@ -890,7 +901,7 @@ fn actions(app: &mut App, ui: &mut egui::Ui, shown: &Shown, mine: bool, editable
         let mut end = start;
         let mut total = 0.0;
         while end < buttons.len() {
-            let width = theme::soft_button_width(ui, buttons[end].1, true);
+            let width = theme::soft_button_width(ui, &buttons[end].1, true);
             let grown = if end == start {
                 width
             } else {
@@ -936,12 +947,9 @@ fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: 
     let Some((_, members)) = app.info_members.take() else {
         return;
     };
-    theme::text(
-        ui,
-        format!("Members ({})", members.len()),
-        theme::medium(12.5),
-        palette.secondary,
-    );
+    let heading =
+        crate::i18n::gettext(app.locale, "Members ({})").replace("{}", &members.len().to_string());
+    theme::text(ui, heading, theme::medium(12.5), palette.secondary);
     ui.add_space(4.0);
     if shown.can_add {
         let label = crate::i18n::gettext(app.locale, "Add members");
@@ -983,9 +991,7 @@ fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: 
                     egui::vec2(ui.available_width(), row_height),
                     egui::Sense::click(),
                 );
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name)
-                });
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
                 let admin = roles.is_admin(member);
                 let changes = roles.changes(member, &ours);
                 // The menu's button sits at the row's end, over the row.
@@ -995,12 +1001,16 @@ fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: 
                         Vec2::splat(24.0),
                     );
                     let more = ui
-                        .interact(spot, ui.id().with(("member-menu", member)), Sense::click())
+                        .interact(
+                            spot,
+                            ui.scope_id().with(("member-menu", member)),
+                            Sense::click(),
+                        )
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
                     let label =
                         crate::i18n::gettext(locale, "Options for {name}").replace("{name}", name);
                     more.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label)
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, &label)
                     });
                     #[cfg(any(test, feature = "demo"))]
                     {
@@ -1193,9 +1203,8 @@ fn common_groups(app: &mut App, ui: &mut egui::Ui, person: &str, groups: &[(Stri
                     focused |= response.gained_focus();
                     theme::reveal_focus(&response);
                     theme::focus_outline(ui, response.id, rect, 6.0);
-                    response.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name)
-                    });
+                    response
+                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
                     if ui.is_rect_visible(rect) {
                         if response.hovered() {
                             ui.painter().rect_filled(rect, 6.0, palette.surface_hover);
@@ -1271,7 +1280,7 @@ fn media_row(app: &mut App, ui: &mut egui::Ui, chat: &str, overlay: bool) {
     theme::reveal_focus(&response);
     theme::focus_outline(ui, response.id, rect, 6.0);
     let title = media_title(app);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &title));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &title));
     if ui.is_rect_visible(rect) {
         if response.hovered() {
             // The label sits on the panel's margin, in line with the members
@@ -1539,7 +1548,7 @@ fn media_cell(
         } else {
             crate::i18n::gettext(app.locale, "Photo")
         };
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{what}, {stamp}"))
+        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{what}, {stamp}"))
     });
     if ui.is_rect_visible(rect) {
         if !thumbnail(ui, &palette, rect, message, uri) {
@@ -1666,12 +1675,7 @@ fn docs_list(app: &mut App, ui: &mut egui::Ui, listing: &ChatMedia, overlay: boo
                     continue;
                 };
                 let mut detail = Vec::new();
-                if let Some(pages) = pages {
-                    detail.push(
-                        crate::i18n::ngettext(app.locale, "{} page", "{} pages", *pages)
-                            .replace("{}", &pages.to_string()),
-                    );
-                }
+                detail.extend(super::conversation::page_count(app.locale, *pages));
                 detail.push(crate::util::bytes(media.size));
                 detail.push(crate::util::chat_stamp(app.locale, message.timestamp));
                 if item_row(app, ui, Icon::FileText, file_name, &detail.join(" · ")).clicked() {
@@ -1728,7 +1732,7 @@ fn item_row(
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{title}, {detail}"))
+        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{title}, {detail}"))
     });
     if ui.is_rect_visible(rect) {
         if response.hovered() {
@@ -1807,7 +1811,7 @@ fn nav_row(app: &mut App, ui: &mut egui::Ui, icon: Icon, label: &str, stop: u8) 
     let response = response.tab_stop(Stop::InfoControl(stop));
     theme::reveal_focus(&response);
     theme::focus_outline(ui, response.id, rect, 6.0);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     if ui.is_rect_visible(rect) {
         if response.hovered() {
             ui.painter()
@@ -2124,7 +2128,7 @@ fn permission_row(
                 .inner;
             theme::reveal_focus(&response);
             response.widget_info(|| {
-                egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), on, &label)
+                egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), on, &label)
             });
             ui.ctx()
                 .data_mut(|data| data.insert_temp(permission_switch_id(permission), response.rect));
@@ -2140,48 +2144,48 @@ fn permission_row(
 
 /// Where the "Group permissions" row was drawn, for interaction tests.
 pub fn permissions_row_id() -> egui::Id {
-    egui::Id::new("group-permissions-row")
+    egui::Id::unique("group-permissions-row")
 }
 
 /// Where the "Add members" row was drawn, for interaction tests.
 pub fn add_members_row_id() -> egui::Id {
-    egui::Id::new("group-add-members-row")
+    egui::Id::unique("group-add-members-row")
 }
 
 /// Where the invite link block was drawn, for interaction tests.
 pub fn invite_link_id() -> egui::Id {
-    egui::Id::new("group-invite-link")
+    egui::Id::unique("group-invite-link")
 }
 
 /// Where Copy link was drawn, for interaction tests.
 pub fn copy_link_id() -> egui::Id {
-    egui::Id::new("group-copy-link")
+    egui::Id::unique("group-copy-link")
 }
 
 /// Where Reset link was drawn, for interaction tests.
 pub fn reset_link_id() -> egui::Id {
-    egui::Id::new("group-reset-link")
+    egui::Id::unique("group-reset-link")
 }
 
 /// Where a permission's switch was drawn, for interaction tests.
 pub fn permission_switch_id(permission: crate::group_admin::Permission) -> egui::Id {
-    egui::Id::new(("group-permission", permission))
+    egui::Id::unique(("group-permission", permission))
 }
 
 /// Where a member's menu button was drawn, for interaction tests.
 #[cfg(any(test, feature = "demo"))]
 pub fn member_menu_id(member: &str) -> egui::Id {
-    egui::Id::new(("group-member-menu", member))
+    egui::Id::unique(("group-member-menu", member))
 }
 
 /// Where the pencil that renames a group was drawn, for interaction tests.
 pub fn group_name_button_id() -> egui::Id {
-    egui::Id::new("group-name-edit")
+    egui::Id::unique("group-name-edit")
 }
 
 /// Where the group photo that opens its menu was drawn, for interaction tests.
 pub fn group_photo_id() -> egui::Id {
-    egui::Id::new("group-photo")
+    egui::Id::unique("group-photo")
 }
 
 /// The group's big photo, which opens a menu to change or remove it.
@@ -2222,8 +2226,6 @@ fn group_photo(
     chosen
 }
 
-/// The group name being typed. Returns `Some(true)` when Enter or the check
-/// submits it, `Some(false)` when the cross cancels it.
 /// Selectable text with WhatsApp's markup whose web addresses open when
 /// clicked, as they do in a message: the clicked address, if any.
 fn linked_text(
@@ -2244,7 +2246,7 @@ fn linked_text(
     // Register the emoji placements so a copy restores the original sequences.
     if let Some(rows) = ui.ctx().data(|data| {
         data.get_temp::<std::sync::Arc<std::sync::Mutex<Vec<crate::transcript::Row>>>>(
-            egui::Id::new("copy-rows"),
+            egui::Id::unique("copy-rows"),
         )
     }) {
         rows.lock()
@@ -2339,9 +2341,11 @@ fn group_description_field(app: &App, ui: &mut egui::Ui, draft: &mut String) -> 
 }
 
 fn group_description_field_id() -> egui::Id {
-    egui::Id::new("group-description-field")
+    egui::Id::unique("group-description-field")
 }
 
+/// The group name being typed. Returns `Some(true)` when Enter or the check
+/// submits it, `Some(false)` when the cross cancels it.
 fn group_name_field(app: &App, ui: &mut egui::Ui, draft: &mut String) -> Option<bool> {
     let palette = app.palette;
     let mut outcome = None;
@@ -2378,7 +2382,7 @@ fn group_name_field(app: &App, ui: &mut egui::Ui, draft: &mut String) -> Option<
                         // WhatsApp refuses longer names.
                         .char_limit(crate::model::GROUP_NAME_LIMIT)
                         .desired_width(width - 20.0)
-                        .horizontal_align(align)
+                        .align(egui::Align2([align, egui::Align::TOP]))
                         .layouter(&mut layouter),
                 )
             });
@@ -2425,7 +2429,7 @@ fn group_name_field(app: &App, ui: &mut egui::Ui, draft: &mut String) -> Option<
 
 /// The group name editor's text field.
 pub fn group_name_field_id() -> egui::Id {
-    egui::Id::new("group-name-field")
+    egui::Id::unique("group-name-field")
 }
 
 #[cfg(test)]
