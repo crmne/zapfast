@@ -83,7 +83,7 @@ Takt uses; the Takt session that set up the repositories sets them from
 - `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`: an R2 API token with Object
   Read & Write on the `pkgs` bucket alone.
 
-The install script, `docs/install` on the `homepage-preview` branch, adds the
+The install script, `docs/install` (served at zapfast.rocks/install), adds the
 same repositories: the same URL, prefixes, repository name and key. Change
 them together.
 
