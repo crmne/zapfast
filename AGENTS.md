@@ -390,6 +390,18 @@ protocol. These notes are for coding agents and new contributors.
   `widgets::line` / `widgets::rich_text` or `markup::layout`: their
   placeholders keep the emoji-only sizing and let `transcript::refine`
   put copied emoji back.
+- `src/emoticon.rs` turns a typed emoticon (`<3`, `;-)`) into its emoji only
+  once it is finished: a whole word typed by hand (`App::emoticon_typed`, per
+  draft, which a paste clears), outside monospace, followed by a space or new
+  line (`Action::ReplaceEmoticon`), or the message's last word when it is sent.
+  Never as each character arrives (`<30` stays text, #442) and never on
+  paste. Monospace follows `markup::parse` (a line of just ```` ``` ````
+  opens a block). A lone Backspace right after a conversion undoes it
+  (`Action::UndoEmoticon`, `App::emoticon_undo`), and that emoticon stays
+  text in its own draft (`App::emoticon_declined`, per account, chat and
+  edit) until the draft is sent, which is why there is no setting. The
+  conversion carries its draft (`DraftOwner`) and applies only there, and a
+  draft sent, discarded, or whose chat is cleared or deleted, forgets them.
 - `src/animation.rs` plays animated stickers and GIFs: WebP/GIF frames
   decode in-process, and so do MP4s (the `mp4` crate demuxes, `openh264`
   decodes the H.264 WhatsApp uses, samples converted from AVCC to Annex
