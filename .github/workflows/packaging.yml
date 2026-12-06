@@ -52,9 +52,9 @@ jobs:
   packaging:
     permissions:
       contents: write
-    # v0.14.1 and the step that publishes the hosted repositories (apt, dnf
+    # v0.14.3 and the step that publishes the hosted repositories (apt, dnf
     # and pacman in native-packages.yaml) when PUBLISH_HOSTED is true.
-    uses: crmne/native-packages/.github/workflows/package.yml@718845f7ab62af3bdd49e8803d144b279c3a393b # v0.14.1
+    uses: crmne/native-packages/.github/workflows/package.yml@66a0e80d5f21537600dd6f647912023edd778157 # v0.14.3
     with:
       targets: linux-amd64,linux-arm64
       version: ${{ inputs.version || 'v0.13.1' }}
@@ -89,7 +89,7 @@ jobs:
       - name: Package as the release does
         shell: pwsh
         run: |
-          gem install native-packages --version 0.14.1 --no-document
+          gem install native-packages --version 0.14.3 --no-document
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $payload = "dist\windows-input-x86_64-pc-windows-msvc"
           New-Item -ItemType Directory -Force $payload | Out-Null
