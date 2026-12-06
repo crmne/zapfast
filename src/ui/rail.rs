@@ -64,6 +64,8 @@ pub fn lights_overhang(ctx: &egui::Context) -> f32 {
 pub enum Destination {
     Chats,
     Calls,
+    /// The unread chats of every account, with a second account linked.
+    AllUnread,
     Starred,
     Archived,
     Locked,
@@ -73,11 +75,13 @@ pub enum Destination {
 impl Destination {
     /// Whether the window shows this destination now: its icon is lit.
     pub fn lit(self, app: &App) -> bool {
-        let chats = app.page == Page::Chats && !app.show_starred;
+        let every = app.page == Page::Chats && app.show_all_unread;
+        let chats = app.page == Page::Chats && !app.show_starred && !every;
         match self {
             Self::Chats => chats && !app.show_archived && !app.locked_folder_open(),
             Self::Calls => app.page == Page::Calls,
-            Self::Starred => app.page == Page::Chats && app.show_starred,
+            Self::AllUnread => every,
+            Self::Starred => app.page == Page::Chats && app.show_starred && !every,
             Self::Archived => chats && app.show_archived,
             Self::Locked => chats && app.locked_folder_open(),
             Self::Settings => matches!(app.page, Page::Settings | Page::Wallpaper),
@@ -88,6 +92,7 @@ impl Destination {
     /// archived and Locked while chats are locked, as their chips used to.
     pub fn offered(self, app: &App) -> bool {
         match self {
+            Self::AllUnread => app.offers_all_unread(),
             Self::Archived => app.archived_count() > 0 || app.show_archived,
             Self::Locked => app.locked_count() > 0 || app.locked_folder_open(),
             _ => true,
@@ -98,6 +103,11 @@ impl Destination {
     /// a toggle but Settings, whose button closes it again as Escape does.
     pub fn actions(self, app: &App) -> Vec<Action> {
         let mut actions = Vec::new();
+        // Every other destination but Settings leaves every account's
+        // unread chats, which are not a toggle either.
+        if app.show_all_unread && !matches!(self, Self::AllUnread | Self::Settings) {
+            actions.push(Action::ShowAllUnread(false));
+        }
         let to_chats = |actions: &mut Vec<Action>| {
             if app.page != Page::Chats {
                 actions.push(Action::Open(Page::Chats));
@@ -119,6 +129,11 @@ impl Destination {
             Self::Calls => {
                 if app.page != Page::Calls {
                     actions.push(Action::Open(Page::Calls));
+                }
+            }
+            Self::AllUnread => {
+                if !self.lit(app) {
+                    actions.push(Action::ShowAllUnread(true));
                 }
             }
             Self::Starred => {
@@ -184,6 +199,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
             ui.add_space(GAP);
         }
         let bottom: Vec<Destination> = [
+            Destination::AllUnread,
             Destination::Starred,
             Destination::Archived,
             Destination::Locked,
@@ -312,6 +328,15 @@ fn destination_button(
                 super::keys::label("Ctrl+Shift+2")
             ),
         ),
+        Destination::AllUnread => {
+            // As the app icon counts them: a muted number's chats stay out.
+            badge = app.unread_chat_count_everywhere();
+            (
+                Icon::Inbox,
+                Stop::AllUnread,
+                gettext(app.locale, "Unread in every account").into_owned(),
+            )
+        }
         Destination::Starred => (
             Icon::Star,
             Stop::Starred,
@@ -412,6 +437,7 @@ mod tests {
             [
                 Destination::Chats,
                 Destination::Calls,
+                Destination::AllUnread,
                 Destination::Starred,
                 Destination::Archived,
                 Destination::Locked,
@@ -455,6 +481,46 @@ mod tests {
         assert!(matches!(
             Destination::Chats.actions(&app).as_slice(),
             [Action::ToggleStarred]
+        ));
+    }
+
+    /// Every account's unread chats are offered once a second account is
+    /// linked, lit alone while shown, and left through any other
+    /// destination but Settings.
+    #[test]
+    fn every_accounts_unread_needs_a_second_account() {
+        let (root, mut app) = app();
+        assert!(!Destination::AllUnread.offered(&app));
+        let mut second = crate::account::Account::detached(
+            &crate::paths::AppDirs::under(root.path()),
+            crate::model::AccountId::parse("2").unwrap(),
+            crate::settings::AccountSettings::default(),
+        )
+        .unwrap()
+        .0;
+        second.link = crate::backend::LinkStatus::Connected;
+        app.accounts[0].link = crate::backend::LinkStatus::Connected;
+        app.accounts.push(second);
+        assert!(Destination::AllUnread.offered(&app));
+        assert!(matches!(
+            Destination::AllUnread.actions(&app).as_slice(),
+            [Action::ShowAllUnread(true)]
+        ));
+        app.show_all_unread = true;
+        assert!(Destination::AllUnread.lit(&app));
+        assert!(!Destination::Chats.lit(&app));
+        assert!(Destination::AllUnread.actions(&app).is_empty());
+        assert!(matches!(
+            Destination::Chats.actions(&app).as_slice(),
+            [Action::ShowAllUnread(false)]
+        ));
+        assert!(matches!(
+            Destination::Calls.actions(&app).as_slice(),
+            [Action::ShowAllUnread(false), Action::Open(Page::Calls)]
+        ));
+        assert!(matches!(
+            Destination::Settings.actions(&app).as_slice(),
+            [Action::ToggleSettings]
         ));
     }
 

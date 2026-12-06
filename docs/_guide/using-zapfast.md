@@ -1024,6 +1024,7 @@ label chip again, or **All**, to see every chat.
 
 A thin rail runs down the left of the chat list: **Chats** and **Calls**
 (`Ctrl+Shift+1` and `Ctrl+Shift+2`, Command on macOS) at the top;
+**Unread in every account** (while two or more numbers are linked),
 **Starred**, **Archived** and **Locked** (while you have archived or locked
 chats), **Settings**, and your own picture (the account switcher) at the
 bottom. The one on screen is lit. The chat list's header keeps its title, **New

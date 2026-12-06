@@ -3375,6 +3375,42 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 }
                 app.account_menu = part != "accounts-closed";
             }
+            // Every account's unread chats in the list column, after one of
+            // the `accounts` pages has linked the second number; its chats
+            // get a last message to preview.
+            "all-unread" => {
+                if let Some(work) = app.accounts.get_mut(1) {
+                    for (chat, text, sender) in [
+                        (
+                            "15550003333@s.whatsapp.net",
+                            "Can you send the final cut tonight?",
+                            None,
+                        ),
+                        (
+                            "120363000000000099@g.us",
+                            "The client approved the new logo",
+                            Some(("15550004444@s.whatsapp.net", "Linus Moreau")),
+                        ),
+                    ] {
+                        if let Some(chat) = work.chats.iter_mut().find(|row| row.id == chat) {
+                            let (sender, sender_name) = match sender {
+                                Some((id, name)) => (id.to_owned(), Some(name.to_owned())),
+                                None => (chat.id.clone(), None),
+                            };
+                            chat.last = Some(crate::model::LastMessage {
+                                labelled: false,
+                                from_me: false,
+                                sender,
+                                sender_name,
+                                summary: text.to_owned(),
+                                full: text.to_owned(),
+                                status: crate::model::Delivery::Delivered,
+                            });
+                        }
+                    }
+                }
+                app.show_all_unread = true;
+            }
             // One pinned message: its line under the chat header and its mark
             // on the bubble.
             "pinned" => pin_sample(app),
@@ -10000,6 +10036,8 @@ mod tests {
             "accounts-closed",
             "accounts-muted",
             "accounts-muted,light",
+            "accounts-closed,all-unread",
+            "accounts-closed,all-unread,light",
             "account-menu",
             "light",
             "archived",

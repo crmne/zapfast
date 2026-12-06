@@ -169,6 +169,27 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
                     let buttons_width = header_buttons_width(ui, &buttons) + room.right;
                     if app.page == Page::Calls && app.new_call {
                         new_call_header(app, ui, 20.0, buttons_width);
+                    } else if app.page != Page::Calls && app.show_all_unread {
+                        if theme::icon_button(
+                            ui,
+                            Icon::ArrowLeft,
+                            18.0,
+                            palette.secondary,
+                            palette.text,
+                            "Back to chats",
+                        )
+                        .tab_stop(Stop::Back)
+                        .clicked()
+                        {
+                            app.actions.push(Action::ShowAllUnread(false));
+                        }
+                        header_title(
+                            ui,
+                            crate::i18n::gettext(app.locale, "All accounts").as_ref(),
+                            theme::bold(20.0),
+                            palette.text,
+                            buttons_width,
+                        );
                     } else if app.page != Page::Calls && app.show_starred {
                         if theme::icon_button(
                             ui,
@@ -315,6 +336,10 @@ fn search_and_filters(app: &mut App, ui: &mut egui::Ui) {
         }
         return;
     }
+    if app.show_all_unread {
+        // Search and the chips belong to one account's list.
+        return;
+    }
     let mut text = app.search.clone();
     let response = widgets::search_field(
         ui,
@@ -374,7 +399,7 @@ fn header_buttons(ctx: &egui::Context, calls: bool) -> Vec<HeaderButton> {
 /// new-call list or the starred messages, whose Back leads out of them.
 fn list_header_buttons(app: &App, ctx: &egui::Context) -> Vec<HeaderButton> {
     let calls = app.page == Page::Calls;
-    if (calls && app.new_call) || (!calls && app.show_starred) {
+    if (calls && app.new_call) || (!calls && (app.show_starred || app.show_all_unread)) {
         return Vec::new();
     }
     header_buttons(ctx, calls)
@@ -513,6 +538,27 @@ fn macos_header(app: &mut App, ui: &mut egui::Ui) {
                 let buttons = list_header_buttons(app, ui.ctx());
                 if app.page == Page::Calls && app.new_call {
                     new_call_header(app, ui, 16.0, header_buttons_width(ui, &buttons));
+                } else if app.page != Page::Calls && app.show_all_unread {
+                    if theme::icon_button(
+                        ui,
+                        Icon::ArrowLeft,
+                        18.0,
+                        palette.secondary,
+                        palette.text,
+                        "Back to chats",
+                    )
+                    .tab_stop(Stop::Back)
+                    .clicked()
+                    {
+                        app.actions.push(Action::ShowAllUnread(false));
+                    }
+                    header_title(
+                        ui,
+                        crate::i18n::gettext(app.locale, "All accounts").as_ref(),
+                        theme::bold(16.0),
+                        palette.text,
+                        header_buttons_width(ui, &buttons),
+                    );
                 } else if app.page != Page::Calls && app.show_starred {
                     if theme::icon_button(
                         ui,
@@ -749,6 +795,203 @@ fn starred_list(app: &mut App, ui: &mut egui::Ui) {
     app.actions.append(&mut actions);
 }
 
+/// Stable id of a row in every account's unread chats, for tests.
+pub fn all_unread_row_id(account: &str, chat: &str) -> egui::Id {
+    egui::Id::unique(("all-unread-row", account, chat))
+}
+
+/// The unread chats of every linked account, newest first. A row wears its
+/// account's picture on its avatar, and a click opens the chat in that
+/// account.
+fn all_unread_list(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    // Written by the app before the views run; only read here.
+    if app.all_unread.is_empty() {
+        widgets::empty_state(
+            ui,
+            &palette,
+            Icon::Inbox,
+            crate::i18n::gettext(app.locale, "No unread chats").as_ref(),
+            crate::i18n::gettext(app.locale, "New messages from every account appear here.")
+                .as_ref(),
+        );
+        return;
+    }
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let mut clicked = Vec::new();
+    let view: &App = app;
+    let rows = &view.all_unread;
+    egui::ScrollArea::vertical()
+        .id_salt("all-unread-list")
+        .auto_shrink([false, false])
+        .show_rows(ui, theme::ROW_HEIGHT, rows.len(), |ui, range| {
+            for row in &rows[range] {
+                let response = ui
+                    .push_id(("all-unread", row.account.as_str(), &row.chat), |ui| {
+                        all_unread_row(view, ui, row)
+                    })
+                    .inner;
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(
+                        all_unread_row_id(row.account.as_str(), &row.chat),
+                        response.rect,
+                    )
+                });
+                if response.clicked() {
+                    clicked.push(Action::OpenUnreadIn {
+                        account: row.account.clone(),
+                        chat: row.chat.clone(),
+                    });
+                }
+            }
+        });
+    app.actions.extend(clicked);
+}
+
+/// One chat among every account's unread ones, laid out as a chat row is,
+/// with its account's picture on the corner of its avatar.
+fn all_unread_row(app: &App, ui: &mut egui::Ui, row: &crate::app::UnreadRow) -> egui::Response {
+    let palette = app.palette;
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(ui.available_width(), theme::ROW_HEIGHT),
+        Sense::click(),
+    );
+    theme::reveal_focus(&response);
+    let spoken = format!("{}, {}", row.title, row.account_name);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            ui.is_enabled(),
+            row.open,
+            spoken.as_str(),
+        )
+    });
+    if ui.is_rect_visible(rect) {
+        if row.open {
+            widgets::row_highlight(ui, &palette, rect, palette.surface_active);
+        } else if response.hovered() {
+            widgets::row_highlight(ui, &palette, rect, palette.surface_hover);
+        }
+        let avatar_rect =
+            Rect::from_center_size(pos2(rect.left() + 38.0, rect.center().y), Vec2::splat(48.0));
+        widgets::paint_avatar(
+            ui,
+            &palette,
+            avatar_rect,
+            &row.title,
+            &row.chat,
+            row.picture.as_deref(),
+        );
+        // The account it came to, ringed in the list's own colour.
+        let badge = Rect::from_center_size(
+            pos2(avatar_rect.right() - 4.0, avatar_rect.bottom() - 4.0),
+            Vec2::splat(ACCOUNT_BADGE),
+        );
+        ui.painter()
+            .circle_filled(badge.center(), ACCOUNT_BADGE / 2.0 + 2.0, palette.panel);
+        widgets::paint_avatar(
+            ui,
+            &palette,
+            badge,
+            &row.account_name,
+            &row.account_me,
+            row.account_picture.as_deref(),
+        );
+
+        let left = rect.left() + 76.0;
+        let right = rect.right() - 14.0;
+        let unread = row.unread > 0 || row.marked_unread;
+        let stamp = if row.last_activity > 0 {
+            crate::util::chat_stamp(app.locale, row.last_activity)
+        } else {
+            String::new()
+        };
+        let stamp_color = if unread && !row.muted {
+            palette.accent
+        } else {
+            palette.dim
+        };
+        let stamp_galley = ui
+            .painter()
+            .layout_no_wrap(stamp, theme::regular(11.5), stamp_color);
+        let name_top = rect.top() + 14.0;
+        ui.painter().galley(
+            pos2(right - stamp_galley.size().x, name_top + 1.0),
+            stamp_galley.clone(),
+            stamp_color,
+        );
+        let name_width = (right - stamp_galley.size().x - 8.0 - left).max(0.0);
+        let name_font = if unread {
+            theme::semibold(14.5)
+        } else {
+            theme::medium(14.5)
+        };
+        let name = widgets::line(ui, &row.title, name_font, palette.text, name_width, 1);
+        name.paint(ui, pos2(left, name_top), palette.text);
+
+        let line_y = rect.top() + 38.0;
+        let mut badge_right = right;
+        if unread {
+            let width = widgets::unread_indicator(
+                ui,
+                &palette,
+                pos2(badge_right - 10.0, line_y + 8.0),
+                row.unread,
+                row.marked_unread,
+                row.muted,
+            );
+            badge_right -= width + 6.0;
+        }
+        if row.mention {
+            let width =
+                widgets::mention_badge(ui, &palette, pos2(badge_right - 10.0, line_y + 8.0));
+            badge_right -= width + 6.0;
+        }
+        if row.muted {
+            let icon_rect =
+                Rect::from_center_size(pos2(badge_right - 8.0, line_y + 8.0), Vec2::splat(15.0));
+            Icon::VolumeX
+                .image(palette.dim, 15.0)
+                .paint_at(ui, icon_rect);
+            badge_right -= 20.0;
+        }
+        let preview_color = if unread && !row.muted {
+            palette.secondary
+        } else {
+            palette.dim
+        };
+        // The account first, so it reads without the picture or a hover.
+        // Only the name is cut short, never the dot after it.
+        let account = widgets::line(
+            ui,
+            &row.account_name,
+            theme::medium(13.0),
+            palette.accent,
+            ((badge_right - left) * 0.4).max(0.0),
+            1,
+        );
+        account.paint(ui, pos2(left, line_y), palette.accent);
+        let dot = widgets::line(ui, " · ", theme::regular(13.0), palette.dim, 40.0, 1);
+        dot.paint(ui, pos2(left + account.size().x, line_y), palette.dim);
+        let account_width = account.size().x + dot.size().x;
+        let preview = widgets::line(
+            ui,
+            &row.preview,
+            theme::regular(13.0),
+            preview_color,
+            (badge_right - left - account_width).max(0.0),
+            1,
+        );
+        preview.paint(ui, pos2(left + account_width, line_y), preview_color);
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(&row.account_name)
+}
+
+/// The account's picture on the corner of a row's avatar.
+const ACCOUNT_BADGE: f32 = 20.0;
+
 /// One starred message: where it is, when it was sent, and the message's own
 /// words inside a bubble drawn from its side and fill. Clicking opens its chat
 /// at the message; right-clicking the bubble opens the chat's own menu.
@@ -930,6 +1173,10 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     // Taken here so a send seen while the list is hidden cannot move it later.
     let to_top = std::mem::take(&mut app.scroll_chats_to_top);
+    if app.show_all_unread {
+        all_unread_list(app, ui);
+        return;
+    }
     if app.locked_folder_open() {
         locked_list(app, ui);
         return;

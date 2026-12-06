@@ -286,6 +286,8 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             // Taken here, the key never reaches the selection bar, and
             // would otherwise fall through to closing the chat.
             actions.push(Action::CancelSelection);
+        } else if app.show_all_unread && app.page == Page::Chats {
+            actions.push(Action::ShowAllUnread(false));
         } else if app.show_starred {
             actions.push(Action::ToggleStarred);
         } else if app.chat_search_visible() && app.chat_search_calendar {
@@ -409,7 +411,16 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         // is: a chat without a message field then hands its focus to the
         // message list rather than to nothing.
         ctx.data_mut(|data| data.insert_temp(crate::theme::keyboard_focus_id(), true));
-        let visible = app.visible_chats();
+        let every = app.show_all_unread && app.page == Page::Chats;
+        if every {
+            // The rows of every account's unread chats, each in its account.
+            actions.extend(all_unread_step(&app.all_unread, step, number));
+        }
+        let visible = if every {
+            Vec::new()
+        } else {
+            app.visible_chats()
+        };
         if !visible.is_empty() {
             let current = app
                 .open_chat
@@ -458,6 +469,28 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         actions.push(Action::Edit(id));
     }
     app.actions.extend(actions);
+}
+
+/// What Ctrl+1..9 (`number`) or Alt+Up/Down (`step`) opens among every
+/// account's unread chats: the row at that place, or the one beside the
+/// open chat's, in the row's own account.
+fn all_unread_step(
+    rows: &[crate::app::UnreadRow],
+    step: i64,
+    number: Option<usize>,
+) -> Option<Action> {
+    if rows.is_empty() {
+        return None;
+    }
+    let current = rows.iter().position(|row| row.open);
+    let next = number.unwrap_or_else(|| match current {
+        Some(index) => (index as i64 + step).rem_euclid(rows.len() as i64) as usize,
+        None => 0,
+    });
+    rows.get(next).map(|row| Action::OpenUnreadIn {
+        account: row.account.clone(),
+        chat: row.chat.clone(),
+    })
 }
 
 /// Recognizes native Copy and plain Command/Ctrl+C presses.
@@ -2557,8 +2590,60 @@ mod tests {
             [Action::ToggleStarred]
         );
         app.show_starred = false;
+        app.show_all_unread = true;
+        assert_eq!(
+            shifted(&mut app, Key::Exclamationmark, Key::Num1),
+            [Action::ShowAllUnread(false)]
+        );
+        // Escape leaves every account's unread chats too, but over Settings
+        // it closes Settings first.
+        assert!(!press(&mut app, &ctx, Key::Escape, Modifiers::NONE));
+        assert!(app.actions.contains(&Action::ShowAllUnread(false)));
+        app.actions.clear();
+        app.page = Page::Settings;
+        press(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+        assert!(!app.actions.contains(&Action::ShowAllUnread(false)));
+        app.actions.clear();
+        app.page = Page::Chats;
+        app.show_all_unread = false;
         assert!(!press(&mut app, &ctx, Key::Num2, Modifiers::COMMAND));
         assert!(app.actions.contains(&Action::OpenChat(ids[1].clone())));
+    }
+
+    /// Ctrl+1..9 and Alt+Up/Down walk every account's unread chats by their
+    /// rows, each opened in its own account.
+    #[test]
+    fn chat_shortcuts_walk_every_accounts_unread_rows() {
+        let row = |account: &str, chat: &str, open: bool| crate::app::UnreadRow {
+            account: crate::model::AccountId::parse(account).unwrap(),
+            account_me: String::new(),
+            account_name: String::new(),
+            account_picture: None,
+            chat: chat.into(),
+            title: String::new(),
+            picture: None,
+            preview: String::new(),
+            last_activity: 0,
+            unread: 1,
+            marked_unread: false,
+            muted: false,
+            mention: false,
+            open,
+        };
+        let opens = |action: Option<Action>, account: &str, chat: &str| {
+            matches!(action, Some(Action::OpenUnreadIn { account: a, chat: c })
+                if a.as_str() == account && c == chat)
+        };
+        let rows = [
+            row("2", "a", false),
+            row("1", "b", true),
+            row("2", "c", false),
+        ];
+        assert!(opens(all_unread_step(&rows, 0, Some(0)), "2", "a"));
+        assert!(opens(all_unread_step(&rows, 1, None), "2", "c"));
+        assert!(opens(all_unread_step(&rows, -1, None), "2", "a"));
+        assert!(all_unread_step(&rows, 0, Some(5)).is_none());
+        assert!(all_unread_step(&[], 1, None).is_none());
     }
 
     #[test]

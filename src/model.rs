@@ -3360,6 +3360,14 @@ pub enum Action {
     ShowArchived(bool),
     /// Shows or hides the starred messages in the left panel.
     ToggleStarred,
+    /// Shows or leaves the unread chats of every account, in the left panel.
+    ShowAllUnread(bool),
+    /// Opens a chat listed among every account's unread ones, in its own
+    /// account.
+    OpenUnreadIn {
+        account: AccountId,
+        chat: ChatId,
+    },
     /// Mutes (`true`) or unmutes every followed channel.
     MuteAllChannels(bool),
     /// Joins the group of the invite being previewed.
