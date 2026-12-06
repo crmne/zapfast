@@ -2817,7 +2817,11 @@ impl App {
         crate::theme::install(ctx);
         // Zoom stays in the settings, so egui must not change it behind the
         // app's back: the shortcuts below go through `Action::ZoomBy`.
-        ctx.options_mut(|options| options.zoom_with_keyboard = false);
+        ctx.options_mut(|options| {
+            options.zoom_with_keyboard = false;
+            // Only our quit handler distinguishes Ctrl+Q from Ctrl+Alt+Q.
+            options.quit_shortcuts.clear();
+        });
         // A keystroke that wraps the draft is applied in one pass, and the
         // bottom panel holding the composer only takes the new height in
         // the next: three passes keep it from showing a frame out of place.
@@ -13786,6 +13790,43 @@ mod tests {
             "a narrow window opens the tab on its history, not the last picked chat"
         );
         assert_eq!(app.page, Page::Calls);
+    }
+
+    #[test]
+    fn alt_q_does_not_close_the_window_at_the_end_of_the_frame() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        app.attach(&ctx);
+        let command = if cfg!(target_os = "macos") {
+            egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND
+        } else {
+            egui::Modifiers::CTRL | egui::Modifiers::COMMAND
+        };
+        for (modifiers, should_quit) in [(command | egui::Modifiers::ALT, false), (command, true)] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::ModifiersChanged(modifiers),
+                        egui::Event::Key {
+                            key: egui::Key::Q,
+                            physical_key: Some(egui::Key::Q),
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| app.frame_ui(ui),
+            );
+            let closed = output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .iter()
+                .any(|command| matches!(command, egui::ViewportCommand::Close));
+            output.textures_delta.clear();
+            assert_eq!(closed, should_quit);
+            assert_eq!(app.quit_requested, should_quit);
+        }
     }
 
     #[test]
