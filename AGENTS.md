@@ -125,6 +125,11 @@ protocol. These notes are for coding agents and new contributors.
   size (#839). Archive transactions are `archive::Batch`es, savepoints that
   nest inside such a batch, never `unchecked_transaction` on the worker's
   connection. `write_batching::history_write_bench` (ignored) measures it.
+  Each message a group receives refreshes its chat row, and with it the unread
+  mention (`Archive::unread_mention`). That counts out the unread window on the
+  `messages_incoming` index and reads only rows in `messages_mentioning`:
+  reading the window's rows made a long catch-up quadratic.
+  `catch_up_bench::catch_up_bench` (ignored) measures a catch-up.
 - `src/model.rs` holds the app's own types. Views never touch a protobuf;
   the worker translates in `classify()` and `parse_conversation()`.
 - A motion photo is a photo plus a short clip sent as a second message in an

@@ -43,6 +43,8 @@ mod blocking;
 mod bot_names;
 mod bot_replies;
 mod calls;
+#[cfg(test)]
+mod catch_up_bench;
 mod channel_pictures;
 mod chat_export;
 mod contact_names;
