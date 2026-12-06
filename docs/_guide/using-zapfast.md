@@ -781,7 +781,7 @@ The search bar finds chats by name, number, or latest message; searches all
 messages stored on this computer; and finds contacts without an existing chat.
 Names match as they do in **New chat**: each word you type can start a word of
 the name, in order, so `will shak` finds William Shakespeare. Case and accents in
-names do not matter: `angela` finds Ângela. Use `↑`/`↓` to select a matching chat and Enter to open it ready for typing.
+names do not matter: `angela` finds Ângela, and `aydin` finds Aydın. Use `↑`/`↓` to select a matching chat and Enter to open it ready for typing.
 Click a message result to jump to it, or a contact to start a chat. Use
 `Alt+↑/↓`, or `Ctrl+Shift+[` and `Ctrl+Shift+]` as in WhatsApp, to switch chats
 without leaving the composer (Command instead of Ctrl on macOS), and
