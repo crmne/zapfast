@@ -454,6 +454,7 @@ pub fn populate(app: &mut App) {
                 full_name: Some(name.to_owned()),
                 first_name: None,
                 push_name: None,
+                saved: false,
             },
         );
     }
@@ -465,6 +466,7 @@ pub fn populate(app: &mut App) {
             full_name: Some("Dorothy Vaughan".to_owned()),
             first_name: None,
             push_name: None,
+            saved: false,
         },
     );
     for sample in SAMPLES {
@@ -2379,6 +2381,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                             full_name: Some((*name).to_owned()),
                             first_name: None,
                             push_name: None,
+                            saved: false,
                         },
                     );
                     ids.push(id);
@@ -2914,6 +2917,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                         content: Content::text(text),
                         background: Some(background),
                         viewed,
+                        download_failed: false,
                     };
                 app.statuses = vec![
                     status(
@@ -6874,6 +6878,7 @@ mod tests {
                 full_name: Some("Ada King".to_owned()),
                 first_name: None,
                 push_name: None,
+                saved: false,
             },
         );
         let label = reply_of(&mut app);
@@ -10927,6 +10932,7 @@ mod tests {
             Contact {
                 id: id.into(),
                 push_name: Some("Profile Fixture".into()),
+                saved: false,
                 ..Contact::default()
             },
         );
@@ -11202,6 +11208,7 @@ mod tests {
                 Contact {
                     id: id.clone(),
                     full_name: Some(format!("Sample Member {index:02}")),
+                    saved: false,
                     ..Default::default()
                 },
             );
@@ -23875,6 +23882,7 @@ mod tests {
                 full_name: Some("Alex Fixture".into()),
                 first_name: None,
                 push_name: None,
+                saved: false,
             },
         );
         let mut row = message(

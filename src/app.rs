@@ -2998,6 +2998,24 @@ impl App {
     }
 
     /// Marks the status the viewer shows as seen here and on WhatsApp.
+    /// The id of the status the viewer shows, if any.
+    fn shown_status_id(&self) -> Option<String> {
+        let sender = self.status_viewer.as_ref()?;
+        let groups = crate::ui::updates::grouped(&self.statuses);
+        let group = groups.iter().find(|group| &group.sender == sender)?;
+        let index = self.status_index.min(group.statuses.len().checked_sub(1)?);
+        group.statuses.get(index).map(|status| status.id.clone())
+    }
+
+    /// Where the status `id` sits in the shown poster's run now.
+    fn shown_position(&self, id: &str) -> Option<usize> {
+        let sender = self.status_viewer.as_ref()?;
+        let groups = crate::ui::updates::grouped(&self.statuses);
+        let group = groups.iter().find(|group| &group.sender == sender)?;
+        group.statuses.iter().position(|status| status.id == id)
+    }
+
+    /// Marks the status the viewer shows as seen here and on WhatsApp, once.
     fn view_status(&mut self) {
         let Some(sender) = self.status_viewer.clone() else {
             return;
@@ -3006,12 +3024,11 @@ impl App {
         let Some(group) = groups.iter().find(|group| group.sender == sender) else {
             return;
         };
-        let Some(status) = group.statuses.get(
-            self.status_index
-                .min(group.statuses.len().saturating_sub(1)),
-        ) else {
+        let Some(last) = group.statuses.len().checked_sub(1) else {
             return;
         };
+        self.status_index = self.status_index.min(last);
+        let status = &group.statuses[self.status_index];
         if status.viewed {
             return;
         }
@@ -3019,7 +3036,11 @@ impl App {
         if let Some(status) = self.statuses.iter_mut().find(|status| status.id == id) {
             status.viewed = true;
         }
-        self.backend.send(Command::MarkStatusViewed { id, sender });
+        self.backend.send(Command::MarkStatusViewed {
+            id,
+            sender,
+            receipts: self.settings.send_read_receipts,
+        });
     }
 
     pub fn current_chat(&self) -> Option<&Chat> {
@@ -3929,10 +3950,42 @@ impl App {
                 self.call_log_loaded = true;
             }
             Event::Statuses(statuses) => {
+                // The viewer stays on the post it shows, even when the list
+                // around it changed, and marks whatever it shows now.
+                let shown = self.shown_status_id();
                 self.statuses = statuses;
                 self.statuses_loaded = true;
+                if self.status_viewer.is_some() {
+                    if let Some(id) = shown
+                        && let Some(position) = self.shown_position(&id)
+                    {
+                        self.status_index = position;
+                    }
+                    self.view_status();
+                }
             }
-            Event::StatusImagePicked(path) => self.status_image = path,
+            Event::StatusPosted => {
+                if self.status_posting.is_some()
+                    && self.status_posting.as_ref() == Some(&self.status_draft())
+                {
+                    self.clear_status_draft();
+                    self.status_composing = false;
+                }
+                self.status_posting = None;
+            }
+            Event::StatusFailed(error) => {
+                self.status_posting = None;
+                self.toast_error(error);
+            }
+            Event::StatusImagePicked { token, path } => {
+                if token == self.status_pick_token
+                    && self.status_composing
+                    && let Some(path) = path
+                {
+                    self.status_image = Some(path);
+                    self.status_caption.clear();
+                }
+            }
             Event::Labels(labels) => {
                 self.labels = labels;
                 self.prune_labels();
@@ -5330,6 +5383,16 @@ impl App {
                 self.drafts.clear();
                 self.draft_mentions.clear();
                 self.attachment_drafts.clear();
+                // So do the status feed, its viewer and the composer's draft.
+                self.statuses.clear();
+                self.statuses_loaded = false;
+                self.status_viewer = None;
+                self.status_index = 0;
+                self.status_composing = false;
+                self.status_text.clear();
+                self.status_image = None;
+                self.status_caption.clear();
+                self.status_posting = None;
                 if live {
                     self.pending.clear();
                     self.pending_view_once = false;
@@ -7713,6 +7776,7 @@ impl App {
             }
             Action::OpenStatusSender(sender) => {
                 self.status_composing = false;
+                self.status_posting = None;
                 self.status_viewer = Some(sender);
                 self.status_index = 0;
                 self.view_status();
@@ -7730,30 +7794,42 @@ impl App {
                 self.status_composing = !self.status_composing;
                 if self.status_composing {
                     self.status_viewer = None;
-                    self.status_text.clear();
-                    self.status_image = None;
-                    self.status_caption.clear();
+                    self.status_posting = None;
+                    self.clear_status_draft();
+                } else {
+                    // A late answer to a post must not clear a newer draft.
+                    self.status_posting = None;
                 }
             }
             Action::PostStatusText { text, background } => {
+                // The draft stays until the post is answered, so a failure
+                // leaves it to retry.
+                self.status_posting = Some(self.status_draft());
                 self.backend
                     .send(Command::SendStatusText { text, background });
-                self.status_text.clear();
-                self.status_composing = false;
             }
-            Action::PickStatusImage => self.backend.send(Command::PickStatusImage),
+            Action::PickStatusImage => {
+                self.status_pick_token += 1;
+                let token = self.status_pick_token;
+                self.backend.send(Command::PickStatusImage { token });
+            }
             Action::PostStatusImage { path, caption } => {
+                self.status_posting = Some(self.status_draft());
                 self.backend
                     .send(Command::SendStatusImage { path, caption });
-                self.status_image = None;
-                self.status_caption.clear();
-                self.status_composing = false;
+            }
+            Action::RetryStatusImage { id } => {
+                self.backend.send(Command::RetryStatusImage { id });
             }
             Action::MarkStatusViewed { id, sender } => {
                 if let Some(status) = self.statuses.iter_mut().find(|status| status.id == id) {
                     status.viewed = true;
                 }
-                self.backend.send(Command::MarkStatusViewed { id, sender });
+                self.backend.send(Command::MarkStatusViewed {
+                    id,
+                    sender,
+                    receipts: self.settings.send_read_receipts,
+                });
             }
             Action::NavigateBack => self.navigate_back(ctx),
             Action::NavigateForward => self.navigate_forward(ctx),
@@ -20544,6 +20620,7 @@ mod tests {
             Contact {
                 id: grace.into(),
                 full_name: Some("Grace Hopper".into()),
+                saved: false,
                 ..Default::default()
             },
         );
@@ -25619,6 +25696,7 @@ mod tests {
             full_name: Some(name.into()),
             first_name: None,
             push_name: None,
+            saved: false,
         };
         // Exclude contacts that already have chats.
         app.contacts.insert(
@@ -26504,6 +26582,7 @@ mod tests {
             full_name: Some("A\u{301}ngel".into()),
             first_name: None,
             push_name: None,
+            saved: false,
         };
         app.contacts.insert(contact.id.clone(), contact);
         for query in ["angel", "ÁNGEL", "A\u{301}ngel"] {
@@ -26529,6 +26608,7 @@ mod tests {
             full_name: Some("John Doe".into()),
             first_name: None,
             push_name: None,
+            saved: false,
         };
         app.contacts.insert(contact.id.clone(), contact);
         app.search = "will shak".into();
@@ -26798,6 +26878,7 @@ mod tests {
                 full_name: Some(name.into()),
                 first_name: None,
                 push_name: None,
+                saved: false,
             };
             app.contacts.insert(id.into(), contact);
         }
@@ -26992,6 +27073,7 @@ mod tests {
                 full_name: Some("Ada".into()),
                 first_name: None,
                 push_name: None,
+                saved: false,
             },
         );
         assert_eq!(app.display_name("1@s.whatsapp.net"), "Ada");
@@ -27007,6 +27089,7 @@ mod tests {
                 full_name: None,
                 first_name: None,
                 push_name: Some("Bob".into()),
+                saved: false,
             },
         );
         assert_eq!(app.display_name("42@lid"), "~Bob");
@@ -27061,6 +27144,7 @@ mod name_tests {
                 full_name: Some("Ada Lovelace".into()),
                 first_name: None,
                 push_name: Some("Ada".into()),
+                saved: false,
             },
         );
         app.contacts.insert(
@@ -27070,6 +27154,7 @@ mod name_tests {
                 full_name: None,
                 first_name: None,
                 push_name: Some("Bob".into()),
+                saved: false,
             },
         );
         app
@@ -27120,6 +27205,7 @@ mod name_tests {
                     full_name: Some(full_name.into()),
                     first_name: first_name.map(Into::into),
                     push_name: None,
+                    saved: false,
                 },
             );
             chat.participants.push(id);
@@ -27150,6 +27236,41 @@ mod name_tests {
         assert_eq!(app.short_name(&me, "You"), "You");
     }
 
+    /// A status post keeps its draft until the worker answers it: a
+    /// failure leaves it to retry, and a success clears exactly the draft
+    /// it sent.
+    #[test]
+    fn a_status_draft_waits_for_its_posts_answer() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        app.status_composing = true;
+        app.status_text = "What a day".into();
+        let background = crate::ui::updates::BACKGROUNDS[0];
+        let post = || Action::PostStatusText {
+            text: "What a day".into(),
+            background,
+        };
+        app.apply(post(), &ctx);
+        assert!(matches!(
+            commands.try_recv().expect("sent"),
+            Command::SendStatusText { .. }
+        ));
+        assert_eq!(app.status_text, "What a day", "kept while sending");
+        assert!(app.status_composing);
+
+        // The worker's refusal keeps the draft open.
+        app.apply_backend_event(Event::StatusFailed("offline".into()), true);
+        assert_eq!(app.status_text, "What a day");
+        assert!(app.status_composing);
+
+        app.apply(post(), &ctx);
+        app.apply_backend_event(Event::StatusPosted, true);
+        assert!(app.status_text.is_empty());
+        assert!(!app.status_composing);
+    }
+
     #[test]
     fn the_contact_editor_opens_with_the_saved_first_name_whole() {
         let mut app = app();
@@ -27162,6 +27283,7 @@ mod name_tests {
                     full_name: Some(full.into()),
                     first_name: first.map(Into::into),
                     push_name: None,
+                    saved: false,
                 },
             );
         };
@@ -27233,6 +27355,7 @@ mod name_tests {
                     full_name: Some((*name).into()),
                     first_name: name.split(' ').next().map(Into::into),
                     push_name: Some((*name).into()),
+                    saved: false,
                 },
             );
             chat.participants.push(id);
@@ -27277,6 +27400,7 @@ mod name_tests {
                 full_name: Some("Ada Lovelace".into()),
                 first_name: Some("Ada".into()),
                 push_name: None,
+                saved: false,
             },
         );
         chat.participants.push(id);

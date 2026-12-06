@@ -598,26 +598,38 @@ pub enum Command {
         path: PathBuf,
         caption: Option<String>,
     },
-    /// Picks a picture for a status post with the desktop picker.
-    PickStatusImage,
-    /// Marks one status viewed here and tells WhatsApp.
+    /// Picks a picture for a status post with the desktop picker; `token`
+    /// comes back with the answer, so a late pick cannot fill a newer draft.
+    PickStatusImage {
+        token: u64,
+    },
+    /// Marks one status viewed here and, when `receipts`, tells WhatsApp.
     MarkStatusViewed {
         id: String,
         sender: String,
+        receipts: bool,
     },
-    /// Internal: a status we posted went out.
+    /// Downloads a status picture again from the post's stored protobuf.
+    RetryStatusImage {
+        id: String,
+    },
+    /// Internal: a status we posted went out, under `session`.
     StatusPosted {
+        session: u64,
         id: String,
         content: Content,
         background: Option<u32>,
     },
-    /// Internal: a status picture finished downloading, or failed.
+    /// Internal: a status picture finished downloading, or failed, under
+    /// `session`.
     StatusDownloaded {
+        session: u64,
         id: String,
         result: Result<PathBuf, String>,
     },
-    /// Internal: posting a status failed.
+    /// Internal: posting a status failed, under `session`.
     StatusFailed {
+        session: u64,
         error: String,
     },
     /// Sends a played receipt for a voice message.
@@ -1660,8 +1672,16 @@ pub enum Event {
     CallLog(Vec<Message>),
     /// The account's status updates, newest first, for the Updates page.
     Statuses(Vec<StatusUpdate>),
-    /// The picture picked for a status post, or none when the picker closed.
-    StatusImagePicked(Option<PathBuf>),
+    /// Our status went out: the composer's draft can go.
+    StatusPosted,
+    /// Posting a status failed; the draft stays to retry.
+    StatusFailed(String),
+    /// The picture picked for a status post, under the pick that asked, or
+    /// none when the picker closed.
+    StatusImagePicked {
+        token: u64,
+        path: Option<PathBuf>,
+    },
     /// One video frame for the call screen: our own preview, the peer's picture, or both.
     CallVideo {
         local: Option<Arc<egui::ColorImage>>,

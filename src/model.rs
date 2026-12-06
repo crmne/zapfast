@@ -2104,6 +2104,10 @@ pub struct Contact {
     /// words; only a contact saved with a separate first name has one.
     pub first_name: Option<String>,
     pub push_name: Option<String>,
+    /// Whether the phone's address book has this person saved. A chat's
+    /// name or a push name alone does not make a saved contact, so a
+    /// status audience built from saved contacts reads this.
+    pub saved: bool,
 }
 
 impl Contact {
@@ -2166,6 +2170,10 @@ pub struct StatusUpdate {
     pub background: Option<u32>,
     /// Whether this device has already shown the post.
     pub viewed: bool,
+    /// Whether the post's picture could not be downloaded; the viewer offers
+    /// a retry while the post is live.
+    #[serde(default)]
+    pub download_failed: bool,
 }
 
 impl StatusUpdate {
@@ -2930,6 +2938,10 @@ pub enum Action {
     MarkStatusViewed {
         id: String,
         sender: ChatId,
+    },
+    /// Downloads a status picture again from the post's stored protobuf.
+    RetryStatusImage {
+        id: String,
     },
     /// Answers the ringing incoming call.
     AnswerCall,
@@ -4610,6 +4622,7 @@ mod tests {
             full_name: Some("Ada".into()),
             first_name: None,
             push_name: Some("ada l".into()),
+            saved: true,
         };
         assert_eq!(saved.label().as_deref(), Some("Ada"));
         let stranger = Contact {
@@ -4617,6 +4630,7 @@ mod tests {
             full_name: None,
             first_name: None,
             push_name: Some("Bob".into()),
+            saved: false,
         };
         assert_eq!(stranger.label().as_deref(), Some("~Bob"));
         assert_eq!(Contact::default().label(), None);

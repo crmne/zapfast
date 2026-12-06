@@ -8,8 +8,8 @@
 use egui::{Align, Color32, Frame, Key, Layout, Margin, Rect, RichText, Sense, Vec2, pos2, vec2};
 
 use crate::app::App;
-use crate::i18n::gettext;
-use crate::model::{Action, ChatId, Content, StatusUpdate};
+use crate::i18n::{Locale, gettext};
+use crate::model::{Action, ChatId, Content, STATUS_LIFE_SECS, StatusUpdate};
 use crate::theme::{self, Icon, Palette};
 use crate::ui::widgets;
 
@@ -17,6 +17,34 @@ use crate::ui::widgets;
 pub const BACKGROUNDS: [u32; 6] = [
     0xFF1E6E4F, 0xFF1F3A5F, 0xFF5B2A6E, 0xFF7A2E1D, 0xFF2E4A2E, 0xFF3A3A3A,
 ];
+
+/// What each background is called, in [`BACKGROUNDS`] order, for the color
+/// swatches' accessible names.
+const BACKGROUND_NAMES: [&str; 6] = ["Green", "Blue", "Purple", "Red", "Olive", "Gray"];
+
+/// The name of a background, in the reader's language.
+fn background_name(locale: Locale, background: u32) -> std::borrow::Cow<'static, str> {
+    let name = BACKGROUNDS
+        .iter()
+        .position(|known| *known == background)
+        .map(|position| BACKGROUND_NAMES[position])
+        .unwrap_or("Color");
+    gettext(locale, name)
+}
+
+/// Asks for a repaint when the next status reaches its 24 hours, so an open
+/// Updates page drops it without waiting for another event.
+fn schedule_expiry(ctx: &egui::Context, statuses: &[StatusUpdate]) {
+    let now = crate::util::now();
+    if let Some(next) = statuses
+        .iter()
+        .filter(|status| status.is_live(now))
+        .map(|status| status.timestamp + STATUS_LIFE_SECS)
+        .min()
+    {
+        ctx.request_repaint_after(std::time::Duration::from_secs((next - now).max(1) as u64));
+    }
+}
 
 /// One poster's run of statuses, oldest first, with their newest time.
 #[derive(Clone, Debug)]
@@ -41,11 +69,13 @@ impl Group {
     }
 }
 
-/// Groups `statuses` by poster: ours first, then the rest by their newest
-/// post, each run oldest first so the viewer plays them in order.
+/// Groups the statuses still inside their 24 hours by poster: ours first,
+/// then the rest by their newest post, each run oldest first so the viewer
+/// plays them in order.
 pub fn grouped(statuses: &[StatusUpdate]) -> Vec<Group> {
+    let now = crate::util::now();
     let mut groups: Vec<Group> = Vec::new();
-    for status in statuses {
+    for status in statuses.iter().filter(|status| status.is_live(now)) {
         match groups
             .iter_mut()
             .find(|group| group.sender == status.sender)
@@ -87,6 +117,7 @@ fn short(text: &str, max: usize) -> String {
 /// The list pane under the header: one row per poster.
 pub fn list(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
+    schedule_expiry(ui.ctx(), &app.statuses);
     let groups = grouped(&app.statuses);
     let mut actions = Vec::new();
     egui::ScrollArea::vertical()
@@ -145,10 +176,11 @@ fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action
     theme::reveal_focus(&response);
     let unseen = group.unseen();
     let stamp = crate::util::chat_stamp(locale, group.latest());
-    let spoken = if unseen > 0 {
-        format!("{}, {unseen} new, {stamp}", group.name)
-    } else {
-        format!("{}, {stamp}", group.name)
+    let unseen_text = (unseen > 0)
+        .then(|| gettext(locale, "{count} new").replace("{count}", &unseen.to_string()));
+    let spoken = match &unseen_text {
+        Some(new) => format!("{}, {new}, {stamp}", group.name),
+        None => format!("{}, {stamp}", group.name),
     };
     response.widget_info(|| {
         egui::WidgetInfo::selected(
@@ -202,10 +234,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action
         gettext(locale, "{count} updates").replace("{count}", &group.statuses.len().to_string())
     };
     let summary = if unseen > 0 {
-        format!(
-            "{summary} · {}",
-            gettext(locale, "{count} new").replace("{count}", &unseen.to_string())
-        )
+        format!("{summary} · {}", unseen_text.as_deref().unwrap_or_default())
     } else {
         summary
     };
@@ -231,6 +260,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action
 
 /// The pane beside the list: the viewer, the composer, or what Updates is.
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    schedule_expiry(ui.ctx(), &app.statuses);
     if app.status_composing {
         composer(app, ui);
     } else if let Some(sender) = app.status_viewer.clone() {
@@ -257,15 +287,18 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
     let locale = app.locale;
     let groups = grouped(&app.statuses);
     let Some(group) = groups.iter().find(|group| group.sender == sender) else {
-        app.status_viewer = None;
+        // The poster's statuses expired or were revoked: the page closes the
+        // viewer after drawing, as it applies every action.
+        app.actions.push(Action::CloseStatusViewer);
         return;
     };
     if group.statuses.is_empty() {
-        app.status_viewer = None;
+        app.actions.push(Action::CloseStatusViewer);
         return;
     }
+    // A local clamp keeps the drawing safe; the stored position is
+    // normalized where actions are applied.
     let index = app.status_index.min(group.statuses.len() - 1);
-    app.status_index = index;
     let status = group.statuses[index].clone();
     Frame::new()
         .fill(palette.panel)
@@ -324,31 +357,64 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
                         .corner_radius(10.0)
                         .inner_margin(Margin::symmetric(24, 20))
                         .show(ui, |ui| {
-                            ui.set_min_height(height);
-                            ui.vertical_centered(|ui| {
-                                ui.add_space(height / 3.0);
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(text)
-                                            .font(theme::semibold(22.0))
-                                            .color(Color32::WHITE),
-                                    )
-                                    .wrap()
-                                    .selectable(false),
-                                );
-                            });
+                            // Long statuses scroll inside the frame instead
+                            // of pushing the buttons below the pane.
+                            egui::ScrollArea::vertical()
+                                .id_salt(("status-text", &status.id))
+                                .max_height(height)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.set_min_height(height);
+                                    ui.vertical_centered(|ui| {
+                                        ui.add_space(height / 3.0);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(text)
+                                                    .font(theme::semibold(22.0))
+                                                    .color(Color32::WHITE),
+                                            )
+                                            .wrap()
+                                            .selectable(false),
+                                        );
+                                    });
+                                });
                         });
                 }
                 Content::Image { caption, media, .. } => {
+                    let picture = media.path.as_deref().filter(|path| path.is_file());
+                    let can_retry = media.path.is_some() || status.download_failed;
                     Frame::new()
                         .fill(palette.surface)
                         .corner_radius(10.0)
                         .inner_margin(Margin::symmetric(24, 20))
                         .show(ui, |ui| {
                             ui.set_min_height(height);
-                            ui.vertical_centered(|ui| match &media.path {
+                            ui.vertical_centered(|ui| match picture {
                                 Some(path) => {
                                     ui.add(widgets::file_image(ui, path).max_height(height - 40.0));
+                                }
+                                None if can_retry => {
+                                    ui.add_space(height / 3.0);
+                                    theme::text(
+                                        ui,
+                                        gettext(locale, "Could not download the picture").as_ref(),
+                                        theme::regular(14.0),
+                                        palette.secondary,
+                                    );
+                                    if theme::icon_button(
+                                        ui,
+                                        Icon::Refresh,
+                                        18.0,
+                                        palette.secondary,
+                                        palette.text,
+                                        gettext(locale, "Try again").as_ref(),
+                                    )
+                                    .clicked()
+                                    {
+                                        app.actions.push(Action::RetryStatusImage {
+                                            id: status.id.clone(),
+                                        });
+                                    }
                                 }
                                 None => {
                                     ui.add_space(height / 3.0);
@@ -576,8 +642,19 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
                         background as u8,
                         (background >> 24) as u8,
                     );
+                    let selected = app.status_background == background;
+                    let name = background_name(locale, background);
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::Role::RadioButton,
+                            ui.is_enabled(),
+                            selected,
+                            name.as_ref(),
+                        )
+                    });
+                    let response = response.on_hover_text(name.as_ref());
                     ui.painter().circle_filled(rect.center(), 11.0, fill);
-                    if app.status_background == background {
+                    if selected {
                         ui.painter()
                             .circle_stroke(rect.center(), 13.0, (2.0, palette.accent));
                     }
@@ -639,16 +716,18 @@ mod tests {
             content: Content::text(format!("post {id}")),
             background: None,
             viewed,
+            download_failed: false,
         }
     }
 
     #[test]
     fn groups_put_ours_first_and_play_oldest_first() {
+        let now = crate::util::now();
         let statuses = vec![
-            status("a-new", "ada@s.whatsapp.net", 300, false),
-            status("mine", "me@s.whatsapp.net", 100, true),
-            status("a-old", "ada@s.whatsapp.net", 200, true),
-            status("b", "bob@s.whatsapp.net", 400, false),
+            status("a-new", "ada@s.whatsapp.net", now - 100, false),
+            status("mine", "me@s.whatsapp.net", now - 300, true),
+            status("a-old", "ada@s.whatsapp.net", now - 200, true),
+            status("b", "bob@s.whatsapp.net", now - 50, false),
         ];
         let groups = grouped(&statuses);
         assert_eq!(
@@ -671,6 +750,23 @@ mod tests {
             ["a-old", "a-new"]
         );
         assert_eq!(ada.unseen(), 1);
-        assert_eq!(ada.latest(), 300);
+        assert_eq!(ada.latest(), now - 100);
+    }
+
+    #[test]
+    fn groups_drop_posts_past_their_24_hours() {
+        let now = crate::util::now();
+        let statuses = vec![
+            status("fresh", "ada@s.whatsapp.net", now - 60, false),
+            status(
+                "expired",
+                "bob@s.whatsapp.net",
+                now - STATUS_LIFE_SECS - 1,
+                false,
+            ),
+        ];
+        let groups = grouped(&statuses);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].statuses[0].id, "fresh");
     }
 }

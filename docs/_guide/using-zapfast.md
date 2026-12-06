@@ -701,21 +701,26 @@ under their group, named by who called; they are started on the phone.
 
 **Updates** in the rail (`Ctrl+Shift+3`, Command on macOS) shows the
 number's status updates, the stories WhatsApp keeps for 24 hours. Each person
-who posted appears once, newest first, with a ring while there is something
-you have not seen; click a row to open their posts and step through them with
-the arrows, the buttons, or the left and right arrow keys. Opening a post marks
-it seen here and sends the read receipt, so the poster sees you watched it. A
-status you posted from any of your devices appears under your own name.
-Posts older than 24 hours disappear on their own.
+who posted appears once, your own row first and the rest by their newest
+post, with a ring while there is something you have not seen; click a row to
+open their posts and step through them with the arrows, the buttons, or the
+left and right arrow keys. Opening a post marks it seen here, and the read
+receipt goes to the poster when read receipts are on for the number and its
+privacy setting allows them, as for chat messages. A status you posted from
+any of your devices appears under your own name. A post's picture downloads
+in the background; one that could not be downloaded offers **Try again**
+while the post is live. Posts older than 24 hours disappear on their own,
+even while the page stays open.
 
 The pencil button in the list's header opens the composer. Write text and
 pick one of the background colours, or add a picture with the picture button
 and an optional caption. **Post** sends it to the audience your phone's status
-privacy setting names: all contacts, only some, or everyone but some. Statuses
-from your contacts arrive as text or pictures, and their pictures download to
-the media cache like any attachment. If your phone has not sent its status
-privacy setting to this computer yet, posting says so rather than guessing who
-may see it.
+privacy setting names: all contacts, only some, or everyone but some. A
+restricted audience that resolves to nobody refuses the post rather than
+sending it wider, and if your phone has not sent its status privacy setting
+to this computer yet, posting says so rather than guessing who may see it.
+Statuses from your contacts arrive as text or pictures, and their pictures
+download to the media cache like any attachment.
 
 ## Copying
 
