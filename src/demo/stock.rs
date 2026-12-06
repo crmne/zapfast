@@ -234,10 +234,10 @@ mod tests {
             // Frames come scaled down; the shape is what the bubble needs.
             let frame = crate::animation::video_frame(&path, 12).expect(name);
             assert_eq!(
-                frame.size[0] * size[1],
-                frame.size[1] * size[0],
+                frame.resolution()[0] * size[1],
+                frame.resolution()[1] * size[0],
                 "{name}: {:?}",
-                frame.size
+                frame.resolution()
             );
         }
         let _ = std::fs::remove_dir_all(&dir);

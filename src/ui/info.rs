@@ -632,38 +632,22 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
                 (7_776_000, crate::i18n::gettext(app.locale, "90 days")),
             ];
             let mut selected = None;
-            egui::Popup::menu(&response)
-                // The click opens it, as any menu button's does; replacing
-                // that command with `None` would leave it shut for good.
-                .open_memory(if can_change {
-                    response.clicked().then_some(egui::SetOpenCommand::Toggle)
-                } else {
-                    Some(egui::SetOpenCommand::Bool(false))
-                })
-                .align(egui::RectAlign::BOTTOM)
-                .width(widgets::menu_width(
-                    ui,
-                    &choices
-                        .iter()
-                        .map(|(_, label)| label.as_ref())
-                        .collect::<Vec<_>>(),
-                    true,
-                ))
-                .frame(widgets::menu_frame(&palette))
-                .show(|ui| {
-                    for (seconds, label) in &choices {
-                        if widgets::menu_item_enabled(
-                            ui,
-                            &palette,
-                            (shown.timer_seconds == Some(*seconds)).then_some(Icon::Check),
-                            label,
-                            can_change,
-                        ) {
-                            selected = Some(*seconds);
-                            ui.close();
-                        }
+            let menu_id = response.id.with("popup");
+            if !can_change {
+                egui::Popup::close_id(ui.ctx(), menu_id);
+            }
+            fastframe_ui::Menu::new().id(menu_id).show(&response, |ui| {
+                for (seconds, label) in &choices {
+                    if super::menu::item_enabled(
+                        ui,
+                        (shown.timer_seconds == Some(*seconds)).then_some(Icon::Check),
+                        label,
+                        can_change,
+                    ) {
+                        selected = Some(*seconds);
                     }
-                });
+                }
+            });
             if let Some(seconds) = selected {
                 app.actions.push(Action::SetDisappearingTimer {
                     chat: id.to_owned(),
@@ -1094,20 +1078,17 @@ fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: 
                 }
                 // The menu opens from its button or a right-click on the row.
                 if let Some(more) = &more {
-                    let width = member_menu_width(ui, locale, &changes);
-                    for popup in [
-                        egui::Popup::menu(more),
-                        egui::Popup::context_menu(&response),
-                    ] {
-                        popup
-                            .width(width)
-                            .frame(widgets::menu_frame(&palette))
-                            .show(|ui| {
-                                if let Some(change) = member_menu(ui, &palette, locale, &changes) {
-                                    chosen = Some((member.clone(), change));
-                                    ui.close();
-                                }
-                            });
+                    let pick =
+                        |ui: &mut fastframe_ui::MenuUi<'_>| member_menu(ui, locale, &changes);
+                    let from_button = fastframe_ui::Menu::new()
+                        .id(more.id.with("popup"))
+                        .show(more, pick)
+                        .flatten();
+                    let from_row = fastframe_ui::Menu::new()
+                        .show_context(&response, pick)
+                        .flatten();
+                    if let Some(change) = from_button.or(from_row) {
+                        chosen = Some((member.clone(), change));
                     }
                 }
                 if response
@@ -1957,15 +1938,14 @@ fn invite_link(app: &mut App, ui: &mut egui::Ui, id: &str, can_reset: bool) {
 
 /// The member menu's items for `changes`, returning the one picked.
 fn member_menu(
-    ui: &mut egui::Ui,
-    palette: &theme::Palette,
+    ui: &mut fastframe_ui::MenuUi<'_>,
     locale: crate::i18n::Locale,
     changes: &[crate::group_admin::MemberChange],
 ) -> Option<crate::group_admin::MemberChange> {
     let mut picked = None;
     for change in changes {
         let (icon, label) = member_menu_item(locale, *change);
-        if widgets::menu_item(ui, palette, Some(icon), &label) {
+        if super::menu::item(ui, Some(icon), &label) {
             picked = Some(*change);
         }
     }
@@ -1991,19 +1971,6 @@ fn member_menu_item(
             crate::i18n::gettext(locale, "Remove from group").into_owned(),
         ),
     }
-}
-
-fn member_menu_width(
-    ui: &egui::Ui,
-    locale: crate::i18n::Locale,
-    changes: &[crate::group_admin::MemberChange],
-) -> f32 {
-    let labels: Vec<String> = changes
-        .iter()
-        .map(|change| member_menu_item(locale, *change).1)
-        .collect();
-    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
-    widgets::menu_width(ui, &labels, true)
 }
 
 /// The group's permissions, for its admins: what members may do, as
@@ -2123,7 +2090,7 @@ fn permission_row(
             let mut on = value.unwrap_or(false);
             let response = ui
                 .add_enabled_ui(enabled && value.is_some(), |ui| {
-                    widgets::switch(ui, &palette, &mut on).tab_stop(Stop::InfoControl(stop))
+                    widgets::switch(ui, &mut on).tab_stop(Stop::InfoControl(stop))
                 })
                 .inner;
             theme::reveal_focus(&response);
@@ -2207,22 +2174,16 @@ fn group_photo(
         .data_mut(|data| data.insert_temp(group_photo_id(), response.rect));
     let change = crate::i18n::gettext(app.locale, "Change photo");
     let remove = crate::i18n::gettext(app.locale, "Remove photo");
-    let width = widgets::menu_width(ui, &[change.as_ref(), remove.as_ref()], true);
     let mut chosen = None;
-    egui::Popup::menu(&response)
-        .width(width)
-        .frame(widgets::menu_frame(&palette))
-        .show(|ui| {
-            if widgets::menu_item(ui, &palette, Some(Icon::Image), &change) {
-                chosen = Some(Action::PickGroupPicture(id.to_owned()));
-                ui.close();
-            }
-            // Only a photo that is there can be removed.
-            if picture.is_some() && widgets::menu_item(ui, &palette, Some(Icon::Trash), &remove) {
-                chosen = Some(Action::RemoveGroupPicture(id.to_owned()));
-                ui.close();
-            }
-        });
+    fastframe_ui::Menu::new().show(&response, |ui| {
+        if super::menu::item(ui, Some(Icon::Image), &change) {
+            chosen = Some(Action::PickGroupPicture(id.to_owned()));
+        }
+        // Only a photo that is there can be removed.
+        if picture.is_some() && super::menu::item(ui, Some(Icon::Trash), &remove) {
+            chosen = Some(Action::RemoveGroupPicture(id.to_owned()));
+        }
+    });
     chosen
 }
 

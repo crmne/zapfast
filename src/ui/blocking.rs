@@ -24,13 +24,12 @@ fn confirm(chat: &str, blocked: bool, from_list: bool) -> Action {
     })
 }
 
-pub(super) fn menu(app: &mut App, ui: &mut egui::Ui, chat: &str) {
+pub(super) fn menu(app: &mut App, ui: &mut fastframe_ui::MenuUi<'_>, chat: &str) {
     if !crate::blocking::eligible(chat, app.me.as_deref(), app.me_lid.as_deref()) {
         return;
     }
-    if widgets::menu_item_enabled(
+    if super::menu::item_enabled(
         ui,
-        &app.palette,
         Some(Icon::Ban),
         &label(app, chat),
         app.is_connected() && app.blocklist.editable(),
@@ -109,7 +108,7 @@ pub(super) fn list(app: &mut App, ui: &mut egui::Ui) {
         palette.text,
     );
     if app.blocklist.loading || app.blocklist.pending {
-        ui.spinner();
+        theme::spinner(ui, 16.0, palette.accent);
     }
     if !app.is_connected() {
         theme::paragraph(

@@ -54,7 +54,7 @@ pub fn paint_rect(ui: &egui::Ui, rect: Rect, look: &Look) {
     match &look.image {
         Some(image) => {
             let texture = image_texture(ui.ctx(), image);
-            let uv = cover_uv(texture.size_vec2(), rect.size());
+            let uv = cover_uv(texture.resolution_vec2(), rect.size());
             painter.image(texture.id(), rect, uv, Color32::WHITE);
             return;
         }
@@ -69,7 +69,7 @@ pub fn paint_rect(ui: &egui::Ui, rect: Rect, look: &Look) {
         return;
     };
 
-    let tile = texture.size_vec2();
+    let tile = texture.resolution_vec2();
     if tile.x <= 0.0 || tile.y <= 0.0 {
         return;
     }
@@ -398,8 +398,8 @@ mod tests {
     #[test]
     fn default_tile_keeps_its_intrinsic_dimensions() {
         let image = rasterize().expect("default wallpaper SVG renders");
-        assert_eq!(image.size, [374, 666]);
-        assert!(image.pixels.iter().any(|pixel| pixel.a() != 0));
+        assert_eq!(image.resolution(), [374, 666]);
+        assert!(image.pixels().iter().any(|pixel| pixel.a() != 0));
     }
 
     #[test]
@@ -489,7 +489,7 @@ mod tests {
             std::fs::read(&small).unwrap(),
             std::fs::read(&chosen).unwrap()
         );
-        assert_eq!(decode(&small).unwrap().size, [64, 32]);
+        assert_eq!(decode(&small).unwrap().resolution(), [64, 32]);
         assert!(chosen.exists(), "the original stays where it was");
 
         // A large photo is scaled to the bound, keeps its shape, and
@@ -501,7 +501,7 @@ mod tests {
         assert!(!small.exists(), "the earlier copy is gone");
         let (width, height) = image::image_dimensions(&copy).unwrap();
         assert_eq!((width, height), (MAX_SIDE, 640));
-        assert_eq!(decode(&copy).unwrap().size, [2560, 640]);
+        assert_eq!(decode(&copy).unwrap().resolution(), [2560, 640]);
 
         // Something that is not an image is refused and the copy survives.
         let text = root.path().join("notes.png");
@@ -551,7 +551,7 @@ mod tests {
             custom.sync(Some(&path), &waker);
         }
         let (generation, image) = custom.ready().expect("decoded");
-        assert_eq!(image.size, [20, 10]);
+        assert_eq!(image.resolution(), [20, 10]);
         custom.reload();
         custom.sync(Some(&path), &waker);
         assert!(custom.ready().is_none_or(|(next, _)| next > generation));

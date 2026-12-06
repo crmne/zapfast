@@ -499,7 +499,7 @@ fn sections(app: &App) -> Vec<Section> {
         ),
         move |ui, app| {
             let mut keep = app.settings.keep_chats_archived;
-            let response = widgets::switch(ui, &palette, &mut keep);
+            let response = widgets::switch(ui, &mut keep);
             theme::reveal_focus(&response);
             let label = crate::i18n::gettext(app.locale, "Keep chats archived");
             response.widget_info(|| {
@@ -728,7 +728,7 @@ fn sections(app: &App) -> Vec<Section> {
                 let Some(mut enabled) = app.start_with_system else {
                     return;
                 };
-                let response = widgets::switch(ui, &palette, &mut enabled);
+                let response = widgets::switch(ui, &mut enabled);
                 theme::reveal_focus(&response);
                 let label = crate::i18n::gettext(app.locale, "Start at login");
                 response.widget_info(|| {
@@ -1982,10 +1982,9 @@ fn about(app: &mut App, ui: &mut egui::Ui) {
 /// The Custom title bar switch. Turning it over replaces the window, so it
 /// goes through its action rather than straight into the settings.
 fn custom_titlebar_switch(ui: &mut egui::Ui, app: &mut App) {
-    let palette = app.palette;
     let label = crate::i18n::gettext(app.locale, "Custom title bar");
     let mut value = app.settings.custom_titlebar;
-    let response = widgets::switch(ui, &palette, &mut value);
+    let response = widgets::switch(ui, &mut value);
     theme::reveal_focus(&response);
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), value, &label)
@@ -2006,7 +2005,7 @@ fn toggle(
     let mut value = *field(&mut app.settings);
     let mut changed = false;
     widgets::setting_row(ui, &palette, label, description, |ui| {
-        let response = widgets::switch(ui, &palette, &mut value);
+        let response = widgets::switch(ui, &mut value);
         theme::reveal_focus(&response);
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), value, label)
@@ -2030,7 +2029,7 @@ fn account_toggle(
     let mut value = *field(&mut app.account_mut().settings);
     let mut changed = false;
     widgets::setting_row(ui, &palette, label, description, |ui| {
-        let response = widgets::switch(ui, &palette, &mut value);
+        let response = widgets::switch(ui, &mut value);
         theme::reveal_focus(&response);
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), value, label)

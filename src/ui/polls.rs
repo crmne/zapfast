@@ -131,7 +131,7 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            widgets::switch(ui, &palette, &mut app.poll_draft.multiple);
+            widgets::switch(ui, &mut app.poll_draft.multiple);
             theme::text(
                 ui,
                 crate::i18n::gettext(locale, "Allow multiple answers"),

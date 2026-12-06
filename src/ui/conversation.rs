@@ -686,41 +686,17 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                     let search_label = crate::i18n::gettext(app.locale, "Search messages");
                     let voice_call_label = crate::i18n::gettext(app.locale, "Voice call");
                     let video_call_label = crate::i18n::gettext(app.locale, "Video call");
-                    let width = widgets::menu_width(
-                        ui,
-                        &[
-                            search_label.as_ref(),
-                            voice_call_label.as_ref(),
-                            video_call_label.as_ref(),
-                            info_label.as_ref(),
-                            select_messages_label.as_ref(),
-                            pin_label.as_ref(),
-                            archive_label.as_ref(),
-                            clear_label.as_ref(),
-                            export_label.as_ref(),
-                            leave_label.as_ref(),
-                            copy_number_label.as_ref(),
-                            close_label.as_ref(),
-                            &super::blocking::label(app, &chat.id),
-                        ],
-                        true,
-                    );
                     // Demo/test: hold this menu open for a screenshot.
                     #[cfg(any(test, feature = "demo"))]
                     if app.open_header_menu.as_deref() == Some(chat.id.as_str()) {
                         egui::Popup::open_id(ui.ctx(), more.id.with("popup"));
                     }
-                    egui::Popup::menu(&more)
-                        .width(width)
-                        .frame(widgets::menu_frame(&palette))
-                        .show(|ui| {
+                    fastframe_ui::Menu::new()
+                        .id(more.id.with("popup"))
+                        .show(&more, |ui| {
                             if folded {
-                                if widgets::menu_item(
-                                    ui,
-                                    &palette,
-                                    Some(Icon::Search),
-                                    search_label.as_ref(),
-                                ) {
+                                if super::menu::item(ui, Some(Icon::Search), search_label.as_ref())
+                                {
                                     app.actions.push(if app.chat_search_open {
                                         Action::CloseChatSearch
                                     } else {
@@ -728,62 +704,47 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                     });
                                 }
                                 if callable(chat, app.me.as_deref()) {
-                                    if widgets::menu_item(
+                                    if super::menu::item(
                                         ui,
-                                        &palette,
                                         Some(Icon::Phone),
                                         voice_call_label.as_ref(),
                                     ) {
                                         app.actions.push(Action::StartCall(chat.id.clone()));
                                     }
-                                    if widgets::menu_item(
+                                    if super::menu::item(
                                         ui,
-                                        &palette,
                                         Some(Icon::Video),
                                         video_call_label.as_ref(),
                                     ) {
                                         app.actions.push(Action::StartVideoCall(chat.id.clone()));
                                     }
                                 }
-                                widgets::menu_separator(ui, &palette);
+                                ui.separator();
                             }
-                            if widgets::menu_item(
-                                ui,
-                                &palette,
-                                Some(Icon::Info),
-                                info_label.as_ref(),
-                            ) {
+                            if super::menu::item(ui, Some(Icon::Info), info_label.as_ref()) {
                                 app.actions.push(Action::OpenInfo(chat.id.clone()));
                             }
-                            if widgets::menu_item(
+                            if super::menu::item(
                                 ui,
-                                &palette,
                                 Some(Icon::Check),
                                 select_messages_label.as_ref(),
                             ) {
                                 app.actions.push(Action::StartSelection);
                             }
-                            if widgets::menu_item(
+                            if super::menu::item(
                                 ui,
-                                &palette,
                                 Some(if chat.pinned { Icon::PinOff } else { Icon::Pin }),
                                 pin_label.as_ref(),
                             ) {
                                 app.actions
                                     .push(Action::SetPinned(chat.id.clone(), !chat.pinned));
                             }
-                            if widgets::menu_item(
-                                ui,
-                                &palette,
-                                Some(Icon::Archive),
-                                archive_label.as_ref(),
-                            ) {
+                            if super::menu::item(ui, Some(Icon::Archive), archive_label.as_ref()) {
                                 app.actions
                                     .push(Action::SetArchived(chat.id.clone(), !chat.archived));
                             }
-                            if widgets::menu_item_enabled(
+                            if super::menu::item_enabled(
                                 ui,
-                                &palette,
                                 Some(Icon::Download),
                                 export_label.as_ref(),
                                 !chat.locked && app.chat_export.is_none(),
@@ -796,9 +757,8 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                             super::blocking::menu(app, ui, &chat.id);
                             // Clearing reaches the phone, so it waits for a
                             // connection, as deleting does in the chat list.
-                            if widgets::menu_item_enabled(
+                            if super::menu::item_enabled(
                                 ui,
-                                &palette,
                                 Some(Icon::Eraser),
                                 clear_label.as_ref(),
                                 app.is_connected(),
@@ -808,14 +768,9 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                         chat.id.clone(),
                                     )));
                             }
-                            widgets::menu_separator(ui, &palette);
+                            ui.separator();
                             if chat.can_leave(&app.our_ids())
-                                && widgets::menu_item(
-                                    ui,
-                                    &palette,
-                                    Some(Icon::LogOut),
-                                    leave_label.as_ref(),
-                                )
+                                && super::menu::item(ui, Some(Icon::LogOut), leave_label.as_ref())
                             {
                                 app.actions
                                     .push(Action::ShowDialog(Dialog::ConfirmLeaveGroup(
@@ -823,17 +778,15 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                     )));
                             }
                             if let Some(phone) = chat.phone()
-                                && widgets::menu_item(
+                                && super::menu::item(
                                     ui,
-                                    &palette,
                                     Some(Icon::Copy),
                                     copy_number_label.as_ref(),
                                 )
                             {
                                 app.actions.push(Action::CopyText(format!("+{phone}")));
                             }
-                            if widgets::menu_item(ui, &palette, Some(Icon::X), close_label.as_ref())
-                            {
+                            if super::menu::item(ui, Some(Icon::X), close_label.as_ref()) {
                                 app.actions.push(Action::CloseChat);
                             }
                         });
@@ -4873,14 +4826,16 @@ fn typing_dots(ui: &mut egui::Ui, palette: &Palette) {
     if !ui.is_rect_visible(rect) {
         return;
     }
-    // About 30 frames a second whatever the display's rate (#1149); drawn
-    // only while visible, and a hidden window gets no frames at all.
-    // Stepped while a screen reader is attached: see `motion`.
-    crate::motion::request_loop_frame(ui.ctx());
-    let time = ui.input(|input| input.time);
+    // A busy indicator, stepped ten frames a second on fastframe-ui's grid
+    // whatever the display's rate (#1149), as its spinners are; drawn only
+    // while visible, still in a window in the background and under reduced
+    // motion.
+    let time = fastframe_ui::motion::indicator_time(ui, fastframe_ui::motion::STEPPED_FPS);
     for index in 0..3 {
-        let wave = ((time * std::f64::consts::TAU / 1.2) - f64::from(index) * 0.9).sin() as f32;
-        let rise = wave.max(0.0);
+        let rise = time.map_or(0.0, |time| {
+            let wave = (time * std::f64::consts::TAU / 1.2) - f64::from(index) * 0.9;
+            wave.sin().max(0.0) as f32
+        });
         let center = pos2(
             rect.left() + radius + (radius * 2.0 + gap) * index as f32,
             rect.bottom() - radius - rise * lift,
@@ -11154,7 +11109,7 @@ fn motion_clip(
             ui.painter().rect_filled(picture, 6.0, Color32::BLACK);
             paint_texture(
                 ui,
-                fit_within(texture.size_vec2(), picture),
+                fit_within(texture.resolution_vec2(), picture),
                 texture.id(),
                 Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
                 6.0,
@@ -11294,7 +11249,7 @@ fn video(
                 ui.painter().rect_filled(rect, 6.0, Color32::BLACK);
                 paint_texture(
                     ui,
-                    fit_within(frame.size_vec2(), rect),
+                    fit_within(frame.resolution_vec2(), rect),
                     frame.id(),
                     Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
                     6.0,
@@ -11313,7 +11268,7 @@ fn video(
                     {
                         paint_texture(
                             ui,
-                            fit_within(texture.size_vec2(), rect),
+                            fit_within(texture.resolution_vec2(), rect),
                             texture.id(),
                             Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
                             6.0,
@@ -11706,7 +11661,7 @@ fn video_note(
         let frame = status
             .as_ref()
             .and_then(|status| status.frame.as_ref())
-            .map(|frame| (frame.id(), frame.size_vec2()));
+            .map(|frame| (frame.id(), frame.resolution_vec2()));
         let poster = || {
             let bytes = message.thumbnail.as_deref()?;
             let uri = thumbnail_uri(ui.ctx(), &message.chat, &message.id, bytes);
@@ -13160,7 +13115,7 @@ END:VCARD"
         );
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let galley = ui.painter().layout_job(job.clone());
-            let ink = margin.top as f32 + widgets::cap_middle(&galley).expect("H has ink");
+            let ink = margin.top as f32 + fastframe_ui::paint::cap_middle(&ctx, &galley);
             let bubble = (margin.top + margin.bottom) as f32 / 2.0 + galley.rect.height() / 2.0;
             assert!(
                 (ink - bubble).abs() <= 0.5,
@@ -14443,30 +14398,34 @@ END:VCARD"
         assert_eq!(state(&over, false).as_deref(), Some("not downloaded"));
     }
 
-    /// The typing dots animate at a fixed rate, not every frame of a
-    /// high-refresh display (#1149).
+    /// The typing dots step ten times a second, not every frame of a
+    /// high-refresh display (#1149): each frame asks for the next tenth of
+    /// a second on the clock.
     #[test]
-    fn typing_dots_repaint_at_a_fixed_rate() {
-        let ctx = crate::motion::tests::reading(false);
+    fn typing_dots_repaint_ten_times_a_second() {
         let palette = crate::theme::Palette::dark();
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                predicted_dt: 1.0 / 144.0,
-                ..Default::default()
-            },
-            |ui| typing_dots(ui, &palette),
-        );
-        output.textures_delta.clear();
-        let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
-        assert!(
-            delay.abs_diff(crate::motion::LOOP_FRAME) < std::time::Duration::from_millis(1),
-            "{delay:?}"
-        );
+        for (time, predicted_dt) in [(5.0, 1.0 / 144.0), (5.03, 1.0 / 60.0), (5.07, 1.0 / 144.0)] {
+            let ctx = crate::motion::tests::reading(false);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    predicted_dt,
+                    ..Default::default()
+                },
+                |ui| typing_dots(ui, &palette),
+            );
+            output.textures_delta.clear();
+            let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            let next_tenth = 5.1 - time;
+            assert!(
+                (delay.as_secs_f64() - next_tenth).abs() < 0.002,
+                "{delay:?} at {time}"
+            );
+        }
     }
 
-    /// With a screen reader attached the dots ask for a frame a step later,
-    /// and each stepped frame draws exactly what an every-frame one would at
-    /// that moment, so the wave keeps its speed and only skips frames.
+    /// With a screen reader attached the dots keep the same ten steps a
+    /// second, and draw the same pose at each, so the wave keeps its speed.
     #[test]
     fn typing_dots_step_with_a_screen_reader_and_keep_their_phase() {
         let palette = crate::theme::Palette::dark();
@@ -14496,11 +14455,7 @@ END:VCARD"
             let time = 5.0 + f64::from(step) * 0.1;
             let (plain_delay, plain) = draw(false, time);
             let (stepped_delay, stepped) = draw(true, time);
-            assert!(
-                plain_delay.abs_diff(crate::motion::LOOP_FRAME)
-                    < std::time::Duration::from_millis(1),
-                "{plain_delay:?}"
-            );
+            assert_eq!(plain_delay, stepped_delay, "at {time}");
             assert!(
                 stepped_delay > std::time::Duration::from_millis(75)
                     && stepped_delay <= crate::motion::STEP,

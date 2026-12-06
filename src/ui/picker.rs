@@ -1247,7 +1247,7 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                             if let Some(texture) = playing {
                                 egui::Image::from_texture(egui::load::SizedTexture::new(
                                     texture.id(),
-                                    texture.size_vec2(),
+                                    texture.resolution_vec2(),
                                 ))
                                 .fit_to_exact_size(size)
                                 .corner_radius(6.0)
@@ -1844,13 +1844,6 @@ fn sticker_grid(
     let gap = 6.0;
     let cell = (ui.available_width() - gap * (columns as f32 - 1.0)) / columns as f32;
     ui.spacing_mut().item_spacing = vec2(gap, gap);
-    let mut labels = vec![
-        remove_label.as_ref(),
-        save_label.as_ref(),
-        unrecent_label.as_ref(),
-    ];
-    labels.extend(grid.local.iter().map(|pack| pack.name.as_str()));
-    let menu_width = widgets::menu_width(ui, &labels, true);
     for row in stickers.chunks(columns) {
         ui.horizontal(|ui| {
             for path in row {
@@ -1860,42 +1853,38 @@ fn sticker_grid(
                         .data_mut(|data| data.insert_temp(first_tile_id(), rect));
                 }
                 paint_tile(ui, palette, path, rect, response.hovered(), animate);
-                egui::Popup::context_menu(&response)
-                    .width(menu_width)
-                    .frame(widgets::menu_frame(palette))
-                    .show(|ui| {
-                        // Lottie is receive-only; picker send/favorite/pack
-                        // actions currently assume raw WebP bytes.
-                        if path.extension().is_some_and(|extension| extension == "was") {
-                            return;
+                fastframe_ui::Menu::new().show_context(&response, |ui| {
+                    // Lottie is receive-only; picker send/favorite/pack
+                    // actions currently assume raw WebP bytes.
+                    if path.extension().is_some_and(|extension| extension == "was") {
+                        return;
+                    }
+                    if shelf == Shelf::Favorites {
+                        if super::menu::item(ui, Some(Icon::StarOff), &remove_label) {
+                            choices.forget = Some(path.clone());
                         }
-                        if shelf == Shelf::Favorites {
-                            if widgets::menu_item(ui, palette, Some(Icon::StarOff), &remove_label) {
-                                choices.forget = Some(path.clone());
-                            }
-                        } else if widgets::menu_item(ui, palette, Some(Icon::Star), &save_label) {
-                            choices.save = Some(path.clone());
-                        }
-                        if shelf == Shelf::Recent
-                            && widgets::menu_item(ui, palette, Some(Icon::X), &unrecent_label)
-                        {
-                            choices.unrecent = Some(path.clone());
-                        }
-                        if !grid.local.is_empty() {
-                            widgets::menu_separator(ui, palette);
-                            let hash = content_hash(ui.ctx(), path);
-                            for pack in grid.local {
-                                // A checked entry is a member: picking it again
-                                // takes the sticker back out.
-                                let member =
-                                    hash.as_deref().is_some_and(|hash| pack_holds(pack, hash));
-                                let icon = member.then_some(Icon::Check);
-                                if widgets::menu_item(ui, palette, icon, &pack.name) {
-                                    choices.pack = Some((pack.dir.clone(), path.clone(), !member));
-                                }
+                    } else if super::menu::item(ui, Some(Icon::Star), &save_label) {
+                        choices.save = Some(path.clone());
+                    }
+                    if shelf == Shelf::Recent
+                        && super::menu::item(ui, Some(Icon::X), &unrecent_label)
+                    {
+                        choices.unrecent = Some(path.clone());
+                    }
+                    if !grid.local.is_empty() {
+                        ui.separator();
+                        let hash = content_hash(ui.ui().ctx(), path);
+                        for pack in grid.local {
+                            // A checked entry is a member: picking it again
+                            // takes the sticker back out.
+                            let member = hash.as_deref().is_some_and(|hash| pack_holds(pack, hash));
+                            let icon = member.then_some(Icon::Check);
+                            if super::menu::item(ui, icon, &pack.name) {
+                                choices.pack = Some((pack.dir.clone(), path.clone(), !member));
                             }
                         }
-                    });
+                    }
+                });
                 if response
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
@@ -1929,7 +1918,7 @@ fn paint_tile(
     let played = animated
         && match crate::animation::frame(ui, path, rect, animate && hovered) {
             crate::animation::Frame::Ready(texture) => {
-                let size = texture.size_vec2();
+                let size = texture.resolution_vec2();
                 let scale = (shown.width() / size.x).min(shown.height() / size.y);
                 let fitted = Rect::from_center_size(shown.center(), size * scale);
                 ui.painter().image(

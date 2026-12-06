@@ -691,30 +691,13 @@ fn still(
                         let copy_label = crate::i18n::gettext(app.locale, "Copy image");
                         let save_label = crate::i18n::gettext(app.locale, "Save as…");
                         let open_label = crate::i18n::gettext(app.locale, "Open in another app");
-                        let menu_width = crate::ui::widgets::menu_width(
-                            ui,
-                            &[&copy_label, &save_label, &open_label],
-                            true,
-                        )
-                        .max(180.0);
-                        egui::Popup::context_menu(&image_response)
-                            .width(menu_width)
-                            .frame(crate::ui::widgets::menu_frame(&palette))
-                            .show(|ui| {
-                                if crate::ui::widgets::menu_item(
-                                    ui,
-                                    &palette,
-                                    Some(Icon::Copy),
-                                    &copy_label,
-                                ) {
+                        fastframe_ui::Menu::new().min_width(180.0).show_context(
+                            &image_response,
+                            |ui| {
+                                if crate::ui::menu::item(ui, Some(Icon::Copy), &copy_label) {
                                     app.actions.push(Action::CopyImage(path.to_owned()));
                                 }
-                                if crate::ui::widgets::menu_item(
-                                    ui,
-                                    &palette,
-                                    Some(Icon::Download),
-                                    &save_label,
-                                ) {
+                                if crate::ui::menu::item(ui, Some(Icon::Download), &save_label) {
                                     let name = path
                                         .file_name()
                                         .and_then(|name| name.to_str())
@@ -725,15 +708,12 @@ fn still(
                                         name,
                                     });
                                 }
-                                if crate::ui::widgets::menu_item(
-                                    ui,
-                                    &palette,
-                                    Some(Icon::ExternalLink),
-                                    &open_label,
-                                ) {
+                                if crate::ui::menu::item(ui, Some(Icon::ExternalLink), &open_label)
+                                {
                                     app.actions.push(Action::OpenFile(path.to_owned()));
                                 }
-                            });
+                            },
+                        );
                         (
                             ui.layout()
                                 .align_size_within_rect(size, image_response.rect),
@@ -920,7 +900,7 @@ fn video(
     let aspect = status
         .as_ref()
         .and_then(|status| status.frame.as_ref())
-        .map(|frame| frame.size())
+        .map(|frame| frame.resolution())
         .filter(|size| size[0] > 0 && size[1] > 0)
         .map_or_else(
             || vec2(16.0, 9.0),
@@ -1449,7 +1429,7 @@ fn thumb(
             }
         }
         (_, _, Some(texture)) => {
-            let fitted = fit_within(texture.size_vec2(), rect);
+            let fitted = fit_within(texture.resolution_vec2(), rect);
             egui::Image::from_texture(texture)
                 .corner_radius(6.0)
                 .paint_at(ui, fitted);
@@ -1688,7 +1668,7 @@ fn paint_sticker(
             crate::animation::Frame::Ready(texture) => {
                 ui.painter().image(
                     texture.id(),
-                    fit_within(texture.size_vec2(), rect),
+                    fit_within(texture.resolution_vec2(), rect),
                     full,
                     egui::Color32::WHITE,
                 );

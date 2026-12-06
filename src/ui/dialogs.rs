@@ -1207,7 +1207,7 @@ fn join_group(app: &mut App, ui: &mut egui::Ui) {
         InviteState::Loading => {
             title(ui, app, &crate::i18n::gettext(app.locale, "Group invite"));
             ui.horizontal(|ui| {
-                crate::motion::egui_spinner(ui);
+                theme::spinner(ui, 16.0, palette.accent);
                 ui.label(
                     egui::RichText::new(crate::i18n::gettext(app.locale, "Looking up the group…"))
                         .color(palette.secondary),
@@ -1436,7 +1436,7 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
     }
     if draft.transparent {
         ui.horizontal(|ui| {
-            super::widgets::switch(ui, &palette, &mut draft.keep_transparent);
+            super::widgets::switch(ui, &mut draft.keep_transparent);
             theme::text(
                 ui,
                 crate::i18n::gettext(locale, "Keep the transparent background"),

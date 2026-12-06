@@ -1,0 +1,5 @@
+[env]
+# ZapFast patches egui to the apps' fork (crmne/egui apps-0.38), whose glyphs
+# carry what fastframe-ui's bidi::reorder needs to put right-to-left text in
+# visual order. Without this it hands every galley back unchanged.
+FASTFRAME_EGUI_BIDI = "1"

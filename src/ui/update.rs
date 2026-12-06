@@ -133,7 +133,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         );
                     });
                 }
-                DownloadState::Idle | DownloadState::Failed(_) => {
+                // Idle, failed, or a state this build does not know.
+                _ => {
                     if let DownloadState::Failed(error) = &app.update_download {
                         message(ui, error, palette.danger);
                         ui.add_space(8.0);

@@ -1257,7 +1257,13 @@ impl fastframe_shell::Resident for App {
 
     fn headless_frame(&mut self, ctx: &egui::Context) -> fastframe_shell::Headless {
         self.background_frame(ctx);
-        self.check_tray_wait(Instant::now());
+        let now = Instant::now();
+        self.check_tray_wait(now);
+        // The shell sleeps until the soonest repaint asked for (or a wake),
+        // so work that only the clock brings due asks for one.
+        if let Some(left) = self.next_clock_deadline(now) {
+            ctx.request_repaint_after(left);
+        }
         if self.quit_requested {
             fastframe_shell::Headless::Quit
         } else if self.wants_show {
@@ -1300,6 +1306,10 @@ fn cycled(active: usize, len: usize, step: i8) -> Option<usize> {
 /// How long a hidden start waits for a panel to show the tray item.
 const TRAY_WAIT: Duration = Duration::from_secs(30);
 
+/// How long changed settings wait before they are saved, so a burst of
+/// changes is written once.
+const SETTINGS_SAVE_DELAY: Duration = Duration::from_secs(2);
+
 /// How long quitting waits for the accounts' runtimes to finish their
 /// work and disconnect.
 const QUIT_WAIT: Duration = Duration::from_secs(10);
@@ -1333,6 +1343,7 @@ fn tray_action(event: fastframe_tray::Event, window_hidden: bool) -> Option<Acti
         Event::Menu(TRAY_LOCK) => Action::LockApp,
         Event::Menu(TRAY_QUIT) => Action::Quit,
         Event::Menu(_) => return None,
+        _ => return None,
     })
 }
 
@@ -2315,6 +2326,29 @@ impl App {
             return true;
         }
         self.tray.is_some()
+    }
+
+    /// How long until the soonest work a hidden tick notices only by reading
+    /// the clock: the end of a hidden start's wait for a panel, the next
+    /// check for vanished pictures, a debounced settings save, and on
+    /// Windows the next look at the taskbar's colour.
+    fn next_clock_deadline(&self, now: Instant) -> Option<Duration> {
+        let tray_wait = self.tray_wait;
+        let pictures = Some(self.pictures_checked + PICTURE_CHECK);
+        let settings = self
+            .settings_dirty
+            .then(|| self.last_settings_save + SETTINGS_SAVE_DELAY);
+        #[cfg(windows)]
+        let tray_colour = self
+            .tray_colour_checked
+            .map(|checked| checked + TRAY_COLOUR_EVERY);
+        #[cfg(not(windows))]
+        let tray_colour = None;
+        [tray_wait, pictures, settings, tray_colour]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(|due| due.saturating_duration_since(now))
     }
 
     /// Ends a hidden start's wait for a panel: a panel showing the tray item
@@ -7133,7 +7167,7 @@ impl App {
             self.backend.send(Command::CheckForUpdates);
         }
         self.maybe_download_update();
-        if self.settings_dirty && self.last_settings_save.elapsed() > Duration::from_secs(2) {
+        if self.settings_dirty && self.last_settings_save.elapsed() > SETTINGS_SAVE_DELAY {
             self.save_settings();
         }
         // The chat list's search scans the archive once the reader stops
@@ -7313,7 +7347,7 @@ impl App {
         self.custom_themes.start(
             self.dirs.config.join("themes"),
             self.settings.custom_theme.clone(),
-            &fastframe_theme::Waker::new(move || waker.wake()),
+            move || waker.wake(),
         );
     }
 
@@ -10767,6 +10801,7 @@ impl App {
                         account.backend.send(Command::Resumed);
                     }
                 }
+                _ => {}
             }
         }
     }
@@ -13872,7 +13907,10 @@ mod tests {
             },
             true,
         );
-        assert_eq!(app.pending[0].preview.as_ref().unwrap().size, [1024, 1]);
+        assert_eq!(
+            app.pending[0].preview.as_ref().unwrap().resolution(),
+            [1024, 1]
+        );
         app.apply_backend_event(
             Event::PictureEdited {
                 target,
@@ -18840,6 +18878,45 @@ mod tests {
         app.check_tray_wait(Instant::now() + TRAY_WAIT + Duration::from_secs(1));
         assert!(app.wants_show, "no panel came: the window shows");
         assert_eq!(app.headless_frame(&ctx), Headless::Show);
+    }
+
+    /// A hidden window's shell sleeps until a repaint is due, up to 30
+    /// seconds: each deadline only the clock brings asks for a repaint at
+    /// its time, so it is not up to 30 seconds late.
+    #[test]
+    fn a_hidden_tick_asks_for_a_repaint_at_its_next_deadline() {
+        use fastframe_shell::Resident;
+        let mut app = app();
+        let now = Instant::now();
+        app.pictures_checked = now;
+        assert_eq!(app.next_clock_deadline(now), Some(PICTURE_CHECK));
+
+        app.settings_dirty = true;
+        app.last_settings_save = now;
+        assert_eq!(app.next_clock_deadline(now), Some(SETTINGS_SAVE_DELAY));
+        app.settings_dirty = false;
+
+        app.tray_wait = Some(now + Duration::from_secs(1));
+        assert_eq!(app.next_clock_deadline(now), Some(Duration::from_secs(1)));
+        assert_eq!(
+            app.next_clock_deadline(now + Duration::from_secs(3)),
+            Some(Duration::ZERO),
+            "a deadline already passed is due at once"
+        );
+        app.tray_wait = None;
+
+        // The tick asks the shell's context for that repaint, as the shell
+        // runs it: in a pass whose output it reads.
+        let ctx = egui::Context::default();
+        app.test_tray_shown = Some(true);
+        ctx.begin_pass(egui::RawInput::default());
+        let _ = app.headless_frame(&ctx);
+        let mut output = ctx.end_pass();
+        let asked = fastframe_ui::motion::requested_frame(&ctx, &output);
+        output.textures_delta.clear();
+        let delay = asked.delay.expect("the tick asked for a repaint");
+        assert!(delay <= PICTURE_CHECK, "asked for a repaint in {asked:?}");
+        assert_eq!(asked.indicator, None, "no busy indicator is drawn");
     }
 
     /// eframe runs only the logic pass for a minimized window, so closing one

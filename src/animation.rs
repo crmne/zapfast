@@ -713,9 +713,9 @@ pub(crate) fn poster(bytes: &[u8]) -> Option<Poster> {
     let picture = decode_mp4_from(std::io::Cursor::new(bytes), size, frames)
         .and_then(|decoded| decoded.frames.into_iter().last())
         .and_then(|(frame, _)| {
-            let [frame_width, frame_height] = frame.size;
+            let [frame_width, frame_height] = frame.resolution();
             let rgb = frame
-                .pixels
+                .pixels()
                 .iter()
                 .flat_map(|pixel| {
                     let [r, g, b, _] = pixel.to_srgba_unmultiplied();
@@ -969,7 +969,7 @@ mod tests {
             image::RgbImage::from_pixel(64, 48, image::Rgb([80, 120, 180]))
                 .save(&path)
                 .unwrap();
-            assert_eq!(decode(&path, 1).unwrap().frames[0].0.size, [64, 48]);
+            assert_eq!(decode(&path, 1).unwrap().frames[0].0.resolution(), [64, 48]);
         }
         let path = dir.path().join("animated.webp");
         let mut encoder = webp_animation::Encoder::new((64, 48)).unwrap();
@@ -978,7 +978,7 @@ mod tests {
             encoder.add_frame(&frame, index as i32 * 100).unwrap();
         }
         std::fs::write(&path, &*encoder.finalize(200).unwrap()).unwrap();
-        assert_eq!(decode(&path, 1).unwrap().frames[0].0.size, [64, 48]);
+        assert_eq!(decode(&path, 1).unwrap().frames[0].0.resolution(), [64, 48]);
     }
 
     /// Tall animated posters stay bounded while playback retains its previous resolution.
@@ -994,12 +994,12 @@ mod tests {
         std::fs::write(&path, &*encoder.finalize(200).unwrap()).unwrap();
         let poster = decode(&path, 1).unwrap();
         assert_eq!(poster.frames.len(), 1);
-        let size = poster.frames[0].0.size;
+        let size = poster.frames[0].0.resolution();
         assert!(size.into_iter().all(|side| side <= MAX_WIDTH as usize));
         assert!((size[0] as f32 / size[1] as f32 - 320.0 / 4096.0).abs() < 0.005);
         let playback = decode(&path, MAX_FRAMES).unwrap();
         assert_eq!(playback.frames.len(), 2);
-        assert_eq!(playback.frames[0].0.size, [320, 4096]);
+        assert_eq!(playback.frames[0].0.resolution(), [320, 4096]);
         assert_eq!(poster.frames[0].1, playback.frames[0].1);
     }
 
@@ -1031,9 +1031,9 @@ mod tests {
         std::fs::write(&path, bytes).unwrap();
         let decoded = decode(&path, 1).unwrap();
         let poster = &decoded.frames[0].0;
-        assert_eq!(poster.size, [160, 320]);
-        let top = poster.pixels[80 * 160 + 80];
-        let bottom = poster.pixels[240 * 160 + 80];
+        assert_eq!(poster.resolution(), [160, 320]);
+        let top = poster.pixels()[80 * 160 + 80];
+        let bottom = poster.pixels()[240 * 160 + 80];
         assert!(top.r() > 200 && top.b() < 30, "red rotates to the top");
         assert!(
             bottom.b() > 200 && bottom.r() < 30,
@@ -1113,7 +1113,7 @@ mod tests {
             };
             assert!(
                 texture
-                    .size()
+                    .resolution()
                     .into_iter()
                     .all(|side| side <= MAX_WIDTH as usize)
             );
@@ -1199,9 +1199,9 @@ mod tests {
         let decoded = decode(&path, MAX_FRAMES).expect("decodes");
         assert_eq!(decoded.frames.len(), 2);
         let second = &decoded.frames[1].0;
-        let old = second.pixels[8 * second.width() + 8];
+        let old = second.pixels()[8 * second.width() + 8];
         assert_eq!(old.a(), 0, "the first frame's square is gone: {old:?}");
-        let new = second.pixels[48 * second.width() + 48];
+        let new = second.pixels()[48 * second.width() + 48];
         assert!(new.a() > 200, "the second frame's square shows: {new:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1279,7 +1279,7 @@ mod tests {
             ]
         );
         assert_eq!(decoded.frames.len(), 15);
-        assert_eq!(decoded.frames[0].0.size, [64, 48]);
+        assert_eq!(decoded.frames[0].0.resolution(), [64, 48]);
         let total: Duration = decoded.frames.iter().map(|(_, delay)| *delay).sum();
         assert_eq!(total, Duration::from_millis(2800), "the whole loop plays");
         let _ = std::fs::remove_dir_all(dir);
@@ -2156,7 +2156,7 @@ mod probe {
         eprintln!(
             "{} frames of {:?}, first delay {:?}, in {:?}",
             decoded.frames.len(),
-            decoded.frames[0].0.size,
+            decoded.frames[0].0.resolution(),
             decoded.frames[0].1,
             started.elapsed()
         );

@@ -6,6 +6,9 @@ use egui::{
     Align, Color32, CornerRadius, Layout, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 
+use fastframe_ui::MessageStatus;
+use fastframe_ui::paint::{self, fill_outline};
+
 use crate::bidi;
 use crate::emoji;
 use crate::model::Delivery;
@@ -426,7 +429,7 @@ pub fn ticks(ui: &Ui, palette: &Palette, rect: Rect, status: Delivery) {
 /// Status ticks with `plain` for the states that are not read or failed,
 /// for ticks drawn over a picture.
 pub fn ticks_in(ui: &Ui, palette: &Palette, rect: Rect, status: Delivery, plain: Color32) {
-    let Some(icon) = tick_icon(status) else {
+    let Some(mark) = tick_status(status) else {
         return;
     };
     let color = match status {
@@ -434,18 +437,23 @@ pub fn ticks_in(ui: &Ui, palette: &Palette, rect: Rect, status: Delivery, plain:
         Delivery::Failed => palette.danger,
         _ => plain,
     };
-    theme::paint_icon(ui, icon, rect, rect.height(), color);
+    let square = Rect::from_center_size(rect.center(), Vec2::splat(rect.height()));
+    paint::message_status(ui.painter(), square, mark, color);
 }
 
-/// The glyph for a delivery state: our own ticks, both as tall as each
-/// other, as people know them from their phone.
-pub fn tick_icon(status: Delivery) -> Option<Icon> {
+/// The mark for a delivery state, if it has one: a clock while sending,
+/// one tick when sent, two as tall as each other, as people know them from
+/// their phone, when delivered, read or played, and an alert when sending
+/// failed. Drawn as strokes, they stay crisp at fractional scales.
+pub fn tick_status(status: Delivery) -> Option<MessageStatus> {
     Some(match status {
         Delivery::None => return None,
-        Delivery::Pending => Icon::Clock,
-        Delivery::Sent => Icon::DeliveryTick,
-        Delivery::Delivered | Delivery::Read | Delivery::Played => Icon::DeliveryTicks,
-        Delivery::Failed => Icon::CircleAlert,
+        Delivery::Pending => MessageStatus::Sending,
+        Delivery::Sent => MessageStatus::Sent,
+        Delivery::Delivered => MessageStatus::Delivered,
+        Delivery::Read => MessageStatus::Read,
+        Delivery::Played => MessageStatus::Played,
+        Delivery::Failed => MessageStatus::Failed,
     })
 }
 
@@ -960,22 +968,8 @@ pub fn raised<R>(
     frame: egui::Frame,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
-    // Reserved before the frame paints, so the edge lies under its fill.
-    let edge_at = ui.painter().add(egui::Shape::Noop);
-    let (fill, radius) = (frame.fill, frame.corner_radius);
-    let shown = frame.shadow(palette.bubble_shadow()).show(ui, add);
-    ui.painter().set(
-        edge_at,
-        egui::Shape::rect_filled(
-            shown
-                .response
-                .rect
-                .translate(vec2(0.0, -theme::RAISED_EDGE)),
-            radius,
-            palette.raised_edge(fill),
-        ),
-    );
-    shown
+    let edge = palette.raised_edge(frame.fill);
+    paint::raised(ui, frame.shadow(palette.bubble_shadow()), edge, add)
 }
 
 /// Shared popup-menu frame.
@@ -1021,17 +1015,6 @@ pub fn ink_middle(galley: &egui::Galley) -> Option<f32> {
         .then(|| row.pos.y + (top + bottom) / 2.0)
 }
 
-/// Where a capital's ink centres in `galley`'s first row, from its top:
-/// halfway between the top and the bottom of its first glyph, laid out from
-/// "H", which stands on the baseline. `None` when the glyph has no ink.
-pub fn cap_middle(galley: &egui::Galley) -> Option<f32> {
-    let row = galley.rows.first()?;
-    let capital = row.glyphs.first()?;
-    let top = capital.pos.y + capital.uv_rect.offset.y;
-    let bottom = top + capital.uv_rect.size.y;
-    (!capital.uv_rect.is_nothing()).then(|| row.pos.y + (top + bottom) / 2.0)
-}
-
 /// Where a search field's text was laid out last frame, for layout tests.
 pub fn search_galley_id(field: egui::Id) -> egui::Id {
     field.with("galley")
@@ -1072,7 +1055,7 @@ pub fn search_field(
     // usual case, above it.
     let probe = bidi::layout_field(ui, "H", &format);
     let line_height = probe.size().y;
-    let middle = cap_middle(&probe).unwrap_or(line_height / 2.0);
+    let middle = paint::cap_middle(ui.ctx(), &probe);
     let top = fastframe_text::snap_to_pixels(rect.center().y - middle, ui.ctx().pixels_per_point());
     let field_rect = Rect::from_min_max(
         pos2(rect.left() + 34.0, top),
@@ -1159,48 +1142,10 @@ pub fn search_field(
 /// Switch that shows its state by shape as well as colour: off is an
 /// outlined track with a small grey knob, on a filled track with a larger
 /// white knob carrying a check (WCAG 1.4.1).
-pub fn switch(ui: &mut Ui, palette: &Palette, on: &mut bool) -> egui::Response {
-    let size = vec2(40.0, 22.0);
-    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
-    if response.clicked() {
-        *on = !*on;
-        response.mark_changed();
-    }
-    if ui.is_rect_visible(rect) {
-        let t = ui.ctx().animate_bool(response.id, *on);
-        let fill = egui::lerp(
-            egui::Rgba::from(palette.surface_active)..=egui::Rgba::from(palette.accent),
-            t,
-        );
-        let radius = rect.height() / 2.0;
-        ui.painter().rect_filled(rect, radius, Color32::from(fill));
-        // The outline keeps the off track visible on a light panel.
-        if t < 1.0 {
-            ui.painter().rect_stroke(
-                rect,
-                radius,
-                Stroke::new(1.5, palette.secondary.gamma_multiply(1.0 - t)),
-                egui::StrokeKind::Inside,
-            );
-        }
-        let center = pos2(
-            egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t),
-            rect.center().y,
-        );
-        let knob = egui::lerp(
-            egui::Rgba::from(palette.secondary)..=egui::Rgba::from(Color32::WHITE),
-            t,
-        );
-        ui.painter()
-            .circle_filled(center, egui::lerp(6.0..=8.0, t), Color32::from(knob));
-        if t > 0.5 {
-            let check = Rect::from_center_size(center, Vec2::splat(12.0));
-            Icon::Check
-                .image(palette.accent.gamma_multiply((t - 0.5) * 2.0), 12.0)
-                .paint_at(ui, check);
-        }
-    }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+/// fastframe-ui's toggle, which the look draws as ZapFast's switch.
+pub fn switch(ui: &mut Ui, on: &mut bool) -> egui::Response {
+    ui.add(fastframe_ui::Toggle::without_label(on).style(&fastframe_ui::toggle_styles::Switch))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// The author's website, linked from the credit line.
@@ -1296,13 +1241,8 @@ pub fn highlight_card(ui: &Ui, palette: &Palette, card: Rect, color: Color32) {
     // flat panel, and a hovered row should not jump out.
     let mut shadow = palette.bubble_shadow();
     shadow.color = shadow.color.gamma_multiply(0.6);
-    ui.painter().add(shadow.as_shape(card, radius));
-    ui.painter().rect_filled(
-        card.translate(vec2(0.0, -theme::RAISED_EDGE)),
-        radius,
-        palette.raised_edge(color),
-    );
-    ui.painter().rect_filled(card, radius, color);
+    let edge = palette.raised_edge(color);
+    paint::raised_rect(ui.painter(), card, radius, color, shadow, edge);
 }
 
 /// A round check box for a picking list, as WhatsApp draws one: an outlined
@@ -1498,12 +1438,7 @@ fn shadow_mesh(palette: &Palette, rect: Rect, dark: [bool; 4]) -> egui::Shape {
     egui::Shape::mesh(mesh)
 }
 
-/// The side a message bubble's tail points to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Side {
-    Left,
-    Right,
-}
+pub use fastframe_ui::paint::Side;
 
 /// Corner radius of a message bubble.
 pub const BUBBLE_RADIUS: u8 = 10;
@@ -1605,9 +1540,8 @@ pub fn bubble_shape(
     egui::Shape::Vec(shapes)
 }
 
-/// The text size Messages lays its balloons out for on the Mac: ChatKit's
-/// `CKUIBehaviorMac.balloonTextFont` is the 13 pt system font.
-pub const MESSAGES_TEXT_SIZE: f32 = 13.0;
+pub use fastframe_ui::paint::{MESSAGES_TEXT_SIZE, messages_balloon};
+
 /// The size of a message's text in ZapFast, every theme alike.
 pub const MESSAGE_TEXT_SIZE: f32 = 14.5;
 /// How much larger than Messages' own a ZapFast balloon is drawn: its
@@ -1618,335 +1552,18 @@ pub const MESSAGES_SCALE: f32 = MESSAGE_TEXT_SIZE / MESSAGES_TEXT_SIZE;
 /// line's corner, [`balloon::PILL_RADIUS`] at [`MESSAGES_SCALE`], rounded.
 pub const MESSAGES_BUBBLE_RADIUS: u8 = 15;
 
-/// Apple's message balloon, as the vector artwork ChatKit masks Messages'
-/// balloons with on the Mac: the `mac-bubble`, `mac-bubble-tailless` and
-/// `mac-bubble-multiline` images of
-/// `/System/iOSSupport/System/Library/PrivateFrameworks/ChatKit.framework/Resources/Assets.car`
-/// (macOS 27, build 26A428), read with `assetutil --info` for their sizes and
-/// stretch insets, their PDF paths copied number for number. Lengths are
-/// Messages' points at its 13 pt text; x runs out of the balloon toward the
-/// tail, y up from the balloon's bottom edge, as in the PDFs.
-///
-/// The images are 43 points wide, a 38 point body and 5 points beside it for
-/// the tail, tailless ones too, so a run's balloons line their bodies up. A
-/// single line is 27 points high with circular 13.5 point corners; the
-/// multi-line image swaps them for Apple's continuous corner, 14 points each
-/// way. Both stretch only between their corners, so the body's straight
-/// edges grow and the corners and tail keep their size.
+/// Apple's measurements of its Messages balloon, at its 13 pt text, that
+/// the tests hold fastframe-ui's [`messages_balloon`] to.
 pub mod balloon {
-    /// One step of an outline: a straight line or a cubic Bézier curve to a
-    /// point, its control points before it.
-    #[derive(Clone, Copy, Debug)]
-    pub enum Step {
-        Line([f32; 2]),
-        Cubic([f32; 2], [f32; 2], [f32; 2]),
-    }
-
-    /// A single line's corner radius (`mac-bubble.pdf`: `0 13.5 m` to
-    /// `13.5 27`).
+    /// A single line's corner radius: half the 27 point line.
     pub const PILL_RADIUS: f32 = 13.5;
-    /// How far a multi-line balloon's continuous corner reaches along each
-    /// edge (`mac-bubble-multiline.pdf`: `14 0` to `0 14`).
+    /// A multi-line balloon's continuous corner, this far each way.
     pub const CORNER: f32 = 14.0;
-    /// Where a circular corner's control points sit, as a share of its
-    /// radius from the corner: Apple's own `6.044156` of `13.5`.
-    pub const ARC_HANDLE: f32 = 6.044_156 / 13.5;
-    /// A continuous corner from the point [`CORNER`] along one edge to the
-    /// point as far along the other, `[along the first, along the second]`
-    /// from the corner itself. Three cubics, symmetric about the diagonal.
-    pub const CONTINUOUS: [Step; 3] = [
-        Step::Cubic(
-            [11.29805, 0.0],
-            [8.841_847, 0.654_906_2],
-            [6.767_773, 1.828_331],
-        ),
-        Step::Cubic(
-            [4.693_699, 3.001_756],
-            [3.001_756, 4.693_699],
-            [1.828_331, 6.767_773],
-        ),
-        Step::Cubic([0.654_906_2, 8.841_847], [0.0, 11.29805], [0.0, 14.0]),
-    ];
-    /// How high above the bottom edge the side leaves its straight line and
-    /// curls into the tail.
+    /// How far above the balloon's bottom edge the tail leaves its side.
     pub const TAIL_RISE: f32 = 7.5;
-    /// The tail, from [`TAIL_RISE`] up the side to its tip and back along
-    /// its underside to the bottom edge, 2 points out: identical in the
-    /// single- and multi-line images. The 0.9314 line is Apple's.
-    pub const TAIL: [Step; 5] = [
-        Step::Cubic([0.0, 6.097_317], [0.27846, 4.847_764], [0.79683, 3.789_906]),
-        Step::Line([0.9314, 3.529_458]),
-        Step::Cubic(
-            [1.53598, 2.418_347],
-            [2.41835, 1.535_982],
-            [3.52946, 0.931_395_6],
-        ),
-        Step::Cubic(
-            [3.92285, 0.717_337_5],
-            [4.34493, 0.538_100_6],
-            [TIP[0], TIP[1]],
-        ),
-        Step::Cubic([3.9079, 0.138_131_4], [2.97008, 0.0], [2.0, 0.0]),
-    ];
-    /// The tail's tip: how far past the body's side it reaches, and how
-    /// high above the bottom edge.
+    /// The tail's tip: how far out past the body's side and how far up from
+    /// its bottom edge.
     pub const TIP: [f32; 2] = [4.7935, 0.395_861_1];
-    /// Under a single line's tail, the notch back up into the body and its
-    /// rounded corner down to the bottom edge, [`PILL_RADIUS`] in.
-    pub const PILL_NOTCH: [Step; 2] = [
-        Step::Cubic(
-            [-0.76855, 0.0],
-            [-3.27432, 1.125_069],
-            [-5.08506, 2.942_948],
-        ),
-        Step::Cubic([-7.39191, 1.101_345], [-10.31734, 0.0], [-PILL_RADIUS, 0.0]),
-    ];
-    /// The same notch under several lines, which joins the continuous
-    /// corner's last two curves, [`CORNER`] in.
-    pub const MULTILINE_NOTCH: [Step; 3] = [
-        Step::Cubic(
-            [-0.77363, 0.0],
-            [-3.28353, 1.129_208],
-            [-5.09503, 2.952_977],
-        ),
-        Step::Cubic(
-            [-5.61882, 2.537_802],
-            [-6.17784, 2.162_092],
-            [-6.76777, 1.828_331],
-        ),
-        Step::Cubic([-8.84185, 0.654_906_2], [-11.29805, 0.0], [-CORNER, 0.0]),
-    ];
-    /// The body of the single-line image: 38 by 27 points.
-    pub const PILL_SIZE: [f32; 2] = [38.0, 27.0];
-    /// The tallest balloon still drawn as a single line. Messages picks the
-    /// image by its line count: one line of its 13 pt text is 29.3 points
-    /// high with the 7 point insets above and below it
-    /// (`CKUIBehaviorMac.textBalloonPillContentInsets`), two are 44.6; ZapFast
-    /// splits the difference.
-    pub const SINGLE_LINE_MAX: f32 = 37.0;
-}
-
-/// The outline of a Messages balloon whose body fills `rect`, clockwise on
-/// screen, flattened to points: Apple's corners, and with `tail` its curl out
-/// of the bottom corner on that side, reaching [`balloon::TIP`] past it. All
-/// lengths are Apple's times `scale`, shrunk together for a balloon too small
-/// for them, so the outline never crosses itself.
-pub fn messages_balloon(rect: Rect, tail: Option<Side>, scale: f32) -> Vec<egui::Pos2> {
-    use balloon::Step;
-    let multiline = rect.height() > balloon::SINGLE_LINE_MAX * scale;
-    // A single line is at least the image's own height; anything smaller,
-    // or narrower than two corners, takes all of Apple's lengths down
-    // together.
-    let fit = if multiline {
-        2.0 * balloon::CORNER
-    } else {
-        balloon::PILL_SIZE[1]
-    };
-    let scale = scale
-        .min(rect.height() / fit)
-        .min(rect.width() / fit)
-        .max(0.0);
-    let (left, top, right, bottom) = (rect.left(), rect.top(), rect.right(), rect.bottom());
-    let mut points = Vec::new();
-    // A corner from the point `reach` along `first` from `corner` to the
-    // point as far along `second`.
-    let corner = |points: &mut Vec<egui::Pos2>, at: egui::Pos2, first: Vec2, second: Vec2| {
-        let place = |[a, b]: [f32; 2]| at + first * (a * scale) + second * (b * scale);
-        if multiline {
-            let start = place([balloon::CORNER, 0.0]);
-            trace(points, start, &balloon::CONTINUOUS, place);
-        } else {
-            let r = balloon::PILL_RADIUS;
-            let h = r * balloon::ARC_HANDLE;
-            let start = place([r, 0.0]);
-            trace(
-                points,
-                start,
-                &[Step::Cubic([h, 0.0], [0.0, h], [0.0, r])],
-                place,
-            );
-        }
-    };
-    // Drawn with the tail on the right, then mirrored for the left.
-    let side = tail.unwrap_or(Side::Right);
-    // Top left, from the left side to the top edge, then top right.
-    corner(&mut points, pos2(left, top), vec2(0.0, 1.0), vec2(1.0, 0.0));
-    corner(
-        &mut points,
-        pos2(right, top),
-        vec2(-1.0, 0.0),
-        vec2(0.0, 1.0),
-    );
-    if tail.is_some() {
-        // Down the side into the tail, and under it back to the bottom
-        // edge. Apple's y runs up from the bottom edge.
-        let place = |[x, y]: [f32; 2]| pos2(right + x * scale, bottom - y * scale);
-        let start = place([0.0, balloon::TAIL_RISE]);
-        points.push(start);
-        trace(&mut points, start, &balloon::TAIL, place);
-        let notch: &[Step] = if multiline {
-            &balloon::MULTILINE_NOTCH
-        } else {
-            &balloon::PILL_NOTCH
-        };
-        trace(&mut points, place([2.0, 0.0]), notch, place);
-    } else {
-        corner(
-            &mut points,
-            pos2(right, bottom),
-            vec2(0.0, -1.0),
-            vec2(-1.0, 0.0),
-        );
-    }
-    corner(
-        &mut points,
-        pos2(left, bottom),
-        vec2(1.0, 0.0),
-        vec2(0.0, -1.0),
-    );
-    // Straight edges join the corners; drop the points that repeat where
-    // one curve ends and the next begins, the last one included.
-    points.dedup_by(|b, a| a.distance(*b) < 1e-4);
-    if points
-        .last()
-        .is_some_and(|last| last.distance(points[0]) < 1e-4)
-    {
-        points.pop();
-    }
-    if side == Side::Left {
-        for point in &mut points {
-            point.x = left + right - point.x;
-        }
-        // Clockwise either way.
-        points.reverse();
-    }
-    points
-}
-
-/// Appends `steps` from `start`, placed by `place`, as points: each curve
-/// cut into chords about two points long.
-fn trace(
-    points: &mut Vec<egui::Pos2>,
-    start: egui::Pos2,
-    steps: &[balloon::Step],
-    place: impl Fn([f32; 2]) -> egui::Pos2,
-) {
-    let mut from = start;
-    if points.last().is_none_or(|last| last.distance(start) > 1e-4) {
-        points.push(start);
-    }
-    for step in steps {
-        match *step {
-            balloon::Step::Line(to) => {
-                from = place(to);
-                points.push(from);
-            }
-            balloon::Step::Cubic(b, c, d) => {
-                let (b, c, d) = (place(b), place(c), place(d));
-                let length = from.distance(b) + b.distance(c) + c.distance(d);
-                let count = ((length / 2.0).ceil() as usize).clamp(1, 16);
-                points.extend((1..=count).map(|i| {
-                    let t = i as f32 / count as f32;
-                    let u = 1.0 - t;
-                    (from.to_vec2() * (u * u * u)
-                        + b.to_vec2() * (3.0 * u * u * t)
-                        + c.to_vec2() * (3.0 * u * t * t)
-                        + d.to_vec2() * (t * t * t))
-                        .to_pos2()
-                }));
-                from = d;
-            }
-        }
-    }
-}
-
-/// Fills a simple polygon, convex or not, in the colour `color` gives each
-/// point: triangulated by ear clipping, with a strip `feather` points wide
-/// around it that fades to clear, as egui anti-aliases its own shapes. The
-/// fill and its edge are one mesh, so no seam can open between them at any
-/// scale. A colour that changes linearly over the polygon, such as a
-/// vertical gradient, comes out exact, whatever the triangles.
-fn fill_outline(
-    points: &[egui::Pos2],
-    color: impl Fn(egui::Pos2) -> Color32,
-    feather: f32,
-) -> egui::Mesh {
-    let count = points.len();
-    let mut mesh = egui::Mesh::default();
-    if count < 3 {
-        return mesh;
-    }
-    let area: f32 = (0..count)
-        .map(|i| {
-            let (a, b) = (points[i], points[(i + 1) % count]);
-            a.x * b.y - b.x * a.y
-        })
-        .sum();
-    // Positive on screen, where y grows down, for a clockwise outline.
-    let winding = area.signum();
-    for i in 0..count {
-        let (previous, point, next) = (
-            points[(i + count - 1) % count],
-            points[i],
-            points[(i + 1) % count],
-        );
-        let outward = |from: egui::Pos2, to: egui::Pos2| {
-            let along = (to - from).normalized();
-            vec2(along.y, -along.x) * winding
-        };
-        let (before, after) = (outward(previous, point), outward(point, next));
-        let normal = (before + after).normalized();
-        // Keep the strip's width along both edges at a corner.
-        let scale = 1.0 / normal.dot(before).max(0.5);
-        let offset = normal * (feather / 2.0) * scale;
-        mesh.colored_vertex(point - offset, color(point));
-        mesh.colored_vertex(point + offset, Color32::TRANSPARENT);
-    }
-    // The edge strip: inner vertices are even, their faded partners odd.
-    for i in 0..count as u32 {
-        let next = (i + 1) % count as u32;
-        mesh.add_triangle(2 * i, 2 * next, 2 * next + 1);
-        mesh.add_triangle(2 * i, 2 * next + 1, 2 * i + 1);
-    }
-    for [a, b, c] in ear_clip(points, winding) {
-        mesh.add_triangle(2 * a, 2 * b, 2 * c);
-    }
-    mesh
-}
-
-/// Triangles covering a simple polygon whose vertices wind as `winding`
-/// says, by clipping its ears one at a time.
-fn ear_clip(points: &[egui::Pos2], winding: f32) -> Vec<[u32; 3]> {
-    let cross =
-        |a: egui::Pos2, b: egui::Pos2, c: egui::Pos2| (b - a).x * (c - b).y - (b - a).y * (c - b).x;
-    let inside = |p: egui::Pos2, a: egui::Pos2, b: egui::Pos2, c: egui::Pos2| {
-        let (d1, d2, d3) = (cross(a, b, p), cross(b, c, p), cross(c, a, p));
-        d1 * winding > 0.0 && d2 * winding > 0.0 && d3 * winding > 0.0
-    };
-    let mut left: Vec<usize> = (0..points.len()).collect();
-    let mut triangles = Vec::with_capacity(points.len().saturating_sub(2));
-    while left.len() > 3 {
-        let n = left.len();
-        let ear = (0..n).find(|&i| {
-            let (a, b, c) = (left[(i + n - 1) % n], left[i], left[(i + 1) % n]);
-            cross(points[a], points[b], points[c]) * winding >= 0.0
-                && !left
-                    .iter()
-                    .filter(|&&j| j != a && j != b && j != c)
-                    .any(|&j| inside(points[j], points[a], points[b], points[c]))
-        });
-        // A polygon always has an ear; rounding could hide it, and a fan
-        // then covers what is left rather than looping.
-        let Some(i) = ear else {
-            triangles.extend((1..n - 1).map(|k| [left[0], left[k], left[k + 1]].map(|v| v as u32)));
-            return triangles;
-        };
-        let (a, b, c) = (left[(i + n - 1) % n], left[i], left[(i + 1) % n]);
-        triangles.push([a, b, c].map(|v| v as u32));
-        left.remove(i);
-    }
-    triangles.push([left[0], left[1], left[2]].map(|v| v as u32));
-    triangles
 }
 
 /// A triangle in `color` that fades out over `blur` points around its
@@ -2003,14 +1620,8 @@ pub fn chip(ui: &mut Ui, palette: &Palette, label: &str) -> egui::Response {
         } else {
             palette.panel
         };
-        ui.painter()
-            .add(palette.bubble_shadow().as_shape(rect, radius));
-        ui.painter().rect_filled(
-            rect.translate(vec2(0.0, -theme::RAISED_EDGE)),
-            radius,
-            palette.raised_edge(fill),
-        );
-        ui.painter().rect_filled(rect, radius, fill);
+        let (shadow, edge) = (palette.bubble_shadow(), palette.raised_edge(fill));
+        paint::raised_rect(ui.painter(), rect, radius, fill, shadow, edge);
         ui.painter().galley(
             rect.center() - galley.size() / 2.0,
             galley,
@@ -2564,32 +2175,48 @@ mod tests {
         assert_eq!(reach(&below, |v| v.pos.y), reach(&beside, |v| v.pos.x));
     }
 
-    /// Sent shows one tick and delivered or read two, drawn from our own
-    /// glyphs, where the second tick reaches as high as the first (#249).
+    /// Sent shows one tick and delivered, read or played two, where the
+    /// second tick reaches as high as the first (#249); sending shows a
+    /// clock and failure an alert.
     #[test]
-    fn delivery_ticks_are_our_own_equal_height_glyphs() {
-        assert_eq!(tick_icon(Delivery::Sent), Some(Icon::DeliveryTick));
+    fn delivery_ticks_are_equal_height_strokes() {
+        assert_eq!(tick_status(Delivery::None), None);
+        assert_eq!(tick_status(Delivery::Pending), Some(MessageStatus::Sending));
+        assert_eq!(tick_status(Delivery::Failed), Some(MessageStatus::Failed));
+        let rect = Rect::from_min_size(pos2(10.0, 10.0), Vec2::splat(16.0));
+        // The left and top of each stroke a status paints.
+        let strokes = |status: Delivery| {
+            let mark = tick_status(status).expect("a mark");
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                paint::message_status(ui.painter(), rect, mark, Color32::WHITE);
+            });
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Mesh(mesh) => Some(
+                        mesh.vertices
+                            .iter()
+                            .fold((f32::MAX, f32::MAX), |(left, top), vertex| {
+                                (left.min(vertex.pos.x), top.min(vertex.pos.y))
+                            }),
+                    ),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(strokes(Delivery::Sent).len(), 1, "one tick");
         for status in [Delivery::Delivered, Delivery::Read, Delivery::Played] {
-            assert_eq!(tick_icon(status), Some(Icon::DeliveryTicks));
+            let ticks = strokes(status);
+            assert_eq!(ticks.len(), 2, "{status:?}: two ticks");
+            assert!(
+                (ticks[0].1 - ticks[1].1).abs() < 0.01,
+                "{status:?}: both ticks are as tall: {ticks:?}"
+            );
+            assert!(ticks[1].0 > ticks[0].0, "the second tick sits to the right");
         }
-        assert_eq!(tick_icon(Delivery::None), None);
-        let svg = include_str!("../../assets/icons/delivery-ticks.svg");
-        let tops: Vec<(f32, f32)> = svg
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("<path d=\"M"))
-            .map(|path| {
-                let numbers: Vec<f32> = path
-                    .split(['"', ' '])
-                    .take(6)
-                    .map(|number| number.parse().expect("a coordinate"))
-                    .collect();
-                // The long arm ends at the path's last point, its top.
-                (numbers[4], numbers[5])
-            })
-            .collect();
-        assert_eq!(tops.len(), 2, "two ticks");
-        assert_eq!(tops[0].1, tops[1].1, "both ticks are as tall: {tops:?}");
-        assert!(tops[1].0 > tops[0].0, "the second tick sits to the right");
     }
 
     /// A raised frame lies on its edge: one point higher, under its fill, in
@@ -2984,7 +2611,15 @@ mod tests {
             let area = |a: egui::Pos2, b: egui::Pos2, c: egui::Pos2| {
                 ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() / 2.0
             };
-            let triangles = ear_clip(&outline, 1.0);
+            // The fill's triangles: those among the inner vertices, which
+            // are even, apart from the feathered edge strip's.
+            let fill = fill_outline(&outline, |_| Color32::WHITE, 1.0);
+            let triangles: Vec<[u32; 3]> = fill
+                .indices
+                .chunks(3)
+                .filter(|t| t.iter().all(|i| i % 2 == 0))
+                .map(|t| [t[0] / 2, t[1] / 2, t[2] / 2])
+                .collect();
             assert_eq!(triangles.len(), outline.len() - 2);
             let covered: f32 = triangles
                 .iter()
@@ -3060,9 +2695,11 @@ mod tests {
     fn switch_shapes(on: bool) -> (f32, f32) {
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
+        // The look draws ZapFast's switch; `theme::apply` sets it in the app.
+        crate::ui::look::install(&ctx, &crate::theme::Palette::light());
         let mut value = on;
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            switch(ui, &crate::theme::Palette::light(), &mut value);
+            switch(ui, &mut value);
         });
         output.textures_delta.clear();
         let mut knob = 0.0_f32;

@@ -4792,12 +4792,12 @@ mod tests {
         output.textures_delta.clear();
     }
 
-    /// Two contacts typing in the open group keep the window drawing about
-    /// 30 times a second, and only about ten while a screen reader is
-    /// attached: at the display's rate its thread could not answer the
-    /// reader's window messages in time.
+    /// Two contacts typing in the open group keep the window drawing ten
+    /// times a second, with a screen reader attached or not: at the
+    /// display's rate a reader's window messages could not be answered in
+    /// time, and the dots step no faster than a spinner.
     #[test]
-    fn a_contact_typing_steps_the_window_only_with_a_screen_reader() {
+    fn a_contact_typing_steps_the_window_ten_times_a_second() {
         let run = |reader: bool| {
             let mut app = app();
             apply_flags(&mut app, Some("typers"));
@@ -4806,7 +4806,7 @@ mod tests {
             if reader {
                 ctx.enable_accesskit();
             }
-            let mut delay = std::time::Duration::MAX;
+            let mut frame_asked = fastframe_ui::motion::RequestedFrame::default();
             // Avatars and media load on threads that ask for a frame when
             // they finish; measure once three frames in a row had none
             // pending. A load marks itself ready before its thread asks for
@@ -4815,7 +4815,9 @@ mod tests {
             // has not settled either.
             let mut settled = 0;
             for frame in 0..400 {
-                if ctx.has_pending_images() || delay.is_zero() {
+                if ctx.has_pending_images()
+                    || frame_asked.delay.is_some_and(|delay| delay.is_zero())
+                {
                     settled = 0;
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 } else {
@@ -4837,28 +4839,26 @@ mod tests {
                     app.background_frame(&ctx);
                     app.frame_ui(ui);
                 });
+                frame_asked = fastframe_ui::motion::requested_frame(&ctx, &output);
                 output.textures_delta.clear();
-                delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
             }
-            (delay, ctx.repaint_causes())
+            frame_asked
         };
-        let from_the_dots = |causes: &[egui::RepaintCause]| {
-            causes
-                .iter()
-                .any(|cause| cause.file.ends_with("conversation.rs"))
-        };
-        let (plain, causes) = run(false);
+        // The dots are a busy indicator, and the only thing still asking.
+        let plain = run(false);
+        let delay = plain.indicator.expect("the dots asked for a frame");
+        assert_eq!(plain.delay, plain.indicator, "{plain:?}");
         assert!(
-            plain.abs_diff(crate::motion::LOOP_FRAME) < std::time::Duration::from_millis(1),
-            "{plain:?}: {causes:?}"
+            delay > std::time::Duration::ZERO && delay <= crate::motion::STEP,
+            "{plain:?}"
         );
-        assert!(from_the_dots(&causes), "{causes:?}");
-        let (stepped, causes) = run(true);
+        let stepped = run(true);
+        let delay = stepped.indicator.expect("the dots asked for a frame");
+        assert_eq!(stepped.delay, stepped.indicator, "{stepped:?}");
         assert!(
-            stepped > std::time::Duration::from_millis(75) && stepped <= crate::motion::STEP,
-            "{stepped:?}: {causes:?}"
+            delay > std::time::Duration::from_millis(75) && delay <= crate::motion::STEP,
+            "{stepped:?}"
         );
-        assert!(from_the_dots(&causes), "{causes:?}");
     }
 
     /// A sent message moves its chat up, and a chat list within a row of the
@@ -6557,6 +6557,76 @@ mod tests {
                     "clicking cannot change the state before the server answers"
                 );
             }
+        }
+    }
+
+    /// Menu rows draw their icons dimmer than their labels, in the
+    /// palette's secondary ink, as ZapFast's menus always have.
+    #[test]
+    fn menu_icons_are_dimmer_than_their_labels() {
+        fn icons_in(shapes: &[egui::epaint::ClippedShape], color: egui::Color32) -> usize {
+            fn count(shape: &egui::Shape, color: egui::Color32) -> usize {
+                match shape {
+                    egui::Shape::Vec(shapes) => {
+                        shapes.iter().map(|shape| count(shape, color)).sum()
+                    }
+                    // An icon is a textured rectangle (or mesh) tinted its
+                    // colour; text draws from the font atlas.
+                    egui::Shape::Rect(rect) if rect.brush.is_some() && rect.fill == color => 1,
+                    egui::Shape::Mesh(mesh)
+                        if mesh.texture_id != egui::TextureId::default()
+                            && mesh
+                                .vertices
+                                .first()
+                                .is_some_and(|vertex| vertex.color == color) =>
+                    {
+                        1
+                    }
+                    _ => 0,
+                }
+            }
+            shapes
+                .iter()
+                .map(|clipped| count(&clipped.shape, color))
+                .sum()
+        }
+        for theme in ["chat", "chat,light"] {
+            let mut app = app();
+            apply_flags(&mut app, Some(theme));
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            let frame = |app: &mut App, time: f64| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        time: Some(time),
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1180.0, 780.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| app.frame_ui(ui),
+                );
+                output.textures_delta.clear();
+                output.shapes
+            };
+            let mut closed = Vec::new();
+            for step in 0..10 {
+                closed = frame(&mut app, f64::from(step) * 0.1);
+            }
+            // The palette as the frames applied it (the light flag takes effect
+            // then).
+            let secondary = app.palette.secondary;
+            apply_flags(&mut app, Some("chat-header-menu"));
+            let mut open = Vec::new();
+            for step in 10..30 {
+                open = frame(&mut app, f64::from(step) * 0.1);
+            }
+            let in_menu = icons_in(&open, secondary).saturating_sub(icons_in(&closed, secondary));
+            assert!(
+                in_menu >= 8,
+                "{theme}: {in_menu} menu icons in the secondary ink"
+            );
         }
     }
 
@@ -13825,7 +13895,7 @@ mod tests {
         else {
             panic!("uploaded bounded preview")
         };
-        assert_eq!(texture.size(), [1024, 512]);
+        assert_eq!(texture.resolution(), [1024, 512]);
         let new_ctx = egui::Context::default();
         app.attach(&new_ctx);
         render(&mut app, &new_ctx);
@@ -13836,7 +13906,7 @@ mod tests {
         else {
             panic!("preview reuploaded to the new window")
         };
-        assert_eq!(texture.size(), [1024, 512]);
+        assert_eq!(texture.resolution(), [1024, 512]);
         assert!(new_ctx.tex_manager().read().meta(texture.id()).is_some());
     }
 
@@ -16421,12 +16491,18 @@ mod tests {
     fn preview_navigation_stays_at_the_stage_edges() {
         fn controls(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Rect> {
             fn collect(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
+                // The arrows are round buttons: 40-point squares rounded to
+                // their full height.
                 match shape {
-                    egui::Shape::Circle(circle) if (circle.radius - 20.0).abs() < 1.1 => {
-                        out.push(egui::Rect::from_center_size(
-                            circle.center,
-                            egui::Vec2::splat(40.0),
-                        ));
+                    egui::Shape::Rect(button)
+                        if (button.rect.width() - 40.0).abs() < 1.1
+                            && (button.rect.height() - 40.0).abs() < 1.1
+                            && button.corner_radius.nw >= 19
+                            && button.brush.is_none()
+                            && button.blur_width == 0.0
+                            && button.fill.a() > 0 =>
+                    {
+                        out.push(button.rect);
                     }
                     egui::Shape::Vec(shapes) => {
                         for shape in shapes {
@@ -22862,8 +22938,7 @@ mod tests {
             for _ in 0..3 {
                 shapes = frame_sized(&mut app, &ctx, 780.0, Vec::new());
             }
-            let menu = ctx
-                .memory(|memory| memory.area_rect(crate::ui::chats::chat_menu_id(&chat)))
+            let menu = fastframe_ui::Menu::rect(&ctx, crate::ui::chats::chat_menu_id(&chat))
                 .expect("the menu is open");
             // A galley keeps its whole text when its end is cut off: the
             // ellipsis is its last glyph.
@@ -22912,6 +22987,41 @@ mod tests {
                 .map(|(text, _)| *text)
                 .collect();
             assert!(cut.is_empty(), "{locale:?}: {cut:?}");
+        }
+    }
+
+    /// The chat list's menu is tall enough for all its rows: the last one
+    /// is drawn whole, not cut off by the menu's edge.
+    #[test]
+    fn the_chat_menu_shows_its_last_row_whole() {
+        for height in [780.0, 900.0] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            render(&mut app, &ctx);
+            let chat = sample_ids()[0].to_owned();
+            app.open_chat_menu = Some(chat.clone());
+            let mut shapes = Vec::new();
+            for _ in 0..4 {
+                shapes = frame_sized(&mut app, &ctx, height, Vec::new());
+            }
+            let menu = fastframe_ui::Menu::rect(&ctx, crate::ui::chats::chat_menu_id(&chat))
+                .expect("the menu is open");
+            let (clip, text) = shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text)
+                        if text.galley.text() == "Delete chat" && menu.contains(text.pos) =>
+                    {
+                        Some((clipped.clip_rect, text.visual_bounding_rect()))
+                    }
+                    _ => None,
+                })
+                .expect("the menu lists Delete chat");
+            assert!(
+                clip.contains_rect(text) && menu.contains_rect(text),
+                "at {height}: Delete chat at {text:?}, clipped to {clip:?}, menu {menu:?}"
+            );
         }
     }
 
@@ -22969,13 +23079,13 @@ mod tests {
             assert!(find(&shapes, old).is_none(), "{old} is not a menu row");
         }
         let mute = find(&shapes, "Mute").expect("the menu has a Mute row");
-        for _ in 0..4 {
-            shapes = frame_sized(
-                &mut app,
-                &ctx,
-                780.0,
-                vec![egui::Event::PointerMoved(mute.center())],
-            );
+        // fastframe's menu follows a pointer that moves, as a real one does
+        // onto a row: arrive from a little to the left.
+        for at in [mute.center() - egui::vec2(4.0, 0.0), mute.center()]
+            .into_iter()
+            .chain([mute.center(); 2])
+        {
+            shapes = frame_sized(&mut app, &ctx, 780.0, vec![egui::Event::PointerMoved(at)]);
         }
         for choice in ["8 hours", "1 week"] {
             assert!(
@@ -24138,8 +24248,11 @@ mod tests {
                         .into_iter()
                         .find(|(_, _, rect)| pill.contains(rect.center()))
                         .expect("the hint is painted in the field");
+                    // egui 0.38 snaps typed text to the pixel grid and
+                    // not the hint, which at 1.5x leaves them a hundredth
+                    // of a point apart: far under a pixel.
                     assert!(
-                        (hint.top() - galley.top()).abs() < 0.01,
+                        (hint.top() - galley.top()).abs() < 0.05,
                         "at {scale}x the hint starts at {}, typed text at {}",
                         hint.top(),
                         galley.top()
@@ -24167,7 +24280,13 @@ mod tests {
                     ink_at = Some(galley.top());
                 }
             }
-            assert_eq!(ink_at, hint_at, "at {scale}x hint and text share a line");
+            // As above, the pixel grid leaves them up to a few hundredths
+            // of a point apart at a fractional scale.
+            let (ink, hint) = (ink_at.expect("text drawn"), hint_at.expect("hint drawn"));
+            assert!(
+                (ink - hint).abs() < 0.05,
+                "at {scale}x hint and text share a line: {ink} and {hint}"
+            );
         }
     }
 
@@ -25370,7 +25489,7 @@ mod tests {
                 data.get_temp::<egui::TextureHandle>(egui::Id::unique(("zapfast-mark", 44_usize)))
             })
             .expect("the mark was drawn at 44 pixels");
-        assert_eq!(texture.size(), [44, 44]);
+        assert_eq!(texture.resolution(), [44, 44]);
     }
 
     /// The shortcuts dialog stays inside the window: two columns where the
@@ -27800,7 +27919,10 @@ mod call_preview_tests {
             "a video preview has both pictures"
         );
         assert_eq!(
-            screen.call_remote_frame.as_ref().map(|frame| frame.size),
+            screen
+                .call_remote_frame
+                .as_ref()
+                .map(|frame| frame.resolution()),
             Some([540, 720]),
             "the peer's picture keeps the shape a portrait phone sends"
         );

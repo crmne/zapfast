@@ -432,7 +432,6 @@ fn run() -> eframe::Result<()> {
     );
     fastframe_shell::Shell::new(app, &waker)
         .start_hidden(start_hidden)
-        .idle(fastframe_tray::idle)
         .run(|lease| {
             let receipt = update_receipt.take();
             // The latest geometry lives in the app waiting in the shell, so
@@ -755,9 +754,9 @@ impl Shell {
         let Some(image) = image else {
             return;
         };
-        let [width, height] = [image.size[0] as u32, image.size[1] as u32];
+        let [width, height] = image.resolution().map(|side| side as u32);
         let pixels: Vec<u8> = image
-            .pixels
+            .pixels()
             .iter()
             .flat_map(|pixel| pixel.to_srgba_unmultiplied())
             .collect();
