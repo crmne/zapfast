@@ -60,6 +60,8 @@ pub fn full_show(app: &mut App, ui: &mut egui::Ui) {
 fn body(app: &mut App, ui: &mut egui::Ui) {
     if app.page == Page::Calls {
         super::calls::list(app, ui);
+    } else if app.page == Page::Updates {
+        super::updates::list(app, ui);
     } else {
         list(app, ui);
     }
@@ -190,7 +192,7 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
                             palette.text,
                             buttons_width,
                         );
-                    } else if app.page != Page::Calls && (app.show_archived || app.locked_folder) {
+                    } else if app.page == Page::Chats && (app.show_archived || app.locked_folder) {
                         if theme::icon_button(
                             ui,
                             Icon::ArrowLeft,
@@ -249,6 +251,8 @@ fn tab_title(app: &App, page: &Page) -> std::borrow::Cow<'static, str> {
     // translated, is one the template never hears of.
     if *page == Page::Calls {
         crate::i18n::gettext(app.locale, "Calls")
+    } else if *page == Page::Updates {
+        crate::i18n::gettext(app.locale, "Updates")
     } else {
         crate::i18n::gettext(app.locale, "Chats")
     }
@@ -286,6 +290,10 @@ fn new_call_header(app: &mut App, ui: &mut egui::Ui, title: f32, buttons: f32) {
 fn search_and_filters(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let width = ui.available_width();
+    if app.page == Page::Updates {
+        // Updates has no search: its list is one row per person.
+        return;
+    }
     if app.page == Page::Calls {
         let hint = crate::i18n::gettext(app.locale, "Search name or number");
         let (id, mut text) = if app.new_call {
@@ -342,6 +350,7 @@ fn search_and_filters(app: &mut App, ui: &mut egui::Ui) {
 enum HeaderButton {
     NewChat,
     NewCall,
+    NewStatus,
     HideList,
 }
 
@@ -374,6 +383,9 @@ fn header_buttons(ctx: &egui::Context, calls: bool) -> Vec<HeaderButton> {
 /// new-call list or the starred messages, whose Back leads out of them.
 fn list_header_buttons(app: &App, ctx: &egui::Context) -> Vec<HeaderButton> {
     let calls = app.page == Page::Calls;
+    if app.page == Page::Updates {
+        return vec![HeaderButton::NewStatus];
+    }
     if (calls && app.new_call) || (!calls && app.show_starred) {
         return Vec::new();
     }
@@ -421,6 +433,21 @@ fn header_button_row(app: &mut App, ui: &mut egui::Ui, buttons: &[HeaderButton],
                 .clicked()
                 {
                     app.actions.push(Action::ShowNewCall(true));
+                }
+            }
+            HeaderButton::NewStatus => {
+                if theme::icon_button(
+                    ui,
+                    Icon::SquarePen,
+                    HEADER_ICON,
+                    palette.secondary,
+                    palette.text,
+                    crate::i18n::gettext(app.locale, "New status").as_ref(),
+                )
+                .tab_stop(Stop::NewChat)
+                .clicked()
+                {
+                    app.actions.push(Action::ComposeStatus);
                 }
             }
             HeaderButton::HideList => {
@@ -534,7 +561,7 @@ fn macos_header(app: &mut App, ui: &mut egui::Ui) {
                         palette.text,
                         header_buttons_width(ui, &buttons),
                     );
-                } else if app.page != Page::Calls && (app.show_archived || app.locked_folder) {
+                } else if app.page == Page::Chats && (app.show_archived || app.locked_folder) {
                     if theme::icon_button(
                         ui,
                         Icon::ArrowLeft,

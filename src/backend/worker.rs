@@ -62,6 +62,7 @@ mod poll_history;
 mod polls;
 mod prefetch;
 mod star_recovery;
+mod statuses;
 mod sticker_pace;
 mod stickers;
 #[cfg(test)]
@@ -1364,6 +1365,7 @@ pub async fn run(
         stars_recovered,
         stars_recovering: false,
         downloads: HashSet::new(),
+        status_downloads: HashSet::new(),
         read_sync: ReadSync::default(),
         favorite_chats: Default::default(),
         poll_decrypting: 0,
@@ -2016,6 +2018,8 @@ struct Worker {
     stars_recovering: bool,
     /// Active attachment downloads by chat, message id, and carousel card.
     downloads: HashSet<(ChatId, String, Option<usize>)>,
+    /// Status pictures downloading now, by status id.
+    status_downloads: HashSet<String>,
     /// Serial forward in flight. The next send waits for the running one.
     forward_queue: Option<ForwardQueue<ForwardJob>>,
     call: Option<calls::CallRuntime>,
@@ -2350,6 +2354,7 @@ impl Worker {
                     | Event::ChatShared { .. }
                     | Event::ChatSharedChanged(_)
                     | Event::ChatMedia { .. }
+                    | Event::Statuses(_)
             )
         {
             return;
@@ -3839,6 +3844,8 @@ impl Worker {
         // The picker may have been sent an empty Received shelf meanwhile.
         self.emit_stickers();
         self.emit_starred();
+        // The Updates page was withheld with the other private content.
+        self.emit_statuses();
         // Answer the reads made while content was withheld, now that the
         // chat list they belong to has been sent.
         for page in std::mem::take(&mut self.withheld_pages) {
@@ -4198,6 +4205,7 @@ impl Worker {
                 full_name: None,
                 first_name: None,
                 push_name: None,
+                saved: false,
             });
         if contact.push_name.as_deref() == Some(push_name) {
             return;
@@ -5237,6 +5245,8 @@ impl Worker {
         // Reads for the unlinked account must not be answered for the next.
         self.withheld_pages.clear();
         self.early.clear();
+        // Downloads still running belong to the account that went away.
+        self.status_downloads.clear();
         self.privacy_reveal_at = None;
         self.privacy_attempts = 0;
         self.privacy_warned = false;
@@ -5267,9 +5277,13 @@ impl Worker {
             .filter(|first| name.is_some() && !first.is_empty());
         let contact = self.contacts.entry(id.clone()).or_insert_with(|| Contact {
             id: id.clone(),
+            saved: false,
             ..Contact::default()
         });
-        if contact.full_name == name && contact.first_name == first_name {
+        // This is the phone's address book, so the person is a saved contact.
+        let saved = !contact.saved;
+        contact.saved = true;
+        if contact.full_name == name && contact.first_name == first_name && !saved {
             return;
         }
         contact.full_name = name;
@@ -5612,6 +5626,7 @@ impl Worker {
     fn ingest(&mut self, message: &Arc<wa::Message>, info: &MessageInfo) {
         self.learn_source(&info.source);
         if info.source.chat.is_status_broadcast() {
+            self.ingest_status(message, info);
             return;
         }
         let Some(chat) = self.message_chat(info) else {
@@ -6931,6 +6946,7 @@ impl Worker {
                             full_name: None,
                             first_name: None,
                             push_name: None,
+                            saved: false,
                         });
                         // A channel may be titled `24-7`; only a direct chat's is a number.
                         let number_only = ChatKind::from_id(&id) == ChatKind::Direct
@@ -7857,6 +7873,42 @@ impl Worker {
                 self.emit_call_devices().await;
             }
             Command::LoadCallLog => self.emit_call_log(),
+            Command::LoadStatuses => self.emit_statuses(),
+            Command::SendStatusText { text, background } => self.send_status_text(text, background),
+            Command::SendStatusImage { path, caption } => self.send_status_image(path, caption),
+            Command::PickStatusImage { token } => self.pick_status_image(token),
+            Command::MarkStatusViewed {
+                id,
+                sender,
+                receipts,
+            } => self.mark_status_viewed(id, sender, receipts),
+            Command::RetryStatusImage { id } => self.retry_status_image(id),
+            Command::StatusPosted {
+                session,
+                id,
+                content,
+                background,
+            } => {
+                // A post that finished after a logout belongs to the account
+                // that went away, not the one linked now.
+                if session == self.account_session {
+                    self.status_posted(id, content, background);
+                }
+            }
+            Command::StatusDownloaded {
+                session,
+                id,
+                result,
+            } => {
+                if session == self.account_session {
+                    self.status_downloaded(id, result);
+                }
+            }
+            Command::StatusFailed { session, error } => {
+                if session == self.account_session {
+                    self.emit(Event::StatusFailed(error));
+                }
+            }
             Command::RefreshPoll { chat, message } => self.refresh_poll(chat, message),
             Command::PollHistoryFailed {
                 chat,
@@ -8903,6 +8955,8 @@ impl Worker {
                     full_name: Some(name.clone()),
                     first_name: first_name.filter(|first| !first.is_empty()),
                     push_name: None,
+                    // Saved here, through the phone's address book.
+                    saved: true,
                 };
                 if let Err(error) = self.archive.upsert_contact(&contact) {
                     log::warn!("could not store the contact: {error}");
@@ -16644,6 +16698,7 @@ mod tests {
             full_name: Some("Mary Ann Evans".into()),
             first_name: None,
             push_name: None,
+            saved: false,
         };
         worker.archive.upsert_contact(&contact).expect("stores");
         worker.contacts.insert(ID.into(), contact);
@@ -16699,6 +16754,7 @@ mod tests {
                 full_name: Some("Current Contact".into()),
                 first_name: None,
                 push_name: None,
+                saved: false,
             },
         );
         let mut message = message_quoting(SENDER, Some("+1 555 123 456 7"));
@@ -20237,6 +20293,7 @@ mod tests {
             full_name: full.map(Into::into),
             first_name: None,
             push_name: push.map(Into::into),
+            saved: false,
         };
         // The contact name wins over the profile name.
         worker.contacts.insert(
@@ -22069,6 +22126,7 @@ mod receipt_tests {
             stars_recovered: true,
             stars_recovering: false,
             downloads: HashSet::new(),
+            status_downloads: HashSet::new(),
             read_sync: ReadSync::default(),
             favorite_chats: Default::default(),
             poll_decrypting: 0,

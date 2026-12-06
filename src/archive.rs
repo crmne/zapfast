@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::model::{
     Chat, ChatKind, Contact, Content, Delivery, GroupSettings, LastMessage, MediaItem, Message,
+    StatusUpdate,
 };
 
 mod broadcast_lists;
@@ -170,6 +171,22 @@ CREATE TABLE IF NOT EXISTS contacts (
     full_name TEXT,
     push_name TEXT
 );
+-- Status (story) updates of the account, kept for their 24-hour life.
+-- `raw` is the post's own protobuf, kept so its picture can be downloaded
+-- again while the post is live.
+CREATE TABLE IF NOT EXISTS statuses (
+    id TEXT PRIMARY KEY,
+    sender TEXT NOT NULL,
+    sender_name TEXT,
+    timestamp INTEGER NOT NULL,
+    from_me INTEGER NOT NULL DEFAULT 0,
+    content TEXT NOT NULL,
+    background INTEGER,
+    viewed INTEGER NOT NULL DEFAULT 0,
+    raw BLOB,
+    download_failed INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS statuses_by_sender_time ON statuses (sender, timestamp);
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -289,6 +306,12 @@ const MIGRATIONS: &[(&str, &str, &str)] = &[
     // A group's permissions and admins as JSON; NULL until its metadata says.
     ("chats", "group_settings", "TEXT"),
     ("contacts", "first_name", "TEXT"),
+    // Whether the phone's address book saved the contact, for status audiences.
+    ("contacts", "saved", "INTEGER NOT NULL DEFAULT 0"),
+    // A status's own protobuf, so its picture can be downloaded again, and
+    // whether the last download failed.
+    ("statuses", "raw", "BLOB"),
+    ("statuses", "download_failed", "INTEGER NOT NULL DEFAULT 0"),
     // The broadcast list a received message came through, for its receipts.
     ("messages", "broadcast_list", "TEXT"),
 ];
@@ -1324,6 +1347,11 @@ impl Archive {
         self.connection.execute(
             "DELETE FROM pending_message_removals WHERE chat = ?1",
             params![lid_chat],
+        )?;
+        // Statuses filed under the privacy id join the phone-number poster.
+        self.connection.execute(
+            "UPDATE statuses SET sender = ?2 WHERE sender = ?1",
+            params![lid_chat, phone_chat],
         )?;
         let removed = self.connection.execute(
             "DELETE FROM messages WHERE chat IN (?1, ?2) AND id IN
@@ -2926,17 +2954,19 @@ impl Archive {
 
     pub fn upsert_contact(&self, contact: &Contact) -> Result<()> {
         self.connection.execute(
-            "INSERT INTO contacts (id, full_name, first_name, push_name) VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO contacts (id, full_name, first_name, push_name, saved) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(id) DO UPDATE SET
                 first_name = CASE WHEN excluded.full_name IS NULL THEN first_name
                     ELSE excluded.first_name END,
                 full_name = COALESCE(excluded.full_name, full_name),
-                push_name = COALESCE(excluded.push_name, push_name)",
+                push_name = COALESCE(excluded.push_name, push_name),
+                saved = MAX(contacts.saved, excluded.saved)",
             params![
                 contact.id,
                 contact.full_name,
                 contact.first_name,
-                contact.push_name
+                contact.push_name,
+                i64::from(contact.saved)
             ],
         )?;
         Ok(())
@@ -2946,7 +2976,7 @@ impl Archive {
     pub fn contact(&self, id: &str) -> Result<Option<Contact>> {
         self.connection
             .query_row(
-                "SELECT id, full_name, first_name, push_name FROM contacts WHERE id = ?1",
+                "SELECT id, full_name, first_name, push_name, saved FROM contacts WHERE id = ?1",
                 params![id],
                 |row| {
                     Ok(Contact {
@@ -2954,6 +2984,7 @@ impl Archive {
                         full_name: saved_name(row.get(1)?),
                         first_name: row.get(2)?,
                         push_name: row.get(3)?,
+                        saved: row.get::<_, i64>(4)? != 0,
                     })
                 },
             )
@@ -2963,15 +2994,142 @@ impl Archive {
     pub fn contacts(&self) -> Result<Vec<Contact>> {
         let mut statement = self
             .connection
-            .prepare("SELECT id, full_name, first_name, push_name FROM contacts")?;
+            .prepare("SELECT id, full_name, first_name, push_name, saved FROM contacts")?;
         let rows = statement.query_map([], |row| {
             Ok(Contact {
                 id: row.get(0)?,
                 full_name: saved_name(row.get(1)?),
                 first_name: row.get(2)?,
                 push_name: row.get(3)?,
+                saved: row.get::<_, i64>(4)? != 0,
             })
         })?;
+        rows.collect()
+    }
+
+    /// Stores one status update, keeping its seen state when it is already
+    /// there, taking a better poster name when the row offers one, and never
+    /// dropping a picture that already downloaded.
+    pub fn put_status(&self, status: &StatusUpdate) -> Result<()> {
+        let mut status = status.clone();
+        if let Ok(Some(existing)) = self.status(&status.id)
+            && let (
+                Content::Image { media, .. },
+                Content::Image {
+                    media: downloaded, ..
+                },
+            ) = (&mut status.content, &existing.content)
+            && media.path.is_none()
+        {
+            media.path = downloaded.path.clone();
+        }
+        let content = serde_json::to_string(&status.content)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        self.connection.execute(
+            "INSERT INTO statuses (id, sender, sender_name, timestamp, from_me, content, background, viewed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET
+                sender_name = COALESCE(excluded.sender_name, statuses.sender_name),
+                content = excluded.content,
+                background = COALESCE(excluded.background, statuses.background),
+                viewed = statuses.viewed",
+            params![
+                status.id,
+                status.sender,
+                status.sender_name,
+                status.timestamp,
+                i64::from(status.from_me),
+                content,
+                status.background.map(i64::from),
+                i64::from(status.viewed),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Every status update in the archive, newest first.
+    pub fn statuses(&self) -> Result<Vec<StatusUpdate>> {
+        self.query_statuses("SELECT id, sender, sender_name, timestamp, from_me, content, background, viewed, download_failed FROM statuses ORDER BY timestamp DESC")
+    }
+
+    /// One status update by id.
+    pub fn status(&self, id: &str) -> Result<Option<StatusUpdate>> {
+        self.connection
+            .query_row(
+                "SELECT id, sender, sender_name, timestamp, from_me, content, background, viewed, download_failed FROM statuses WHERE id = ?1",
+                params![id],
+                status_row,
+            )
+            .optional()
+    }
+
+    /// The status's own protobuf, kept for downloading its picture again.
+    pub fn status_raw(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        self.connection
+            .query_row(
+                "SELECT raw FROM statuses WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+    }
+
+    /// Stores the status's own protobuf.
+    pub fn set_status_raw(&self, id: &str, raw: &[u8]) -> Result<()> {
+        self.connection.execute(
+            "UPDATE statuses SET raw = ?2 WHERE id = ?1",
+            params![id, raw],
+        )?;
+        Ok(())
+    }
+
+    /// Records whether the status picture's last download failed.
+    pub fn set_status_download_failed(&self, id: &str, failed: bool) -> Result<()> {
+        self.connection.execute(
+            "UPDATE statuses SET download_failed = ?2 WHERE id = ?1",
+            params![id, i64::from(failed)],
+        )?;
+        Ok(())
+    }
+
+    /// Stores a downloaded picture's path on a status.
+    pub fn set_status_media_path(&self, id: &str, path: &Path) -> Result<()> {
+        let Some(mut status) = self.status(id)? else {
+            return Ok(());
+        };
+        let Content::Image { media, .. } = &mut status.content else {
+            return Ok(());
+        };
+        media.path = Some(path.to_owned());
+        self.put_status(&status)
+    }
+
+    /// Forgets statuses posted before `before` (unix seconds); their 24 hours
+    /// are up.
+    pub fn prune_statuses(&self, before: i64) -> Result<()> {
+        self.connection
+            .execute("DELETE FROM statuses WHERE timestamp < ?1", params![before])?;
+        Ok(())
+    }
+
+    /// Forgets one status update.
+    pub fn remove_status(&self, id: &str) -> Result<()> {
+        self.connection
+            .execute("DELETE FROM statuses WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Marks one status update as seen on this device.
+    pub fn mark_status_viewed(&self, id: &str) -> Result<()> {
+        self.connection
+            .execute("UPDATE statuses SET viewed = 1 WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    fn query_statuses(&self, sql: &str) -> Result<Vec<StatusUpdate>> {
+        let mut statement = self.connection.prepare(sql)?;
+        let rows = statement.query_map([], status_row)?;
         rows.collect()
     }
 
@@ -3073,7 +3231,7 @@ impl Archive {
     /// Clears all archived data during unlinking.
     pub fn clear(&self) -> Result<()> {
         self.connection.execute_batch(
-            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
+            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
         )
     }
 }
@@ -3082,6 +3240,28 @@ impl Archive {
 /// WhatsApp's masked number (`+55∙∙∙∙∙∙∙∙12`) as one, hiding the profile name.
 fn saved_name(name: Option<String>) -> Option<String> {
     name.filter(|name| !crate::model::is_number_only(name))
+}
+
+/// Reads one `statuses` row.
+fn status_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StatusUpdate> {
+    let content: String = row.get(5)?;
+    Ok(StatusUpdate {
+        id: row.get(0)?,
+        sender: row.get(1)?,
+        sender_name: saved_name(row.get(2)?),
+        timestamp: row.get(3)?,
+        from_me: row.get::<_, i64>(4)? != 0,
+        content: serde_json::from_str(&content).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                5,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?,
+        background: row.get::<_, Option<i64>>(6)?.map(|value| value as u32),
+        viewed: row.get::<_, i64>(7)? != 0,
+        download_failed: row.get::<_, i64>(8)? != 0,
+    })
 }
 
 #[cfg(test)]
@@ -5370,6 +5550,7 @@ pub(crate) mod tests {
                 full_name: None,
                 first_name: None,
                 push_name: Some("~slavic".into()),
+                saved: false,
             })
             .expect("stores");
         archive
@@ -5378,6 +5559,7 @@ pub(crate) mod tests {
                 full_name: Some("Slavic".into()),
                 first_name: None,
                 push_name: None,
+                saved: false,
             })
             .expect("renames");
         let stored = archive.contact(id).expect("reads").expect("exists");
@@ -5403,6 +5585,7 @@ pub(crate) mod tests {
                 ),
                 first_name: None,
                 push_name: Some("Janderson".into()),
+                saved: false,
             })
             .expect("stores");
         let stored = archive.contact(id).expect("reads").expect("exists");
@@ -5421,6 +5604,7 @@ pub(crate) mod tests {
             full_name: full.map(Into::into),
             first_name: first.map(Into::into),
             push_name: push.map(Into::into),
+            saved: false,
         };
         let first_name = || {
             archive
@@ -6538,6 +6722,106 @@ pub(crate) mod tests {
             copies.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
             ["different"]
         );
+    }
+
+    /// A status keeps its seen state and its downloaded picture when the
+    /// same post arrives again, and the 24-hour prune forgets it.
+    #[test]
+    fn statuses_keep_their_seen_state_and_downloaded_picture() {
+        let archive = super::Archive::in_memory().expect("opens");
+        let mut status = StatusUpdate {
+            id: "status-1".into(),
+            sender: "1@s.whatsapp.net".into(),
+            sender_name: Some("Ada".into()),
+            timestamp: 1_700_000_000,
+            from_me: false,
+            content: Content::Image {
+                caption: None,
+                media: crate::model::Media {
+                    mime: "image/jpeg".into(),
+                    size: 10,
+                    width: Some(2),
+                    height: Some(2),
+                    album: None,
+                    path: None,
+                    state: Default::default(),
+                },
+                motion: None,
+            },
+            background: None,
+            viewed: false,
+            download_failed: false,
+        };
+        archive.put_status(&status).expect("stored");
+        archive.mark_status_viewed("status-1").expect("viewed");
+        if let Content::Image { media, .. } = &mut status.content {
+            media.path = Some(std::path::PathBuf::from("/cache/status-1.jpg"));
+        }
+        archive.put_status(&status).expect("updated");
+        // A redelivery without the picture must not drop the downloaded one.
+        let mut again = status.clone();
+        if let Content::Image { media, .. } = &mut again.content {
+            media.path = None;
+        }
+        archive.put_status(&again).expect("redelivered");
+        let stored = archive.status("status-1").expect("read").expect("there");
+        assert!(stored.viewed, "seen state survives");
+        assert_eq!(
+            stored
+                .content
+                .media()
+                .and_then(|media| media.path.as_deref()),
+            Some(std::path::Path::new("/cache/status-1.jpg"))
+        );
+        archive
+            .prune_statuses(stored.timestamp + 1)
+            .expect("pruned");
+        assert!(archive.status("status-1").expect("read").is_none());
+    }
+
+    /// Unlinking clears statuses with the rest of the archive, so the next
+    /// number linked into the slot never sees the last one's posts.
+    #[test]
+    fn clearing_the_archive_forgets_statuses() {
+        let archive = super::Archive::in_memory().expect("opens");
+        archive
+            .put_status(&StatusUpdate {
+                id: "status-1".into(),
+                sender: "1@s.whatsapp.net".into(),
+                sender_name: None,
+                timestamp: 1_700_000_000,
+                from_me: false,
+                content: Content::text("hello"),
+                background: None,
+                viewed: false,
+                download_failed: false,
+            })
+            .expect("stored");
+        archive.clear().expect("cleared");
+        assert!(archive.statuses().expect("read").is_empty());
+    }
+
+    /// A status filed under a privacy id joins the phone-number poster once
+    /// the mapping is learned.
+    #[test]
+    fn learning_a_lid_mapping_moves_statuses_to_the_phone_number() {
+        let archive = super::Archive::in_memory().expect("opens");
+        archive
+            .put_status(&StatusUpdate {
+                id: "status-1".into(),
+                sender: "42@lid".into(),
+                sender_name: None,
+                timestamp: 1_700_000_000,
+                from_me: false,
+                content: Content::text("hello"),
+                background: None,
+                viewed: false,
+                download_failed: false,
+            })
+            .expect("stored");
+        archive.put_lid("42", "15550000001").expect("mapped");
+        let sender = archive.statuses().expect("read")[0].sender.clone();
+        assert_eq!(sender, "15550000001@s.whatsapp.net");
     }
 }
 

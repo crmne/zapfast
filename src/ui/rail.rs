@@ -64,6 +64,7 @@ pub fn lights_overhang(ctx: &egui::Context) -> f32 {
 pub enum Destination {
     Chats,
     Calls,
+    Updates,
     Starred,
     Archived,
     Locked,
@@ -77,6 +78,7 @@ impl Destination {
         match self {
             Self::Chats => chats && !app.show_archived && !app.locked_folder_open(),
             Self::Calls => app.page == Page::Calls,
+            Self::Updates => app.page == Page::Updates,
             Self::Starred => app.page == Page::Chats && app.show_starred,
             Self::Archived => chats && app.show_archived,
             Self::Locked => chats && app.locked_folder_open(),
@@ -119,6 +121,11 @@ impl Destination {
             Self::Calls => {
                 if app.page != Page::Calls {
                     actions.push(Action::Open(Page::Calls));
+                }
+            }
+            Self::Updates => {
+                if app.page != Page::Updates {
+                    actions.push(Action::Open(Page::Updates));
                 }
             }
             Self::Starred => {
@@ -210,7 +217,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
                 // the content keeps its minimum height and scrolls instead
                 // of leaving the bottom buttons beyond the window.
                 ui.set_height(height);
-                for destination in [Destination::Chats, Destination::Calls] {
+                for destination in [Destination::Chats, Destination::Calls, Destination::Updates] {
                     destination_button(app, ui, &palette, destination, CELL);
                 }
                 if hidden {
@@ -310,6 +317,15 @@ fn destination_button(
                 "{} ({})",
                 gettext(app.locale, "Calls"),
                 super::keys::label("Ctrl+Shift+2")
+            ),
+        ),
+        Destination::Updates => (
+            Icon::CircleDashed,
+            Stop::Updates,
+            format!(
+                "{} ({})",
+                gettext(app.locale, "Updates"),
+                super::keys::label("Ctrl+Shift+3")
             ),
         ),
         Destination::Starred => (
