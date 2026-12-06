@@ -134,13 +134,15 @@ pub fn typed_at(text: &str, cursor: usize) -> Option<Spot> {
     Some(Spot::of(text, &found))
 }
 
-/// An emoticon at one place in a draft: the draft's text before it and the
-/// emoticon itself. It stays the same emoticon while the text before it
-/// does not change.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// An emoticon at one place in a draft: the draft's text before it, the
+/// emoticon itself, and the text after it. It stays the same emoticon while
+/// the text before it does not change; [`Spot::reanchor`] follows it when
+/// the text before it is edited by hand.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Spot {
     pub before: String,
     pub emoticon: String,
+    pub after: String,
 }
 
 impl Spot {
@@ -148,12 +150,21 @@ impl Spot {
         Self {
             before: text[..found.start].to_owned(),
             emoticon: found.emoticon.to_owned(),
+            after: text[found.end..].to_owned(),
         }
     }
 
     /// Whether `found` in `text` is this same emoticon, still in place.
     pub fn covers(&self, text: &str, found: &Finished) -> bool {
         text.get(..found.start) == Some(self.before.as_str()) && found.emoticon == self.emoticon
+    }
+
+    /// This emoticon in `text` after an edit before it: the text after it is
+    /// unchanged and it is still a whole word there, outside monospace.
+    pub fn reanchor(&self, text: &str) -> Option<Spot> {
+        let end = text.strip_suffix(self.after.as_str())?.len();
+        let found = word_ending_at(text, end)?;
+        (found.emoticon == self.emoticon).then(|| Spot::of(text, &found))
     }
 }
 
@@ -311,11 +322,27 @@ mod tests {
     }
 
     #[test]
+    fn a_spot_follows_hand_edits_before_it() {
+        let spot = typed_at("hi <3", 5).expect("typed");
+        let moved = spot.reanchor("hoi <3").expect("found again");
+        assert_eq!(moved.before, "hoi ");
+        assert!(spot.reanchor("<3 hi").is_none(), "text after it changed");
+        assert!(spot.reanchor("hi x<3").is_none(), "no longer a whole word");
+        assert!(spot.reanchor("`hi <3").is_none(), "now inside monospace");
+        let middle = typed_at("a <3 b", 4).expect("typed with text after");
+        assert_eq!(
+            middle.reanchor("xa <3 b").map(|spot| spot.before),
+            Some("xa ".into())
+        );
+    }
+
+    #[test]
     fn declined_emoticons_stay_text_when_sent() {
         let typed = typed_at("hi <3", 5);
         let declined = [Spot {
             before: "hi ".into(),
             emoticon: "<3".into(),
+            ..Spot::default()
         }];
         assert_eq!(finish_message("hi <3", typed.as_ref(), &declined), None);
         assert_eq!(finish_message("hi <3 ", typed.as_ref(), &declined), None);
@@ -333,10 +360,12 @@ mod tests {
             Spot {
                 before: "".into(),
                 emoticon: "<3".into(),
+                ..Spot::default()
             },
             Spot {
                 before: "<3 ".into(),
                 emoticon: ":)".into(),
+                ..Spot::default()
             },
         ];
         let text = "<3 :)";

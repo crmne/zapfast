@@ -17338,6 +17338,98 @@ mod tests {
         assert_eq!(app.composer, "❤️ ");
     }
 
+    /// Third review of #1319: an input method's committed text is typed.
+    #[test]
+    fn an_input_methods_committed_emoticon_converts() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![egui::Event::Ime(egui::ImeEvent::Commit("<3".into()))],
+        );
+        render(&mut app, &ctx);
+        assert_eq!(app.composer, "<3");
+        type_by_hand(&mut app, &ctx, " ");
+        assert_eq!(app.composer, "❤️ ");
+    }
+
+    /// Third review of #1319: keys typed together in one frame still count.
+    #[test]
+    fn an_emoticon_typed_in_one_frame_converts() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![
+                egui::Event::Text("<".into()),
+                egui::Event::Text("3".into()),
+                egui::Event::Text(" ".into()),
+            ],
+        );
+        render(&mut app, &ctx);
+        assert_eq!(app.composer, "❤️ ");
+    }
+
+    /// Third review of #1319: a click in the same frame as Backspace may
+    /// have moved the caret, so Backspace edits rather than undoing.
+    #[test]
+    fn a_click_with_backspace_does_not_undo() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+
+        type_by_hand(&mut app, &ctx, "<3 ");
+        assert_eq!(app.composer, "❤️ ");
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![
+                egui::Event::PointerButton {
+                    pos: egui::pos2(1.0, 1.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                key(egui::Key::Backspace, egui::Modifiers::NONE),
+            ],
+        );
+        render(&mut app, &ctx);
+        assert!(
+            app.composer.starts_with("❤️"),
+            "not undone: {:?}",
+            app.composer
+        );
+    }
+
+    /// Third review of #1319: typing earlier in the message keeps a typed
+    /// last emoticon eligible on send.
+    #[test]
+    fn typing_before_an_emoticon_keeps_it_typed() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+
+        type_by_hand(&mut app, &ctx, "<3");
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Home, egui::Modifiers::NONE)],
+        );
+        type_by_hand(&mut app, &ctx, "hi ");
+        assert_eq!(app.composer, "hi <3");
+        assert_eq!(send_with_enter(&mut app, &ctx), ["hi ❤️"]);
+    }
+
     #[test]
     fn pasted_emoticons_stay_text() {
         let mut app = app();

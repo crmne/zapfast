@@ -399,7 +399,9 @@ protocol. These notes are for coding agents and new contributors.
   opens a block). A lone Backspace right after a conversion undoes it
   (`Action::UndoEmoticon`, `App::emoticon_undo`), and that emoticon stays
   text in its own draft (`App::emoticon_declined`, per account, chat and
-  edit) until the draft is sent, which is why there is no setting.
+  edit) until the draft is sent, which is why there is no setting. The
+  conversion carries its draft (`DraftOwner`) and applies only there, and a
+  draft sent, discarded, or whose chat is cleared or deleted, forgets them.
 - `src/animation.rs` plays animated stickers and GIFs: WebP/GIF frames
   decode in-process, and so do MP4s (the `mp4` crate demuxes, `openh264`
   decodes the H.264 WhatsApp uses, samples converted from AVCC to Annex

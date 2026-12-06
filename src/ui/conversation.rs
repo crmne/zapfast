@@ -1208,6 +1208,30 @@ fn emoji_candidates(app: &App, query: &str) -> Vec<EmojiSuggestion> {
         .collect()
 }
 
+/// Whether this frame pastes text: from the clipboard or a middle click.
+fn pasted_this_frame(events: &[egui::Event]) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            event,
+            egui::Event::Paste(_) | egui::Event::MiddleClickPaste { .. }
+        )
+    })
+}
+
+/// The text typed by hand in this frame's events, in order: the keys'
+/// text and an input method's committed text, not its preedit.
+fn typed_this_frame(events: &[egui::Event]) -> String {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            egui::Event::Text(text) | egui::Event::Ime(egui::ImeEvent::Commit(text)) => {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Takes a plain Backspace when it is the frame's only edit. With another
 /// key or text in the same frame (Ctrl+A first, or a letter after it) the
 /// cursor read before the frame may no longer hold, and an undo would drop
@@ -1220,8 +1244,11 @@ fn take_lone_backspace(ui: &mut egui::Ui) -> bool {
                 egui::Event::Key { pressed: true, .. }
                     | egui::Event::Text(_)
                     | egui::Event::Paste(_)
+                    | egui::Event::MiddleClickPaste { .. }
                     | egui::Event::Cut
                     | egui::Event::Ime(_)
+                    // A click moves the caret the undo was read against.
+                    | egui::Event::PointerButton { pressed: true, .. }
             )
         };
         let mut edits = input
@@ -1792,45 +1819,40 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 });
             // A space or new line typed by hand (not pasted) may finish an
             // emoticon; Backspace right after a conversion undoes it.
-            let pasted = ui.input(|input| {
-                input
-                    .events
-                    .iter()
-                    .any(|event| matches!(event, egui::Event::Paste(_)))
-            });
-            let typed_text = has_focus
-                && !pasted
-                && ui.input(|input| {
-                    input
-                        .events
-                        .iter()
-                        .any(|event| matches!(event, egui::Event::Text(_)))
-                });
-            // An input method can hand over a word's last character and the
-            // space after it as one text (`3 `): that emoticon was typed too.
-            let typed_with_break = typed_text
-                && ui.input(|input| {
-                    input.events.iter().any(|event| {
-                        matches!(event, egui::Event::Text(text)
-                            if text.chars().next_back().is_some_and(char::is_whitespace)
-                                && !text.trim().is_empty())
-                    })
-                });
+            // Text pasted this frame, from the clipboard or a middle click,
+            // never converts.
+            let pasted = ui.input(|input| pasted_this_frame(&input.events));
+            // Everything typed by hand this frame, in order: keys and an input
+            // method's committed text, possibly several in one frame.
+            let typed = if has_focus && !pasted {
+                ui.input(|input| typed_this_frame(&input.events))
+            } else {
+                String::new()
+            };
+            let typed_text = !typed.is_empty();
+            // The end of the word typed just before a typed space, when this
+            // frame typed both (`3 `, or `<`, `3` and ` `): such an emoticon
+            // was typed too, though no earlier frame recorded it.
+            let typed_tail = typed
+                .ends_with(char::is_whitespace)
+                .then(|| typed.trim_end().rsplit(char::is_whitespace).next().unwrap_or(""))
+                .filter(|tail| !tail.is_empty())
+                .map(str::to_owned);
             let typed_break = has_focus
-                && ui.input(|input| {
-                    !pasted
-                        && input.events.iter().any(|event| match event {
-                            egui::Event::Text(text) => {
-                                text.chars().next_back().is_some_and(char::is_whitespace)
-                            }
-                            egui::Event::Key {
-                                key: Key::Enter,
-                                pressed: true,
-                                ..
-                            } => true,
-                            _ => false,
+                && !pasted
+                && (typed.ends_with(char::is_whitespace)
+                    || ui.input(|input| {
+                        input.events.iter().any(|event| {
+                            matches!(
+                                event,
+                                egui::Event::Key {
+                                    key: Key::Enter,
+                                    pressed: true,
+                                    ..
+                                }
+                            )
                         })
-                });
+                    }));
             if has_focus
                 && let Some(undo) = &app.emoticon_undo
                 && undo.applies(app)
@@ -2183,28 +2205,36 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                         // Only an emoticon typed by hand
                                         // converts, never a pasted one.
                                         .filter(|found| {
-                                            typed_with_break
-                                                || app.emoticon_typed_here().is_some_and(
-                                                    |spot| spot.covers(&app.composer, found),
-                                                )
+                                            typed_tail.as_deref().is_some_and(|tail| {
+                                                found.emoticon.ends_with(tail)
+                                            }) || app.emoticon_typed_here().is_some_and(
+                                                |spot| spot.covers(&app.composer, found),
+                                            )
                                         })
                                         .filter(|found| {
                                             !app.emoticons_declined_here()
                                                 .iter()
                                                 .any(|spot| spot.covers(&app.composer, found))
                                         });
-                                    // Remember the emoticon typed last; a
-                                    // paste forgets it.
+                                    // Remember the emoticon typed last, and
+                                    // follow it through hand edits before it;
+                                    // a paste forgets it.
                                     if pasted {
                                         app.set_emoticon_typed_here(None);
-                                    } else if typed_text
-                                        && let Some(spot) =
-                                            crate::emoticon::typed_at(&app.composer, cursor)
+                                    } else if let Some(spot) = typed_text
+                                        .then(|| crate::emoticon::typed_at(&app.composer, cursor))
+                                        .flatten()
+                                    {
+                                        app.set_emoticon_typed_here(Some(spot));
+                                    } else if let Some(spot) = app
+                                        .emoticon_typed_here()
+                                        .and_then(|spot| spot.reanchor(&app.composer))
                                     {
                                         app.set_emoticon_typed_here(Some(spot));
                                     }
                                     if let Some(found) = finished {
                                         app.actions.push(Action::ReplaceEmoticon {
+                                            owner: app.composer_owner(),
                                             start: found.start,
                                             end: found.end,
                                             emoticon: found.emoticon.to_owned(),
@@ -14634,6 +14664,29 @@ END:VCARD"
         seen.sort();
         seen.dedup();
         assert!(seen.len() >= 9, "{} different steps", seen.len());
+    }
+
+    /// Third review of #1319: a middle click pastes too, and an input
+    /// method's committed text is typed, its preedit is not.
+    #[test]
+    fn paste_and_typing_are_told_apart_per_frame() {
+        let middle = egui::Event::MiddleClickPaste {
+            pos: egui::pos2(0.0, 0.0),
+            text: "<3".into(),
+        };
+        assert!(pasted_this_frame(&[middle]));
+        assert!(pasted_this_frame(&[egui::Event::Paste("<3".into())]));
+        assert!(!pasted_this_frame(&[egui::Event::Text("<3".into())]));
+        let typed = typed_this_frame(&[
+            egui::Event::Text("<".into()),
+            egui::Event::Ime(egui::ImeEvent::Preedit {
+                text: "x".into(),
+                active_range_chars: None,
+            }),
+            egui::Event::Ime(egui::ImeEvent::Commit("3".into())),
+            egui::Event::Text(" ".into()),
+        ]);
+        assert_eq!(typed, "<3 ");
     }
 
     #[test]
