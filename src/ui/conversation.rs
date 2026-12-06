@@ -2399,6 +2399,11 @@ fn composer_tools_menu(app: &mut App, chat: &Chat, plus: &egui::Response) {
                     app.actions
                         .push(Action::ShowDialog(Dialog::SendLocation(chat.id.clone())));
                 }
+                let send_contact = crate::i18n::gettext(app.locale, "Send contact");
+                if widgets::menu_item(ui, &app.palette, Some(Icon::Contact), &send_contact) {
+                    app.actions
+                        .push(Action::ShowDialog(Dialog::SendContact(chat.id.clone())));
+                }
                 let create_poll = crate::i18n::gettext(app.locale, "Create poll");
                 if widgets::menu_item(ui, &app.palette, Some(Icon::ListChecks), &create_poll) {
                     app.actions
@@ -8599,6 +8604,23 @@ struct SharedContact {
     first_name: Option<String>,
 }
 
+/// A vCard text value with its escapes undone.
+fn vcard_unescape(value: &str) -> String {
+    let mut text = String::new();
+    let mut chars = value.chars();
+    while let Some(character) = chars.next() {
+        match character {
+            '\\' => match chars.next() {
+                Some('n' | 'N') => text.push(' '),
+                Some(escaped) => text.push(escaped),
+                None => {}
+            },
+            _ => text.push(character),
+        }
+    }
+    text
+}
+
 /// The first name in a vCard `N` value
 /// (`family;given;additional;prefix;suffix`), middle names included.
 /// Components are split at unescaped semicolons only.
@@ -8687,7 +8709,7 @@ fn shared_contact_details(vcard: &str, fallback_name: &str) -> Option<SharedCont
         let raw_name = property.split(';').next().unwrap_or(property);
         let property_name = raw_name.rsplit('.').next().unwrap_or(raw_name);
         if property_name.eq_ignore_ascii_case("FN") {
-            name = Some(value.trim().to_owned());
+            name = Some(vcard_unescape(value.trim()));
         } else if property_name.eq_ignore_ascii_case("N") {
             first_name = vcard_first_name(value);
         } else if property_name.eq_ignore_ascii_case("TEL") {
@@ -12924,6 +12946,17 @@ END:VCARD"
         assert_eq!(
             shared_contact_details("BEGIN:VCARD\nFN:No phone\nEND:VCARD", "Fallback"),
             None
+        );
+    }
+
+    #[test]
+    fn shared_contact_details_undo_vcard_escapes_in_the_name() {
+        assert_eq!(
+            shared_contact_details(
+                "BEGIN:VCARD\nFN:Silva\\; Jo\\, Jr\nTEL:+15550101234\nEND:VCARD",
+                "Contact",
+            ),
+            contact("Silva; Jo, Jr", "+15550101234", Some("15550101234"))
         );
     }
 
