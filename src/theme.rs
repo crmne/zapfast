@@ -1167,6 +1167,13 @@ pub fn pill_button(ui: &mut egui::Ui, palette: &Palette, label: &str, primary: b
     }
 }
 
+/// A single-line text input with consistent font and padding across forms and dialogs.
+pub fn text_input<'a>(text: &'a mut dyn egui::TextBuffer) -> egui::TextEdit<'a> {
+    egui::TextEdit::singleline(text)
+        .font(regular(13.5))
+        .margin(egui::Margin::symmetric(10, 6))
+}
+
 /// Subtle button with an optional icon and label.
 pub fn soft_button(
     ui: &mut egui::Ui,
