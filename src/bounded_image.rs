@@ -28,10 +28,19 @@
 //! Those three stay as exposed to a pixel bomb of their own kind as before;
 //! ZapFast draws animated GIF/WebP through [`crate::animation`] (already
 //! bounded), so in practice only still JPEG/PNG reach this path.
+//!
+//! Decoding within a bound is not the whole of it. The GPU takes no texture
+//! with a side past the limit the backend reports, and egui_glow asserts on a
+//! larger one, which ends the process: a 6400x2160 screenshot picked to send
+//! took ZapFast down on a GPU that takes 4096 (#1087). So nothing decoded here
+//! is uploaded past that side. `BoundedImageLoader` scales its own decodes down
+//! to it on the decode thread; `FittedImageLoader` sits above every loader and
+//! does the same for what the others decode, GIF and WebP among them.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::Poll;
 
 use egui::ColorImage;
@@ -79,9 +88,118 @@ fn limits(bound: Bound) -> image::Limits {
     limits
 }
 
-type CacheEntry = Poll<Result<Arc<ColorImage>, String>>;
+/// The largest side of a texture the GPU takes, as the backend reports it
+/// with each frame. This is what egui_glow asserts on.
+fn texture_side(ctx: &egui::Context) -> u32 {
+    let side = ctx.input(|input| input.max_texture_side);
+    u32::try_from(side).unwrap_or(u32::MAX)
+}
 
-/// Installs egui_extras' loaders, then the bounded loader on top of them.
+type Answer = Poll<Result<Arc<ColorImage>, String>>;
+
+/// One request's place in the cache: what it answers, and which request it
+/// is, so that a worker whose request was forgotten and asked for again in
+/// the meantime stores nothing over the newer one. A file's URI stays the
+/// same when the file is replaced, so that would show the old picture.
+#[derive(Clone)]
+struct Slot {
+    request: u64,
+    answer: Answer,
+}
+
+type Cache = Arc<Mutex<HashMap<String, Slot>>>;
+
+/// Image work started on threads of its own, kept by URI until it is
+/// forgotten.
+#[derive(Default)]
+struct Work {
+    cache: Cache,
+    /// Numbers the requests, so that a worker can tell its own place.
+    next_request: AtomicU64,
+}
+
+impl Work {
+    /// Starts `work` on a thread of its own; the URI answers `Pending` until
+    /// it is done. The thread's handle is handed back.
+    fn start(
+        &self,
+        ctx: &egui::Context,
+        uri: &str,
+        name: String,
+        work: impl FnOnce() -> Result<ColorImage, String> + Send + 'static,
+    ) -> std::thread::JoinHandle<()> {
+        let request = self.next_request.fetch_add(1, Ordering::Relaxed);
+        self.locked().insert(
+            uri.to_owned(),
+            Slot {
+                request,
+                answer: Poll::Pending,
+            },
+        );
+        let ctx = ctx.clone();
+        let cache = Arc::clone(&self.cache);
+        let uri = uri.to_owned();
+        std::thread::Builder::new()
+            .name(name)
+            .spawn(move || {
+                let result = work().map(Arc::new);
+                // The draw site may have forgotten the image while it worked,
+                // or asked for it again and started a newer worker: only the
+                // place this request still holds is waiting for the result.
+                let repaint = {
+                    let mut cache = cache.lock().unwrap_or_else(|poison| poison.into_inner());
+                    match cache.entry(uri) {
+                        Entry::Occupied(mut entry) if entry.get().request == request => {
+                            entry.get_mut().answer = Poll::Ready(result);
+                            true
+                        }
+                        _ => false,
+                    }
+                };
+                if repaint {
+                    ctx.request_repaint();
+                }
+            })
+            .expect("failed to spawn image thread")
+    }
+
+    /// What the URI answers now, if its work has been started.
+    fn answer(&self, uri: &str) -> Option<ImageLoadResult> {
+        self.locked()
+            .get(uri)
+            .cloned()
+            .map(|slot| match slot.answer {
+                Poll::Ready(Ok(image)) => Ok(ImagePoll::Ready { image }),
+                Poll::Ready(Err(err)) => Err(LoadError::Loading(err)),
+                Poll::Pending => Ok(ImagePoll::Pending { size: None }),
+            })
+    }
+
+    fn locked(&self) -> MutexGuard<'_, HashMap<String, Slot>> {
+        self.cache
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn byte_size(&self) -> usize {
+        self.locked()
+            .values()
+            .map(|slot| match &slot.answer {
+                Poll::Ready(Ok(image)) => image.pixels.len() * std::mem::size_of::<egui::Color32>(),
+                Poll::Ready(Err(err)) => err.len(),
+                Poll::Pending => 0,
+            })
+            .sum()
+    }
+
+    fn has_pending(&self) -> bool {
+        self.locked().values().any(|slot| slot.answer.is_pending())
+    }
+}
+
+/// Installs egui_extras' loaders, the bounded loader on top of them, and a
+/// loader on top of both that keeps what they decode inside the largest
+/// texture the backend takes.
 ///
 /// Call this in place of [`egui_extras::install_image_loaders`].
 pub fn install(ctx: &egui::Context) {
@@ -89,53 +207,43 @@ pub fn install(ctx: &egui::Context) {
     if !ctx.is_loader_installed(BoundedImageLoader::ID) {
         ctx.add_image_loader(Arc::new(BoundedImageLoader::default()));
     }
+    if !ctx.is_loader_installed(FittedImageLoader::ID) {
+        // egui tries the loader added last first, so this one answers first
+        // and sees what each of the others decodes.
+        let below = ctx.loaders().image.lock().clone();
+        ctx.add_image_loader(Arc::new(FittedImageLoader {
+            below,
+            work: Work::default(),
+        }));
+    }
 }
 
 #[derive(Default)]
 struct BoundedImageLoader {
-    cache: Arc<Mutex<HashMap<String, CacheEntry>>>,
+    work: Work,
 }
 
 impl BoundedImageLoader {
     const ID: &'static str = concat!(module_path!(), "::BoundedImageLoader");
 
-    fn spawn_decode(&self, ctx: &egui::Context, uri: &str, bound: Bound, bytes: &Bytes) {
-        let uri = uri.to_owned();
-        self.cache
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .insert(uri.clone(), Poll::Pending);
-        let ctx = ctx.clone();
-        let cache = Arc::clone(&self.cache);
+    fn spawn_decode(&self, ctx: &egui::Context, uri: &str, bound: Bound, bytes: &Bytes, side: u32) {
         let bytes = bytes.clone();
-        std::thread::Builder::new()
-            .name(format!("zapfast::bounded_image::load({uri:?})"))
-            .spawn(move || {
-                let result = decode_bounded(&bytes, bound).map(Arc::new);
-                // The draw site may have forgotten the image while it decoded;
-                // only repaint if the entry is still wanted.
-                let repaint = {
-                    let mut cache = cache.lock().unwrap_or_else(|poison| poison.into_inner());
-                    if let Entry::Occupied(mut entry) = cache.entry(uri) {
-                        *entry.get_mut() = Poll::Ready(result);
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if repaint {
-                    ctx.request_repaint();
-                }
-            })
-            .expect("failed to spawn bounded image decode thread");
+        self.work.start(
+            ctx,
+            uri,
+            format!("zapfast::bounded_image::load({uri:?})"),
+            move || decode_bounded(&bytes, bound, side),
+        );
     }
 }
 
 /// Decodes a still raster image, rejecting one that would allocate past the
-/// bound before reserving the buffer. Mirrors [`crate::animation`]'s poster
-/// decode: bound the reader (which rejects an oversized header before pixels),
-/// then reserve the decoded size against the allowance.
-fn decode_bounded(bytes: &[u8], bound: Bound) -> Result<ColorImage, String> {
+/// bound before reserving the buffer, and scaling down one with a side past
+/// `texture_side`, as the GPU takes no texture larger than that. Mirrors
+/// [`crate::animation`]'s poster decode: bound the reader (which rejects an
+/// oversized header before pixels), then reserve the decoded size against the
+/// allowance.
+fn decode_bounded(bytes: &[u8], bound: Bound, texture_side: u32) -> Result<ColorImage, String> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|err| err.to_string())?;
@@ -152,10 +260,38 @@ fn decode_bounded(bytes: &[u8], bound: Bound) -> Result<ColorImage, String> {
     let size = [image.width() as usize, image.height() as usize];
     // `into_rgba8` reuses an RGBA buffer instead of copying it.
     let buffer = image.into_rgba8();
-    Ok(ColorImage::from_rgba_unmultiplied(
-        size,
-        buffer.as_flat_samples().as_slice(),
-    ))
+    let mut decoded = ColorImage::from_rgba_unmultiplied(size, buffer.as_flat_samples().as_slice());
+    // Turned first, so a picture stored on its side is fitted as it shows.
+    if exceeds(&decoded, texture_side) {
+        decoded = fit(&decoded, texture_side);
+    }
+    Ok(decoded)
+}
+
+/// `image` scaled down to `side` on a side, keeping its proportions and the
+/// size it reports, which the viewer counts actual size and zoom from: the
+/// texture is smaller, the picture it shows is not.
+///
+/// Its pixels are premultiplied, as egui keeps them, and are resampled that
+/// way: a transparent pixel then adds nothing to its neighbours' colours, only
+/// to their coverage.
+fn fit(image: &ColorImage, side: u32) -> ColorImage {
+    let bytes: Vec<u8> = image
+        .pixels
+        .iter()
+        .flat_map(|pixel| pixel.to_array())
+        .collect();
+    let picture = image::RgbaImage::from_raw(image.width() as u32, image.height() as u32, bytes)
+        .expect("an image holds four bytes per pixel");
+    let scaled = image::DynamicImage::ImageRgba8(picture)
+        .resize(side, side, image::imageops::FilterType::Triangle)
+        .into_rgba8();
+    let mut fitted = ColorImage::from_rgba_premultiplied(
+        [scaled.width() as usize, scaled.height() as usize],
+        scaled.as_raw(),
+    );
+    fitted.source_size = image.source_size;
+    fitted
 }
 
 /// Whether to leave these bytes to egui_extras' own loaders, decided by the
@@ -184,18 +320,8 @@ impl ImageLoader for BoundedImageLoader {
         // original loader does so the base URI matches the cache.
         let uri = egui::decode_animated_image_uri(uri).map_or(uri, |(uri, _frame)| uri);
 
-        let cached = self
-            .cache
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .get(uri)
-            .cloned();
-        if let Some(entry) = cached {
-            return match entry {
-                Poll::Ready(Ok(image)) => Ok(ImagePoll::Ready { image }),
-                Poll::Ready(Err(err)) => Err(LoadError::Loading(err)),
-                Poll::Pending => Ok(ImagePoll::Pending { size: None }),
-            };
+        if let Some(result) = self.work.answer(uri) {
+            return result;
         }
 
         match ctx.try_load_bytes(uri) {
@@ -203,7 +329,7 @@ impl ImageLoader for BoundedImageLoader {
                 if deferred(&bytes) {
                     return Err(LoadError::NotSupported);
                 }
-                self.spawn_decode(ctx, uri, bound_for(uri), &bytes);
+                self.spawn_decode(ctx, uri, bound_for(uri), &bytes, texture_side(ctx));
                 Ok(ImagePoll::Pending { size: None })
             }
             Ok(BytesPoll::Pending { size }) => Ok(ImagePoll::Pending { size }),
@@ -212,38 +338,105 @@ impl ImageLoader for BoundedImageLoader {
     }
 
     fn forget(&self, uri: &str) {
-        self.cache
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .remove(uri);
+        self.work.locked().remove(uri);
     }
 
     fn forget_all(&self) {
-        self.cache
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clear();
+        self.work.locked().clear();
     }
 
     fn byte_size(&self) -> usize {
-        self.cache
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .values()
-            .map(|entry| match entry {
-                Poll::Ready(Ok(image)) => image.pixels.len() * std::mem::size_of::<egui::Color32>(),
-                Poll::Ready(Err(err)) => err.len(),
-                Poll::Pending => 0,
-            })
-            .sum()
+        self.work.byte_size()
     }
 
     fn has_pending(&self) -> bool {
-        self.cache
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .values()
-            .any(Poll::is_pending)
+        self.work.has_pending()
+    }
+}
+
+/// Sits above the loaders installed before it and scales down what any of
+/// them decodes past the largest texture side the backend takes.
+///
+/// [`BoundedImageLoader`] fits what it decodes itself. GIF and WebP are
+/// deferred to egui_extras' own loaders, which decode a frame at any size, so
+/// a wide WebP picked to send would meet the same assertion; those are fitted
+/// here, on a thread as well.
+#[derive(Default)]
+struct FittedImageLoader {
+    /// The loaders installed before this one, in egui's order: the last is
+    /// asked first.
+    below: Vec<Arc<dyn ImageLoader + Send + Sync>>,
+    work: Work,
+}
+
+impl FittedImageLoader {
+    const ID: &'static str = concat!(module_path!(), "::FittedImageLoader");
+}
+
+/// Whether the GPU can take `image` as one texture.
+fn exceeds(image: &ColorImage, side: u32) -> bool {
+    image.width() > side as usize || image.height() > side as usize
+}
+
+impl ImageLoader for FittedImageLoader {
+    fn id(&self) -> &str {
+        Self::ID
+    }
+
+    fn load(&self, ctx: &egui::Context, uri: &str, size_hint: SizeHint) -> ImageLoadResult {
+        if let Some(result) = self.work.answer(uri) {
+            return result;
+        }
+        let side = texture_side(ctx);
+        // As egui asks them in `Context::try_load_image`, which cannot be
+        // called here: it would ask this loader again. The loader added last
+        // is asked first, and one that does not support the image steps aside.
+        let mut format = None;
+        for loader in self.below.iter().rev() {
+            let result = loader.load(ctx, uri, size_hint);
+            if let Ok(ImagePoll::Ready { image }) = &result
+                && exceeds(image, side)
+            {
+                let image = Arc::clone(image);
+                self.work.start(
+                    ctx,
+                    uri,
+                    format!("zapfast::bounded_image::fit({uri:?})"),
+                    move || Ok(fit(&image, side)),
+                );
+                return Ok(ImagePoll::Pending { size: None });
+            }
+            match result {
+                Err(LoadError::NotSupported) => {}
+                Err(LoadError::FormatNotSupported { detected_format }) => {
+                    format = format.or(detected_format);
+                }
+                result => return result,
+            }
+        }
+        Err(LoadError::NoMatchingImageLoader {
+            detected_format: format,
+        })
+    }
+
+    fn forget(&self, uri: &str) {
+        // A frame is asked for under `uri` with its index appended.
+        let frame = format!("{uri}#");
+        self.work
+            .locked()
+            .retain(|key, _| key != uri && !key.starts_with(&frame));
+    }
+
+    fn forget_all(&self) {
+        self.work.locked().clear();
+    }
+
+    fn byte_size(&self) -> usize {
+        self.work.byte_size()
+    }
+
+    fn has_pending(&self) -> bool {
+        self.work.has_pending()
     }
 }
 
@@ -251,6 +444,16 @@ impl ImageLoader for BoundedImageLoader {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    /// The side a desktop GPU reports; no picture here comes near it.
+    const LARGE: u32 = 16_384;
+
+    /// The narrowest side a test can have the backend report: egui's font
+    /// atlas takes no texture under 1024.
+    const NARROW: usize = 1024;
+
+    /// What a 1280x432 picture, the report's proportions, comes to on it.
+    const FITTED: [usize; 2] = [1024, 346];
 
     fn encode_png(width: u32, height: u32) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -261,6 +464,37 @@ mod tests {
             )
             .unwrap();
         bytes
+    }
+
+    /// A solid frame of `width`x`height`, in the pixels a GIF encoder takes.
+    fn frame(width: u32, height: u32) -> Vec<u8> {
+        image::RgbaImage::from_pixel(width, height, image::Rgba([80, 120, 180, 255])).into_raw()
+    }
+
+    /// The same as a still GIF.
+    fn gif(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        image::codecs::gif::GifEncoder::new(&mut bytes)
+            .encode(
+                &frame(width, height),
+                width,
+                height,
+                image::ExtendedColorType::Rgba8,
+            )
+            .unwrap();
+        bytes
+    }
+
+    /// The same as an animated WebP of one frame, the form a `.webp` file has.
+    fn animated_webp(width: u32, height: u32) -> Vec<u8> {
+        let mut encoder = webp_animation::Encoder::new((width, height)).unwrap();
+        encoder
+            .add_frame(
+                &image::RgbaImage::from_raw(width, height, frame(width, height)).unwrap(),
+                0,
+            )
+            .unwrap();
+        encoder.finalize(200).unwrap().to_vec()
     }
 
     /// A tiny valid PNG whose IHDR is patched to declare `side`x`side` pixels,
@@ -293,6 +527,34 @@ mod tests {
         }
     }
 
+    /// Lets `ctx` know the backend's largest texture side, as a frame's input
+    /// does before anything is drawn.
+    fn report(ctx: &egui::Context, side: usize) {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                max_texture_side: Some(side),
+                ..Default::default()
+            },
+            |_| {},
+        );
+        output.textures_delta.clear();
+    }
+
+    /// What the installed loaders decode `uri` to, once they are done.
+    fn loaded(ctx: &egui::Context, uri: &str) -> Arc<ColorImage> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match ctx.try_load_image(uri, SizeHint::default()) {
+                Ok(ImagePoll::Pending { .. }) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Ok(ImagePoll::Ready { image }) => return image,
+                Ok(ImagePoll::Pending { .. }) => panic!("{uri} timed out decoding"),
+                Err(err) => panic!("{uri} should decode, got error: {err}"),
+            }
+        }
+    }
+
     #[test]
     fn a_received_thumbnail_declaring_huge_dimensions_is_rejected_before_allocating() {
         let bomb = pixel_bomb_png(50_000);
@@ -308,20 +570,259 @@ mod tests {
             "a valid oversized header"
         );
         assert!(
-            decode_bounded(&bomb, THUMBNAIL).is_err(),
+            decode_bounded(&bomb, THUMBNAIL, LARGE).is_err(),
             "the pixel bomb must be rejected under the thumbnail bound"
         );
         assert!(
-            decode_bounded(&bomb, PHOTO).is_err(),
+            decode_bounded(&bomb, PHOTO, LARGE).is_err(),
             "the pixel bomb must be rejected under the photo bound too"
         );
     }
 
     #[test]
     fn a_normal_thumbnail_still_decodes() {
-        let image =
-            decode_bounded(&encode_png(64, 48), THUMBNAIL).expect("a real thumbnail decodes");
+        let image = decode_bounded(&encode_png(64, 48), THUMBNAIL, LARGE)
+            .expect("a real thumbnail decodes");
         assert_eq!(image.size, [64, 48]);
+    }
+
+    /// The report's 6400x2160 picture at a tenth, on a GPU that takes 4096.
+    #[test]
+    fn a_picture_past_the_texture_side_is_scaled_down_to_fit_it() {
+        for (width, height, fitted) in [
+            (640, 216, [409, 138]),
+            (216, 640, [138, 409]),
+            (640, 640, [409, 409]),
+        ] {
+            let image = decode_bounded(&encode_png(width, height), PHOTO, 409)
+                .expect("a picture within the bound decodes");
+            assert_eq!(image.size, fitted, "{width}x{height}");
+            assert_eq!(image.source_size, egui::vec2(width as f32, height as f32));
+        }
+        // Up to the side, a picture keeps its own pixels.
+        let image = decode_bounded(&encode_png(409, 138), PHOTO, 409).unwrap();
+        assert_eq!(image.size, [409, 138]);
+        assert_eq!(image.source_size, egui::vec2(409.0, 138.0));
+    }
+
+    /// A picture's transparent edge keeps its colour when the picture is
+    /// scaled down on decoding: its pixels are premultiplied before they are
+    /// resampled, as `fit` does.
+    #[test]
+    fn a_scaled_picture_keeps_the_colour_of_its_transparent_edges() {
+        // Opaque red beside fully transparent blue, halved to one pixel.
+        let mut picture = image::RgbaImage::new(2, 1);
+        picture.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+        picture.put_pixel(1, 0, image::Rgba([0, 0, 255, 0]));
+        let mut png = Vec::new();
+        picture
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let image = decode_bounded(&png, PHOTO, 1).expect("a picture decodes");
+        assert_eq!(image.size, [1, 1]);
+        let [pixel] = image.pixels[..] else {
+            panic!("one pixel fits a side of one");
+        };
+        assert!(
+            (i32::from(pixel.a()) - 128).abs() <= 2,
+            "half covered: {pixel:?}"
+        );
+        assert!(
+            (i32::from(pixel.r()) - i32::from(pixel.a())).abs() <= 2
+                && pixel.g() == 0
+                && pixel.b() == 0,
+            "as red as it is covered: {pixel:?}"
+        );
+    }
+
+    /// The side the backend reports is read when a picture is decoded: one
+    /// past it comes back fitted, from a thumbnail and from a file picked to
+    /// send.
+    #[test]
+    fn the_loaders_fit_a_picture_to_the_texture_side_the_backend_reports() {
+        let ctx = egui::Context::default();
+        report(&ctx, NARROW);
+        egui_extras::install_image_loaders(&ctx);
+        let loader = BoundedImageLoader::default();
+
+        let wide = encode_png(1280, 432);
+        ctx.include_bytes("bytes://thumb-wide".to_owned(), wide.clone());
+        match resolve(&loader, &ctx, "bytes://thumb-wide") {
+            Ok(ImagePoll::Ready { image }) => {
+                assert_eq!(image.size, FITTED);
+                // Smaller as a texture, not as a picture.
+                assert_eq!(image.source_size, egui::vec2(1280.0, 432.0));
+            }
+            Ok(ImagePoll::Pending { .. }) => panic!("the thumbnail timed out decoding"),
+            Err(err) => panic!("the thumbnail should decode, got error: {err}"),
+        }
+
+        // The report's own path: a picture picked to send is previewed from
+        // its file.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("panorama.png");
+        std::fs::write(&path, wide).unwrap();
+        match resolve(&loader, &ctx, &crate::util::image_uri(&path)) {
+            Ok(ImagePoll::Ready { image }) => assert_eq!(image.size, FITTED),
+            Ok(ImagePoll::Pending { .. }) => panic!("the picture timed out decoding"),
+            Err(err) => panic!("the picture should decode, got error: {err}"),
+        }
+
+        // A thumbnail that fits is not touched.
+        ctx.include_bytes("bytes://thumb-small".to_owned(), encode_png(64, 48));
+        match resolve(&loader, &ctx, "bytes://thumb-small") {
+            Ok(ImagePoll::Ready { image }) => assert_eq!(image.size, [64, 48]),
+            Ok(ImagePoll::Pending { .. }) => panic!("the thumbnail timed out decoding"),
+            Err(err) => panic!("a real thumbnail should decode, got error: {err}"),
+        }
+    }
+
+    #[test]
+    fn a_fitted_image_keeps_its_proportions_and_its_transparent_edge() {
+        let image = ColorImage::from_rgba_unmultiplied([320, 108], &frame(320, 108));
+        let fitted = fit(&image, 205);
+        assert_eq!(fitted.size, [205, 69]);
+        assert_eq!(fitted.source_size, image.source_size);
+
+        // Opaque red beside clear: the one pixel over both stays red under
+        // its alpha instead of darkening, as it would if the transparent
+        // pixel's stored colour were averaged in.
+        let striped = ColorImage::new(
+            [2, 1],
+            vec![
+                egui::Color32::from_rgba_unmultiplied(255, 0, 0, 255),
+                egui::Color32::TRANSPARENT,
+            ],
+        );
+        let [pixel] = fit(&striped, 1).pixels[..] else {
+            panic!("one pixel fits a side of one");
+        };
+        assert!(
+            (i32::from(pixel.a()) - 128).abs() <= 2,
+            "half covered: {pixel:?}"
+        );
+        assert!(
+            (i32::from(pixel.r()) - i32::from(pixel.a())).abs() <= 2
+                && pixel.g() == 0
+                && pixel.b() == 0,
+            "as red as it is covered: {pixel:?}"
+        );
+    }
+
+    /// Through every installed loader, as a draw would ask. GIF and WebP are
+    /// deferred to egui_extras' own loaders, which decode a frame at any size,
+    /// so the loader above them is what keeps those inside the texture side.
+    #[test]
+    fn the_installed_loaders_fit_what_egui_extras_decodes_to_the_texture_side() {
+        let ctx = egui::Context::default();
+        report(&ctx, NARROW);
+        install(&ctx);
+        let wide = gif(1280, 432);
+
+        // Without a frame index in its name, as a received thumbnail's URI is,
+        // a GIF is decoded by egui_extras' own image loader.
+        ctx.include_bytes("bytes://wide-still".to_owned(), wide.clone());
+        let image = loaded(&ctx, "bytes://wide-still");
+        assert_eq!(image.size, FITTED);
+        assert_eq!(image.source_size, egui::vec2(1280.0, 432.0));
+
+        // A `.gif` or `.webp` name is asked for frame by frame.
+        ctx.include_bytes("bytes://wide.gif".to_owned(), wide);
+        assert_eq!(loaded(&ctx, "bytes://wide.gif#0").size, FITTED);
+        ctx.include_bytes("bytes://wide.webp".to_owned(), animated_webp(1280, 432));
+        assert_eq!(loaded(&ctx, "bytes://wide.webp#0").size, FITTED);
+
+        // What fits goes on as it came.
+        ctx.include_bytes("bytes://small.gif".to_owned(), gif(64, 48));
+        assert_eq!(loaded(&ctx, "bytes://small.gif#0").size, [64, 48]);
+    }
+
+    /// A fitted frame is kept under the name it was asked by, and goes with
+    /// the image it belongs to.
+    #[test]
+    fn a_forgotten_image_takes_its_fitted_frames_with_it() {
+        let ctx = egui::Context::default();
+        report(&ctx, NARROW);
+        install(&ctx);
+        ctx.include_bytes("bytes://wide.gif".to_owned(), gif(1280, 432));
+        assert_eq!(loaded(&ctx, "bytes://wide.gif#0").size, FITTED);
+
+        let fitted = ctx
+            .loaders()
+            .image
+            .lock()
+            .clone()
+            .into_iter()
+            .find(|loader| loader.id() == FittedImageLoader::ID)
+            .unwrap();
+        assert!(fitted.byte_size() > 0, "the fitted frame is kept");
+        fitted.forget("bytes://wide.gif");
+        assert_eq!(
+            fitted.byte_size(),
+            0,
+            "forgetting the image frees its frames"
+        );
+    }
+
+    /// A worker whose request was forgotten while it worked keeps nothing.
+    #[test]
+    fn a_result_from_a_forgotten_request_is_not_kept() {
+        let ctx = egui::Context::default();
+        let loader = FittedImageLoader::default();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let worker = loader.work.start(
+            &ctx,
+            "bytes://gone.png",
+            "forgotten".to_owned(),
+            move || {
+                wait.recv().expect("the test lets the worker finish");
+                Ok(ColorImage::new([1, 1], vec![egui::Color32::RED]))
+            },
+        );
+        ImageLoader::forget(&loader, "bytes://gone.png");
+        release.send(()).expect("the worker is waiting");
+        worker.join().expect("the worker ends");
+        assert!(
+            loader.work.answer("bytes://gone.png").is_none(),
+            "a forgotten URI answers nothing"
+        );
+        assert_eq!(loader.work.byte_size(), 0);
+    }
+
+    /// A worker whose request was forgotten and asked for again meanwhile
+    /// stores nothing over the newer request's result: a file's URI stays the
+    /// same when the file is replaced, so that would show the old picture.
+    #[test]
+    fn a_result_from_a_replaced_request_stores_nothing_over_the_newer_one() {
+        let ctx = egui::Context::default();
+        let loader = FittedImageLoader::default();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let slow = loader
+            .work
+            .start(&ctx, "bytes://same.png", "slow".to_owned(), move || {
+                wait.recv().expect("the test lets the worker finish");
+                Ok(ColorImage::new([1, 1], vec![egui::Color32::RED]))
+            });
+        // Asked for again meanwhile, and that request is done at once.
+        ImageLoader::forget(&loader, "bytes://same.png");
+        loader
+            .work
+            .start(&ctx, "bytes://same.png", "quick".to_owned(), move || {
+                Ok(ColorImage::new([1, 1], vec![egui::Color32::BLUE]))
+            })
+            .join()
+            .expect("the quick worker ends");
+        release.send(()).expect("the slow worker is waiting");
+        slow.join().expect("the slow worker ends");
+
+        match loader.work.answer("bytes://same.png") {
+            Some(Ok(ImagePoll::Ready { image })) => assert_eq!(
+                image.pixels,
+                [egui::Color32::BLUE],
+                "the newer request's picture"
+            ),
+            _ => panic!("the URI answers the newer request"),
+        }
     }
 
     #[test]
