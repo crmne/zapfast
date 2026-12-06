@@ -10884,8 +10884,13 @@ impl Worker {
         let _ = self.archive.mark_read(&chat);
         self.emit_chat(&chat);
         // A chat marked unread with nothing pending still tells the phone it
-        // was read, which is what takes the phone's mark off.
-        if row.unread == 0 && !row.marked_unread {
+        // was read, which is what takes the phone's mark off. A sync that has
+        // not reached the phone yet is queued again, so a backed-off or failed
+        // read is not stranded on an already-read chat.
+        if row.unread == 0
+            && !row.marked_unread
+            && self.archive.pending_read(&chat).ok().flatten().is_none()
+        {
             return;
         }
         let _ = self.archive.queue_read_sync(&chat);
