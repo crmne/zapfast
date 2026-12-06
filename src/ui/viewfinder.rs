@@ -16,7 +16,7 @@ const SHUTTER: f32 = 56.0;
 
 /// The viewfinder's layer.
 pub(crate) fn area_id() -> egui::Id {
-    egui::Id::new("camera-viewfinder")
+    egui::Id::unique("camera-viewfinder")
 }
 
 /// Draws the camera over the whole window while it is open.

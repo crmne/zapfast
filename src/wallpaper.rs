@@ -135,7 +135,7 @@ pub fn cover_uv(image: Vec2, area: Vec2) -> Rect {
 }
 
 fn image_texture_id() -> egui::Id {
-    egui::Id::new("chat-wallpaper-image")
+    egui::Id::unique("chat-wallpaper-image")
 }
 
 /// The custom image's texture, uploaded once per image and window.
@@ -180,7 +180,7 @@ pub(crate) fn texture_ids(ctx: &egui::Context) -> (Option<egui::TextureId>, egui
 
 fn texture(ctx: &egui::Context) -> Option<TextureHandle> {
     let cache = ctx.data_mut(|data| {
-        data.get_temp_mut_or_default::<Cache>(egui::Id::new("chat-wallpaper"))
+        data.get_temp_mut_or_default::<Cache>(egui::Id::unique("chat-wallpaper"))
             .clone()
     });
     let mut cached = cache

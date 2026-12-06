@@ -40,12 +40,12 @@ const LIGHTS_CLEARANCE: f32 = theme::TOP_BAR_HEIGHT / 2.0 + 12.0;
 
 /// Where the rail was laid out, for layout tests.
 pub(crate) fn rect_id() -> egui::Id {
-    egui::Id::new("nav-rail")
+    egui::Id::unique("nav-rail")
 }
 
 /// Stable id of a destination's button, for tests and the demo.
 pub fn destination_id(destination: Destination) -> egui::Id {
-    egui::Id::new(("nav-rail-destination", destination as u8))
+    egui::Id::unique(("nav-rail-destination", destination as u8))
 }
 
 /// How far the macOS traffic lights reach past the rail: what a header
@@ -267,7 +267,10 @@ fn show_list_button(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                 18.0,
                 palette.secondary,
                 palette.text,
-                &super::keys::label("Show the chat list (Ctrl+B)"),
+                &super::keys::label(&crate::i18n::gettext(
+                    app.locale,
+                    "Show the chat list (Ctrl+B)",
+                )),
             )
             .tab_stop(Stop::Sidebar)
             .clicked()
@@ -329,15 +332,14 @@ fn destination_button(
             gettext(app.locale, "Locked").into_owned(),
         ),
         // Same as before the rail: the label says what the click does now.
-        Destination::Settings => (
-            Icon::Settings,
-            Stop::Settings,
-            super::keys::label(if lit {
-                "Close settings (Ctrl+,)"
+        Destination::Settings => {
+            let text = if lit {
+                crate::i18n::gettext(app.locale, "Close settings (Ctrl+,)")
             } else {
-                "Settings (Ctrl+,)"
-            }),
-        ),
+                crate::i18n::gettext(app.locale, "Settings (Ctrl+,)")
+            };
+            (Icon::Settings, Stop::Settings, super::keys::label(&text))
+        }
     };
     let (cell, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let plate = Rect::from_center_size(cell.center(), Vec2::splat(PLATE));
@@ -351,12 +353,7 @@ fn destination_button(
         label.clone()
     };
     response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            ui.is_enabled(),
-            lit,
-            spoken.as_str(),
-        )
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), lit, spoken.as_str())
     });
     if ui.is_rect_visible(plate) {
         let hovered = response.hovered() || response.has_focus();

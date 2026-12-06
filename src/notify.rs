@@ -2,7 +2,8 @@
 //!
 //! Delivery uses the platform notification service. Each notification runs on
 //! its own thread because delivery and click handling can block. A click hands
-//! back the chat and the message it announced.
+//! back the chat and the message it announced, with the activation token the
+//! notification server sent for the window raised in answer.
 
 use crate::settings::NotificationSound;
 use std::path::PathBuf;
@@ -29,6 +30,72 @@ pub struct NotificationTarget {
     pub account: crate::model::AccountId,
     pub chat: String,
     pub message: Option<String>,
+}
+
+/// The xdg-activation token a notification server sends with a click (GNOME
+/// and KDE do), for the window raised in answer. GNOME shows ZapFast as
+/// starting until a window is activated with it (#1072). Each is single use.
+/// It is never logged: `Debug` leaves it out.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ActivationToken(String);
+
+impl ActivationToken {
+    pub fn new(token: String) -> Self {
+        Self(token)
+    }
+}
+
+impl std::fmt::Debug for ActivationToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ActivationToken(..)")
+    }
+}
+
+/// A clicked notification: what it opens, and the token for the window that
+/// comes up for it, when the server sent one.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Click {
+    pub target: NotificationTarget,
+    pub activation: Option<ActivationToken>,
+}
+
+impl Click {
+    fn new(target: NotificationTarget, activation_token: Option<String>) -> Self {
+        Self {
+            target,
+            activation: activation_token
+                .filter(|token| !token.is_empty())
+                .map(ActivationToken),
+        }
+    }
+}
+
+impl From<NotificationTarget> for Click {
+    fn from(target: NotificationTarget) -> Self {
+        Self::new(target, None)
+    }
+}
+
+/// Hands `token` to the next window eframe creates, which activates itself
+/// with it on Linux (Wayland and X11), ending the desktop's busy cursor.
+///
+/// eframe offers no option for it: the apps' egui fork reads
+/// `XDG_ACTIVATION_TOKEN` (and `DESKTOP_STARTUP_ID`) as it creates each window,
+/// passes it to winit's `with_activation_token`, and clears both. So the token
+/// goes through that variable, set just before the window is made.
+#[cfg(target_os = "linux")]
+pub fn hand_to_next_window(token: ActivationToken) {
+    // SAFETY: not provably sound. Writing the environment races with any
+    // other thread reading it at the same moment, and ZapFast's runtimes,
+    // audio and notification threads keep running while a window is made
+    // (none of ZapFast's own code reads or writes the environment there).
+    // This is called on the UI thread right before `eframe::run_native`, and
+    // eframe itself removes this variable a moment later on the same thread
+    // with the same threads running (egui-winit's call to winit's
+    // `reset_activation_token_env`), so it adds a write of the kind eframe
+    // already makes for every window, not a new hazard. Making it sound needs
+    // a window option for the token in the egui fork.
+    unsafe { std::env::set_var("XDG_ACTIVATION_TOKEN", token.0) };
 }
 
 /// The key a call's notification waits under, apart from the chat's message
@@ -246,12 +313,13 @@ impl Notifications {
     #[expect(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
+        locale: crate::i18n::Locale,
         title: String,
         body: String,
         picture: Option<PathBuf>,
         sound: NotificationSound,
         target: NotificationTarget,
-        opened: Arc<Mutex<Vec<NotificationTarget>>>,
+        opened: Arc<Mutex<Vec<Click>>>,
         wake: impl Fn() + Send + 'static,
         limited: bool,
     ) {
@@ -290,6 +358,7 @@ impl Notifications {
                     play_sound(sound.clone());
                 }
                 deliver(
+                    locale,
                     &title,
                     &body,
                     picture.as_deref(),
@@ -403,19 +472,28 @@ pub fn locked_lines(locale: crate::i18n::Locale) -> (String, String) {
 
 /// Builds the notification title and body, including the group sender.
 pub fn lines(
+    locale: crate::i18n::Locale,
     chat_name: &str,
     is_group: bool,
     sender: &str,
     summary: &str,
     account: Option<&str>,
 ) -> (String, String) {
+    // Filled in one pass: a name that reads like a placeholder of the text
+    // around it is put in as it is.
     let body = if is_group {
-        format!("{sender}: {summary}")
+        crate::a11y::fill(
+            &crate::i18n::gettext(locale, "{sender}: {summary}"),
+            &[("sender", sender), ("summary", summary)],
+        )
     } else {
         summary.to_owned()
     };
     let title = match account {
-        Some(account) => format!("{chat_name} · {account}"),
+        Some(account) => crate::a11y::fill(
+            &crate::i18n::gettext(locale, "{chat_name} · {account}"),
+            &[("chat_name", chat_name), ("account", account)],
+        ),
         None => chat_name.to_owned(),
     };
     (title, body)
@@ -441,12 +519,13 @@ fn notification_app_id() -> &'static str {
 /// thread only keeps ZapFast's account-scoped cancellation and click routing.
 #[expect(clippy::too_many_arguments)]
 fn deliver(
+    locale: crate::i18n::Locale,
     title: &str,
     body: &str,
     picture: Option<&std::path::Path>,
     sound: &NotificationSound,
     target: NotificationTarget,
-    opened: Arc<Mutex<Vec<NotificationTarget>>>,
+    opened: Arc<Mutex<Vec<Click>>>,
     wake: impl Fn() + Send + 'static,
     mut cancelled: tokio::sync::oneshot::Receiver<Stop>,
     failed: impl FnOnce(),
@@ -499,7 +578,7 @@ fn deliver(
             let Some(wait) = before_showing(&mut cancelled) else { return; };
             wait
         } else { false };
-        let mut notification = Notification::new(title).body(body).category("im.received").sound(native_sound(sound)).action("default", "Open");
+        let mut notification = Notification::new(title).body(body).category("im.received").sound(native_sound(sound)).action("default", crate::i18n::gettext(locale, "Open").as_ref());
         if let Some(picture) = picture { notification = notification.image(picture); }
         let (events, mut responses) = tokio::sync::mpsc::unbounded_channel();
         let handle = match client.show_with(notification, move |event| { let _ = events.send(event); }) {
@@ -516,8 +595,8 @@ fn deliver(
                 response = responses.recv() => match response {
                     Some(Event::Shown) if may_wait => {},
                     Some(Event::Shown) => return,
-                    Some(Event::Activated) => {
-                        opened.lock().unwrap_or_else(|p| p.into_inner()).push(target);
+                    Some(Event::Activated { activation_token }) => {
+                        opened.lock().unwrap_or_else(|p| p.into_inner()).push(Click::new(target, activation_token));
                         wake();
                         return;
                     }
@@ -800,6 +879,7 @@ mod tests {
             .and_then(|entries| entries.flatten().map(|entry| entry.path()).next());
         let mut notifications = Notifications::default();
         notifications.show(
+            crate::i18n::Locale::default(),
             "Ada Lovelace".into(),
             "A test from ZapFast, with a picture".into(),
             picture,
@@ -814,6 +894,30 @@ mod tests {
             false,
         );
         std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_click_carries_its_activation_token_without_showing_it() {
+        let target = NotificationTarget {
+            account: crate::model::AccountId::first(),
+            chat: "1@s.whatsapp.net".into(),
+            message: Some("m1".into()),
+        };
+        let click = Click::new(target.clone(), Some("gnome-shell/ZapFast/42".into()));
+        assert_eq!(click.target, target);
+        assert_eq!(
+            click.activation,
+            Some(ActivationToken::new("gnome-shell/ZapFast/42".into()))
+        );
+        assert!(
+            !format!("{click:?}").contains("gnome-shell"),
+            "the token is never logged"
+        );
+        assert_eq!(
+            Click::new(target.clone(), Some(String::new())).activation,
+            None
+        );
+        assert_eq!(Click::from(target).activation, None);
     }
 
     #[test]
@@ -837,6 +941,7 @@ mod tests {
         for (locale, body) in [
             (Locale::English, "New message"),
             (Locale::PortugueseBrazil, "Nova mensagem"),
+            (Locale::PortuguesePortugal, "Nova mensagem"),
             (Locale::German, "Neue Nachricht"),
             (Locale::Spanish, "Mensaje nuevo"),
             (Locale::Italian, "Nuovo messaggio"),
@@ -854,16 +959,55 @@ mod tests {
     #[test]
     fn a_group_names_the_sender_and_a_chat_does_not() {
         assert_eq!(
-            lines("Rust Berlin", true, "Mira", "Save me a seat", None),
+            lines(
+                crate::i18n::Locale::default(),
+                "Rust Berlin",
+                true,
+                "Mira",
+                "Save me a seat",
+                None,
+            ),
             ("Rust Berlin".to_owned(), "Mira: Save me a seat".to_owned())
         );
         assert_eq!(
-            lines("Ada Lovelace", false, "Ada Lovelace", "Photo", Some("Work")).0,
+            lines(
+                crate::i18n::Locale::default(),
+                "Ada Lovelace",
+                false,
+                "Ada Lovelace",
+                "Photo",
+                Some("Work"),
+            )
+            .0,
             "Ada Lovelace · Work"
         );
         assert_eq!(
-            lines("Ada Lovelace", false, "Ada Lovelace", "Photo", None),
+            lines(
+                crate::i18n::Locale::default(),
+                "Ada Lovelace",
+                false,
+                "Ada Lovelace",
+                "Photo",
+                None,
+            ),
             ("Ada Lovelace".to_owned(), "Photo".to_owned())
+        );
+    }
+
+    /// A name is put in as it is, even when it reads like a placeholder of
+    /// the text around it.
+    #[test]
+    fn a_name_that_reads_like_a_placeholder_is_put_in_as_it_is() {
+        assert_eq!(
+            lines(
+                crate::i18n::Locale::default(),
+                "{account}",
+                true,
+                "{summary}",
+                "Hello",
+                Some("Work"),
+            ),
+            ("{account} · Work".to_owned(), "{summary}: Hello".to_owned())
         );
     }
 }

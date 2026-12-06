@@ -1,0 +1,146 @@
+<div class="zf">
+
+<header class="zf-hero">
+  <img class="zf-logo" src="{{ '/assets/images/logo.svg' | relative_url }}" alt="" width="72" height="72">
+  <h1><span class="zf-name">ZapFast:</span> WhatsApp, native and&nbsp;fast.</h1>
+  <p class="zf-sub">WhatsApp makes no app for Linux, and its Windows app is WhatsApp Web in a browser window. ZapFast is a desktop app with no browser inside. Link your phone, and your chats are on your computer.</p>
+  <div class="zf-install">{% include hero_download.html download=page.download id="zf-dl-hero" %}</div>
+  <div class="VPHeroSocial">{% include github_star_button.html %}{% include github_sponsor_button.html %}</div>
+  <p class="zf-built">Built with <a href="https://fastframe.dev">fastframe</a></p>  <figure class="zf-hero-media" data-zf-film
+    data-src="{{ '/assets/videos/launch-film.mp4' | relative_url }}"
+    data-poster="{{ '/assets/images/launch-film-poster.jpg' | relative_url }}"
+    data-label="ZapFast in under a minute: a film of the app, made with its built-in demo content">
+    <img class="zf-shot zf-dark-only" src="{{ '/assets/images/home/chat-dark.webp' | relative_url }}" width="1200" height="907" alt="ZapFast in dark mode with demo chats: a PDF, two voice messages, a quoted reply and a link preview" fetchpriority="high">
+    <img class="zf-shot zf-light-only" src="{{ '/assets/images/home/chat-light.webp' | relative_url }}" width="1200" height="907" alt="The same demo chat in light mode">
+  </figure>
+</header>
+
+<section class="zf-problem">
+  <div class="zf-col">
+    <h2>Chat without a browser running underneath</h2>
+    <p>On Linux, WhatsApp means a browser tab or an app that wraps one. On Windows, WhatsApp's own app now <a href="https://www.notebookcheck.net/WhatsApp-ditches-native-Windows-11-app-in-favor-of-Microsoft-WebView2.1063682.0.html" target="_blank" rel="noreferrer">loads WhatsApp Web in Microsoft's WebView2</a>. ZapFast speaks WhatsApp's linked-device protocol itself, so there is no web page to load.</p>
+    <p>In our Linux test, ZapFast used 150 MB of memory. WhatsApp Web in Chromium used 1.13 GB.</p>
+  </div>
+  <figure class="zf-chart">
+    <p class="zf-chart-title">Memory in use, idle (PSS, lower is better)</p>
+    <div class="zf-bar-row">
+      <span class="zf-bar-label">ZapFast</span>
+      <span class="zf-bar-track"><span class="zf-bar zf-bar-us" style="--w: 13.3%"></span></span>
+      <span class="zf-bar-value">150 MB</span>
+    </div>
+    <div class="zf-bar-row">
+      <span class="zf-bar-label">WhatsApp Web in Chromium</span>
+      <span class="zf-bar-track"><span class="zf-bar" style="--w: 100%"></span></span>
+      <span class="zf-bar-value">1,128 MB</span>
+    </div>
+    <figcaption>ZapFast 0.13.1 and Chromium 152 on one Linux desktop, same account, median of four paired runs, 15 September 2026. <a href="{{ '/benchmarks/' | relative_url }}">How we measured</a>.</figcaption>
+  </figure>
+</section>
+
+<section class="zf-scene">
+  <div class="zf-col">
+    <h2>Calls ring on your computer</h2>
+    <p>Answer and place voice and video calls, and pick the microphone, speaker and camera for each one. Group calls work too, as an experiment.</p>
+    <p class="zf-more"><a href="{{ '/using-zapfast/#calls' | relative_url }}">Calls in the guide</a></p>
+  </div>
+  <figure class="zf-figure">
+    <img src="{{ '/assets/images/home/call-700.webp' | relative_url }}" srcset="{{ '/assets/images/home/call-700.webp' | relative_url }} 700w, {{ '/assets/images/home/call-1400.webp' | relative_url }} 1400w" sizes="(min-width: 960px) 620px, 100vw" width="700" height="551" loading="lazy" decoding="async" alt="A demo video call with Ada Lovelace: her video fills the screen, your own camera sits in a corner, and the microphone, camera, speaker and hang-up buttons run along the bottom">
+  </figure>
+</section>
+
+<section class="zf-scene">
+  <div class="zf-col">
+    <h2>Every number in one window</h2>
+    <p>Link your work and personal numbers and switch with a click on your picture. A dot tells you when another one has unread chats.</p>
+    <p class="zf-more"><a href="{{ '/getting-started/#link-with-your-phone' | relative_url }}">Link another number</a></p>
+  </div>
+  <figure class="zf-figure">
+    <img src="{{ '/assets/images/home/accounts-700.webp' | relative_url }}" srcset="{{ '/assets/images/home/accounts-700.webp' | relative_url }} 700w, {{ '/assets/images/home/accounts-1400.webp' | relative_url }} 1400w" sizes="(min-width: 960px) 620px, 100vw" width="700" height="537" loading="lazy" decoding="async" alt="The account switcher open over the rail with two demo numbers, the second showing two unread chats, and Add account below them">
+  </figure>
+</section>
+
+<section class="zf-scene">
+  <div class="zf-col">
+    <h2>Your history stays on your computer</h2>
+    <p>Chats live in an <a href="{{ '/settings-and-files/#archive-encryption' | relative_url }}">encrypted archive</a>, its key in your system's keyring. Scroll up and older messages come from your phone. <a href="{{ '/settings-and-files/#chat-exports' | relative_url }}">Export any chat</a> as text, with its attachments. Lock <a href="{{ '/using-zapfast/#locked-chats' | relative_url }}">a chat behind a code</a>, or <a href="{{ '/settings-and-files/#app-lock' | relative_url }}">the whole window</a> behind a password.</p>
+  </div>
+  <figure class="zf-figure">
+    <img src="{{ '/assets/images/home/export-chat.webp' | relative_url }}" width="1200" height="628" loading="lazy" decoding="async" alt="The Export chat dialog over a demo chat, with the option to include downloaded attachments as a ZIP">
+  </figure>
+</section>
+
+<section class="zf-band">
+  <h2>Close the window, stay reachable</h2>
+  <div>
+    <p>ZapFast keeps running in the tray. A notification opens the chat at the message it announced, and the unread count sits on the taskbar or the Dock.</p>
+    <p class="zf-more"><a href="{{ '/using-zapfast/#notifications-and-the-tray' | relative_url }}">Notifications and the tray</a></p>
+  </div>
+</section>
+
+<section class="zf-scene">
+  <div class="zf-col">
+    <h2>It looks like your desktop</h2>
+    <p>Light, dark or your system's choice. On Omarchy it follows your theme. Or write your own colours in a few lines:</p>
+<pre class="zf-code"><code>{
+  "base": "dark",
+  "colors": {
+    "window": "#282828",
+    "panel": "#1d2021",
+    "surface": "#32302f",
+    "text": "#ebdbb2",
+    "accent": "#b8bb26"
+  }
+}</code></pre>
+    <p class="zf-more"><a href="{{ '/themes/#a-first-theme' | relative_url }}">Make a theme</a></p>
+  </div>
+  <figure class="zf-themes">
+    <img class="zf-theme-back" src="{{ '/assets/images/home/theme-nord-600.webp' | relative_url }}" srcset="{{ '/assets/images/home/theme-nord-600.webp' | relative_url }} 600w, {{ '/assets/images/home/theme-nord-1200.webp' | relative_url }} 1200w" sizes="(min-width: 960px) 480px, 78vw" width="600" height="375" loading="lazy" decoding="async" alt="A demo chat with Ada Lovelace in the Nord theme">
+    <img class="zf-theme-front" src="{{ '/assets/images/home/theme-latte-600.webp' | relative_url }}" srcset="{{ '/assets/images/home/theme-latte-600.webp' | relative_url }} 600w, {{ '/assets/images/home/theme-latte-1200.webp' | relative_url }} 1200w" sizes="(min-width: 960px) 480px, 78vw" width="600" height="375" loading="lazy" decoding="async" alt="The same chat in the light Catppuccin Latte theme">
+  </figure>
+</section>
+
+<section class="zf-proof">
+  <h2>Built in the open, by the people who use it</h2>
+  <p>Since 29 August 2026: 50 releases, and code from 109 people. Its users translated it into 16 languages, from Javanese to Turkish.</p>
+  <p class="zf-note">Counted on 5 December 2026 from <a href="https://github.com/crmne/zapfast" target="_blank" rel="noreferrer">the repository</a>.</p>
+</section>
+
+<section class="zf-rest">
+  <h2>The rest of WhatsApp, on your desk</h2>
+  <dl>
+    <div><dt><a href="{{ '/using-zapfast/#writing' | relative_url }}">Write as on your phone</a></dt><dd>Formatting, replies, edits, reactions, forwards, stickers, GIFs, polls and view-once photos.</dd></div>
+    <div><dt><a href="{{ '/using-zapfast/#videos-and-photos' | relative_url }}">Media plays where it lands</a></dt><dd>Voice messages, videos, round videos, GIFs and animated stickers.</dd></div>
+    <div><dt><a href="{{ '/using-zapfast/#voice-messages' | relative_url }}">Answer by voice</a></dt><dd>Record from the message field; unheard messages play one after another.</dd></div>
+    <div><dt><a href="{{ '/using-zapfast/#chats' | relative_url }}">Keep chats in order</a></dt><dd>Pins, stars, labels, favorites and mute, in sync with your phone.</dd></div>
+    <div><dt><a href="{{ '/using-zapfast/#chats' | relative_url }}">Run your groups</a></dt><dd>Create them, add people, choose admins and permissions, share the invite link.</dd></div>
+    <div><dt><a href="{{ '/using-zapfast/#interactive-messages' | relative_url }}">Business messages work</a></dt><dd>Reply buttons and lists send your choice; copy-code buttons copy.</dd></div>
+    <div><dt><a href="{{ '/using-zapfast/#notifications-and-the-tray' | relative_url }}">Keyboard first</a></dt><dd>Shortcuts for search, switching chats, replying and recording.</dd></div>
+    <div><dt><a href="{{ '/using-zapfast/#copying' | relative_url }}">Copy a conversation</a></dt><dd>Sweep across messages and paste them with time and sender.</dd></div>
+    <div><dt><a href="{{ '/using-zapfast/#screen-readers' | relative_url }}">Screen readers</a></dt><dd>Move through messages, each read with its sender and time.</dd></div>
+    <div><dt><a href="{{ '/settings-and-files/#settings' | relative_url }}">Your language</a></dt><dd>17 of them, English included.</dd></div>
+  </dl>
+</section>
+
+<section class="zf-never">
+  <h2>What ZapFast will never add</h2>
+  <dl>
+    <div><dt>A browser engine</dt><dd>Nothing to update but the app.</dd></div>
+    <div><dt>Telemetry, or an account with us</dt><dd>Nothing sits between you and WhatsApp.</dd></div>
+    <div><dt>Bots or bulk sending</dt><dd>WhatsApp bans accounts for automation, so ZapFast stays a client you use by hand.</dd></div>
+  </dl>
+  <h3>Is it safe for my account?</h3>
+  <p>ZapFast is unofficial. It links like WhatsApp Web, sends normal receipts and never sends anything on its own. WhatsApp may still restrict accounts that use unofficial clients. Read more under <a href="{{ '/what-is-zapfast/#account-safety' | relative_url }}">account safety</a>.</p>
+  <p class="zf-note">Not yet: status posts, communities, screen sharing and creating call links.</p>
+</section>
+
+<section class="zf-close">
+  <h2>WhatsApp, native and fast.</h2>
+  <div class="zf-install">{% include hero_download.html download=page.download id="zf-dl-close" %}</div>
+  <p class="zf-sibling">Want Spotify the same way? <a href="https://spotifast.rocks" target="_blank" rel="noreferrer">Spotifast</a> is ZapFast's sibling. Both are written in Rust on <a href="https://fastframe.dev" target="_blank" rel="noreferrer">fastframe</a>.</p>
+</section>
+
+</div>
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"ZapFast","url":"https://zapfast.rocks/","downloadUrl":"https://zapfast.rocks/download/","softwareVersion":"{{ site.zapfast_version }}","operatingSystem":"Linux, macOS, Windows","applicationCategory":"CommunicationApplication","license":"https://github.com/crmne/zapfast/blob/main/LICENSE","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"image":"https://zapfast.rocks/assets/images/social-card.png","screenshot":"https://zapfast.rocks/screenshot.png","featureList":["Chats, replies, reactions, stickers and polls","Voice and video calls","Voice messages","Several WhatsApp numbers in one window","Encrypted local message archive","Custom themes"],"author":{"@type":"Person","name":"Carmine Paolino","url":"https://paolino.me"}}
+</script>
+<script src="{{ '/assets/js/zapfast-home.js' | relative_url }}" defer></script>

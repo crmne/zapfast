@@ -57,7 +57,7 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
                 .char_limit(255)
                 .font(theme::regular(14.0))
                 .desired_width(f32::INFINITY)
-                .horizontal_align(question_align)
+                .align(egui::Align2([question_align, egui::Align::TOP]))
                 .layouter(&mut layouter),
         );
         ui.add_space(8.0);
@@ -95,7 +95,7 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
                                 .char_limit(100)
                                 .font(theme::regular(14.0))
                                 .desired_width(width)
-                                .horizontal_align(answer_align)
+                                .align(egui::Align2([answer_align, egui::Align::TOP]))
                                 .layouter(&mut answer_layouter),
                         );
                         if removable
@@ -143,7 +143,7 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
     ui.add_space(8.0);
     let valid = app.poll_draft.validated();
     if let Err(error) = valid.as_ref() {
-        theme::text(ui, *error, theme::regular(12.0), palette.dim);
+        theme::text(ui, error.said(locale), theme::regular(12.0), palette.dim);
     }
     ui.horizontal(|ui| {
         if theme::soft_button(
@@ -301,7 +301,7 @@ pub fn ballot(
                     )
                 });
                 response.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::WidgetType::Checkbox, active, selected, option)
+                    egui::WidgetInfo::selected(egui::Role::CheckBox, active, selected, option)
                 });
                 if active
                     && response
@@ -399,7 +399,7 @@ pub fn results_button(
     );
     let show_votes = crate::i18n::gettext(locale, "Show votes");
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, show_votes.as_ref())
+        egui::WidgetInfo::labeled(egui::Role::Button, enabled, show_votes.as_ref())
     });
     ui.ctx().data_mut(|data| {
         data.insert_temp(

@@ -27,7 +27,7 @@ struct Registry(Arc<Mutex<HashMap<String, Entry>>>);
 
 fn registry(ctx: &egui::Context) -> Registry {
     ctx.data_mut(|data| {
-        data.get_temp_mut_or_default::<Registry>(egui::Id::new("image-cache"))
+        data.get_temp_mut_or_default::<Registry>(egui::Id::unique("image-cache"))
             .clone()
     })
 }

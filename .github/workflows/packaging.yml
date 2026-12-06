@@ -13,7 +13,7 @@ on:
         type: string
         default: ''
       publish:
-        description: Attach packages and run enabled downstream publishers
+        description: Attach packages, push AUR/Homebrew recipes, publish to pkgs.plenty.is (each as its variable allows)
         type: boolean
         default: false
   workflow_call:
@@ -33,6 +33,17 @@ on:
         required: false
       HOMEBREW_TAP_SSH_KEY:
         required: false
+      # The signed apt, dnf and pacman repositories at pkgs.plenty.is: the
+      # repositories' OpenPGP key and the bucket's R2 credentials. Used only
+      # for a stable release while the variable PUBLISH_HOSTED is true.
+      NATIVE_PACKAGES_GPG_KEY:
+        required: false
+      NATIVE_PACKAGES_GPG_PASSPHRASE:
+        required: false
+      AWS_ACCESS_KEY_ID:
+        required: false
+      AWS_SECRET_ACCESS_KEY:
+        required: false
 
 permissions:
   contents: read
@@ -41,7 +52,9 @@ jobs:
   packaging:
     permissions:
       contents: write
-    uses: crmne/native-packages/.github/workflows/package.yml@25a4214d2f203357c84b069f39de7c17c0be6253 # v0.11.0
+    # v0.14.1 and the step that publishes the hosted repositories (apt, dnf
+    # and pacman in native-packages.yaml) when PUBLISH_HOSTED is true.
+    uses: crmne/native-packages/.github/workflows/package.yml@718845f7ab62af3bdd49e8803d144b279c3a393b # v0.14.1
     with:
       targets: linux-amd64,linux-arm64
       version: ${{ inputs.version || 'v0.13.1' }}
@@ -76,7 +89,7 @@ jobs:
       - name: Package as the release does
         shell: pwsh
         run: |
-          gem install native-packages --version 0.11.0 --no-document
+          gem install native-packages --version 0.14.1 --no-document
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $payload = "dist\windows-input-x86_64-pc-windows-msvc"
           New-Item -ItemType Directory -Force $payload | Out-Null
