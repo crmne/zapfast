@@ -167,7 +167,12 @@ where
                 // answer can still arrive.
                 None => in_flight = 0,
             },
-            _ = tokio::time::sleep_until(next_start) => {}
+            // Once every address has started, nothing waits on the head start
+            // any more, and `next_start` stays in the past: sleeping until it
+            // would return at once on every pass and spin a core until the
+            // last attempt gives up, which an unplugged network makes the
+            // system's connect timeout, minutes away (crmne/zapfast#1331).
+            _ = tokio::time::sleep_until(next_start), if !exhausted => {}
         }
     }
 }
@@ -343,6 +348,29 @@ mod tests {
             started.elapsed() < Duration::from_secs(2),
             "the second address waited for the first instead of racing it"
         );
+    }
+
+    /// While the last address is still connecting, the race waits for its
+    /// answer instead of waking itself over and over (#1331): a dial that
+    /// waits out a system connect timeout once spun a core for minutes.
+    #[tokio::test]
+    async fn waits_quietly_for_the_last_address() {
+        let race = race(vec![v4(1)], HEAD_START, |addr| async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            Ok(addr)
+        });
+        let mut race = std::pin::pin!(race);
+        let mut polls = 0u32;
+        let (_, addr) = std::future::poll_fn(|cx| {
+            polls += 1;
+            std::future::Future::poll(race.as_mut(), cx)
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(addr, v4(1));
+        // The first poll, the head start running out, and the answer.
+        assert!(polls <= 10, "the race was polled {polls} times in a second");
     }
 
     #[tokio::test]
