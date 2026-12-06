@@ -7438,6 +7438,79 @@ mod tests {
         assert_eq!(ring(&ctx), Some(bubble), "the ring follows the cursor");
     }
 
+    /// A click on a message makes it the list's current message and gives
+    /// the list focus, still without a ring; the arrows then go on from it,
+    /// ringed, and Ctrl+C still copies it (#892). Before, the click left
+    /// focus on nothing and the arrows did nothing at all.
+    #[test]
+    fn a_clicked_message_becomes_current_and_the_arrows_go_on_from_it() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let chat = app.open_chat.clone().unwrap();
+        let list = crate::ui::conversation::messages_list_id(&chat);
+        render(&mut app, &ctx);
+        render(&mut app, &ctx);
+        let viewport = app
+            .selection_view
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .expect("the message viewport is on screen");
+        let id = app.conversations[&chat]
+            .messages
+            .iter()
+            .rev()
+            .find(|message| {
+                !message.from_me
+                    && bubble_rect(&ctx, &chat, &message.id)
+                        .is_some_and(|rect| viewport.contains_rect(rect))
+            })
+            .map(|message| message.id.clone())
+            .expect("an incoming bubble on screen");
+        let message = app
+            .conversations
+            .get_mut(&chat)
+            .unwrap()
+            .messages
+            .iter_mut()
+            .find(|message| message.id == id)
+            .unwrap();
+        message.content = Content::text("A plain message to click");
+        render(&mut app, &ctx);
+        render(&mut app, &ctx);
+        let rect = bubble_rect(&ctx, &chat, &id).expect("clicked bubble drawn");
+        let at = egui::pos2(rect.left() + 30.0, rect.center().y);
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(at), pointer(true), pointer(false)],
+        );
+        render(&mut app, &ctx);
+        assert_eq!(app.message_cursor.get(&chat), Some(&id), "the clicked one");
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(list));
+        assert_eq!(ring(&ctx), None, "no ring after a click");
+        assert_eq!(
+            copied_text(&mut app, &ctx, egui::Event::Copy),
+            ["A plain message to click"]
+        );
+
+        press_key(&mut app, &ctx, egui::Key::ArrowUp, egui::Modifiers::NONE);
+        let current = app.message_cursor.get(&chat).cloned();
+        assert!(
+            current.as_ref().is_some_and(|current| *current != id),
+            "the arrow moved on from the clicked message: {current:?}"
+        );
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(list));
+        let current = bubble_rect(&ctx, &chat, &current.unwrap());
+        assert!(current.is_some() && ring(&ctx) == current, "ringed");
+    }
+
     /// A focused list whose current message is not laid out draws no ring
     /// at all, not one around the whole list.
     #[test]

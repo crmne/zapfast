@@ -3423,6 +3423,9 @@ pub enum Action {
     MessageCursor(crate::ui::list_nav::Step),
     /// Gives the open chat's message list keyboard focus.
     FocusMessages,
+    /// Makes a clicked message the open chat's current message and gives
+    /// the list focus, without the ring a keyboard move shows.
+    PointMessage(String),
     /// Opens a message's context menu in the open chat, from the keyboard.
     OpenMessageMenu(String),
     /// The menu asked for by `OpenMessageMenu` is open: stop asking, so it
