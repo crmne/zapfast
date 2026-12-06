@@ -566,6 +566,7 @@ pub fn populate(app: &mut App) {
             .last()
             .map(|last| crate::model::LastMessage {
                 labelled: last.content.labelled(),
+                missed_call: last.content.is_missed_call(),
                 from_me: last.from_me,
                 sender: last.sender.clone(),
                 sender_name: last.sender_name.clone(),
@@ -948,6 +949,7 @@ pub fn populate(app: &mut App) {
                         last.timestamp,
                         crate::model::LastMessage {
                             labelled: last.content.labelled(),
+                            missed_call: last.content.is_missed_call(),
                             from_me: last.from_me,
                             sender: last.sender.clone(),
                             sender_name: last.sender_name.clone(),
@@ -1236,6 +1238,7 @@ fn meta_ai_sample(app: &mut App) {
     chat.last_activity = now;
     chat.last = Some(crate::model::LastMessage {
         labelled: reply.content.labelled(),
+        missed_call: false,
         from_me: false,
         sender: reply.sender.clone(),
         sender_name: None,
@@ -1368,6 +1371,7 @@ fn interactive_sample(app: &mut App, with_image: bool) {
         chat.last_activity = last.timestamp;
         chat.last = Some(crate::model::LastMessage {
             labelled: last.content.labelled(),
+            missed_call: last.content.is_missed_call(),
             from_me: last.from_me,
             sender: last.sender.clone(),
             sender_name: None,
@@ -2646,6 +2650,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 chat.last_activity = now;
                 chat.last = messages.last().map(|last| crate::model::LastMessage {
                     labelled: last.content.labelled(),
+                    missed_call: last.content.is_missed_call(),
                     from_me: true,
                     sender: last.sender.clone(),
                     sender_name: None,
@@ -3495,6 +3500,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 chat.last_activity = now;
                 chat.last = messages.last().map(|last| crate::model::LastMessage {
                     labelled: last.content.labelled(),
+                    missed_call: last.content.is_missed_call(),
                     from_me: true,
                     sender: last.sender.clone(),
                     sender_name: None,
@@ -11349,6 +11355,7 @@ mod tests {
             if chat.id == group || chat.id == typing {
                 chat.last = Some(crate::model::LastMessage {
                     labelled: false,
+                    missed_call: false,
                     from_me: false,
                     sender: sender.into(),
                     sender_name: Some("Linus Example".into()),
@@ -11359,6 +11366,7 @@ mod tests {
             } else if chat.id == direct {
                 chat.last = Some(crate::model::LastMessage {
                     labelled: false,
+                    missed_call: false,
                     from_me: false,
                     sender: direct.into(),
                     sender_name: None,
@@ -11481,6 +11489,7 @@ mod tests {
             let chat = app.chats.iter_mut().find(|row| row.id == chat).unwrap();
             chat.last = Some(crate::model::LastMessage {
                 labelled: false,
+                missed_call: false,
                 from_me: false,
                 sender: chat.id.clone(),
                 sender_name: None,

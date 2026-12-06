@@ -23,6 +23,11 @@ impl Line {
         self.galley.size()
     }
 
+    pub fn with_accessible_text(mut self, text: impl Into<String>) -> Self {
+        self.accessible_text = text.into();
+        self
+    }
+
     pub fn paint(&self, ui: &Ui, pos: egui::Pos2, fallback: Color32) {
         let response = ui.interact(
             Rect::from_min_size(pos, self.size()),
