@@ -861,8 +861,9 @@ phone. **Clear chat** is in this menu and in the chat header's menu; it needs a
 connection and asks first. It clears messages on this computer and your phone,
 removes cached media from this computer, and keeps the chat. Media saved in
 your configured download folder stays there. **Delete chat** in
-the same menu also needs a connection and confirmation. Groups and channels
-can be left from the same menu, keeping their history here. `Ctrl+E`
+the same menu also needs a connection and confirmation. A deleted chat keeps
+its mute, so if a new message brings it back it stays quiet. Groups and
+channels can be left from the same menu, keeping their history here. `Ctrl+E`
 (Command+E on macOS) archives the open chat, or unarchives it from
 **Archived**, as in WhatsApp.
 Archiving and unarchiving need a connection. The chat moves only after
