@@ -17284,6 +17284,60 @@ mod tests {
         assert_eq!(send_with_enter(&mut app, &ctx), ["<3"]);
     }
 
+    /// Second review of #1319: a pasted emoticon stays text when a space is
+    /// typed after it, while one typed after the paste still converts.
+    #[test]
+    fn a_space_after_a_pasted_emoticon_leaves_it_alone() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+
+        frame_with(&mut app, &ctx, vec![egui::Event::Paste("<3".into())]);
+        render(&mut app, &ctx);
+        type_by_hand(&mut app, &ctx, " ");
+        assert_eq!(app.composer, "<3 ");
+        type_by_hand(&mut app, &ctx, ":) ");
+        assert_eq!(app.composer, "<3 🙂 ");
+    }
+
+    /// Second review of #1319: each chat's draft remembers its own typed
+    /// emoticon, so another chat's typing or sending leaves it alone.
+    #[test]
+    fn a_typed_emoticon_stays_with_its_chat() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        let first = app.open_chat.clone().expect("a chat is open");
+        let second = other_chat(&app);
+
+        type_by_hand(&mut app, &ctx, "<3");
+        app.actions.push(crate::model::Action::OpenChat(second));
+        render(&mut app, &ctx);
+        type_by_hand(&mut app, &ctx, "hi :)");
+        assert_eq!(send_with_enter(&mut app, &ctx), ["hi 🙂"]);
+
+        app.actions.push(crate::model::Action::OpenChat(first));
+        render(&mut app, &ctx);
+        assert_eq!(app.composer, "<3");
+        assert_eq!(send_with_enter(&mut app, &ctx), ["❤️"]);
+    }
+
+    /// An input method may send a last character and its space as one text.
+    #[test]
+    fn a_character_and_space_typed_together_still_convert() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+
+        type_by_hand(&mut app, &ctx, "<");
+        frame_with(&mut app, &ctx, vec![egui::Event::Text("3 ".into())]);
+        render(&mut app, &ctx);
+        assert_eq!(app.composer, "❤️ ");
+    }
+
     #[test]
     fn pasted_emoticons_stay_text() {
         let mut app = app();

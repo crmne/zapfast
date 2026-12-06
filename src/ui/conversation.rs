@@ -1806,6 +1806,16 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                         .iter()
                         .any(|event| matches!(event, egui::Event::Text(_)))
                 });
+            // An input method can hand over a word's last character and the
+            // space after it as one text (`3 `): that emoticon was typed too.
+            let typed_with_break = typed_text
+                && ui.input(|input| {
+                    input.events.iter().any(|event| {
+                        matches!(event, egui::Event::Text(text)
+                            if text.chars().next_back().is_some_and(char::is_whitespace)
+                                && !text.trim().is_empty())
+                    })
+                });
             let typed_break = has_focus
                 && ui.input(|input| {
                     !pasted
@@ -2170,20 +2180,28 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                     let finished = typed_break
                                         .then(|| crate::emoticon::finished_before(&app.composer, cursor))
                                         .flatten()
+                                        // Only an emoticon typed by hand
+                                        // converts, never a pasted one.
+                                        .filter(|found| {
+                                            typed_with_break
+                                                || app.emoticon_typed_here().is_some_and(
+                                                    |spot| spot.covers(&app.composer, found),
+                                                )
+                                        })
                                         .filter(|found| {
                                             !app.emoticons_declined_here()
                                                 .iter()
                                                 .any(|spot| spot.covers(&app.composer, found))
                                         });
-                                    // Sending converts a last word only if it
-                                    // was typed here; a paste forgets it.
+                                    // Remember the emoticon typed last; a
+                                    // paste forgets it.
                                     if pasted {
-                                        app.emoticon_typed = None;
+                                        app.set_emoticon_typed_here(None);
                                     } else if typed_text
                                         && let Some(spot) =
                                             crate::emoticon::typed_at(&app.composer, cursor)
                                     {
-                                        app.emoticon_typed = Some((app.composer_owner(), spot));
+                                        app.set_emoticon_typed_here(Some(spot));
                                     }
                                     if let Some(found) = finished {
                                         app.actions.push(Action::ReplaceEmoticon {

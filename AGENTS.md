@@ -391,9 +391,9 @@ protocol. These notes are for coding agents and new contributors.
   placeholders keep the emoji-only sizing and let `transcript::refine`
   put copied emoji back.
 - `src/emoticon.rs` turns a typed emoticon (`<3`, `;-)`) into its emoji only
-  once it is finished: a whole word, outside monospace, followed by a space or
-  new line typed by hand (`Action::ReplaceEmoticon`), or the message's last
-  word when it is sent, if that word was typed here (`App::emoticon_typed`).
+  once it is finished: a whole word typed by hand (`App::emoticon_typed`, per
+  draft, which a paste clears), outside monospace, followed by a space or new
+  line (`Action::ReplaceEmoticon`), or the message's last word when it is sent.
   Never as each character arrives (`<30` stays text, #442) and never on
   paste. Monospace follows `markup::parse` (a line of just ```` ``` ````
   opens a block). A lone Backspace right after a conversion undoes it

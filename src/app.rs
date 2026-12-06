@@ -543,9 +543,9 @@ pub struct App {
     /// Emoticons Backspace turned back into text, each kept as text in its
     /// own draft (chats keep separate drafts) until that draft is sent.
     pub emoticon_declined: Vec<(DraftOwner, crate::emoticon::Spot)>,
-    /// The emoticon last typed by hand, so sending converts a last word that
-    /// was typed and never one that was pasted.
-    pub emoticon_typed: Option<(DraftOwner, crate::emoticon::Spot)>,
+    /// The emoticon last typed by hand in each draft, so only a typed
+    /// emoticon converts, never a pasted one, whichever chat it is in.
+    pub emoticon_typed: Vec<(DraftOwner, crate::emoticon::Spot)>,
     /// Keyboard-highlighted emoji in suggestions or the full picker.
     pub emoji_selected: usize,
     /// Byte offset of the `@` starting the active mention query.
@@ -1656,7 +1656,7 @@ impl App {
             emoji_start: None,
             emoticon_undo: None,
             emoticon_declined: Vec::new(),
-            emoticon_typed: None,
+            emoticon_typed: Vec::new(),
             emoji_selected: 0,
             mention_start: None,
             mention_selected: 0,
@@ -12014,17 +12014,28 @@ impl App {
 
     /// The emoticon last typed into the composer's draft.
     pub(crate) fn emoticon_typed_here(&self) -> Option<crate::emoticon::Spot> {
+        let owner = self.composer_owner();
         self.emoticon_typed
-            .as_ref()
-            .filter(|(of, _)| *of == self.composer_owner())
+            .iter()
+            .find(|(of, _)| *of == owner)
             .map(|(_, spot)| spot.clone())
+    }
+
+    /// Records the emoticon just typed into the composer's draft, or with
+    /// `None` forgets it (after a paste).
+    pub(crate) fn set_emoticon_typed_here(&mut self, spot: Option<crate::emoticon::Spot>) {
+        let owner = self.composer_owner();
+        self.emoticon_typed.retain(|(of, _)| *of != owner);
+        if let Some(spot) = spot {
+            self.emoticon_typed.push((owner, spot));
+        }
     }
 
     /// Forgets the emoticon state of the composer's draft once it is sent.
     pub(crate) fn forget_sent_emoticons(&mut self) {
         let owner = self.composer_owner();
         self.emoticon_declined.retain(|(of, _)| *of != owner);
-        self.emoticon_typed = None;
+        self.emoticon_typed.retain(|(of, _)| *of != owner);
         self.emoticon_undo = None;
     }
 
