@@ -75,6 +75,9 @@ pub enum BubbleStyle {
     /// As macOS Messages draws them: rounder, flat, with a curled tail under
     /// the last message of a run.
     Messages,
+    /// As current WhatsApp Desktop draws them: plain rounded boxes lifted by
+    /// a faint shadow, with no tail.
+    Plain,
 }
 
 impl Palette {
@@ -171,6 +174,48 @@ impl Palette {
             link: Color32::from_rgb(0x00, 0x66, 0xcc),
             read: Color32::from_rgb(0x00, 0x66, 0xcc),
             bubbles: BubbleStyle::Messages,
+        }
+    }
+
+    /// WhatsApp Desktop's current dark theme: neutral greys rather than the
+    /// default's blue-greys, its brighter green, and tailless bubbles.
+    pub fn whatsapp() -> Self {
+        Self {
+            dark: true,
+            window: Color32::from_rgb(0x16, 0x17, 0x17),
+            panel: Color32::from_rgb(0x1d, 0x1f, 0x1f),
+            surface: Color32::from_rgb(0x2e, 0x2f, 0x2f),
+            surface_hover: Color32::from_rgb(0x29, 0x2a, 0x2a),
+            surface_active: Color32::from_rgb(0x2e, 0x2f, 0x2f),
+            outline: Color32::from_rgb(0x2a, 0x2c, 0x2c),
+            text: Color32::from_rgb(0xfa, 0xfa, 0xfa),
+            secondary: Color32::from_rgb(0xa5, 0xa5, 0xa5),
+            dim: Color32::from_rgb(0x95, 0x97, 0x97),
+            accent: Color32::from_rgb(0x21, 0xc0, 0x63),
+            accent_hover: Color32::from_rgb(0x1d, 0xaa, 0x61),
+            on_accent: Color32::from_rgb(0x0a, 0x1f, 0x14),
+            overlay: Color32::from_rgb(0x24, 0x26, 0x26),
+            chat: Color32::from_rgb(0x16, 0x17, 0x17),
+            bubble_in: Color32::from_rgb(0x24, 0x26, 0x26),
+            bubble_out: Color32::from_rgb(0x14, 0x4d, 0x37),
+            bubbles: BubbleStyle::Plain,
+            ..Self::dark()
+        }
+    }
+
+    /// WhatsApp Desktop's current light theme: warm off-whites, its deeper
+    /// green, and tailless bubbles.
+    pub fn whatsapp_light() -> Self {
+        Self {
+            window: Color32::from_rgb(0xf7, 0xf5, 0xf3),
+            surface: Color32::from_rgb(0xf6, 0xf5, 0xf4),
+            surface_hover: Color32::from_rgb(0xf0, 0xf0, 0xf0),
+            surface_active: Color32::from_rgb(0xeb, 0xeb, 0xeb),
+            accent: Color32::from_rgb(0x15, 0x80, 0x3d),
+            accent_hover: Color32::from_rgb(0x10, 0x6e, 0x34),
+            chat: Color32::from_rgb(0xf5, 0xf1, 0xeb),
+            bubbles: BubbleStyle::Plain,
+            ..Self::light()
         }
     }
 
@@ -1706,6 +1751,8 @@ mod tests {
             ("light", Palette::light()),
             ("messages", Palette::messages()),
             ("messages light", Palette::messages_light()),
+            ("whatsapp", Palette::whatsapp()),
+            ("whatsapp light", Palette::whatsapp_light()),
         ] {
             let mut pairs = Vec::new();
             for (surface, background) in [
@@ -1736,15 +1783,19 @@ mod tests {
                 .collect();
             assert_readable(name, &pairs, 4.5);
         }
-        let light = Palette::light();
-        assert_readable(
-            "light",
-            &[
-                ("secondary on chat", light.secondary, light.chat),
-                ("dim on chat", light.dim, light.chat),
-            ],
-            4.5,
-        );
+        for (name, light) in [
+            ("light", Palette::light()),
+            ("whatsapp light", Palette::whatsapp_light()),
+        ] {
+            assert_readable(
+                name,
+                &[
+                    ("secondary on chat", light.secondary, light.chat),
+                    ("dim on chat", light.dim, light.chat),
+                ],
+                4.5,
+            );
+        }
     }
 
     /// Links in others' Messages bubbles reach WCAG AA, as does their
@@ -1815,6 +1866,8 @@ mod tests {
             ("light", Palette::light()),
             ("messages", Palette::messages()),
             ("messages light", Palette::messages_light()),
+            ("whatsapp", Palette::whatsapp()),
+            ("whatsapp light", Palette::whatsapp_light()),
         ]
         .into_iter()
         .map(|(name, palette)| (name.to_owned(), palette))
