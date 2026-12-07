@@ -514,6 +514,33 @@ impl fastframe_theme::Palette for Palette {
     }
 }
 
+impl Palette {
+    /// Applies a desktop-provided accent colour while keeping readable hover,
+    /// foreground, and outgoing-bubble contrast (#1265).
+    pub fn with_accent(mut self, accent: Color32) -> Self {
+        self.accent = accent;
+        self.accent_hover = if self.dark {
+            accent.lerp_to_gamma(Color32::WHITE, 0.16)
+        } else {
+            accent.lerp_to_gamma(Color32::BLACK, 0.14)
+        };
+        self.on_accent = if contrast(Color32::WHITE, accent) >= 4.5 {
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(0x11, 0x1b, 0x21)
+        };
+        let mut tint = 0.24;
+        self.bubble_out = self.surface.lerp_to_gamma(self.accent, tint);
+        while tint > 0.1 && contrast(self.text, self.bubble_out) < 4.5 {
+            tint -= 0.02;
+            self.bubble_out = self.surface.lerp_to_gamma(self.accent, tint);
+        }
+        self.link = self.accent;
+        self.read = self.accent;
+        self
+    }
+}
+
 /// How strong the tint of a field over a vibrant window is, and of a row
 /// under the pointer and a selected one.
 pub const TINT_FIELD: f32 = 0.08;
@@ -903,6 +930,7 @@ fastframe_icons::icons! {
         Gif => "gif",
         Heart => "heart",
         Image => "image",
+        Inbox => "inbox",
         Info => lucide "info",
         Keyboard => "keyboard",
         Link => "link",
@@ -945,6 +973,7 @@ fastframe_icons::icons! {
         ShieldOff => "shield-off",
         Smartphone => lucide "smartphone",
         Smile => "smile",
+        Sparkles => "sparkles",
         SquarePen => lucide "square-pen",
         Star => "star",
         StarFill => "star-fill",

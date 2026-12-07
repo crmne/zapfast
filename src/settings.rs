@@ -415,6 +415,88 @@ pub enum NotificationSound {
     Custom(std::path::PathBuf),
 }
 
+/// Backend provider for the Zap AI assistant.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZapAiProvider {
+    /// Automatically route through any detected AI CLI agent.
+    #[default]
+    Auto,
+    /// OpenCode CLI (`opencode`).
+    OpenCode,
+    /// Antigravity CLI (`agy` / `antigravity`).
+    AntigravityCli,
+    /// Local Ollama HTTP endpoint.
+    Ollama,
+    /// Custom OpenAI-compatible `/v1/chat/completions` endpoint.
+    OpenAiCompatible,
+    /// A saved custom model entry (URL + API key + model ID).
+    CustomModel,
+}
+
+impl ZapAiProvider {
+    pub const ALL: [Self; 6] = [
+        Self::Auto,
+        Self::OpenCode,
+        Self::AntigravityCli,
+        Self::Ollama,
+        Self::OpenAiCompatible,
+        Self::CustomModel,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (Detected AI CLIs)",
+            Self::OpenCode => "OpenCode CLI",
+            Self::AntigravityCli => "Antigravity CLI",
+            Self::Ollama => "Ollama (Local)",
+            Self::OpenAiCompatible => "Custom OpenAI-compatible API",
+            Self::CustomModel => "Custom Model",
+        }
+    }
+}
+
+/// User-defined custom model configuration (URL + API key + model ID).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomAiModel {
+    pub name: String,
+    pub url: String,
+    pub api_key: String,
+    pub model_id: String,
+}
+
+/// Configuration for the integrated Zap AI assistant.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ZapAiSettings {
+    pub provider: ZapAiProvider,
+    pub selected_cli: String,
+    pub model: String,
+    pub ollama_url: String,
+    pub custom_endpoint: String,
+    pub custom_api_key: String,
+    pub custom_models: Vec<CustomAiModel>,
+    pub selected_custom_model: Option<usize>,
+    pub auto_bootstrap_clis: bool,
+}
+
+impl Default for ZapAiSettings {
+    fn default() -> Self {
+        Self {
+            provider: ZapAiProvider::Auto,
+            selected_cli: String::new(),
+            model: String::new(),
+            ollama_url: "http://localhost:11434".to_owned(),
+            custom_endpoint: "http://localhost:8080/v1".to_owned(),
+            custom_api_key: String::new(),
+            custom_models: Vec::new(),
+            selected_custom_model: None,
+            auto_bootstrap_clis: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -467,6 +549,19 @@ pub struct Settings {
     /// Download attachments when they enter view instead of on click.
     #[serde(alias = "auto_download_images")]
     pub auto_download: bool,
+    /// Auto-download photos when `auto_download` is on (#1304).
+    pub auto_download_photos: bool,
+    /// Auto-download videos and GIFs when `auto_download` is on (#1304).
+    pub auto_download_videos: bool,
+    /// Auto-download voice messages and audio when `auto_download` is on (#1304).
+    pub auto_download_audio: bool,
+    /// Auto-download documents and other files when `auto_download` is on (#1304).
+    pub auto_download_documents: bool,
+    /// Auto-download stickers, independent of `auto_download` (#1304).
+    pub auto_download_stickers: bool,
+    /// Custom user-assigned sticker names for search and organization (#1322).
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub sticker_names: std::collections::HashMap<std::path::PathBuf, String>,
     /// Show the default doodle wallpaper behind conversations.
     pub show_wallpaper: bool,
     /// Colour selected in the wallpaper picker.
@@ -496,6 +591,13 @@ pub struct Settings {
     /// Notifications name the chat and sender and show the message. Off,
     /// every one says only "New message", as behind the app lock.
     pub notification_content: bool,
+    /// Show the last-message preview in the sidebar chat list (#1275).
+    pub chat_list_preview: bool,
+    /// Unload retained conversation pages and image caches while hidden in the
+    /// system tray, keeping notifications and calls active (#1256).
+    pub low_memory_tray: bool,
+    /// Integrated Zap AI assistant configuration.
+    pub zap_ai: ZapAiSettings,
     /// Sound for new messages, in one-to-one chats and groups alike.
     pub message_sound: NotificationSound,
     /// Sound for group messages that mention us or reply to one of ours, as
@@ -581,6 +683,12 @@ impl Default for Settings {
             send_read_receipts: true,
             send_typing: true,
             auto_download: true,
+            auto_download_photos: true,
+            auto_download_videos: true,
+            auto_download_audio: true,
+            auto_download_documents: true,
+            auto_download_stickers: true,
+            sticker_names: std::collections::HashMap::new(),
             show_wallpaper: true,
             wallpaper_color: WallpaperColor::Theme,
             dark_wallpaper_color: WallpaperColor::Theme,
@@ -593,6 +701,9 @@ impl Default for Settings {
             keep_running_in_background: true,
             notifications: true,
             notification_content: true,
+            chat_list_preview: true,
+            low_memory_tray: false,
+            zap_ai: ZapAiSettings::default(),
             message_sound: NotificationSound::Receive,
             mention_sound: NotificationSound::Alert,
             group_sounds: true,
@@ -635,6 +746,10 @@ pub const BUILT_IN_GIPHY_KEY: Option<&str> = match option_env!("ZAPFAST_GIPHY_KE
 };
 
 impl Settings {
+    pub fn auto_download_policy(&self) -> AutoDownloadPolicy {
+        AutoDownloadPolicy::from_bool(self.auto_download)
+    }
+
     pub fn wallpaper_color_for(&self, dark: bool) -> WallpaperColor {
         if dark {
             self.dark_wallpaper_color
@@ -837,6 +952,19 @@ pub struct AccountSettings {
     pub send_typing: bool,
     #[serde(alias = "auto_download_images")]
     pub auto_download: bool,
+    /// Auto-download photos when `auto_download` is on (#1304).
+    pub auto_download_photos: bool,
+    /// Auto-download videos and GIFs when `auto_download` is on (#1304).
+    pub auto_download_videos: bool,
+    /// Auto-download voice messages and audio when `auto_download` is on (#1304).
+    pub auto_download_audio: bool,
+    /// Auto-download documents and other files when `auto_download` is on (#1304).
+    pub auto_download_documents: bool,
+    /// Auto-download stickers, independent of `auto_download` (#1304).
+    pub auto_download_stickers: bool,
+    /// Custom user-assigned sticker names for search and organization (#1322).
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub sticker_names: std::collections::HashMap<std::path::PathBuf, String>,
     pub last_chat: Option<String>,
     pub notifications: bool,
     /// Which chats notify once, then stay quiet for ten minutes.
@@ -856,12 +984,83 @@ pub struct AccountSettings {
     pub call_filter: Option<String>,
 }
 
+/// Resolved automatic-download switches for one account (#1304).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AutoDownloadPolicy {
+    pub enabled: bool,
+    pub photos: bool,
+    pub videos: bool,
+    pub audio: bool,
+    pub documents: bool,
+    pub stickers: bool,
+}
+
+impl Default for AutoDownloadPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            photos: true,
+            videos: true,
+            audio: true,
+            documents: true,
+            stickers: true,
+        }
+    }
+}
+
+impl AutoDownloadPolicy {
+    pub fn from_bool(enabled: bool) -> Self {
+        Self {
+            enabled,
+            ..Self::default()
+        }
+    }
+
+    pub fn allows_photo(self, media: &crate::model::Media) -> bool {
+        media.is_within_download_limit() && self.enabled && self.photos
+    }
+
+    pub fn allows_video(self, media: &crate::model::Media) -> bool {
+        media.is_within_download_limit() && self.enabled && self.videos
+    }
+
+    pub fn allows_audio(self, media: &crate::model::Media) -> bool {
+        media.is_within_download_limit() && self.enabled && self.audio
+    }
+
+    pub fn allows_document(self, media: &crate::model::Media) -> bool {
+        media.is_within_download_limit() && self.enabled && self.documents
+    }
+
+    pub fn allows_sticker(self, media: &crate::model::Media) -> bool {
+        media.is_within_download_limit() && self.stickers
+    }
+
+    pub fn allows_content(self, content: &crate::model::Content) -> bool {
+        use crate::model::Content;
+        match content {
+            Content::Image { media, .. } => self.allows_photo(media),
+            Content::Video { media, .. } => self.allows_video(media),
+            Content::Audio { media, .. } => self.allows_audio(media),
+            Content::Document { media, .. } => self.allows_document(media),
+            Content::Sticker { media, .. } => self.allows_sticker(media),
+            other => other.media().is_some_and(|media| self.allows_photo(media)),
+        }
+    }
+}
+
 impl Default for AccountSettings {
     fn default() -> Self {
         Self {
             send_read_receipts: true,
             send_typing: true,
             auto_download: true,
+            auto_download_photos: true,
+            auto_download_videos: true,
+            auto_download_audio: true,
+            auto_download_documents: true,
+            auto_download_stickers: true,
+            sticker_names: std::collections::HashMap::new(),
             last_chat: None,
             notifications: true,
             limit_notifications: NotificationLimit::Off,
@@ -875,11 +1074,28 @@ impl Default for AccountSettings {
 }
 
 impl AccountSettings {
+    pub fn auto_download_policy(&self) -> AutoDownloadPolicy {
+        AutoDownloadPolicy {
+            enabled: self.auto_download,
+            photos: self.auto_download_photos,
+            videos: self.auto_download_videos,
+            audio: self.auto_download_audio,
+            documents: self.auto_download_documents,
+            stickers: self.auto_download_stickers,
+        }
+    }
+
     pub fn from_legacy(settings: &Settings) -> Self {
         Self {
             send_read_receipts: settings.send_read_receipts,
             send_typing: settings.send_typing,
             auto_download: settings.auto_download,
+            auto_download_photos: true,
+            auto_download_videos: true,
+            auto_download_audio: true,
+            auto_download_documents: true,
+            auto_download_stickers: true,
+            sticker_names: std::collections::HashMap::new(),
             last_chat: settings.last_chat.clone(),
             notifications: settings.notifications,
             limit_notifications: NotificationLimit::Off,

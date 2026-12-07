@@ -20,5 +20,18 @@
     <key>NSMicrophoneUsageDescription</key><string>ZapFast uses the microphone for calls and for the voice messages you choose to send.</string>
     <key>NSCameraUsageDescription</key><string>ZapFast uses the camera for the video calls you make and answer.</string>
     <key>NSHumanReadableCopyright</key><string>© 2026 Carmine Paolino. Not affiliated with WhatsApp or Meta.</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>WhatsApp Link</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>whatsapp</string>
+                <string>wa</string>
+                <string>whatsapp-send</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>

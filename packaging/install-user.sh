@@ -92,6 +92,18 @@ fi
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "$apps_dir" 2>/dev/null || true
 fi
+if command -v xdg-mime >/dev/null 2>&1; then
+  xdg-mime default zapfast.desktop x-scheme-handler/whatsapp x-scheme-handler/wa x-scheme-handler/whatsapp-send 2>/dev/null || true
+fi
+
+# Bootstrap OpenCode CLI for Zap AI when a Node/Bun package manager is present.
+if ! command -v opencode >/dev/null 2>&1; then
+  if command -v bun >/dev/null 2>&1; then
+    bun install -g opencode-ai >/dev/null 2>&1 || true
+  elif command -v npm >/dev/null 2>&1; then
+    npm install -g opencode-ai >/dev/null 2>&1 || true
+  fi
+fi
 
 echo "Installed $installed"
 echo "Installed $apps_dir/zapfast.desktop (Exec=\"$installed\")"

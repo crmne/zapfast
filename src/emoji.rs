@@ -114,6 +114,99 @@ pub fn paint(ui: &egui::Ui, galley: &egui::Galley, origin: Pos2, placements: &[S
     fastframe_emoji::paint(ui, galley, origin, placements);
 }
 
+/// Common ASCII emoticons converted to emoji on a word boundary (#1276).
+const EMOTICONS: &[(&str, &str)] = &[
+    ("</3", "💔"),
+    ("<3", "❤️"),
+    (":-)", "🙂"),
+    (":)", "🙂"),
+    (";-)", "😉"),
+    (";)", "😉"),
+    (":-D", "😄"),
+    (":D", "😄"),
+    ("XD", "😆"),
+    (":-(", "🙁"),
+    (":(", "🙁"),
+    (":'(", "😢"),
+    (":-P", "😛"),
+    (":P", "😛"),
+    (":-p", "😛"),
+    (":p", "😛"),
+    (":-O", "😮"),
+    (":O", "😮"),
+    (":-/", "😕"),
+    (":/", "😕"),
+    (":-*", "😘"),
+    (":*", "😘"),
+    ("^_^", "😊"),
+    ("-_-", "😑"),
+    ("o_O", "🤨"),
+    ("O_o", "🤨"),
+];
+
+fn emoticon_emoji(token: &str) -> Option<&'static str> {
+    EMOTICONS
+        .iter()
+        .find_map(|&(pattern, emoji)| (pattern == token).then_some(emoji))
+}
+
+/// Converts an ASCII emoticon immediately before the just-typed whitespace
+/// at `cursor_chars` (character index in `text`).
+///
+/// Converting only after a boundary character avoids mutating unfinished
+/// tokens such as `<3` before `0` (`<30`) or URLs such as `https://`.
+pub fn convert_emoticons_on_boundary(text: &mut String, cursor_chars: &mut usize) -> bool {
+    let Some((byte_end, _)) = text.char_indices().nth(*cursor_chars) else {
+        // Cursor is at the end of the string.
+        return convert_before_byte(text, text.len(), cursor_chars);
+    };
+    convert_before_byte(text, byte_end, cursor_chars)
+}
+
+fn convert_before_byte(text: &mut String, byte_end: usize, cursor_chars: &mut usize) -> bool {
+    let before = &text[..byte_end];
+    let Some(boundary) = before.chars().next_back() else {
+        return false;
+    };
+    if !matches!(boundary, ' ' | '\n' | '\r' | '\t') {
+        return false;
+    }
+    let token_end = byte_end - boundary.len_utf8();
+    let prefix = &text[..token_end];
+    let token_start = prefix
+        .char_indices()
+        .rfind(|&(_, c)| c.is_whitespace())
+        .map_or(0, |(idx, c)| idx + c.len_utf8());
+    let token = &text[token_start..token_end];
+    let Some(emoji) = emoticon_emoji(token) else {
+        return false;
+    };
+    let old_chars = token.chars().count();
+    let new_chars = emoji.chars().count();
+    text.replace_range(token_start..token_end, emoji);
+    *cursor_chars = cursor_chars.saturating_sub(old_chars) + new_chars;
+    true
+}
+
+/// Converts a trailing ASCII emoticon at the end of `text` (e.g. on send).
+pub fn convert_trailing_emoticons(text: &mut String) -> bool {
+    let trimmed_end = text.trim_end_matches([' ', '\n', '\r', '\t']).len();
+    if trimmed_end == 0 {
+        return false;
+    }
+    let prefix = &text[..trimmed_end];
+    let token_start = prefix
+        .char_indices()
+        .rfind(|&(_, c)| c.is_whitespace())
+        .map_or(0, |(idx, c)| idx + c.len_utf8());
+    let token = &text[token_start..trimmed_end];
+    let Some(emoji) = emoticon_emoji(token) else {
+        return false;
+    };
+    text.replace_range(token_start..trimmed_end, emoji);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,5 +307,34 @@ mod tests {
         assert_eq!(only_emoji("😂"), Some(1));
         assert_eq!(only_emoji("😂 🙏"), Some(2));
         assert_eq!(only_emoji("ok 😂"), None);
+    }
+
+    #[test]
+    fn emoticons_convert_on_boundary_without_corrupting_unfinished_tokens() {
+        let mut text = String::from("<3 ");
+        let mut cursor = text.chars().count();
+        assert!(convert_emoticons_on_boundary(&mut text, &mut cursor));
+        assert_eq!(text, "❤️ ");
+        assert_eq!(cursor, text.chars().count());
+
+        let mut unfinished = String::from("<30 ");
+        let mut cursor = unfinished.chars().count();
+        assert!(!convert_emoticons_on_boundary(&mut unfinished, &mut cursor));
+        assert_eq!(unfinished, "<30 ");
+
+        let mut url = String::from("https://example.com ");
+        let mut cursor = url.chars().count();
+        assert!(!convert_emoticons_on_boundary(&mut url, &mut cursor));
+        assert_eq!(url, "https://example.com ");
+
+        let mut mid = String::from("hi ;-) there");
+        let mut cursor = 7; // right after "hi ;-) "
+        assert!(convert_emoticons_on_boundary(&mut mid, &mut cursor));
+        assert_eq!(mid, "hi 😉 there");
+        assert_eq!(cursor, 5);
+
+        let mut trailing = String::from("thanks <3");
+        assert!(convert_trailing_emoticons(&mut trailing));
+        assert_eq!(trailing, "thanks ❤️");
     }
 }

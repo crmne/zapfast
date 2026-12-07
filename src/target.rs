@@ -94,7 +94,10 @@ pub fn parse(target: &str) -> Option<Request> {
 fn number_of(target: &str) -> Option<String> {
     let (head, query) = split_query(target);
     let lower = head.to_ascii_lowercase();
-    if lower.starts_with("whatsapp:") || lower.starts_with("whatsapp-send:") {
+    if lower.starts_with("whatsapp:")
+        || lower.starts_with("whatsapp-send:")
+        || lower.starts_with("wa:")
+    {
         return parameter(query, "phone").and_then(number_in);
     }
     if let Some((host, path)) = http_host_path(head) {

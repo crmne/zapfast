@@ -86,10 +86,21 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         return;
     };
     let screen = ctx.content_rect();
+    let expanded = tab == PickerTab::Stickers && app.sticker_picker_expanded;
+    let width = if expanded {
+        560.0_f32.min((screen.width() - 24.0).max(WIDTH))
+    } else {
+        WIDTH
+    };
+    let height = if expanded {
+        (screen.height() * 0.72).clamp(HEIGHT, 640.0)
+    } else {
+        HEIGHT
+    };
     let x = anchor
         .left()
-        .clamp(screen.left() + 8.0, (screen.right() - WIDTH - 8.0).max(8.0));
-    let y = (anchor.top() - HEIGHT - 10.0).max(screen.top() + 8.0);
+        .clamp(screen.left() + 8.0, (screen.right() - width - 8.0).max(8.0));
+    let y = (anchor.top() - height - 10.0).max(screen.top() + 8.0);
     let area = egui::Area::new(area_id())
         .fixed_pos(pos2(x, y))
         .order(egui::Order::Foreground)
@@ -101,12 +112,12 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 .inner_margin(Margin::same(10))
                 .shadow(palette.float_shadow())
                 .show(ui, |ui| {
-                    ui.set_width(WIDTH);
-                    ui.set_height(HEIGHT);
+                    ui.set_width(width);
+                    ui.set_height(height);
                     ui.spacing_mut().item_spacing.y = 6.0;
-                    let body_height = HEIGHT - 44.0;
+                    let body_height = height - 44.0;
                     ui.allocate_ui_with_layout(
-                        vec2(WIDTH, body_height),
+                        vec2(width, body_height),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| match tab {
                             PickerTab::Emoji => emoji_tab(app, ui, &palette),
@@ -1318,6 +1329,8 @@ struct StickerChoices {
     unrecent: Option<PathBuf>,
     /// Filing a sticker into a local pack, or taking it out of one.
     pack: Option<(PathBuf, PathBuf, bool)>,
+    /// Assigning a custom name to a sticker (#1322).
+    rename: Option<PathBuf>,
 }
 
 /// The tab strip: Recent, Favorites, and Received, then every pack and the
@@ -1437,14 +1450,27 @@ fn shelf_hint(ui: &mut egui::Ui, palette: &Palette, text: &str) {
 
 fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     let locale = app.locale;
-    search_box(
-        ui,
-        app.locale,
-        palette,
-        "sticker-search",
-        &mut app.sticker_search,
-        &gettext(locale, "Search by emoji, word, or pack"),
-    );
+    ui.horizontal(|ui| {
+        let search_width = (ui.available_width() - 32.0).max(100.0);
+        ui.allocate_ui(vec2(search_width, 32.0), |ui| {
+            search_box(
+                ui,
+                app.locale,
+                palette,
+                "sticker-search",
+                &mut app.sticker_search,
+                &gettext(locale, "Search by emoji, word, name, or pack"),
+            );
+        });
+        let (icon, tip) = if app.sticker_picker_expanded {
+            (Icon::Minimize, gettext(locale, "Shrink sticker area"))
+        } else {
+            (Icon::Maximize, gettext(locale, "Expand sticker area"))
+        };
+        if theme::icon_button(ui, icon, 16.0, palette.dim, palette.text, &tip).clicked() {
+            app.actions.push(Action::ToggleStickerPickerExpanded);
+        }
+    });
     shelf_strip(app, ui, palette);
     ui.add_space(2.0);
     let query = app.sticker_search.trim().to_owned();
@@ -1462,7 +1488,9 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     let grid = GridContext {
         locale,
         animate: app.window_focused,
+        expanded: app.sticker_picker_expanded,
         local: &local,
+        names: &app.account().settings.sticker_names,
     };
     let mut choices = StickerChoices::default();
     let mut delete_pack = None;
@@ -1475,6 +1503,7 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                 packs: &app.sticker_packs,
                 received: &app.stickers_received,
                 emojis: &app.sticker_emojis,
+                names: &app.account().settings.sticker_names,
             },
             &query,
         );
@@ -1609,6 +1638,10 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             sticker,
             member,
         });
+    }
+    if let Some(path) = choices.rename {
+        app.actions
+            .push(Action::ShowDialog(Dialog::RenameSticker { path }));
     }
     if let Some((name, dir)) = delete_pack {
         app.actions
@@ -1822,8 +1855,12 @@ struct GridContext<'a> {
     locale: crate::i18n::Locale,
     /// Play animated stickers on hover.
     animate: bool,
+    /// Whether the sticker picker is expanded.
+    expanded: bool,
     /// Local packs a sticker can be filed into.
     local: &'a [StickerPack],
+    /// Custom user-assigned sticker names.
+    names: &'a HashMap<PathBuf, String>,
 }
 
 /// Sticker tiles. Click sends; right-click saves, removes, or files the tile
@@ -1840,7 +1877,8 @@ fn sticker_grid(
     let remove_label = gettext(grid.locale, "Remove from favorites");
     let save_label = gettext(grid.locale, "Add to favorites");
     let unrecent_label = gettext(grid.locale, "Remove from recents");
-    let columns = 5;
+    let rename_label = gettext(grid.locale, "Rename sticker…");
+    let columns = if grid.expanded { 6 } else { 5 };
     let gap = 6.0;
     let cell = (ui.available_width() - gap * (columns as f32 - 1.0)) / columns as f32;
     ui.spacing_mut().item_spacing = vec2(gap, gap);
@@ -1848,6 +1886,7 @@ fn sticker_grid(
         remove_label.as_ref(),
         save_label.as_ref(),
         unrecent_label.as_ref(),
+        rename_label.as_ref(),
     ];
     labels.extend(grid.local.iter().map(|pack| pack.name.as_str()));
     let menu_width = widgets::menu_width(ui, &labels, true);
@@ -1881,6 +1920,9 @@ fn sticker_grid(
                         {
                             choices.unrecent = Some(path.clone());
                         }
+                        if widgets::menu_item(ui, palette, Some(Icon::Pencil), &rename_label) {
+                            choices.rename = Some(path.clone());
+                        }
                         if !grid.local.is_empty() {
                             widgets::menu_separator(ui, palette);
                             let hash = content_hash(ui.ctx(), path);
@@ -1896,10 +1938,11 @@ fn sticker_grid(
                             }
                         }
                     });
-                if response
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                    && path.extension().is_none_or(|extension| extension != "was")
+                let mut response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                if let Some(custom_name) = grid.names.get(path) {
+                    response = response.on_hover_text(custom_name);
+                }
+                if response.clicked() && path.extension().is_none_or(|extension| extension != "was")
                 {
                     choices.send = Some(path.clone());
                 }

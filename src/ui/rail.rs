@@ -64,6 +64,10 @@ pub fn lights_overhang(ctx: &egui::Context) -> f32 {
 pub enum Destination {
     Chats,
     Calls,
+    /// Unified unread chats across all linked accounts (#1315).
+    AllUnread,
+    /// Integrated Zap AI assistant.
+    ZapAi,
     Starred,
     Archived,
     Locked,
@@ -75,8 +79,12 @@ impl Destination {
     pub fn lit(self, app: &App) -> bool {
         let chats = app.page == Page::Chats && !app.show_starred;
         match self {
-            Self::Chats => chats && !app.show_archived && !app.locked_folder_open(),
+            Self::Chats => {
+                chats && !app.show_archived && !app.locked_folder_open() && !app.show_all_unread
+            }
             Self::Calls => app.page == Page::Calls,
+            Self::AllUnread => chats && app.show_all_unread,
+            Self::ZapAi => app.page == Page::ZapAi,
             Self::Starred => app.page == Page::Chats && app.show_starred,
             Self::Archived => chats && app.show_archived,
             Self::Locked => chats && app.locked_folder_open(),
@@ -88,6 +96,7 @@ impl Destination {
     /// archived and Locked while chats are locked, as their chips used to.
     pub fn offered(self, app: &App) -> bool {
         match self {
+            Self::AllUnread => app.accounts.len() >= 2,
             Self::Archived => app.archived_count() > 0 || app.show_archived,
             Self::Locked => app.locked_count() > 0 || app.locked_folder_open(),
             _ => true,
@@ -106,6 +115,9 @@ impl Destination {
                 actions.push(Action::ToggleStarred);
             }
         };
+        if !matches!(self, Self::AllUnread | Self::Settings) && app.show_all_unread {
+            actions.push(Action::ShowAllUnread(false));
+        }
         match self {
             Self::Chats => {
                 to_chats(&mut actions);
@@ -119,6 +131,20 @@ impl Destination {
             Self::Calls => {
                 if app.page != Page::Calls {
                     actions.push(Action::Open(Page::Calls));
+                }
+            }
+            Self::AllUnread => {
+                if !self.lit(app) {
+                    to_chats(&mut actions);
+                    if !app.sidebar_visible {
+                        actions.push(Action::ToggleSidebar);
+                    }
+                    actions.push(Action::ShowAllUnread(true));
+                }
+            }
+            Self::ZapAi => {
+                if app.page != Page::ZapAi {
+                    actions.push(Action::Open(Page::ZapAi));
                 }
             }
             Self::Starred => {
@@ -210,7 +236,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
                 // the content keeps its minimum height and scrolls instead
                 // of leaving the bottom buttons beyond the window.
                 ui.set_height(height);
-                for destination in [Destination::Chats, Destination::Calls] {
+                let top: Vec<Destination> = [
+                    Destination::Chats,
+                    Destination::Calls,
+                    Destination::AllUnread,
+                    Destination::ZapAi,
+                ]
+                .into_iter()
+                .filter(|d| d.offered(app))
+                .collect();
+                for destination in top {
                     destination_button(app, ui, &palette, destination, CELL);
                 }
                 if hidden {
@@ -312,6 +347,15 @@ fn destination_button(
                 super::keys::label("Ctrl+Shift+2")
             ),
         ),
+        Destination::AllUnread => {
+            badge = app.all_unread_count() as u32;
+            (
+                Icon::Inbox,
+                Stop::Chats,
+                gettext(app.locale, "All unread").into_owned(),
+            )
+        }
+        Destination::ZapAi => (Icon::Sparkles, Stop::Chats, "Zap AI".to_owned()),
         Destination::Starred => (
             Icon::Star,
             Stop::Starred,

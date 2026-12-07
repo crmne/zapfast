@@ -94,6 +94,13 @@ pub fn forget(ctx: &egui::Context, uri: &str) {
     ctx.forget_image(uri);
 }
 
+/// Drops every cached image entry and releases egui's decoded images (#1256).
+pub fn clear(ctx: &egui::Context) {
+    let registry = registry(ctx);
+    registry.0.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    ctx.forget_all_images();
+}
+
 /// Forgets the images that have not been drawn for the longest.
 ///
 /// Images the current frame drew are never forgotten, so a frame that shows

@@ -142,6 +142,22 @@
           Type="string" Value="&quot;[#ZapFastExe]&quot;,0" />
         <RegistryValue Root="HKCU" Key="Software\Classes\whatsapp\shell\open\command"
           Type="string" Value="&quot;[#ZapFastExe]&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\wa"
+          Type="string" Value="URL:wa" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\wa"
+          Name="URL Protocol" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\wa\DefaultIcon"
+          Type="string" Value="&quot;[#ZapFastExe]&quot;,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\wa\shell\open\command"
+          Type="string" Value="&quot;[#ZapFastExe]&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\whatsapp-send"
+          Type="string" Value="URL:whatsapp-send" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\whatsapp-send"
+          Name="URL Protocol" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\whatsapp-send\DefaultIcon"
+          Type="string" Value="&quot;[#ZapFastExe]&quot;,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\whatsapp-send\shell\open\command"
+          Type="string" Value="&quot;[#ZapFastExe]&quot; &quot;%1&quot;" />
         <RegistryValue Root="HKCU" Key="Software\ZapFast"
           Name="WhatsAppLinks" Type="integer" Value="1" KeyPath="yes" />
       </Component>

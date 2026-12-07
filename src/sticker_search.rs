@@ -36,13 +36,14 @@ fn named_emojis(word: &str) -> HashSet<String> {
     found
 }
 
-/// Where a search looks: the picker's lists and each sticker's emojis.
+/// Where a search looks: the picker's lists and each sticker's emojis and names.
 pub struct Library<'a> {
     pub recent: &'a [PathBuf],
     pub favorites: &'a [PathBuf],
     pub packs: &'a [StickerPack],
     pub received: &'a [PathBuf],
     pub emojis: &'a HashMap<PathBuf, Vec<String>>,
+    pub names: &'a HashMap<PathBuf, String>,
 }
 
 /// Stickers matching `query`, favorites and recent ones first, received ones
@@ -87,9 +88,21 @@ pub fn search(library: &Library<'_>, query: &str) -> Vec<PathBuf> {
         .chain(library.recent)
         .chain(library.packs.iter().flat_map(|pack| &pack.stickers))
         .chain(library.received);
-    for path in everything {
+    for path in everything.clone() {
         if tagged(path) && seen.insert(path.clone()) {
             found.push(path.clone());
+        }
+    }
+    if !needle.is_empty() {
+        for path in everything {
+            if library
+                .names
+                .get(path)
+                .is_some_and(|name| crate::util::search_key(name).contains(&needle))
+                && seen.insert(path.clone())
+            {
+                found.push(path.clone());
+            }
         }
     }
     for pack in library.packs {
@@ -147,6 +160,10 @@ mod tests {
             pack("Café", &["/packs/Café/1.webp"]),
         ];
         let received = [PathBuf::from("/received/cat.webp")];
+        let names = HashMap::from([(
+            PathBuf::from("/received/cat.webp"),
+            "Sleepy Kitty".to_owned(),
+        )]);
         search(
             &Library {
                 recent: &recent,
@@ -154,6 +171,7 @@ mod tests {
                 packs: &packs,
                 received: &received,
                 emojis: &emojis,
+                names: &names,
             },
             query,
         )
@@ -197,5 +215,6 @@ mod tests {
     #[test]
     fn a_sticker_only_in_received_is_found() {
         assert_eq!(library_search("🐱"), vec!["/received/cat.webp"]);
+        assert_eq!(library_search("sleepy"), vec!["/received/cat.webp"]);
     }
 }

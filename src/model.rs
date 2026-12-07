@@ -2142,6 +2142,8 @@ pub enum Page {
     Calls,
     Settings,
     Wallpaper,
+    /// Integrated Zap AI assistant workspace.
+    ZapAi,
 }
 
 /// Which side of a call this account was on.
@@ -2685,6 +2687,12 @@ pub enum Dialog {
     ConfirmJoinCallLink {
         token: String,
         video: bool,
+    },
+    /// Pastes a WhatsApp invite or chat URL to open/join inside the app.
+    OpenLink,
+    /// Assigns a custom searchable name to a sticker (#1322).
+    RenameSticker {
+        path: PathBuf,
     },
 }
 
@@ -3553,6 +3561,30 @@ pub enum Action {
     SubmitAppLockForm,
     /// How long ZapFast may go unused before it locks.
     SetAutoLock(crate::settings::AutoLock),
+    /// Toggles the unified unread-chats view across all linked accounts (#1315).
+    ShowAllUnread(bool),
+    /// Switches to `account` and opens `chat` (#1315).
+    OpenAccountChat {
+        account: AccountId,
+        chat: ChatId,
+    },
+    /// Toggles the expanded sticker picker viewing area (#1322).
+    ToggleStickerPickerExpanded,
+    /// Saves or clears (`""`) a custom sticker name (#1322).
+    SetStickerName {
+        path: PathBuf,
+        name: String,
+    },
+    /// Sends a prompt to the Zap AI assistant.
+    SendZapAiPrompt(String),
+    /// Clears the current Zap AI conversation.
+    ClearZapAi,
+    /// Downloads/verifies OpenCode and Antigravity CLI integrations.
+    BootstrapZapAiClis,
+    /// Scans for all installed AI CLIs and available models.
+    ScanZapAi,
+    /// Registers OS-level WhatsApp deep-link handlers where supported.
+    RegisterDeepLinks,
     Reconnect,
     /// Sets aside an archive whose key is gone and links again.
     StartOverArchive,

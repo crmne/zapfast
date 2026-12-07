@@ -23,6 +23,7 @@ pub mod calls;
 pub mod camera;
 #[cfg(target_os = "linux")]
 pub mod clipboard;
+pub mod deeplink;
 #[cfg(any(test, feature = "demo"))]
 pub mod demo;
 pub mod diagnostics;
@@ -66,3 +67,4 @@ pub mod video;
 pub mod video_rate;
 pub mod voice;
 pub mod wallpaper;
+pub mod zap_ai;

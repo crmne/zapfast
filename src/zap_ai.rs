@@ -1,0 +1,974 @@
+//! Zap AI assistant backend: OpenCode CLI, Antigravity CLI, Ollama, and
+//! custom OpenAI-compatible endpoints.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::backend::Waker;
+use crate::settings::{ZapAiProvider, ZapAiSettings};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZapAiRole {
+    User,
+    Assistant,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZapAiMessage {
+    pub role: ZapAiRole,
+    pub text: String,
+    pub provider_used: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetectedCli {
+    pub id: String,
+    pub name: String,
+    pub path: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetectedModel {
+    pub id: String,
+    pub source: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CliStatus {
+    pub opencode: Option<PathBuf>,
+    pub antigravity: Option<PathBuf>,
+    pub clis: Vec<DetectedCli>,
+    pub available_models: Vec<DetectedModel>,
+    pub bootstrapping: bool,
+    pub last_note: Option<String>,
+}
+
+pub enum ZapAiEvent {
+    CliStatus(CliStatus),
+    Reply {
+        id: u64,
+        result: Result<(String, String), String>,
+    },
+}
+
+struct CliSpec {
+    id: &'static str,
+    name: &'static str,
+    names: &'static [&'static str],
+}
+
+const KNOWN_CLIS: &[CliSpec] = &[
+    CliSpec {
+        id: "opencode",
+        name: "OpenCode CLI",
+        names: &["opencode"],
+    },
+    CliSpec {
+        id: "antigravity",
+        name: "Antigravity CLI",
+        names: &["agy", "antigravity"],
+    },
+    CliSpec {
+        id: "claude",
+        name: "Claude Code",
+        names: &["claude"],
+    },
+    CliSpec {
+        id: "codex",
+        name: "Codex CLI",
+        names: &["codex"],
+    },
+    CliSpec {
+        id: "gemini",
+        name: "Gemini CLI",
+        names: &["gemini"],
+    },
+    CliSpec {
+        id: "aider",
+        name: "Aider",
+        names: &["aider"],
+    },
+    CliSpec {
+        id: "copilot",
+        name: "GitHub Copilot CLI",
+        names: &["copilot"],
+    },
+    CliSpec {
+        id: "qwen",
+        name: "Qwen Code",
+        names: &["qwen"],
+    },
+    CliSpec {
+        id: "goose",
+        name: "Goose",
+        names: &["goose"],
+    },
+    CliSpec {
+        id: "amp",
+        name: "Amp",
+        names: &["amp"],
+    },
+    CliSpec {
+        id: "cline",
+        name: "Cline CLI",
+        names: &["cline"],
+    },
+    CliSpec {
+        id: "ollama",
+        name: "Ollama CLI",
+        names: &["ollama"],
+    },
+];
+
+/// Locates all known AI CLI executables on PATH or in standard user install
+/// locations.
+pub fn discover_clis() -> CliStatus {
+    let mut clis = Vec::new();
+    let mut opencode = None;
+    let mut antigravity = None;
+    for spec in KNOWN_CLIS {
+        let extra = match spec.id {
+            "opencode" => extra_opencode_paths(),
+            "antigravity" => extra_antigravity_paths(),
+            _ => extra_common_paths(spec.names),
+        };
+        if let Some(path) = find_executable(spec.names, &extra) {
+            if spec.id == "opencode" {
+                opencode = Some(path.clone());
+            } else if spec.id == "antigravity" {
+                antigravity = Some(path.clone());
+            }
+            clis.push(DetectedCli {
+                id: spec.id.to_owned(),
+                name: spec.name.to_owned(),
+                path,
+            });
+        }
+    }
+    CliStatus {
+        opencode,
+        antigravity,
+        clis,
+        available_models: Vec::new(),
+        bootstrapping: false,
+        last_note: None,
+    }
+}
+
+fn find_executable(names: &[&str], extra: &[PathBuf]) -> Option<PathBuf> {
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            for name in names {
+                let candidate = dir.join(exe_name(name));
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+                #[cfg(windows)]
+                {
+                    let cmd = dir.join(format!("{name}.cmd"));
+                    if cmd.is_file() {
+                        return Some(cmd);
+                    }
+                }
+            }
+        }
+    }
+    extra.iter().find(|path| path.is_file()).cloned()
+}
+
+fn exe_name(base: &str) -> String {
+    if cfg!(windows) && !base.ends_with(".exe") {
+        format!("{base}.exe")
+    } else {
+        base.to_owned()
+    }
+}
+
+fn extra_opencode_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(home) = home_dir() {
+        paths.push(home.join(".bun").join("bin").join(exe_name("opencode")));
+        paths.push(home.join(".local").join("bin").join(exe_name("opencode")));
+        paths.push(
+            home.join(".opencode")
+                .join("bin")
+                .join(exe_name("opencode")),
+        );
+        #[cfg(windows)]
+        {
+            paths.push(
+                home.join("AppData")
+                    .join("Roaming")
+                    .join("npm")
+                    .join("opencode.cmd"),
+            );
+        }
+    }
+    paths
+}
+
+fn extra_antigravity_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(home) = home_dir() {
+        #[cfg(windows)]
+        {
+            paths.push(
+                home.join("AppData")
+                    .join("Local")
+                    .join("agy")
+                    .join("bin")
+                    .join("agy.exe"),
+            );
+            paths.push(
+                home.join("AppData")
+                    .join("Local")
+                    .join("Programs")
+                    .join("Antigravity")
+                    .join("bin")
+                    .join("antigravity.cmd"),
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            paths.push(home.join(".local").join("bin").join("agy"));
+            paths.push(home.join(".local").join("bin").join("antigravity"));
+            paths.push(PathBuf::from("/usr/local/bin/agy"));
+            paths.push(PathBuf::from("/usr/local/bin/antigravity"));
+        }
+    }
+    paths
+}
+
+fn extra_common_paths(names: &[&str]) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(home) = home_dir() {
+        for name in names {
+            paths.push(home.join(".local").join("bin").join(exe_name(name)));
+            paths.push(home.join(".bun").join("bin").join(exe_name(name)));
+            paths.push(home.join(".cargo").join("bin").join(exe_name(name)));
+            #[cfg(windows)]
+            {
+                paths.push(
+                    home.join("AppData")
+                        .join("Roaming")
+                        .join("npm")
+                        .join(format!("{name}.cmd")),
+                );
+                paths.push(
+                    home.join("AppData")
+                        .join("Local")
+                        .join("Programs")
+                        .join(name)
+                        .join(exe_name(name)),
+                );
+            }
+        }
+    }
+    paths
+}
+
+fn home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("USERPROFILE").map(PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME").map(PathBuf::from)
+    }
+}
+
+/// Spawns a background scan for all installed AI CLIs and available models
+/// without installing anything.
+pub fn spawn_discover(settings: ZapAiSettings, waker: Waker, tx: mpsc::Sender<ZapAiEvent>) {
+    std::thread::Builder::new()
+        .name("zap-ai-discover".to_owned())
+        .spawn(move || {
+            let mut status = discover_clis();
+            status.available_models = discover_models(&settings, &status.clis);
+            let _ = tx.send(ZapAiEvent::CliStatus(status));
+            waker.wake();
+        })
+        .ok();
+}
+
+/// Spawns a background bootstrap check that installs `opencode-ai` if missing
+/// (via bun/npm or official installer), then reports all detected CLIs and
+/// available models back.
+pub fn spawn_bootstrap(settings: ZapAiSettings, waker: Waker, tx: mpsc::Sender<ZapAiEvent>) {
+    std::thread::Builder::new()
+        .name("zap-ai-bootstrap".to_owned())
+        .spawn(move || {
+            let mut status = discover_clis();
+            let mut notes = Vec::new();
+            if status.opencode.is_none() {
+                if let Some(note) = try_install_opencode() {
+                    notes.push(note);
+                }
+                if find_executable(&["opencode"], &extra_opencode_paths()).is_some() {
+                    status = discover_clis();
+                }
+            }
+            if status.antigravity.is_none() {
+                notes.push(
+                    "Antigravity CLI (agy) not found on PATH; install Antigravity or add agy to PATH."
+                        .to_owned(),
+                );
+            }
+            status.available_models = discover_models(&settings, &status.clis);
+            if !notes.is_empty() {
+                status.last_note = Some(notes.join(" "));
+            }
+            let _ = tx.send(ZapAiEvent::CliStatus(status));
+            waker.wake();
+        })
+        .ok();
+}
+
+/// Discovers available models from Ollama, configured OpenAI-compatible
+/// endpoints, OpenCode CLI, and user-saved custom models.
+pub fn discover_models(settings: &ZapAiSettings, clis: &[DetectedCli]) -> Vec<DetectedModel> {
+    let mut models = Vec::new();
+    let mut push_unique = |id: String, source: &str| {
+        let trimmed = id.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        if !models
+            .iter()
+            .any(|m: &DetectedModel| m.id == trimmed && m.source == source)
+        {
+            models.push(DetectedModel {
+                id: trimmed,
+                source: source.to_owned(),
+            });
+        }
+    };
+
+    for custom in &settings.custom_models {
+        if !custom.model_id.trim().is_empty() {
+            push_unique(custom.model_id.clone(), "Custom");
+        }
+    }
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+        .ok();
+
+    let mut ollama_http_found = false;
+    let ollama_base = settings.ollama_url.trim().trim_end_matches('/');
+    if !ollama_base.is_empty()
+        && let Some(client) = &client
+        && let Ok(resp) = client.get(format!("{ollama_base}/api/tags")).send()
+        && resp.status().is_success()
+        && let Ok(text) = resp.text()
+        && let Ok(tags) = serde_json::from_str::<OllamaTagsResponse>(&text)
+    {
+        for entry in tags.models {
+            ollama_http_found = true;
+            push_unique(entry.name, "Ollama");
+        }
+    }
+
+    if !ollama_http_found
+        && let Some(ollama_cli) = clis.iter().find(|c| c.id == "ollama")
+        && let Ok(out) = Command::new(&ollama_cli.path).arg("list").output()
+        && out.status.success()
+    {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        for line in stdout.lines().skip(1) {
+            if let Some(name) = line.split_whitespace().next() {
+                push_unique(name.to_owned(), "Ollama CLI");
+            }
+        }
+    }
+
+    let custom_base = settings.custom_endpoint.trim().trim_end_matches('/');
+    if !custom_base.is_empty()
+        && let Some(client) = &client
+    {
+        let models_url = normalize_openai_models_endpoint(custom_base);
+        let mut req = client.get(&models_url);
+        if !settings.custom_api_key.trim().is_empty() {
+            req = req.bearer_auth(settings.custom_api_key.trim());
+        }
+        if let Ok(resp) = req.send()
+            && resp.status().is_success()
+            && let Ok(text) = resp.text()
+            && let Ok(parsed) = serde_json::from_str::<OpenAiModelsResponse>(&text)
+        {
+            for entry in parsed.data {
+                push_unique(entry.id, "OpenAI-compatible API");
+            }
+        }
+    }
+
+    if let Some(opencode_cli) = clis.iter().find(|c| c.id == "opencode")
+        && let Ok(out) = Command::new(&opencode_cli.path).arg("models").output()
+        && out.status.success()
+    {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        for line in stdout.lines().take(50) {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && !trimmed.contains(' ') {
+                push_unique(trimmed.to_owned(), "OpenCode CLI");
+            }
+        }
+    }
+
+    models
+}
+
+#[derive(Deserialize)]
+struct OllamaTagsResponse {
+    #[serde(default)]
+    models: Vec<OllamaTagEntry>,
+}
+
+#[derive(Deserialize)]
+struct OllamaTagEntry {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct OpenAiModelsResponse {
+    #[serde(default)]
+    data: Vec<OpenAiModelEntry>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiModelEntry {
+    id: String,
+}
+
+pub fn normalize_openai_models_endpoint(endpoint: &str) -> String {
+    let trimmed = endpoint.trim().trim_end_matches('/');
+    if let Some(base) = trimmed.strip_suffix("/chat/completions") {
+        format!("{base}/models")
+    } else if trimmed.ends_with("/models") {
+        trimmed.to_owned()
+    } else {
+        format!("{trimmed}/models")
+    }
+}
+
+fn try_install_opencode() -> Option<String> {
+    if let Some(bun) = find_executable(&["bun"], &[]) {
+        let out = Command::new(bun)
+            .args(["install", "-g", "opencode-ai"])
+            .output();
+        if let Ok(out) = out
+            && out.status.success()
+        {
+            return Some("Installed OpenCode CLI via bun.".to_owned());
+        }
+    }
+    if let Some(npm) = find_executable(&["npm"], &[]) {
+        let out = Command::new(npm)
+            .args(["install", "-g", "opencode-ai"])
+            .output();
+        if let Ok(out) = out
+            && out.status.success()
+        {
+            return Some("Installed OpenCode CLI via npm.".to_owned());
+        }
+    }
+    #[cfg(not(windows))]
+    if let Some(curl) = find_executable(&["curl"], &[]) {
+        let out = Command::new("sh")
+            .args(["-c", "curl -fsSL https://opencode.ai/install | bash"])
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .output();
+        let _ = curl;
+        if let Ok(out) = out
+            && out.status.success()
+        {
+            return Some("Installed OpenCode CLI via opencode.ai/install.".to_owned());
+        }
+    }
+    Some("OpenCode CLI not installed automatically (install bun/npm or run https://opencode.ai/install).".to_owned())
+}
+
+/// Sends `prompt` to the configured Zap AI backend on a background thread.
+pub fn spawn_ask(
+    id: u64,
+    settings: ZapAiSettings,
+    history: Vec<ZapAiMessage>,
+    prompt: String,
+    waker: Waker,
+    tx: mpsc::Sender<ZapAiEvent>,
+) {
+    std::thread::Builder::new()
+        .name("zap-ai-ask".to_owned())
+        .spawn(move || {
+            let result = execute_prompt(&settings, &history, &prompt);
+            let _ = tx.send(ZapAiEvent::Reply { id, result });
+            waker.wake();
+        })
+        .ok();
+}
+
+fn execute_prompt(
+    settings: &ZapAiSettings,
+    history: &[ZapAiMessage],
+    prompt: &str,
+) -> Result<(String, String), String> {
+    let contextual = format_prompt_with_history(history, prompt);
+    let clis = discover_clis();
+    match settings.provider {
+        ZapAiProvider::Auto => {
+            let mut errors = Vec::new();
+            let mut ordered: Vec<&DetectedCli> = Vec::new();
+            if !settings.selected_cli.trim().is_empty()
+                && let Some(preferred) = clis.clis.iter().find(|c| c.id == settings.selected_cli)
+            {
+                ordered.push(preferred);
+            }
+            for cli in &clis.clis {
+                if !ordered.iter().any(|existing| existing.id == cli.id) {
+                    ordered.push(cli);
+                }
+            }
+            if ordered.is_empty() {
+                return Err(
+                    "No AI CLI was found on PATH. Install an AI CLI (OpenCode, Antigravity, Claude, Codex, Gemini, Aider, Ollama) or configure Ollama / Custom Model in Settings > Zap AI."
+                        .to_owned(),
+                );
+            }
+            for cli in ordered {
+                match run_detected_cli(cli, &settings.model, &contextual) {
+                    Ok(reply) => return Ok((reply, cli.name.clone())),
+                    Err(err) => errors.push(format!("{}: {err}", cli.name)),
+                }
+            }
+            Err(format!(
+                "No CLI backend succeeded ({}). Configure Ollama or a custom model in Settings > Zap AI.",
+                errors.join("; ")
+            ))
+        }
+        ZapAiProvider::OpenCode => {
+            let path = clis
+                .opencode
+                .ok_or_else(|| "OpenCode CLI (opencode) was not found.".to_owned())?;
+            run_opencode(&path, &settings.model, &contextual)
+                .map(|reply| (reply, "OpenCode CLI".to_owned()))
+        }
+        ZapAiProvider::AntigravityCli => {
+            let path = clis
+                .antigravity
+                .ok_or_else(|| "Antigravity CLI (agy) was not found.".to_owned())?;
+            run_antigravity(&path, &contextual).map(|reply| (reply, "Antigravity CLI".to_owned()))
+        }
+        ZapAiProvider::Ollama => {
+            ask_ollama(settings, history, prompt).map(|reply| (reply, "Ollama".to_owned()))
+        }
+        ZapAiProvider::OpenAiCompatible => ask_openai_compatible(settings, history, prompt)
+            .map(|reply| (reply, "OpenAI-compatible API".to_owned())),
+        ZapAiProvider::CustomModel => {
+            let selected = settings
+                .selected_custom_model
+                .and_then(|idx| settings.custom_models.get(idx))
+                .or_else(|| settings.custom_models.first())
+                .ok_or_else(|| {
+                    "No custom model configured. Add one in Settings > Zap AI.".to_owned()
+                })?;
+            let label = if selected.name.trim().is_empty() {
+                selected.model_id.trim().to_owned()
+            } else {
+                selected.name.trim().to_owned()
+            };
+            ask_openai_compatible_with(
+                &selected.url,
+                &selected.api_key,
+                &selected.model_id,
+                history,
+                prompt,
+            )
+            .map(|reply| (reply, label))
+        }
+    }
+}
+
+fn format_prompt_with_history(history: &[ZapAiMessage], prompt: &str) -> String {
+    if history.is_empty() {
+        return prompt.to_owned();
+    }
+    let mut out = String::from("Conversation context:\n");
+    for msg in history.iter().rev().take(6).rev() {
+        let role = match msg.role {
+            ZapAiRole::User => "User",
+            ZapAiRole::Assistant => "Assistant",
+        };
+        out.push_str(role);
+        out.push_str(": ");
+        out.push_str(msg.text.trim());
+        out.push('\n');
+    }
+    out.push_str("User: ");
+    out.push_str(prompt.trim());
+    out
+}
+
+fn run_detected_cli(cli: &DetectedCli, model: &str, prompt: &str) -> Result<String, String> {
+    match cli.id.as_str() {
+        "opencode" => run_opencode(&cli.path, model, prompt),
+        "antigravity" => run_antigravity(&cli.path, prompt),
+        "claude" => {
+            let mut cmd = Command::new(&cli.path);
+            cmd.arg("-p");
+            if !model.trim().is_empty() {
+                cmd.arg("--model").arg(model.trim());
+            }
+            cmd.arg(prompt);
+            collect_cli_output(cmd, &cli.name)
+        }
+        "codex" => {
+            let mut cmd = Command::new(&cli.path);
+            cmd.arg("exec");
+            if !model.trim().is_empty() {
+                cmd.arg("--model").arg(model.trim());
+            }
+            cmd.arg(prompt);
+            collect_cli_output(cmd, &cli.name)
+        }
+        "gemini" | "qwen" => {
+            let mut cmd = Command::new(&cli.path);
+            if !model.trim().is_empty() {
+                cmd.arg("-m").arg(model.trim());
+            }
+            cmd.arg("-p").arg(prompt);
+            collect_cli_output(cmd, &cli.name)
+        }
+        "aider" => {
+            let mut cmd = Command::new(&cli.path);
+            cmd.args(["--no-auto-commits", "--yes", "--message", prompt]);
+            if !model.trim().is_empty() {
+                cmd.arg("--model").arg(model.trim());
+            }
+            collect_cli_output(cmd, &cli.name)
+        }
+        "goose" => {
+            let mut cmd = Command::new(&cli.path);
+            cmd.args(["run", "-t", prompt]);
+            collect_cli_output(cmd, &cli.name)
+        }
+        "amp" => {
+            let mut cmd = Command::new(&cli.path);
+            cmd.args(["-x", prompt]);
+            collect_cli_output(cmd, &cli.name)
+        }
+        "ollama" => {
+            let target_model = if model.trim().is_empty() {
+                "llama3.2"
+            } else {
+                model.trim()
+            };
+            let mut cmd = Command::new(&cli.path);
+            cmd.args(["run", target_model, prompt]);
+            collect_cli_output(cmd, &cli.name)
+        }
+        _ => {
+            let mut cmd = Command::new(&cli.path);
+            cmd.arg(prompt);
+            collect_cli_output(cmd, &cli.name)
+        }
+    }
+}
+
+fn collect_cli_output(mut cmd: Command, name: &str) -> Result<String, String> {
+    let output = cmd
+        .output()
+        .map_err(|error| format!("failed to launch {name}: {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(if stderr.trim().is_empty() {
+            format!("exited with {}", output.status)
+        } else {
+            stderr.trim().to_owned()
+        });
+    }
+    let reply = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if reply.is_empty() {
+        return Err(format!("{name} returned an empty response."));
+    }
+    Ok(reply)
+}
+
+fn run_opencode(path: &Path, model: &str, prompt: &str) -> Result<String, String> {
+    let mut cmd = Command::new(path);
+    cmd.arg("run");
+    if !model.trim().is_empty() {
+        cmd.arg("--model").arg(model.trim());
+    }
+    cmd.arg(prompt);
+    let output = cmd
+        .output()
+        .map_err(|error| format!("failed to launch opencode: {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(stderr.trim().to_owned());
+    }
+    let reply = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if reply.is_empty() {
+        return Err("OpenCode returned an empty response.".to_owned());
+    }
+    Ok(reply)
+}
+
+fn run_antigravity(path: &Path, prompt: &str) -> Result<String, String> {
+    let output = Command::new(path)
+        .args(["chat", "--prompt", prompt])
+        .output()
+        .map_err(|error| format!("failed to launch Antigravity CLI: {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(if stderr.trim().is_empty() {
+            format!("exited with {}", output.status)
+        } else {
+            stderr.trim().to_owned()
+        });
+    }
+    let reply = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if reply.is_empty() {
+        return Err("Antigravity CLI returned an empty response.".to_owned());
+    }
+    Ok(reply)
+}
+
+#[derive(Serialize)]
+struct ChatMsg<'a> {
+    role: &'a str,
+    content: &'a str,
+}
+
+#[derive(Serialize)]
+struct OllamaRequest<'a> {
+    model: &'a str,
+    messages: Vec<ChatMsg<'a>>,
+    stream: bool,
+}
+
+#[derive(Deserialize)]
+struct OllamaResponse {
+    message: Option<OllamaMsg>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct OllamaMsg {
+    content: String,
+}
+
+fn build_messages<'a>(history: &'a [ZapAiMessage], prompt: &'a str) -> Vec<ChatMsg<'a>> {
+    let mut messages: Vec<ChatMsg<'a>> = history
+        .iter()
+        .map(|m| ChatMsg {
+            role: match m.role {
+                ZapAiRole::User => "user",
+                ZapAiRole::Assistant => "assistant",
+            },
+            content: &m.text,
+        })
+        .collect();
+    messages.push(ChatMsg {
+        role: "user",
+        content: prompt,
+    });
+    messages
+}
+
+fn ask_ollama(
+    settings: &ZapAiSettings,
+    history: &[ZapAiMessage],
+    prompt: &str,
+) -> Result<String, String> {
+    let base = settings.ollama_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err("Ollama URL is empty.".to_owned());
+    }
+    let model = if settings.model.trim().is_empty() {
+        "llama3.2"
+    } else {
+        settings.model.trim()
+    };
+    let url = format!("{base}/api/chat");
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let body = serde_json::to_string(&OllamaRequest {
+        model,
+        messages: build_messages(history, prompt),
+        stream: false,
+    })
+    .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .body(body)
+        .send()
+        .map_err(|e| format!("Ollama request failed: {e}"))?;
+    let text = resp
+        .text()
+        .map_err(|e| format!("Invalid Ollama response: {e}"))?;
+    let body: OllamaResponse =
+        serde_json::from_str(&text).map_err(|e| format!("Invalid Ollama response: {e}"))?;
+    if let Some(err) = body.error {
+        return Err(err);
+    }
+    body.message
+        .map(|m| m.content.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Ollama returned an empty response.".to_owned())
+}
+
+#[derive(Serialize)]
+struct OpenAiRequest<'a> {
+    model: &'a str,
+    messages: Vec<ChatMsg<'a>>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiResponse {
+    choices: Option<Vec<OpenAiChoice>>,
+    error: Option<OpenAiError>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiChoice {
+    message: OpenAiMsg,
+}
+
+#[derive(Deserialize)]
+struct OpenAiMsg {
+    content: String,
+}
+
+#[derive(Deserialize)]
+struct OpenAiError {
+    message: String,
+}
+
+pub fn normalize_openai_endpoint(endpoint: &str) -> String {
+    let trimmed = endpoint.trim().trim_end_matches('/');
+    if trimmed.ends_with("/chat/completions") {
+        trimmed.to_owned()
+    } else {
+        format!("{trimmed}/chat/completions")
+    }
+}
+
+fn ask_openai_compatible(
+    settings: &ZapAiSettings,
+    history: &[ZapAiMessage],
+    prompt: &str,
+) -> Result<String, String> {
+    ask_openai_compatible_with(
+        &settings.custom_endpoint,
+        &settings.custom_api_key,
+        &settings.model,
+        history,
+        prompt,
+    )
+}
+
+fn ask_openai_compatible_with(
+    endpoint: &str,
+    api_key: &str,
+    model_name: &str,
+    history: &[ZapAiMessage],
+    prompt: &str,
+) -> Result<String, String> {
+    if endpoint.trim().is_empty() {
+        return Err("Custom OpenAI-compatible endpoint URL is empty.".to_owned());
+    }
+    let url = normalize_openai_endpoint(endpoint);
+    let model = if model_name.trim().is_empty() {
+        "gpt-4o-mini"
+    } else {
+        model_name.trim()
+    };
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let payload = serde_json::to_string(&OpenAiRequest {
+        model,
+        messages: build_messages(history, prompt),
+    })
+    .map_err(|e| e.to_string())?;
+    let mut req = client
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .body(payload);
+    if !api_key.trim().is_empty() {
+        req = req.bearer_auth(api_key.trim());
+    }
+    let resp = req.send().map_err(|e| format!("API request failed: {e}"))?;
+    let text = resp
+        .text()
+        .map_err(|e| format!("Invalid API response: {e}"))?;
+    let body: OpenAiResponse =
+        serde_json::from_str(&text).map_err(|e| format!("Invalid API response: {e}"))?;
+    if let Some(err) = body.error {
+        return Err(err.message);
+    }
+    body.choices
+        .and_then(|c| c.into_iter().next())
+        .map(|c| c.message.content.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "API returned an empty response.".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn openai_endpoint_normalization_appends_chat_completions_once() {
+        assert_eq!(
+            normalize_openai_endpoint("https://api.example.com/v1"),
+            "https://api.example.com/v1/chat/completions"
+        );
+        assert_eq!(
+            normalize_openai_endpoint("https://api.example.com/v1/chat/completions/"),
+            "https://api.example.com/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn openai_models_endpoint_normalization() {
+        assert_eq!(
+            normalize_openai_models_endpoint("https://api.example.com/v1"),
+            "https://api.example.com/v1/models"
+        );
+        assert_eq!(
+            normalize_openai_models_endpoint("https://api.example.com/v1/chat/completions/"),
+            "https://api.example.com/v1/models"
+        );
+    }
+
+    #[test]
+    fn prompt_context_includes_recent_turns() {
+        let history = vec![
+            ZapAiMessage {
+                role: ZapAiRole::User,
+                text: "Hi".into(),
+                provider_used: None,
+            },
+            ZapAiMessage {
+                role: ZapAiRole::Assistant,
+                text: "Hello!".into(),
+                provider_used: Some("OpenCode CLI".into()),
+            },
+        ];
+        let prompt = format_prompt_with_history(&history, "Help me reply");
+        assert!(prompt.contains("User: Hi"));
+        assert!(prompt.contains("Assistant: Hello!"));
+        assert!(prompt.ends_with("User: Help me reply"));
+    }
+}

@@ -31,6 +31,7 @@ pub mod settings;
 pub mod update;
 mod voice_bar;
 pub mod widgets;
+mod zap_ai;
 
 use egui::{Align2, CornerRadius, Frame, Margin, Stroke, vec2};
 
@@ -137,7 +138,7 @@ fn list_pane_only(app: &App) -> bool {
     match app.page {
         Page::Chats => app.current_chat().is_none(),
         Page::Calls => app.current_chat().is_none() || !app.call_picked(),
-        Page::Settings | Page::Wallpaper => false,
+        Page::Settings | Page::Wallpaper | Page::ZapAi => false,
     }
 }
 
@@ -198,6 +199,7 @@ fn main_view(app: &mut App, ui: &mut egui::Ui, list_only: bool) {
                     calls::show(app, ui);
                 }
                 Page::Wallpaper => settings::wallpaper_show(app, ui),
+                Page::ZapAi => zap_ai::show(app, ui),
             }
         });
     if let Some(region) = search_overlay {
@@ -987,7 +989,11 @@ fn window_chrome(app: &App, ui: &mut egui::Ui) {
             palette.secondary
         },
         button: palette.surface_hover,
-        header_height: theme::TOP_BAR_HEIGHT,
+        header_height: if cfg!(target_os = "windows") {
+            32.0
+        } else {
+            theme::TOP_BAR_HEIGHT
+        },
     };
     // Literal calls, so xgettext extracts each label.
     let minimize = crate::i18n::gettext(app.locale, "Minimize");

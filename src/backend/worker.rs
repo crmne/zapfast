@@ -13598,6 +13598,26 @@ fn non_empty(text: &Option<String>) -> Option<String> {
     text.clone().filter(|text| !text.trim().is_empty())
 }
 
+/// Whether a `documentMessage` is actually an MKV/WebM video attachment (#1282)
+/// that should render as a playable video card instead of a generic file card.
+fn is_playable_video_document(file_name: &str, mime: Option<&str>) -> bool {
+    let mime = mime
+        .map(|m| m.split(';').next().unwrap_or(m).trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if matches!(
+        mime.as_str(),
+        "video/x-matroska" | "video/matroska" | "video/webm"
+    ) {
+        return true;
+    }
+    let ext = std::path::Path::new(file_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    matches!(ext.as_deref(), Some("mkv" | "webm"))
+        && (mime.is_empty() || mime == "application/octet-stream" || mime.starts_with("video/"))
+}
+
 /// Builds a text body with optional quote and mention context.
 ///
 /// [`crate::mentions::ALL_ID`] in `mentions` sets the everyone bit and is not
@@ -14048,6 +14068,15 @@ fn classify_base(base: &wa::Message) -> Option<Content> {
                 || "Document".to_owned(),
                 |name| crate::safety::plain_file_name(&name),
             );
+        if is_playable_video_document(&file_name, document.mimetype.as_deref()) {
+            return Some(Content::Video {
+                caption: non_empty(&document.caption),
+                media: media(document.mimetype.as_ref(), document.file_length, None, None),
+                seconds: None,
+                gif: false,
+                note: false,
+            });
+        }
         return Some(Content::Document {
             media: media(document.mimetype.as_ref(), document.file_length, None, None),
             file_name,

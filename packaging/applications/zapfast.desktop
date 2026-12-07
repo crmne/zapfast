@@ -9,7 +9,7 @@ Terminal=false
 Categories=Network;InstantMessaging;Chat;
 Keywords=whatsapp;chat;messaging;
 StartupWMClass=zapfast
-MimeType=x-scheme-handler/whatsapp;x-scheme-handler/wa;
+MimeType=x-scheme-handler/whatsapp;x-scheme-handler/wa;x-scheme-handler/whatsapp-send;
 SingleMainWindow=true
 Actions=quit;
 

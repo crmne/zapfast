@@ -79,6 +79,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::ConfirmResetInviteLink(_)
                 | Dialog::ConfirmRemoveMember { .. }
                 | Dialog::ConfirmJoinCallLink { .. } => 380.0,
+                Dialog::OpenLink | Dialog::RenameSticker { .. } => 400.0,
             });
             ui.spacing_mut().item_spacing.y = 8.0;
             match dialog {
@@ -151,6 +152,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::ConfirmJoinCallLink { token, video } => {
                     confirm_join_call_link(app, ui, token, video)
                 }
+                Dialog::OpenLink => open_link(app, ui),
+                Dialog::RenameSticker { path } => rename_sticker(app, ui, &path),
             }
         });
     #[cfg(any(test, feature = "demo"))]
@@ -1277,6 +1280,173 @@ fn join_group(app: &mut App, ui: &mut egui::Ui) {
             )
             .clicked()
             {
+                app.actions.push(Action::CloseDialog);
+            }
+        });
+    });
+}
+
+/// Modal where the user can paste a `chat.whatsapp.com/...`, `wa.me/...`,
+/// `whatsapp://...`, or `call.whatsapp.com/...` URL to open/join inside ZapFast.
+fn open_link(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let locale = app.locale;
+    title(ui, app, &crate::i18n::gettext(locale, "Open WhatsApp link"));
+    theme::paragraph(
+        ui,
+        &*crate::i18n::gettext(
+            locale,
+            "Paste a group invite (chat.whatsapp.com/…), chat link (wa.me/…), or call link to open it directly in ZapFast.",
+        ),
+        theme::regular(13.0),
+        palette.secondary,
+    );
+    ui.add_space(10.0);
+    let mut submit = false;
+    let response = ui.add(
+        egui::TextEdit::singleline(&mut app.link_input)
+            .id(egui::Id::unique("open-link-input"))
+            .hint_text(
+                egui::RichText::new("https://chat.whatsapp.com/… or https://wa.me/…")
+                    .color(palette.dim)
+                    .font(theme::regular(13.5)),
+            )
+            .font(theme::regular(13.5))
+            .text_color(palette.text)
+            .desired_width(f32::INFINITY),
+    );
+    if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        submit = true;
+    }
+    let parsed = crate::deeplink::parse_link(&app.link_input);
+    ui.add_space(6.0);
+    if !app.link_input.trim().is_empty() {
+        let (hint, color) = match &parsed {
+            Some(crate::deeplink::ParsedLink::GroupInvite(_)) => (
+                crate::i18n::gettext(locale, "Group invite link detected").into_owned(),
+                palette.accent,
+            ),
+            Some(crate::deeplink::ParsedLink::Chat(req)) => (
+                format!(
+                    "{}: {}",
+                    crate::i18n::gettext(locale, "Chat"),
+                    req.display_name()
+                ),
+                palette.accent,
+            ),
+            Some(crate::deeplink::ParsedLink::Call { .. }) => (
+                crate::i18n::gettext(locale, "Call link detected").into_owned(),
+                palette.accent,
+            ),
+            None => (
+                crate::i18n::gettext(locale, "Enter a valid WhatsApp invite, wa.me, or call link")
+                    .into_owned(),
+                palette.danger,
+            ),
+        };
+        theme::text(ui, &hint, theme::regular(12.0), color);
+    }
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let can_open = parsed.is_some();
+            if (ui
+                .add_enabled_ui(can_open, |ui| {
+                    theme::pill_button(ui, &palette, &crate::i18n::gettext(locale, "Open"), true)
+                })
+                .inner
+                .clicked()
+                || (submit && can_open))
+                && let Some(link) = parsed
+            {
+                match link {
+                    crate::deeplink::ParsedLink::GroupInvite(code) => {
+                        app.actions.push(Action::CloseDialog);
+                        app.actions
+                            .push(Action::OpenUrl(format!("https://chat.whatsapp.com/{code}")));
+                    }
+                    crate::deeplink::ParsedLink::Chat(request) => {
+                        app.actions.push(Action::StartChat {
+                            name: request.display_name(),
+                            id: request.chat.clone(),
+                            dismiss_dialog: true,
+                        });
+                        if let Some(text) = request.text {
+                            app.actions.push(Action::PrefillComposer {
+                                chat: request.chat,
+                                text,
+                            });
+                        }
+                    }
+                    crate::deeplink::ParsedLink::Call { token, video } => {
+                        let kind = if video { "video" } else { "voice" };
+                        app.actions.push(Action::CloseDialog);
+                        app.actions.push(Action::OpenUrl(format!(
+                            "https://call.whatsapp.com/{kind}/{token}"
+                        )));
+                    }
+                }
+                app.link_input.clear();
+            }
+            if theme::pill_button(ui, &palette, &crate::i18n::gettext(locale, "Cancel"), false)
+                .clicked()
+            {
+                app.link_input.clear();
+                app.actions.push(Action::CloseDialog);
+            }
+        });
+    });
+}
+
+/// Assigns or clears a custom searchable name for a sticker (#1322).
+fn rename_sticker(app: &mut App, ui: &mut egui::Ui, path: &std::path::Path) {
+    let palette = app.palette;
+    let locale = app.locale;
+    title(ui, app, &crate::i18n::gettext(locale, "Rename sticker"));
+    theme::paragraph(
+        ui,
+        &*crate::i18n::gettext(
+            locale,
+            "Give this sticker a custom name so you can find it by searching. Leave empty to clear.",
+        ),
+        theme::regular(13.0),
+        palette.secondary,
+    );
+    ui.add_space(10.0);
+    let mut submit = false;
+    let response = ui.add(
+        egui::TextEdit::singleline(&mut app.sticker_rename_input)
+            .id(egui::Id::unique("rename-sticker-input"))
+            .hint_text(
+                egui::RichText::new(crate::i18n::gettext(locale, "Sticker name"))
+                    .color(palette.dim)
+                    .font(theme::regular(13.5)),
+            )
+            .font(theme::regular(13.5))
+            .text_color(palette.text)
+            .desired_width(f32::INFINITY),
+    );
+    if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        submit = true;
+    }
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if theme::pill_button(ui, &palette, &crate::i18n::gettext(locale, "Save"), true)
+                .clicked()
+                || submit
+            {
+                let name = std::mem::take(&mut app.sticker_rename_input);
+                app.actions.push(Action::SetStickerName {
+                    path: path.to_path_buf(),
+                    name,
+                });
+                app.actions.push(Action::CloseDialog);
+            }
+            if theme::pill_button(ui, &palette, &crate::i18n::gettext(locale, "Cancel"), false)
+                .clicked()
+            {
+                app.sticker_rename_input.clear();
                 app.actions.push(Action::CloseDialog);
             }
         });
