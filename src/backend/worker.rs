@@ -11373,11 +11373,18 @@ impl Worker {
                         Ok(settings) => {
                             let a = account_allows_receipts(&settings);
                             let _ = commands.send(Command::ReceiptsPrivacy { disabled: !a });
-                            let h = client
+                            // Keep the library's persisted snapshot aligned with the
+                            // account privacy we just read, so `mark_as_read`
+                            // (which re-reads that snapshot at send time) cannot
+                            // turn a private `read-self` into a visible `read`
+                            // if the account privacy moved in the meantime.
+                            client
                                 .persistence_manager()
-                                .get_device_snapshot()
-                                .read_receipts_disabled;
-                            (a, h)
+                                .process_command(
+                                    whatsapp_rust::store::commands::DeviceCommand::SetReadReceiptsDisabled(!a),
+                                )
+                                .await;
+                            (a, !a)
                         }
                         Err(_) => continue,
                     }
