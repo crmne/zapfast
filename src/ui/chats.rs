@@ -387,12 +387,14 @@ fn header_button_row(app: &mut App, ui: &mut egui::Ui, buttons: &[HeaderButton],
     for button in buttons {
         match button {
             HeaderButton::NewChat => {
-                // macOS names the key in the menu's own way, so the two are
-                // messages of their own.
+                // macOS names the key with the button, as its menu does. The
+                // name is the translated "New chat" either way: no catalog
+                // but Polish had the macOS label, so a Mac read it in English.
+                let name = crate::i18n::gettext(app.locale, "New chat");
                 let tooltip = if macos {
-                    crate::i18n::gettext(app.locale, "New chat (⌘N)")
+                    format!("{name} (⌘N)")
                 } else {
-                    crate::i18n::gettext(app.locale, "New chat")
+                    name.into_owned()
                 };
                 if theme::icon_button(
                     ui,

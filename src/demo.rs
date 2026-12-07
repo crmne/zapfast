@@ -6924,10 +6924,16 @@ mod tests {
         render(&mut app, &ctx);
         let new_chat = crate::i18n::gettext(app.locale, "New chat");
         assert_ne!(new_chat, "New chat", "the catalog translates the label");
+        // A Mac names the shortcut after it, as its menu does.
+        let name = if cfg!(target_os = "macos") {
+            format!("{new_chat} (⌘N)")
+        } else {
+            new_chat.into_owned()
+        };
         let named = accessible_nodes(&mut app, &ctx, Vec::new())
             .into_iter()
-            .any(|(text, _, _)| text == new_chat.as_ref());
-        assert!(named, "the button is named {new_chat:?}");
+            .any(|(text, _, _)| text == name);
+        assert!(named, "the button is named {name:?}");
     }
 
     /// A reply reads the quoted summary in the interface language, as its
