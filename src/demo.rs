@@ -3754,6 +3754,16 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.composer_tools_open = true;
                 app.focus_composer = true;
             }
+            "camera" | "camera-failed" => {
+                app.open_chat = Some(SAMPLES[0].id.to_owned());
+                // A stock picture stands in for the camera, as in calls.
+                app.camera_chat = app.camera_target();
+                app.camera = Some(if part == "camera" {
+                    crate::camera::Viewfinder::showing(camera_frame())
+                } else {
+                    crate::camera::Viewfinder::failed("no camera is connected")
+                });
+            }
             "mention" => {
                 let group = SAMPLES[1].id;
                 app.open_chat = Some(group.to_owned());
@@ -4861,6 +4871,12 @@ pub fn group_call_sample(app: &mut App, incoming: bool, video: bool) {
 
 /// A stock picture as a video frame no taller than `height`: the demo's
 /// stand-in for a camera, with no person a real call could show.
+/// What the camera shows in the demo and in tests: a stock picture, never a
+/// real camera.
+pub fn camera_frame() -> egui::ColorImage {
+    stock_frame(stock::DUSK, 720)
+}
+
 fn stock_frame(photo: stock::Photo, height: u32) -> egui::ColorImage {
     let picture = image::load_from_memory(photo.bytes)
         .expect("the demo pictures decode")
@@ -10433,6 +10449,9 @@ mod tests {
             "sticker-pack-view",
             "typing",
             "composer-tools",
+            "camera",
+            "camera,light",
+            "camera-failed",
             "link-preview",
             "link-preview,light",
             "link-preview-loading",
@@ -21992,6 +22011,62 @@ mod tests {
         );
     }
 
+    /// Take photo opens the camera over the window, never a real one in the
+    /// demo: Enter takes the photo into the cropper, and Escape closes the
+    /// camera without one.
+    #[test]
+    fn enter_takes_the_photo_and_escape_closes_the_camera() {
+        for (pressed, staged) in [(egui::Key::Enter, true), (egui::Key::Escape, false)] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            render(&mut app, &ctx);
+            app.actions.push(crate::model::Action::OpenCamera);
+            render(&mut app, &ctx);
+            assert!(app.camera.is_some(), "the camera opens");
+            render(&mut app, &ctx);
+            frame_with(&mut app, &ctx, vec![key(pressed, egui::Modifiers::NONE)]);
+            render(&mut app, &ctx);
+            assert!(app.camera.is_none(), "{pressed:?} closes the camera");
+            assert_eq!(app.pending.len(), usize::from(staged));
+            assert_eq!(app.picture_edit.is_some(), staged);
+        }
+    }
+
+    /// The camera covers the window: a picture pasted there is not staged
+    /// behind it, where the photo would join it unseen.
+    #[test]
+    fn a_paste_under_the_camera_stages_nothing() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.camera_chat = app.camera_target();
+        app.camera = Some(crate::camera::Viewfinder::showing(
+            egui::ColorImage::filled([4, 2], egui::Color32::RED),
+        ));
+        render(&mut app, &ctx);
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("fixture-clipboard-image"),
+                (2_usize, 2_usize, vec![200_u8; 16]),
+            )
+        });
+        let v = egui::Event::Key {
+            key: egui::Key::V,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![egui::Event::ModifiersChanged(egui::Modifiers::COMMAND), v],
+        );
+        assert!(app.camera.is_some(), "the camera stays open");
+        assert!(app.pending.is_empty(), "nothing staged behind the camera");
+    }
+
     /// Platforms deliver only the Ctrl+V release for a picture paste, and a
     /// quick tap lets go of Ctrl before V (#494). A typed V is never a paste.
     #[test]
@@ -25323,7 +25398,7 @@ mod tests {
     }
 
     #[test]
-    fn the_plus_menu_sends_files_or_creates_a_poll_and_closes() {
+    fn the_plus_menu_sends_files_takes_a_photo_or_creates_a_poll_and_closes() {
         let click = |app: &mut App, ctx: &egui::Context, pos: egui::Pos2| {
             let press = |pressed| egui::Event::PointerButton {
                 pos,
@@ -25343,9 +25418,9 @@ mod tests {
                 .expect("the plus button is a tab stop");
             (id, ctx.read_response(id).unwrap().rect.center())
         };
-        // Row 0 sends files, row 1 documents, row 2 sends a location, row 3
-        // creates a poll.
-        for row in [0.0, 1.0, 2.0, 3.0] {
+        // Row 0 sends files, row 1 takes a photo, row 2 documents, row 3
+        // sends a location, row 4 creates a poll.
+        for row in [0.0, 1.0, 2.0, 3.0, 4.0] {
             let mut app = app();
             app.settings.show_shortcut_hints = false;
             let chat = app.open_chat.clone().unwrap();
@@ -25365,7 +25440,7 @@ mod tests {
             );
             let item = egui::pos2(
                 menu.center().x,
-                menu.top() + menu.height() * (1.0 + 2.0 * row) / 8.0,
+                menu.top() + menu.height() * (1.0 + 2.0 * row) / 10.0,
             );
             click(&mut app, &ctx, item);
             assert!(
@@ -25384,9 +25459,13 @@ mod tests {
                 assert_eq!(picked, Some(false), "Send files opens the file picker");
                 assert_eq!(app.dialog, None);
             } else if row == 1.0 {
+                assert_eq!(picked, None);
+                assert!(app.camera.is_some(), "Take photo opens the camera");
+                assert_eq!(app.camera_chat, Some((app.account().id.clone(), chat)));
+            } else if row == 2.0 {
                 assert_eq!(picked, Some(true), "documents open the file picker");
                 assert_eq!(app.dialog, None);
-            } else if row == 2.0 {
+            } else if row == 3.0 {
                 assert_eq!(picked, None);
                 assert_eq!(app.dialog, Some(crate::model::Dialog::SendLocation(chat)));
             } else {

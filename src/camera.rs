@@ -452,6 +452,197 @@ fn rgb_to_i420(data: &[u8], width: usize, height: usize, bgr: bool) -> Option<I4
     })
 }
 
+/// The largest photo the viewfinder takes, either way round.
+const PHOTO_BUDGET: (usize, usize) = (1920, 1080);
+/// The largest picture the viewfinder shows while it waits, either way round:
+/// converting the whole frame each time held a 1080p camera to a few frames a
+/// second, so the full frame is converted once, when the photo is taken.
+const PREVIEW_BUDGET: (usize, usize) = (960, 540);
+
+/// A camera opened to take a photo, through the same [`Source`] a video call
+/// reads. A thread of its own reads it (the platforms' capture objects are
+/// not all `Send`) and keeps only the newest frame: as YUV at its full size,
+/// for the photo, and as a smaller RGBA picture for the window to show.
+/// Dropping it lets the camera go once the frame being read arrives.
+pub struct Viewfinder {
+    shared: std::sync::Arc<Shared>,
+}
+
+#[derive(Default)]
+struct Shared {
+    stop: std::sync::atomic::AtomicBool,
+    latest: std::sync::Mutex<Option<Latest>>,
+    error: std::sync::Mutex<Option<String>>,
+}
+
+/// The newest frame the camera delivered.
+#[derive(Clone)]
+struct Latest {
+    preview: std::sync::Arc<egui::ColorImage>,
+    full: Full,
+}
+
+/// A frame at the size the photo is taken at.
+#[derive(Clone)]
+enum Full {
+    /// YUV 4:2:0 as [`Source::read`] writes it, converted only when taken.
+    Yuv {
+        planes: std::sync::Arc<Vec<u8>>,
+        size: (usize, usize),
+    },
+    /// A picture already in RGBA, as tests and the demo hand over.
+    #[cfg(any(test, feature = "demo"))]
+    Image(std::sync::Arc<egui::ColorImage>),
+}
+
+impl Full {
+    fn image(&self) -> egui::ColorImage {
+        match self {
+            Self::Yuv { planes, size } => {
+                let (width, height) = *size;
+                let (luma, chroma) = (width * height, (width / 2) * (height / 2));
+                crate::video::rgb_image(
+                    &planes[..luma],
+                    &planes[luma..luma + chroma],
+                    &planes[luma + chroma..luma + 2 * chroma],
+                    (width, width / 2, width / 2),
+                    *size,
+                    *size,
+                    0,
+                )
+            }
+            #[cfg(any(test, feature = "demo"))]
+            Self::Image(image) => (**image).clone(),
+        }
+    }
+}
+
+fn locked<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Shared {
+    fn fail(&self, error: String, repaint: &egui::Context) {
+        log::warn!("[CAMERA] the viewfinder stopped: {error}");
+        *locked(&self.error) = Some(error);
+        repaint.request_repaint();
+    }
+}
+
+impl Viewfinder {
+    /// Opens the first camera; every frame it delivers repaints `repaint`.
+    pub fn open(repaint: egui::Context) -> Self {
+        let shared = std::sync::Arc::new(Shared::default());
+        let reader = shared.clone();
+        let painter = repaint.clone();
+        let spawned = std::thread::Builder::new()
+            .name("viewfinder".to_owned())
+            .spawn(move || view(&reader, &painter));
+        if let Err(error) = spawned {
+            shared.fail(error.to_string(), &repaint);
+        }
+        Self { shared }
+    }
+
+    /// A viewfinder showing `frame`, with no camera behind it: tests and the
+    /// demo never open a real one.
+    #[cfg(any(test, feature = "demo"))]
+    pub fn showing(frame: egui::ColorImage) -> Self {
+        let frame = std::sync::Arc::new(frame);
+        let shared = Shared::default();
+        *locked(&shared.latest) = Some(Latest {
+            preview: frame.clone(),
+            full: Full::Image(frame),
+        });
+        Self {
+            shared: std::sync::Arc::new(shared),
+        }
+    }
+
+    /// A viewfinder whose camera could not open, for tests and the demo.
+    #[cfg(any(test, feature = "demo"))]
+    pub fn failed(error: &str) -> Self {
+        let shared = Shared::default();
+        *locked(&shared.error) = Some(error.to_owned());
+        Self {
+            shared: std::sync::Arc::new(shared),
+        }
+    }
+
+    /// The picture to show, once the camera has delivered one.
+    pub fn preview(&self) -> Option<std::sync::Arc<egui::ColorImage>> {
+        locked(&self.shared.latest)
+            .as_ref()
+            .map(|latest| latest.preview.clone())
+    }
+
+    /// The newest frame at full size, as the photo, while the camera still
+    /// delivers: one that stopped keeps a last frame that is not one to take.
+    pub fn photo(&self) -> Option<egui::ColorImage> {
+        if self.error().is_some() {
+            return None;
+        }
+        let full = locked(&self.shared.latest).as_ref()?.full.clone();
+        Some(full.image())
+    }
+
+    /// Why the camera could not open or stopped delivering.
+    pub fn error(&self) -> Option<String> {
+        locked(&self.shared.error).clone()
+    }
+}
+
+impl Drop for Viewfinder {
+    fn drop(&mut self) {
+        self.shared
+            .stop
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The viewfinder's thread: reads frames until it is dropped.
+fn view(shared: &Shared, repaint: &egui::Context) {
+    let mut source = match Source::open(None, PHOTO_BUDGET, 30) {
+        Ok(source) => source,
+        Err(error) => return shared.fail(error, repaint),
+    };
+    let size = source.size();
+    let (width, height) = size;
+    let (luma, chroma) = (width * height, (width / 2) * (height / 2));
+    let preview = fit_even(size, PREVIEW_BUDGET);
+    while !shared.stop.load(std::sync::atomic::Ordering::Relaxed) {
+        let mut planes = vec![0u8; luma + 2 * chroma];
+        match source.read(&mut planes, size) {
+            Read::Frame(_) => {}
+            Read::Idle => continue,
+            Read::Ended => {
+                shared.fail("the camera stopped delivering frames".to_owned(), repaint);
+                break;
+            }
+        }
+        let image = crate::video::rgb_image(
+            &planes[..luma],
+            &planes[luma..luma + chroma],
+            &planes[luma + chroma..],
+            (width, width / 2, width / 2),
+            size,
+            preview,
+            0,
+        );
+        *locked(&shared.latest) = Some(Latest {
+            preview: std::sync::Arc::new(image),
+            full: Full::Yuv {
+                planes: std::sync::Arc::new(planes),
+                size,
+            },
+        });
+        repaint.request_repaint();
+    }
+    source.stop();
+}
+
 /// Video4Linux, read in Rust through linuxvideo.
 #[cfg(target_os = "linux")]
 mod backend {
@@ -879,6 +1070,30 @@ mod backend {
 
 #[cfg(test)]
 mod tests {
+    /// The photo is the newest frame converted at its full size, while the
+    /// preview stays the smaller picture; a camera that stopped gives none.
+    #[test]
+    fn a_viewfinder_takes_its_photo_from_the_full_frame() {
+        let (width, height) = (4, 2);
+        let mut planes = vec![200u8; width * height];
+        planes.extend(vec![128u8; 2 * (width / 2) * (height / 2)]);
+        let viewfinder = Viewfinder::showing(egui::ColorImage::filled([2, 1], egui::Color32::RED));
+        *locked(&viewfinder.shared.latest) = Some(Latest {
+            preview: std::sync::Arc::new(egui::ColorImage::filled([2, 1], egui::Color32::RED)),
+            full: Full::Yuv {
+                planes: std::sync::Arc::new(planes),
+                size: (width, height),
+            },
+        });
+        assert_eq!(viewfinder.preview().unwrap().resolution(), [2, 1]);
+        let photo = viewfinder.photo().unwrap();
+        assert_eq!(photo.resolution(), [4, 2]);
+        let [r, g, b, _] = photo.pixels()[0].to_array();
+        assert!(r == g && g == b && r > 180, "grey from neutral chroma");
+        *locked(&viewfinder.shared.error) = Some("gone".to_owned());
+        assert!(viewfinder.photo().is_none());
+    }
+
     use super::*;
 
     #[test]
