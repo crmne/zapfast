@@ -9,6 +9,7 @@ use egui::{
     Align, Align2, CornerRadius, Frame, Key, Layout, Margin, Modifiers, Rect, Sense, Stroke, Vec2,
     pos2, vec2,
 };
+use fastframe_scroll::autoscroll;
 
 use crate::app::App;
 use crate::emoji;
@@ -792,9 +793,7 @@ fn emoji_grid(
     // `show_rows` must use the same zero spacing as the grid.
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     let scroll_id = ui.make_persistent_id(scroll_salt);
-    let mut grid = egui::ScrollArea::vertical()
-        .id_salt(scroll_salt)
-        .auto_shrink([false, false]);
+    let mut grid = egui::ScrollArea::vertical().auto_shrink([false, false]);
     let jump = resolve_jump(app.emoji_jump.take(), &rows);
     if let Some(label) = jump
         && let Some(row) = header_row(&rows, label)
@@ -841,72 +840,79 @@ fn emoji_grid(
             visible_label,
         );
     });
-    grid.show_rows(ui, row_height, rows.len(), |ui, range| {
-        for row in &rows[range] {
-            match row {
-                Row::Header(label) => {
-                    let (rect, _) = ui.allocate_exact_size(
-                        vec2(ui.available_width(), row_height),
-                        Sense::hover(),
-                    );
-                    ui.painter().text(
-                        pos2(rect.left() + 4.0, rect.bottom() - 8.0),
-                        Align2::LEFT_BOTTOM,
-                        section_name(app.locale, label).as_ref(),
-                        theme::semibold(12.5),
-                        palette.secondary,
-                    );
-                }
-                Row::Emoji { first, values } => {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::ZERO;
-                        for (offset, emoji) in values.iter().enumerate() {
-                            let selected = *first + offset == app.emoji_selected;
-                            let (rect, response) =
-                                ui.allocate_exact_size(vec2(cell, row_height), Sense::click());
-                            if ui.is_rect_visible(rect) {
-                                if selected {
-                                    ui.painter().rect_filled(
-                                        rect.shrink(2.0),
-                                        6.0,
-                                        palette.accent.gamma_multiply(0.22),
+    autoscroll::show_rows(
+        ui,
+        scroll_salt,
+        grid,
+        row_height,
+        rows.len(),
+        |ui, range| {
+            for row in &rows[range] {
+                match row {
+                    Row::Header(label) => {
+                        let (rect, _) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), row_height),
+                            Sense::hover(),
+                        );
+                        ui.painter().text(
+                            pos2(rect.left() + 4.0, rect.bottom() - 8.0),
+                            Align2::LEFT_BOTTOM,
+                            section_name(app.locale, label).as_ref(),
+                            theme::semibold(12.5),
+                            palette.secondary,
+                        );
+                    }
+                    Row::Emoji { first, values } => {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::ZERO;
+                            for (offset, emoji) in values.iter().enumerate() {
+                                let selected = *first + offset == app.emoji_selected;
+                                let (rect, response) =
+                                    ui.allocate_exact_size(vec2(cell, row_height), Sense::click());
+                                if ui.is_rect_visible(rect) {
+                                    if selected {
+                                        ui.painter().rect_filled(
+                                            rect.shrink(2.0),
+                                            6.0,
+                                            palette.accent.gamma_multiply(0.22),
+                                        );
+                                        ui.painter().rect_stroke(
+                                            rect.shrink(2.0),
+                                            6.0,
+                                            Stroke::new(1.0, palette.accent),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                    } else if response.hovered() {
+                                        ui.painter().rect_filled(
+                                            rect.shrink(2.0),
+                                            6.0,
+                                            palette.surface_hover,
+                                        );
+                                    }
+                                    let line = widgets::line(
+                                        ui,
+                                        emoji,
+                                        theme::regular(24.0),
+                                        palette.text,
+                                        cell,
+                                        1,
                                     );
-                                    ui.painter().rect_stroke(
-                                        rect.shrink(2.0),
-                                        6.0,
-                                        Stroke::new(1.0, palette.accent),
-                                        egui::StrokeKind::Inside,
-                                    );
-                                } else if response.hovered() {
-                                    ui.painter().rect_filled(
-                                        rect.shrink(2.0),
-                                        6.0,
-                                        palette.surface_hover,
-                                    );
+                                    line.paint(ui, rect.center() - line.size() / 2.0, palette.text);
                                 }
-                                let line = widgets::line(
-                                    ui,
-                                    emoji,
-                                    theme::regular(24.0),
-                                    palette.text,
-                                    cell,
-                                    1,
-                                );
-                                line.paint(ui, rect.center() - line.size() / 2.0, palette.text);
+                                if response
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    app.emoji_selected = *first + offset;
+                                    picked = Some((*emoji).to_owned());
+                                }
                             }
-                            if response
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                app.emoji_selected = *first + offset;
-                                picked = Some((*emoji).to_owned());
-                            }
-                        }
-                    });
+                        });
+                    }
                 }
             }
-        }
-    });
+        },
+    );
     picked
 }
 
@@ -1204,10 +1210,11 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     let gap = 6.0;
     let tile_width = (ui.available_width() - gap * (columns as f32 - 1.0)) / columns as f32;
     let mut picked = None;
-    egui::ScrollArea::vertical()
-        .id_salt("gif-grid")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
+    autoscroll::show(
+        ui,
+        "gif-grid",
+        egui::ScrollArea::vertical().auto_shrink([false, false]),
+        |ui| {
             ui.spacing_mut().item_spacing = vec2(gap, gap);
             for row in results.chunks(columns) {
                 ui.horizontal(|ui| {
@@ -1297,7 +1304,8 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                     );
                 });
             }
-        });
+        },
+    );
     if let Some(gif) = picked {
         app.actions.push(Action::SendGif(gif));
     }
@@ -1348,6 +1356,7 @@ fn shelf_strip(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     let locale = app.locale;
     let shelves = shelf_entries(&app.sticker_packs);
     let mut picked = None;
+    #[expect(clippy::disallowed_methods, reason = "only vertical lists autoscroll")]
     egui::ScrollArea::horizontal()
         .id_salt("sticker-shelves")
         .auto_shrink([false, true])
@@ -1485,12 +1494,14 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                 &gettext(locale, "No stickers match your search."),
             );
         } else {
-            egui::ScrollArea::vertical()
-                .id_salt("sticker-results")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
+            autoscroll::show(
+                ui,
+                "sticker-results",
+                egui::ScrollArea::vertical().auto_shrink([false, false]),
+                |ui| {
                     sticker_grid(ui, palette, &found, Shelf::Pack, &grid, &mut choices);
-                });
+                },
+            );
         }
     } else {
         match &shelf {
@@ -1560,10 +1571,11 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                         ),
                     );
                 } else {
-                    egui::ScrollArea::vertical()
-                        .id_salt(("sticker-pack", &pack.dir))
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
+                    autoscroll::show(
+                        ui,
+                        ("sticker-pack", &pack.dir),
+                        egui::ScrollArea::vertical().auto_shrink([false, false]),
+                        |ui| {
                             sticker_grid(
                                 ui,
                                 palette,
@@ -1572,7 +1584,8 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                                 &grid,
                                 &mut choices,
                             );
-                        });
+                        },
+                    );
                 }
             }
             StickerShelf::Recent | StickerShelf::Favorites | StickerShelf::Received => {
@@ -1581,12 +1594,14 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                     StickerShelf::Favorites => (&app.stickers_saved, Shelf::Favorites),
                     _ => (&app.stickers_received, Shelf::Pack),
                 };
-                egui::ScrollArea::vertical()
-                    .id_salt(("sticker-shelf", &shelf))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                autoscroll::show(
+                    ui,
+                    ("sticker-shelf", &shelf),
+                    egui::ScrollArea::vertical().auto_shrink([false, false]),
+                    |ui| {
                         sticker_grid(ui, palette, stickers, kind, &grid, &mut choices);
-                    });
+                    },
+                );
             }
             StickerShelf::Add => {}
         }
@@ -1626,10 +1641,11 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
 /// sticker from a picture.
 fn add_page(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     let locale = app.locale;
-    egui::ScrollArea::vertical()
-        .id_salt("sticker-add")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
+    autoscroll::show(
+        ui,
+        "sticker-add",
+        egui::ScrollArea::vertical().auto_shrink([false, false]),
+        |ui| {
             ui.add_space(4.0);
             theme::text(
                 ui,
@@ -1678,7 +1694,8 @@ fn add_page(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             {
                 app.actions.push(Action::PickStickerPicture);
             }
-        });
+        },
+    );
 }
 
 /// Names and creates a local pack.

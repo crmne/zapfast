@@ -120,6 +120,10 @@ pub fn bar(app: &mut App, ui: &mut egui::Ui) -> bool {
                     vec2(width, TILE),
                     Layout::left_to_right(Align::Center),
                     |ui| {
+                        #[expect(
+                            clippy::disallowed_methods,
+                            reason = "only vertical lists autoscroll"
+                        )]
                         egui::ScrollArea::horizontal()
                             .id_salt("pending-files")
                             .max_height(TILE)

@@ -5,6 +5,7 @@
 //! and the dialog's search, and pushes `Action`s for everything else.
 
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, Sense, pos2, vec2};
+use fastframe_scroll::autoscroll;
 
 use crate::app::App;
 use crate::model::Action;
@@ -133,13 +134,16 @@ fn choosing(app: &mut App, ui: &mut egui::Ui) {
 /// Bounds the scrolling content while keeping the action row in the dialog.
 fn body<R>(ui: &mut egui::Ui, id: &str, contents: impl FnOnce(&mut egui::Ui, f32) -> R) -> R {
     let height = (ui.ctx().content_rect().height() - BODY_INSET).max(1.0);
-    egui::ScrollArea::vertical()
-        .id_salt(id)
-        .max_height(height)
-        .min_scrolled_height(0.0)
-        .auto_shrink([false, true])
-        .show(ui, |ui| contents(ui, height))
-        .inner
+    autoscroll::show(
+        ui,
+        id,
+        egui::ScrollArea::vertical()
+            .max_height(height)
+            .min_scrolled_height(0.0)
+            .auto_shrink([false, true]),
+        |ui| contents(ui, height),
+    )
+    .inner
 }
 
 fn member_picker(app: &mut App, ui: &mut egui::Ui, members: &[String], adding: bool, height: f32) {
@@ -152,12 +156,15 @@ fn member_picker(app: &mut App, ui: &mut egui::Ui, members: &[String], adding: b
     };
     header(app, ui, &heading);
     if !members.is_empty() {
-        egui::ScrollArea::vertical()
-            .id_salt("new-group-picked-members")
-            .max_height((height / 4.0).min(102.0))
-            .min_scrolled_height(0.0)
-            .auto_shrink([false, true])
-            .show(ui, |ui| chips(app, ui, members));
+        autoscroll::show(
+            ui,
+            "new-group-picked-members",
+            egui::ScrollArea::vertical()
+                .max_height((height / 4.0).min(102.0))
+                .min_scrolled_height(0.0)
+                .auto_shrink([false, true]),
+            |ui| chips(app, ui, members),
+        );
         ui.add_space(2.0);
     }
     let width = ui.available_width();
@@ -186,17 +193,22 @@ fn member_picker(app: &mut App, ui: &mut egui::Ui, members: &[String], adding: b
         contacts.retain(|contact| draft.offers(&contact.id));
     }
     let max_height = (height - (ui.cursor().top() - top)).clamp(ROW_HEIGHT, 420.0);
-    egui::ScrollArea::vertical()
-        .id_salt("new-group-contacts")
-        .max_height(max_height)
-        .min_scrolled_height(0.0)
-        .auto_shrink([false, true])
-        .show_rows(ui, ROW_HEIGHT, contacts.len(), |ui, range| {
+    autoscroll::show_rows(
+        ui,
+        "new-group-contacts",
+        egui::ScrollArea::vertical()
+            .max_height(max_height)
+            .min_scrolled_height(0.0)
+            .auto_shrink([false, true]),
+        ROW_HEIGHT,
+        contacts.len(),
+        |ui, range| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for contact in &contacts[range] {
                 member_row(app, ui, &contact.id, members.contains(&contact.id));
             }
-        });
+        },
+    );
     if contacts.is_empty() {
         ui.add_space(8.0);
         theme::text(

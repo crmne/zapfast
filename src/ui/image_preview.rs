@@ -678,6 +678,10 @@ fn still(
                 Some(anchored) => area.scroll_offset(anchored),
                 None => area,
             };
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "a picture pans with a drag and zooms; it is no list to autoscroll"
+            )]
             let output = area.show(ui, |ui| {
                 ui.allocate_ui_with_layout(
                     canvas.max(size),
@@ -1069,6 +1073,7 @@ fn strip_bar(
         scroll.bar_outer_margin = 2.0;
         scroll.foreground_color = true;
     }
+    #[expect(clippy::disallowed_methods, reason = "only vertical lists autoscroll")]
     egui::ScrollArea::horizontal()
         .id_salt("viewer-strip")
         .auto_shrink([false, false])
