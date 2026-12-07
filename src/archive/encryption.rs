@@ -73,8 +73,23 @@ fn copy_archive_key_in(
         .build("rocks.zapfast.ZapFast", &identity_for(old_parent)?, None)
         .map_err(keyring_error)
         .context("The OS keyring could not open ZapFast's archive key")?;
-    let Some(key) = read_archive_key(old_archive, old_entry.get_secret())? else {
-        return Ok(());
+    let key = match old_entry.get_secret() {
+        Ok(secret) => {
+            ensure!(
+                secret.len() == 32,
+                "The archive key in the OS keyring is invalid"
+            );
+            let mut key = Zeroizing::new([0; 32]);
+            key.copy_from_slice(&secret);
+            key
+        }
+        Err(keyring_core::Error::NoEntry) => {
+            ensure!(plaintext(old_archive)?, MISSING_ARCHIVE_KEY);
+            return Ok(());
+        }
+        Err(error) => {
+            return Err(keyring_error(error)).context("Unlock your OS keyring and restart ZapFast");
+        }
     };
     let new_entry = store
         .build("rocks.zapfast.ZapFast", &identity_for(new_parent)?, None)
@@ -149,6 +164,9 @@ fn key_from_entry(path: &Path, entry: &keyring_core::Entry) -> Result<Zeroizing<
     }
 }
 
+/// The login screen uses this error to offer Start over for an encrypted archive.
+const MISSING_ARCHIVE_KEY: &str = "The archive is encrypted but its OS keyring key is missing. Restore the original keyring; the archive has not been changed";
+
 /// Resolves the current credential. An encrypted Windows archive can use its
 /// protected copy when the credential is missing. Only an archive without
 /// encrypted data can proceed to key creation.
@@ -178,15 +196,13 @@ fn read_archive_key(
                 return Ok(None);
             }
             #[cfg(windows)]
-            if let Some(key) = windows_key_backup::load(path)? {
+            if let Some(key) = windows_key_backup::load(path).context(MISSING_ARCHIVE_KEY)? {
                 log::info!(
                     "using the Windows archive key backup because the OS keyring key is missing"
                 );
                 return Ok(Some(key));
             }
-            anyhow::bail!(
-                "The archive is encrypted but its OS keyring key is missing. Restore the original keyring; the archive has not been changed"
-            )
+            anyhow::bail!(MISSING_ARCHIVE_KEY)
         }
         Err(error) => {
             Err(keyring_error(error)).context("Unlock your OS keyring and restart ZapFast")
@@ -550,6 +566,24 @@ mod tests {
             "saved history"
         );
         assert_eq!(fs::read(&path).unwrap(), encrypted_archive);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_unreadable_windows_backup_keeps_the_missing_credential_error() {
+        let directory = directory();
+        let path = directory.path().join("archive.db");
+        keyed(&path, &[7; 32])
+            .unwrap()
+            .execute_batch("CREATE TABLE secrets(value TEXT);")
+            .unwrap();
+        fs::write(path.with_added_extension("key"), b"damaged backup").unwrap();
+
+        let error = read_archive_key(&path, Err(keyring_core::Error::NoEntry))
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("OS keyring key is missing"));
+        assert!(format!("{error:#}").contains("Could not decrypt the Windows archive key backup"));
     }
 
     #[cfg(windows)]

@@ -92,11 +92,11 @@ KeePassXC with Secret Service enabled), Keychain on macOS, or Windows
 Credential Manager. Back up both the archive and its keyring entry when
 moving to another computer.
 
-On Windows, opening an archive also saves `archive.db.key` next to it.
-Windows Data Protection API (DPAPI) protects this copy for your Windows user
-and ZapFast ties it to the archive's folder. ZapFast can use it if Credential
-Manager loses the original entry. The file is for recovery in the same
-Windows profile and folder.
+After opening an archive on Windows, ZapFast tries to save a copy of its
+key in `archive.db.key` beside the archive. A failed save is logged and the
+archive stays open. Windows Data Protection API (DPAPI) protects the copy for
+your Windows user, and ZapFast ties it to the archive's folder. ZapFast can
+use the copy if Credential Manager loses the original entry.
 
 If the keyring is locked or unavailable, unlock it and click **Retry**;
 ZapFast keeps the archive intact and waits before connecting. It never saves
