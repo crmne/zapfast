@@ -905,6 +905,7 @@ fastframe_icons::icons! {
         Gif => "gif",
         Heart => "heart",
         Image => "image",
+        Inbox => "inbox",
         Info => lucide "info",
         Keyboard => "keyboard",
         Link => "link",

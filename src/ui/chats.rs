@@ -147,7 +147,7 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
             left: 14,
             right: 14,
             top: 8,
-            bottom: 8,
+            bottom: HEADER_BOTTOM as i8,
         })
         .show(ui, |ui| {
             // Where ZapFast draws the title bar, the header's top drags the
@@ -177,6 +177,27 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
                     let buttons_width = header_buttons_width(ui, &buttons) + room.right;
                     if app.page == Page::Calls && app.new_call {
                         new_call_header(app, ui, 20.0, buttons_width);
+                    } else if app.page != Page::Calls && app.show_all_unread {
+                        if theme::icon_button(
+                            ui,
+                            Icon::ArrowLeft,
+                            18.0,
+                            palette.secondary,
+                            palette.text,
+                            "Back to chats",
+                        )
+                        .tab_stop(Stop::Back)
+                        .clicked()
+                        {
+                            app.actions.push(Action::ShowAllUnread(false));
+                        }
+                        header_title(
+                            ui,
+                            crate::i18n::gettext(app.locale, "All accounts").as_ref(),
+                            theme::bold(20.0),
+                            palette.text,
+                            buttons_width,
+                        );
                     } else if app.page != Page::Calls && app.show_starred {
                         if theme::icon_button(
                             ui,
@@ -246,13 +267,22 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
             ui.ctx()
                 .data_mut(|data| data.insert_temp(header_row_id(), row.response.rect));
 
-            // Updates has no search: its header ends as the chat header
-            // beside it does, and its rows start under it.
-            if app.page != Page::Updates {
+            // Updates and every account's unread chats have no search or
+            // chips: the header ends with its row, as tall as the chat
+            // header beside it, and the rows start under it.
+            if app.page != Page::Updates && !every_accounts_unread(app) {
                 ui.add_space(6.0);
                 search_and_filters(app, ui);
             }
         });
+}
+
+/// The header's margin under its row, as the conversation header's.
+const HEADER_BOTTOM: f32 = 8.0;
+
+/// Whether the list column shows every account's unread chats.
+fn every_accounts_unread(app: &App) -> bool {
+    app.page != Page::Calls && app.show_all_unread
 }
 
 /// The header's title beside our avatar: the tab the list shows.
@@ -411,7 +441,7 @@ fn list_header_buttons(app: &App, ctx: &egui::Context) -> Vec<HeaderButton> {
     if app.page == Page::Updates {
         return vec![HeaderButton::NewStatus];
     }
-    if (calls && app.new_call) || (!calls && app.show_starred) {
+    if (calls && app.new_call) || (!calls && (app.show_starred || app.show_all_unread)) {
         return Vec::new();
     }
     header_buttons(ctx, calls)
@@ -582,6 +612,27 @@ fn macos_header(app: &mut App, ui: &mut egui::Ui) {
                 let buttons = list_header_buttons(app, ui.ctx());
                 if app.page == Page::Calls && app.new_call {
                     new_call_header(app, ui, 16.0, header_buttons_width(ui, &buttons));
+                } else if app.page != Page::Calls && app.show_all_unread {
+                    if theme::icon_button(
+                        ui,
+                        Icon::ArrowLeft,
+                        18.0,
+                        palette.secondary,
+                        palette.text,
+                        "Back to chats",
+                    )
+                    .tab_stop(Stop::Back)
+                    .clicked()
+                    {
+                        app.actions.push(Action::ShowAllUnread(false));
+                    }
+                    header_title(
+                        ui,
+                        crate::i18n::gettext(app.locale, "All accounts").as_ref(),
+                        theme::bold(16.0),
+                        palette.text,
+                        header_buttons_width(ui, &buttons),
+                    );
                 } else if app.page != Page::Calls && app.show_starred {
                     if theme::icon_button(
                         ui,
@@ -648,9 +699,10 @@ fn macos_header(app: &mut App, ui: &mut egui::Ui) {
             });
             ui.ctx()
                 .data_mut(|data| data.insert_temp(header_row_id(), row.response.rect));
-            // Updates has no search: its header ends as the chat header
-            // beside it does, and its rows start under it.
-            if app.page != Page::Updates {
+            // Updates and every account's unread chats have no search or
+            // chips: the header ends with its row, as tall as the chat
+            // header beside it, and the rows start under it.
+            if app.page != Page::Updates && !every_accounts_unread(app) {
                 ui.add_space(6.0);
                 search_and_filters(app, ui);
             }
@@ -821,6 +873,170 @@ fn starred_list(app: &mut App, ui: &mut egui::Ui) {
         });
     app.actions.append(&mut actions);
 }
+
+/// Stable id of a row in every account's unread chats, for tests.
+pub fn all_unread_row_id(account: &str, chat: &str) -> egui::Id {
+    egui::Id::unique(("all-unread-row", account, chat))
+}
+
+/// The unread chats of every linked account, newest first. A row wears its
+/// account's picture on its avatar, and a click opens the chat in that
+/// account.
+fn all_unread_list(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    // Written by the app before the views run; only read here.
+    if app.all_unread.is_empty() {
+        widgets::empty_state(
+            ui,
+            &palette,
+            Icon::Inbox,
+            crate::i18n::gettext(app.locale, "No unread chats").as_ref(),
+            crate::i18n::gettext(app.locale, "New messages from every account appear here.")
+                .as_ref(),
+        );
+        return;
+    }
+    ui.spacing_mut().item_spacing.y = 0.0;
+    // The rows start where the header ends, as the conversation starts under
+    // its header beside it: no search field or chips sit between.
+    if let Some(row) = ui.ctx().data(|data| data.get_temp::<Rect>(header_row_id())) {
+        let gap = row.bottom() + HEADER_BOTTOM - ui.cursor().top();
+        if gap.abs() < 24.0 {
+            ui.add_space(gap);
+        }
+    }
+    let mut clicked = Vec::new();
+    let view: &App = app;
+    let rows = &view.all_unread;
+    egui::ScrollArea::vertical()
+        .id_salt("all-unread-list")
+        .auto_shrink([false, false])
+        .show_rows(ui, theme::ROW_HEIGHT, rows.len(), |ui, range| {
+            for row in &rows[range] {
+                let response = ui
+                    .push_id(("all-unread", row.account.as_str(), &row.chat), |ui| {
+                        all_unread_row(view, ui, row)
+                    })
+                    .inner;
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(
+                        all_unread_row_id(row.account.as_str(), &row.chat),
+                        response.rect,
+                    )
+                });
+                if response.clicked() {
+                    clicked.push(Action::OpenUnreadIn {
+                        account: row.account.clone(),
+                        chat: row.chat.clone(),
+                    });
+                }
+            }
+        });
+    app.actions.extend(clicked);
+}
+
+/// One chat among every account's unread ones, laid out as a chat row is,
+/// with its account's picture on the corner of its avatar.
+fn all_unread_row(app: &App, ui: &mut egui::Ui, row: &crate::app::UnreadRow) -> egui::Response {
+    let palette = app.palette;
+    let locale = app.locale;
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(ui.available_width(), theme::ROW_HEIGHT),
+        Sense::click(),
+    );
+    theme::reveal_focus(&response);
+    let spoken = format!("{}, {}", row.title, row.account_name);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            ui.is_enabled(),
+            row.open,
+            spoken.as_str(),
+        )
+    });
+    if ui.is_rect_visible(rect) {
+        let RowLine {
+            left,
+            line_y,
+            badge_right,
+            preview_color,
+        } = paint_row_head(
+            ui,
+            &palette,
+            locale,
+            rect,
+            &RowHead {
+                selected: row.open,
+                hovered: response.hovered(),
+                title: &row.title,
+                id: &row.chat,
+                picture: row.picture.as_deref(),
+                disappearing: false,
+                last_activity: row.last_activity,
+                unread: row.unread > 0 || row.marked_unread,
+                count: row.unread,
+                marked_unread: row.marked_unread,
+                mention: row.mention,
+                community: None,
+                muted: row.muted,
+                pinned: false,
+            },
+        );
+        // The account it came to, ringed in the row's own colour, where
+        // the chat list puts the disappearing-messages badge.
+        let avatar_rect = row_avatar(rect);
+        let badge = Rect::from_center_size(
+            pos2(avatar_rect.right() - 4.0, avatar_rect.bottom() - 4.0),
+            Vec2::splat(ACCOUNT_BADGE),
+        );
+        let ring = if row.open {
+            palette.surface_active
+        } else if response.hovered() {
+            palette.surface_hover
+        } else {
+            palette.panel
+        };
+        ui.painter()
+            .circle_filled(badge.center(), ACCOUNT_BADGE / 2.0 + 2.0, ring);
+        widgets::paint_avatar(
+            ui,
+            &palette,
+            badge,
+            &row.account_name,
+            &row.account_me,
+            row.account_picture.as_deref(),
+        );
+        // The account first, so it reads without the picture or a hover.
+        // Only the name is cut short, never the dot after it.
+        let account = widgets::line(
+            ui,
+            &row.account_name,
+            theme::medium(13.0),
+            palette.accent,
+            ((badge_right - left) * 0.4).max(0.0),
+            1,
+        );
+        account.paint(ui, pos2(left, line_y), palette.accent);
+        let dot = widgets::line(ui, " · ", theme::regular(13.0), palette.dim, 40.0, 1);
+        dot.paint(ui, pos2(left + account.size().x, line_y), palette.dim);
+        let account_width = account.size().x + dot.size().x;
+        let preview = widgets::line(
+            ui,
+            &row.preview,
+            theme::regular(13.0),
+            preview_color,
+            (badge_right - left - account_width).max(0.0),
+            1,
+        );
+        preview.paint(ui, pos2(left + account_width, line_y), preview_color);
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(&row.account_name)
+}
+
+/// The account's picture on the corner of a row's avatar.
+const ACCOUNT_BADGE: f32 = 20.0;
 
 /// One starred message: where it is, when it was sent, and the message's own
 /// words inside a bubble drawn from its side and fill. Clicking opens its chat
@@ -1003,6 +1219,10 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     // Taken here so a send seen while the list is hidden cannot move it later.
     let to_top = std::mem::take(&mut app.scroll_chats_to_top);
+    if app.show_all_unread {
+        all_unread_list(app, ui);
+        return;
+    }
     if app.locked_folder_open() {
         locked_list(app, ui);
         return;
@@ -1662,127 +1882,40 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
         )
     });
     if ui.is_rect_visible(rect) {
-        if selected {
-            widgets::row_highlight(ui, &palette, rect, palette.surface_active);
-        } else if response.hovered() {
-            widgets::row_highlight(ui, &palette, rect, palette.surface_hover);
-        }
-        let avatar_rect = Rect::from_center_size(
-            pos2(rect.left() + row_layout::AVATAR_CENTER, rect.center().y),
-            Vec2::splat(row_layout::AVATAR),
-        );
         let picture = app.avatar(&chat.id);
-        widgets::paint_avatar(
+        let community = super::communities::chat_badge(app, chat);
+        let RowLine {
+            left,
+            line_y,
+            badge_right,
+            preview_color,
+        } = paint_row_head(
             ui,
             &palette,
-            avatar_rect,
-            &title,
-            &chat.id,
-            picture.as_deref(),
-        );
-        if chat.disappearing_timer().is_some() {
-            widgets::paint_disappearing_badge(ui, &palette, avatar_rect);
-        }
-
-        let left = rect.left() + row_layout::TEXT_LEFT;
-        let right = rect.right() - row_layout::RIGHT_INSET;
-        let stamp = if chat.last_activity > 0 {
-            crate::util::chat_stamp(app.locale, chat.last_activity)
-        } else {
-            String::new()
-        };
-        let unread = chat.looks_unread();
-        let stamp_color = if unread && !muted {
-            palette.accent
-        } else {
-            palette.dim
-        };
-        let stamp_galley =
-            ui.painter()
-                .layout_no_wrap(stamp, theme::regular(row_layout::STAMP_SIZE), stamp_color);
-        let name_top = rect.top() + row_layout::NAME_TOP;
-        ui.painter().galley(
-            pos2(right - stamp_galley.size().x, name_top + 1.0),
-            stamp_galley.clone(),
-            stamp_color,
-        );
-        let mut name_right = right - stamp_galley.size().x - 8.0;
-        // A community's chat says which community, or Announcements, on a
-        // small badge at the name line's end, so the row keeps its height.
-        if let Some((badge, color)) = super::communities::chat_badge(app, chat) {
-            let line_height = ui
-                .painter()
-                .layout_no_wrap(
-                    "A".to_owned(),
-                    theme::medium(row_layout::NAME_SIZE),
-                    palette.text,
-                )
-                .size()
-                .y;
-            // At most half the room, so the chat's own name stays readable.
-            let width = super::communities::paint_card_badge(
-                ui,
-                &palette,
-                &badge,
-                color,
-                (name_right - left) * 0.5,
-                name_right,
-                name_top + line_height / 2.0,
-            );
-            if width > 0.0 {
-                name_right -= width + 6.0;
-            }
-        }
-        let name_width = (name_right - left).max(0.0);
-        let name_font = if unread {
-            theme::semibold(row_layout::NAME_SIZE)
-        } else {
-            theme::medium(row_layout::NAME_SIZE)
-        };
-        let name = widgets::line(ui, &title, name_font, palette.text, name_width, 1);
-        name.paint(ui, pos2(left, name_top), palette.text);
-
-        // Leave room for badges beside the latest-message preview.
-        let mut badge_right = right;
-        let line_y = rect.top() + row_layout::LINE_TOP;
-        if unread {
-            let width = widgets::unread_indicator(
-                ui,
-                &palette,
-                pos2(badge_right - 10.0, line_y + 8.0),
-                chat.unread,
-                chat.marked_unread,
+            locale,
+            rect,
+            &RowHead {
+                selected,
+                hovered: response.hovered(),
+                title: &title,
+                id: &chat.id,
+                picture: picture.as_deref(),
+                disappearing: chat.disappearing_timer().is_some(),
+                last_activity: chat.last_activity,
+                unread: chat.looks_unread(),
+                count: chat.unread,
+                marked_unread: chat.marked_unread,
+                // A mention calls even in a muted chat, as on WhatsApp.
+                mention: chat.unread > 0 && chat.unread_mention.is_some(),
+                community: community
+                    .as_ref()
+                    .map(|(name, color)| (name.as_str(), *color)),
                 muted,
-            );
-            badge_right -= width + 6.0;
-        }
-        if chat.unread > 0 && chat.unread_mention.is_some() {
-            // A mention calls even in a muted chat, as on WhatsApp.
-            let width =
-                widgets::mention_badge(ui, &palette, pos2(badge_right - 10.0, line_y + 8.0));
-            badge_right -= width + 6.0;
-        }
-        if muted {
-            let icon_rect =
-                Rect::from_center_size(pos2(badge_right - 8.0, line_y + 8.0), Vec2::splat(15.0));
-            Icon::VolumeX
-                .image(palette.dim, 15.0)
-                .paint_at(ui, icon_rect);
-            badge_right -= 20.0;
-        }
-        if chat.pinned {
-            let icon_rect =
-                Rect::from_center_size(pos2(badge_right - 8.0, line_y + 8.0), Vec2::splat(14.0));
-            Icon::Pin.image(palette.dim, 14.0).paint_at(ui, icon_rect);
-            badge_right -= 20.0;
-        }
+                pinned: chat.pinned,
+            },
+        );
         let mut x = left;
         let typing = app.typing_in(&chat.id);
-        let preview_color = if unread && !muted {
-            palette.secondary
-        } else {
-            palette.dim
-        };
         let preview = if !typing.is_empty() {
             let recording = typing[0].2 == ChatActivity::RecordingAudio;
             let who = if chat.is_group() && recording {
@@ -1911,6 +2044,163 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
     };
     menu.show_context(&response, |menu| context_menu(app, menu, chat));
     response
+}
+
+/// What a chat row shows besides its preview line, shared by the chat list
+/// and every account's unread chats so the two rows match.
+struct RowHead<'a> {
+    selected: bool,
+    hovered: bool,
+    title: &'a str,
+    id: &'a str,
+    picture: Option<&'a std::path::Path>,
+    disappearing: bool,
+    /// When the chat last moved, for the time in its corner; 0 for none.
+    last_activity: i64,
+    unread: bool,
+    count: u32,
+    marked_unread: bool,
+    mention: bool,
+    /// A community chat's badge at the name line's end: the community's
+    /// name, or Announcements, and its colour.
+    community: Option<(&'a str, egui::Color32)>,
+    muted: bool,
+    pinned: bool,
+}
+
+/// Where a row's preview line goes, once [`paint_row_head`] drew the rest.
+struct RowLine {
+    left: f32,
+    line_y: f32,
+    badge_right: f32,
+    preview_color: egui::Color32,
+}
+
+/// Paints a chat row's highlight, avatar, name, time and badges.
+fn paint_row_head(
+    ui: &egui::Ui,
+    palette: &Palette,
+    locale: crate::i18n::Locale,
+    rect: Rect,
+    head: &RowHead<'_>,
+) -> RowLine {
+    if head.selected {
+        widgets::row_highlight(ui, palette, rect, palette.surface_active);
+    } else if head.hovered {
+        widgets::row_highlight(ui, palette, rect, palette.surface_hover);
+    }
+    let avatar_rect = row_avatar(rect);
+    widgets::paint_avatar(ui, palette, avatar_rect, head.title, head.id, head.picture);
+    if head.disappearing {
+        widgets::paint_disappearing_badge(ui, palette, avatar_rect);
+    }
+
+    let left = rect.left() + row_layout::TEXT_LEFT;
+    let right = rect.right() - row_layout::RIGHT_INSET;
+    let unread = head.unread;
+    let muted = head.muted;
+    let stamp_color = if unread && !muted {
+        palette.accent
+    } else {
+        palette.dim
+    };
+    let stamp = if head.last_activity > 0 {
+        crate::util::chat_stamp(locale, head.last_activity)
+    } else {
+        String::new()
+    };
+    let stamp_galley =
+        ui.painter()
+            .layout_no_wrap(stamp, theme::regular(row_layout::STAMP_SIZE), stamp_color);
+    let name_top = rect.top() + row_layout::NAME_TOP;
+    ui.painter().galley(
+        pos2(right - stamp_galley.size().x, name_top + 1.0),
+        stamp_galley.clone(),
+        stamp_color,
+    );
+    let name_font = if unread {
+        theme::semibold(row_layout::NAME_SIZE)
+    } else {
+        theme::medium(row_layout::NAME_SIZE)
+    };
+    let mut name_right = right - stamp_galley.size().x - 8.0;
+    // A community's chat says which community, or Announcements, on a small
+    // badge at the name line's end, so the row keeps its height.
+    if let Some((badge, color)) = head.community {
+        let line_height = ui
+            .painter()
+            .layout_no_wrap("A".to_owned(), name_font.clone(), palette.text)
+            .size()
+            .y;
+        // At most half the room, so the chat's own name stays readable.
+        let width = super::communities::paint_card_badge(
+            ui,
+            palette,
+            badge,
+            color,
+            (name_right - left) * 0.5,
+            name_right,
+            name_top + line_height / 2.0,
+        );
+        if width > 0.0 {
+            name_right -= width + 6.0;
+        }
+    }
+    let name_width = (name_right - left).max(0.0);
+    let name = widgets::line(ui, head.title, name_font, palette.text, name_width, 1);
+    name.paint(ui, pos2(left, name_top), palette.text);
+
+    // Leave room for badges beside the latest-message preview.
+    let mut badge_right = right;
+    let line_y = rect.top() + row_layout::LINE_TOP;
+    if unread {
+        let width = widgets::unread_indicator(
+            ui,
+            palette,
+            pos2(badge_right - 10.0, line_y + 8.0),
+            head.count,
+            head.marked_unread,
+            muted,
+        );
+        badge_right -= width + 6.0;
+    }
+    if head.mention {
+        let width = widgets::mention_badge(ui, palette, pos2(badge_right - 10.0, line_y + 8.0));
+        badge_right -= width + 6.0;
+    }
+    if muted {
+        let icon_rect =
+            Rect::from_center_size(pos2(badge_right - 8.0, line_y + 8.0), Vec2::splat(15.0));
+        Icon::VolumeX
+            .image(palette.dim, 15.0)
+            .paint_at(ui, icon_rect);
+        badge_right -= 20.0;
+    }
+    if head.pinned {
+        let icon_rect =
+            Rect::from_center_size(pos2(badge_right - 8.0, line_y + 8.0), Vec2::splat(14.0));
+        Icon::Pin.image(palette.dim, 14.0).paint_at(ui, icon_rect);
+        badge_right -= 20.0;
+    }
+    let preview_color = if unread && !muted {
+        palette.secondary
+    } else {
+        palette.dim
+    };
+    RowLine {
+        left,
+        line_y,
+        badge_right,
+        preview_color,
+    }
+}
+
+/// A chat row's avatar, centred in the row's height.
+fn row_avatar(rect: Rect) -> Rect {
+    Rect::from_center_size(
+        pos2(rect.left() + row_layout::AVATAR_CENTER, rect.center().y),
+        Vec2::splat(row_layout::AVATAR),
+    )
 }
 
 /// The narrowest the chat list's context menu draws.
