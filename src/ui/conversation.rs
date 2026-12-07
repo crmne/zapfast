@@ -12104,24 +12104,27 @@ fn voice_player(
             ui.spacing_mut().item_spacing.x = 10.0;
             match (&media.path, &media.state) {
                 (None, MediaState::Downloading) => waiting(ui, download_fraction(view, message)),
+                // Play on a clip not downloaded yet fetches it and plays it
+                // once it lands, as a video does.
                 (None, _) => {
-                    if theme::circle_button(
+                    let response = theme::circle_button(
                         ui,
-                        Icon::Download,
+                        Icon::Play,
                         button,
                         fill,
                         hover,
                         palette.accent,
-                        crate::i18n::gettext(view.locale, "Download").as_ref(),
-                    )
-                    .clicked()
-                    {
+                        crate::i18n::gettext(view.locale, "Play").as_ref(),
+                    );
+                    controls = controls.union(response.rect);
+                    if response.clicked() {
                         actions.push(Action::Download {
                             manual: true,
                             card: None,
                             chat: view.chat.id.clone(),
                             message: message.id.clone(),
                         });
+                        actions.push(Action::PlayVoiceWhenDownloaded(message.id.clone()));
                     }
                 }
                 (Some(path), _) => match status.state {

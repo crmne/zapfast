@@ -9391,6 +9391,15 @@ impl App {
                 self.voice_wanted = None;
                 self.video_wanted = self.open_chat.clone().map(|chat| (chat, message));
             }
+            Action::PlayVoiceWhenDownloaded(message) => {
+                // The clip the reader asked for wins over a video waiting
+                // for its download, and over the next clip of a run.
+                self.video_wanted = None;
+                self.voice_wanted = self
+                    .open_chat
+                    .clone()
+                    .map(|chat| (chat, message, Instant::now()));
+            }
             Action::SeekVideo { message, fraction } => self.video.seek(&message, fraction),
             Action::ToggleVideoSound => self.video.toggle_mute(),
             Action::CycleVideoSpeed => self.video.cycle_speed(),
@@ -22500,6 +22509,63 @@ mod tests {
         assert!(
             !app.wants_quiet(),
             "a download that takes too long does not keep music paused"
+        );
+    }
+
+    /// Play on a voice message that is not downloaded yet fetches it and
+    /// plays it once it lands, without a second click.
+    #[test]
+    fn play_on_a_voice_message_not_downloaded_plays_it_once_fetched() {
+        let mut app = app();
+        let chat = "1@s.whatsapp.net";
+        app.open_chat = Some(chat.into());
+        app.conversations
+            .entry(chat.into())
+            .or_default()
+            .merge(vec![voice(chat, "clip", 1, None)], false);
+        let ctx = egui::Context::default();
+        app.apply(Action::PlayVoiceWhenDownloaded("clip".into()), &ctx);
+        app.handle_media(chat, "clip", None, Ok(PathBuf::from("clip.ogg")));
+        assert!(app.actions.iter().any(|action| matches!(
+            action,
+            Action::PlayVoice { message, .. } if message == "clip"
+        )));
+        assert!(app.voice_wanted.is_none());
+    }
+
+    /// A clip that lands after its chat was left, or that fails, plays
+    /// nothing.
+    #[test]
+    fn a_voice_message_fetched_elsewhere_or_failed_plays_nothing() {
+        let mut app = app();
+        let chat = "1@s.whatsapp.net";
+        app.open_chat = Some(chat.into());
+        app.conversations
+            .entry(chat.into())
+            .or_default()
+            .merge(vec![voice(chat, "clip", 1, None)], false);
+        let ctx = egui::Context::default();
+        app.apply(Action::PlayVoiceWhenDownloaded("clip".into()), &ctx);
+        app.open_chat = Some("2@s.whatsapp.net".into());
+        app.handle_media(chat, "clip", None, Ok(PathBuf::from("clip.ogg")));
+        assert!(
+            !app.actions
+                .iter()
+                .any(|action| matches!(action, Action::PlayVoice { .. }))
+        );
+
+        app.open_chat = Some(chat.into());
+        app.conversations
+            .entry(chat.into())
+            .or_default()
+            .merge(vec![voice(chat, "other", 2, None)], false);
+        app.apply(Action::PlayVoiceWhenDownloaded("other".into()), &ctx);
+        app.handle_media(chat, "other", None, Err("404".into()));
+        assert!(app.voice_wanted.is_none());
+        assert!(
+            !app.actions
+                .iter()
+                .any(|action| matches!(action, Action::PlayVoice { .. }))
         );
     }
 

@@ -3154,6 +3154,9 @@ pub enum Action {
     },
     /// Plays a video in the open chat once its download finishes.
     PlayVideoWhenDownloaded(String),
+    /// Plays a voice message or audio file in the open chat once its
+    /// download finishes.
+    PlayVoiceWhenDownloaded(String),
     /// Jumps to a fraction from 0 to 1 of the playing video.
     SeekVideo {
         message: String,

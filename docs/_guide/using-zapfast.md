@@ -590,6 +590,9 @@ button to send the recording, or Escape or
 the delete button to discard it. ZapFast raises the volume of quiet recordings.
 Starting a reply before recording includes the quoted message.
 When someone else records a voice message, a microphone replaces the typing dots.
+A voice message or audio file that is not on this computer yet shows a play
+button. Click it: the clip downloads, a ring shows the progress, and it plays
+as soon as it arrives. If you leave the chat before it ends, nothing plays.
 A voice message or audio file whose download fails says why in its player and
 retries when clicked, and the message keeps its width.
 
