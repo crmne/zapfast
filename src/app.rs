@@ -5595,6 +5595,8 @@ impl App {
                 self.member_tag_saving.remove(&chat);
                 if live {
                     self.member_tag_finished(&chat, result);
+                } else if let Err(failure) = result {
+                    self.toast_error(failure.message(self.locale).into_owned());
                 }
             }
             Event::TimerSaving { chat, saving } => {
@@ -16619,6 +16621,55 @@ mod tests {
             false,
         );
         assert!(app.chat_export.is_none());
+    }
+
+    #[test]
+    fn hidden_account_member_tag_results_preserve_the_visible_editor_and_report_failures() {
+        for failed in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let group = "fixture@g.us";
+            let (mut app, events) = two_accounts_on_settings(directory.path(), group);
+            app.accounts[1].me_name = Some("Studio".into());
+            for account in &mut app.accounts {
+                account.member_tag_saving.insert(group.into());
+            }
+            let dialog = Some(Dialog::EditMemberTag {
+                chat: group.into(),
+                draft: "Visible draft".into(),
+            });
+            app.dialog = dialog.clone();
+            app.composer = "Visible message".into();
+            let failure = crate::group_admin::MemberTagFailure::Rejected;
+            let expected = failure.message(app.locale).into_owned();
+            events
+                .send(Event::MemberTagSaved {
+                    chat: group.into(),
+                    result: if failed { Err(failure) } else { Ok(()) },
+                })
+                .unwrap();
+            app.handle_events();
+            assert_eq!(app.active, 0);
+            assert_eq!(app.dialog, dialog);
+            assert_eq!(app.composer, "Visible message");
+            assert!(app.accounts[0].member_tag_saving.contains(group));
+            assert!(!app.accounts[1].member_tag_saving.contains(group));
+            if failed {
+                assert!(
+                    app.toasts
+                        .iter()
+                        .any(|toast| toast.kind == ToastKind::Error && toast.message == expected)
+                );
+                app.announcer.show(&egui::Context::default(), true);
+                assert!(
+                    app.announcer
+                        .spoken()
+                        .join(" ")
+                        .contains(&format!("Studio: {expected}"))
+                );
+            } else {
+                assert!(app.toasts.is_empty());
+            }
+        }
     }
 
     /// Hidden-account results report their account while preserving the visible account's dialog.
