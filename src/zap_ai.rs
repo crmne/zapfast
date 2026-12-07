@@ -588,12 +588,17 @@ pub fn models_for_selection<'a>(
     }
 }
 
+fn http_client(timeout_secs: u64) -> Result<reqwest::blocking::Client, String> {
+    crate::proxy::https_ready();
+    reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(timeout_secs))
+        .build()
+        .map_err(|e| e.to_string())
+}
+
 fn probe_ollama_models(settings: &ZapAiSettings, clis: &[DetectedCli]) -> Vec<(String, String)> {
     let mut found = Vec::new();
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(2))
-        .build()
-        .ok();
+    let client = http_client(2).ok();
     let ollama_base = settings.ollama_url.trim().trim_end_matches('/');
     if !ollama_base.is_empty()
         && let Some(client) = &client
@@ -623,10 +628,7 @@ fn probe_ollama_models(settings: &ZapAiSettings, clis: &[DetectedCli]) -> Vec<(S
 
 fn probe_openai_models(settings: &ZapAiSettings) -> Vec<(String, String)> {
     let mut found = Vec::new();
-    let Ok(client) = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(2))
-        .build()
-    else {
+    let Ok(client) = http_client(2) else {
         return found;
     };
     let custom_base = settings.custom_endpoint.trim().trim_end_matches('/');
@@ -757,10 +759,7 @@ pub fn spawn_ask(ask: ZapAiAsk, waker: Waker, tx: mpsc::Sender<ZapAiEvent>) {
                 &ask.attached_images,
                 &ask.prompt,
             );
-            let _ = tx.send(ZapAiEvent::Reply {
-                id: ask.id,
-                result,
-            });
+            let _ = tx.send(ZapAiEvent::Reply { id: ask.id, result });
             waker.wake();
         })
         .ok();
@@ -1111,10 +1110,7 @@ fn ask_ollama(
         settings.model.trim()
     };
     let url = format!("{base}/api/chat");
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = http_client(120)?;
     let images: Vec<String> = encode_chat_images(chat_context, attached_images)
         .into_iter()
         .map(|(_, b64)| b64)
@@ -1235,10 +1231,7 @@ fn ask_openai_compatible_with(
     } else {
         model_name.trim()
     };
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = http_client(120)?;
     let images = encode_chat_images(chat_context, attached_images);
     let mut messages: Vec<serde_json::Value> = history
         .iter()
