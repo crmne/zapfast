@@ -1,7 +1,8 @@
 //! The navigation rail on the left of the chat list, as WhatsApp's desktop
-//! clients have it: Chats, Calls and Updates at the top; Starred, Archived
-//! and Locked chats (while there are any), Settings and our own avatar (the
-//! account switcher) at the bottom. While the chat list is hidden, the chats'
+//! clients have it: Chats, Calls, Updates and Communities at the top;
+//! Starred, Archived and Locked chats (while there are any), Settings and our
+//! own avatar (the account switcher) at the bottom. While the chat list is
+//! hidden, the chats'
 //! avatars fill the rail between the two, so every chat is still one click
 //! away. Beside the list they would only repeat it.
 
@@ -65,6 +66,7 @@ pub enum Destination {
     Chats,
     Calls,
     Updates,
+    Communities,
     Starred,
     Archived,
     Locked,
@@ -79,6 +81,7 @@ impl Destination {
             Self::Chats => chats && !app.show_archived && !app.locked_folder_open(),
             Self::Calls => app.page == Page::Calls,
             Self::Updates => app.page == Page::Updates,
+            Self::Communities => app.page == Page::Communities,
             Self::Starred => app.page == Page::Chats && app.show_starred,
             Self::Archived => chats && app.show_archived,
             Self::Locked => chats && app.locked_folder_open(),
@@ -126,6 +129,11 @@ impl Destination {
             Self::Updates => {
                 if app.page != Page::Updates {
                     actions.push(Action::Open(Page::Updates));
+                }
+            }
+            Self::Communities => {
+                if app.page != Page::Communities {
+                    actions.push(Action::Open(Page::Communities));
                 }
             }
             Self::Starred => {
@@ -200,7 +208,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
         .filter(|destination| destination.offered(app))
         .collect();
         let foot = bottom.len() as f32 * (PLATE + GAP) + GAP + AVATAR + GAP;
-        let top = [Destination::Chats, Destination::Calls, Destination::Updates];
+        let top = [
+            Destination::Chats,
+            Destination::Calls,
+            Destination::Updates,
+            Destination::Communities,
+        ];
         let minimum = top.len() as f32 * PLATE
             + (top.len() - 1) as f32 * GAP
             + foot
@@ -226,7 +239,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
                     destination_button(app, ui, &palette, destination, PLATE);
                 }
                 if hidden {
-                    // A cell of its own under Updates: nothing above it moves
+                    // A cell of its own under the top buttons: nothing above it moves
                     // when the list comes and goes.
                     show_list_button(app, ui, &palette);
                     ui.add_space(GAP / 2.0);
@@ -333,6 +346,22 @@ fn destination_button(
                 super::keys::label("Ctrl+Shift+3")
             ),
         ),
+        Destination::Communities => {
+            badge = app
+                .communities
+                .iter()
+                .map(|c| app.community_unread(c))
+                .sum::<usize>() as u32;
+            (
+                Icon::Users,
+                Stop::Communities,
+                format!(
+                    "{} ({})",
+                    gettext(app.locale, "Communities"),
+                    super::keys::label("Ctrl+Shift+4")
+                ),
+            )
+        }
         Destination::Starred => (
             Icon::Star,
             Stop::Starred,

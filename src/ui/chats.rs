@@ -66,6 +66,8 @@ fn body(app: &mut App, ui: &mut egui::Ui) {
         super::calls::list(app, ui);
     } else if app.page == Page::Updates {
         super::updates::list(app, ui);
+    } else if app.page == Page::Communities {
+        super::communities::list(app, ui);
     } else {
         list(app, ui);
     }
@@ -257,12 +259,11 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
 fn tab_title(app: &App, page: &Page) -> std::borrow::Cow<'static, str> {
     // Each name is asked for by itself: a name chosen first, then
     // translated, is one the template never hears of.
-    if *page == Page::Calls {
-        crate::i18n::gettext(app.locale, "Calls")
-    } else if *page == Page::Updates {
-        crate::i18n::gettext(app.locale, "Updates")
-    } else {
-        crate::i18n::gettext(app.locale, "Chats")
+    match page {
+        Page::Calls => crate::i18n::gettext(app.locale, "Calls"),
+        Page::Updates => crate::i18n::gettext(app.locale, "Updates"),
+        Page::Communities => crate::i18n::gettext(app.locale, "Communities"),
+        _ => crate::i18n::gettext(app.locale, "Chats"),
     }
 }
 
@@ -298,6 +299,22 @@ fn new_call_header(app: &mut App, ui: &mut egui::Ui, title: f32, buttons: f32) {
 fn search_and_filters(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let width = ui.available_width();
+    if app.page == Page::Communities {
+        let mut text = app.communities_search.clone();
+        let hint = crate::i18n::gettext(app.locale, "Search communities or groups");
+        widgets::search_field(
+            ui,
+            app.locale,
+            &palette,
+            egui::Id::unique("communities-search"),
+            &mut text,
+            hint.as_ref(),
+            width,
+        )
+        .tab_stop(Stop::Search);
+        app.communities_search = text;
+        return;
+    }
     if app.page == Page::Calls {
         let hint = crate::i18n::gettext(app.locale, "Search name or number");
         let (id, mut text) = if app.new_call {
@@ -355,6 +372,7 @@ enum HeaderButton {
     NewChat,
     NewCall,
     NewStatus,
+    RefreshCommunities,
     HideList,
 }
 
@@ -386,6 +404,9 @@ fn header_buttons(ctx: &egui::Context, calls: bool) -> Vec<HeaderButton> {
 /// The buttons the list header draws for what it shows: none over the
 /// new-call list or the starred messages, whose Back leads out of them.
 fn list_header_buttons(app: &App, ctx: &egui::Context) -> Vec<HeaderButton> {
+    if app.page == Page::Communities {
+        return vec![HeaderButton::RefreshCommunities];
+    }
     let calls = app.page == Page::Calls;
     if app.page == Page::Updates {
         return vec![HeaderButton::NewStatus];
@@ -454,6 +475,21 @@ fn header_button_row(app: &mut App, ui: &mut egui::Ui, buttons: &[HeaderButton],
                 .clicked()
                 {
                     app.actions.push(Action::ComposeStatus);
+                }
+            }
+            HeaderButton::RefreshCommunities => {
+                if theme::icon_button(
+                    ui,
+                    Icon::Refresh,
+                    HEADER_ICON,
+                    palette.secondary,
+                    palette.text,
+                    crate::i18n::gettext(app.locale, "Refresh communities").as_ref(),
+                )
+                .tab_stop(Stop::NewChat)
+                .clicked()
+                {
+                    app.actions.push(Action::RefreshCommunities);
                 }
             }
             HeaderButton::HideList => {
@@ -1670,7 +1706,34 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             stamp_galley.clone(),
             stamp_color,
         );
-        let name_width = (right - stamp_galley.size().x - 8.0 - left).max(0.0);
+        let mut name_right = right - stamp_galley.size().x - 8.0;
+        // A community's chat says which community, or Announcements, on a
+        // small badge at the name line's end, so the row keeps its height.
+        if let Some((badge, color)) = super::communities::chat_badge(app, chat) {
+            let line_height = ui
+                .painter()
+                .layout_no_wrap(
+                    "A".to_owned(),
+                    theme::medium(row_layout::NAME_SIZE),
+                    palette.text,
+                )
+                .size()
+                .y;
+            // At most half the room, so the chat's own name stays readable.
+            let width = super::communities::paint_card_badge(
+                ui,
+                &palette,
+                &badge,
+                color,
+                (name_right - left) * 0.5,
+                name_right,
+                name_top + line_height / 2.0,
+            );
+            if width > 0.0 {
+                name_right -= width + 6.0;
+            }
+        }
+        let name_width = (name_right - left).max(0.0);
         let name_font = if unread {
             theme::semibold(row_layout::NAME_SIZE)
         } else {
@@ -1979,10 +2042,23 @@ pub(super) fn compact_list(app: &mut App, ui: &mut egui::Ui) {
     {
         scroll_area = scroll_area.vertical_scroll_offset(offset);
     }
+    // While the rail shows only part of this column, egui would reveal a
+    // focused avatar in that part, and the rail then scrolls the column
+    // under it. The rail scrolls first; the avatar is revealed in the whole
+    // column the frame after.
+    let column_shown = ui
+        .clip_rect()
+        .contains_rect(ui.available_rect_before_wrap());
+    let refocus_id = list_id.with("refocus");
+    let refocus = ui
+        .ctx()
+        .data_mut(|data| data.remove_temp::<crate::model::ChatId>(refocus_id))
+        .filter(|_| !copy);
     // Alt+Up/Down reveals the chat it opens here too.
     let target_row = app
         .scroll_chat_into_view
         .as_ref()
+        .or(refocus.as_ref())
         .filter(|_| !copy)
         .and_then(|target| {
             order
@@ -2025,13 +2101,15 @@ pub(super) fn compact_list(app: &mut App, ui: &mut egui::Ui) {
             .collect();
         for chat in &shown {
             let response = ui
-                .push_id(("chat", &chat.id), |ui| compact_row(app, ui, chat))
+                .push_id(("chat", &chat.id), |ui| {
+                    compact_row(app, ui, chat, column_shown)
+                })
                 .inner;
             if response.clicked() && !app.locked_folder_open() && !app.show_archived {
                 app.actions.push(Action::KeepUnread(chat.id.clone()));
             }
             if response.has_focus() {
-                focused = Some(response);
+                focused = Some((response, chat.id.clone()));
             }
         }
         focused
@@ -2039,10 +2117,15 @@ pub(super) fn compact_list(app: &mut App, ui: &mut egui::Ui) {
     // The rail itself scrolls in a short window. The inner scroll area has
     // consumed the avatar's focus target; reveal its viewport in the outer
     // one as well, so a focused avatar cannot stay clipped by the rail.
-    if let Some(mut focused) = output.inner {
+    if let Some((mut focused, chat)) = output.inner {
+        let revealing = focused.gained_focus() && !column_shown;
         focused.rect = output.inner_rect;
         focused.interact_rect = focused.rect.intersect(ui.clip_rect());
         theme::reveal_focus_in(ui, &focused);
+        if revealing && !copy {
+            ui.ctx().data_mut(|data| data.insert_temp(refocus_id, chat));
+            ui.ctx().request_repaint();
+        }
     }
     if !copy {
         ui.ctx().data_mut(|data| {
@@ -2115,7 +2198,7 @@ fn compact_locked_id() -> egui::Id {
 
 /// One avatar in the collapsed chat list: a click opens the chat, hovering
 /// names it, and unread chats carry the same badge as a full row.
-fn compact_row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
+fn compact_row(app: &mut App, ui: &mut egui::Ui, chat: &Chat, reveal: bool) -> egui::Response {
     let palette = app.palette;
     let locale = app.locale;
     let title = app.chat_title(chat);
@@ -2123,7 +2206,9 @@ fn compact_row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response 
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), COMPACT_CELL), Sense::click());
     // A short window leaves the rail's avatars little more than one row.
-    theme::reveal_focus_in(ui, &response);
+    if reveal {
+        theme::reveal_focus_in(ui, &response);
+    }
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::Role::Button,

@@ -2097,6 +2097,62 @@ fn labels_sample(app: &mut App) {
     }
 }
 
+/// The sample community's id: no chat has it, as a community is not one.
+const COMMUNITY: &str = "120363055566677788@g.us";
+
+/// Synthetic WhatsApp Community linking two sample groups plus an unjoined subgroup.
+fn communities_sample(app: &mut App) {
+    let community_id = COMMUNITY.to_owned();
+    let announce_id = SAMPLES[6].id.to_owned();
+    let rust_id = SAMPLES[1].id.to_owned();
+    let workshops_id = "120363055566677799@g.us".to_owned();
+
+    app.communities = vec![crate::model::CommunityInfo {
+        id: community_id.clone(),
+        name: "Berlin Tech Community".into(),
+        description: Some(
+            "Meetups, study groups, and announcements for Rust and systems engineers in Berlin."
+                .into(),
+        ),
+        participant_count: Some(84),
+        subgroups: vec![
+            crate::model::CommunitySubgroup {
+                id: announce_id.clone(),
+                name: "Announcements".into(),
+                participant_count: Some(84),
+                is_default_sub_group: true,
+                is_general_chat: false,
+                is_hidden_group: false,
+            },
+            crate::model::CommunitySubgroup {
+                id: rust_id.clone(),
+                name: "Rust Berlin".into(),
+                participant_count: Some(42),
+                is_default_sub_group: false,
+                is_general_chat: false,
+                is_hidden_group: false,
+            },
+            crate::model::CommunitySubgroup {
+                id: workshops_id,
+                name: "Weekend Workshops".into(),
+                participant_count: Some(24),
+                is_default_sub_group: false,
+                is_general_chat: false,
+                is_hidden_group: false,
+            },
+        ],
+    }];
+
+    for chat in &mut app.chats {
+        if chat.id == announce_id {
+            chat.parent_group_jid = Some(community_id.clone());
+            chat.is_default_sub_group = true;
+        } else if chat.id == rust_id {
+            chat.parent_group_jid = Some(community_id.clone());
+        }
+    }
+}
+
 /// A synthetic dusk gradient as the wallpaper image, shown at once. The file
 /// is never written: the sample hands the decoded image over directly.
 /// Sets the demo password ("demo-password") and locks.
@@ -4134,6 +4190,30 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             "labels-dialog" => {
                 labels_sample(app);
                 app.dialog = Some(Dialog::Labels);
+            }
+            // The Communities tab: the list alone, a community's overview
+            // beside it, and one of its groups open beside it.
+            "communities" | "communities-list" | "communities-chat" => {
+                communities_sample(app);
+                app.page = Page::Communities;
+                app.open_chat = None;
+                match part {
+                    "communities" => {
+                        app.selected_community = Some(COMMUNITY.into());
+                    }
+                    "communities-chat" => app.open_chat = Some(SAMPLES[1].id.to_owned()),
+                    _ => {}
+                }
+            }
+            // A community's group in the chat list and open, with its info
+            // panel (`community-chat`) or without (`community-badges`).
+            "community-chat" | "community-badges" => {
+                communities_sample(app);
+                app.page = Page::Chats;
+                app.open_chat = Some(SAMPLES[1].id.to_owned());
+                if part == "community-chat" {
+                    info_sample(app, SAMPLES[1].id, InfoView::Overview);
+                }
             }
             "chat-search" => chat_search_sample(app, "engine"),
             // A search typed without accents finds the words written with
@@ -10283,6 +10363,13 @@ mod tests {
             "account-menu",
             "light",
             "archived",
+            "communities",
+            "communities,light",
+            "communities-list",
+            "communities-chat",
+            "community-badges",
+            "community-chat",
+            "community-chat,light",
             "chat-search",
             "chat-search-day",
             "chat-search-rtl",
@@ -12036,10 +12123,38 @@ mod tests {
     #[test]
     fn updates_rows_lay_out_as_chat_rows() {
         use crate::ui::chats::row_layout as layout;
+        let (ctx, drawn) = painted_texts("updates");
+        let find = |text: &str| {
+            drawn
+                .iter()
+                .find(|(drawn, _)| drawn == text)
+                .map(|(_, rect)| *rect)
+                .unwrap_or_else(|| panic!("{text} is drawn"))
+        };
+        let row = ctx
+            .read_response(crate::ui::updates::row_id(SAMPLES[0].id))
+            .expect("Ada's row")
+            .rect;
+        assert_eq!(row.height(), crate::theme::ROW_HEIGHT);
+        let name = find(SAMPLES[0].name);
+        let line = find("2 updates · 1 new");
+        assert_eq!(name.left(), row.left() + layout::TEXT_LEFT);
+        assert_eq!(name.top(), row.top() + layout::NAME_TOP);
+        assert_eq!(line.left(), row.left() + layout::TEXT_LEFT);
+        assert_eq!(line.top(), row.top() + layout::LINE_TOP);
+        assert!(name.bottom() <= line.top(), "{name:?} over {line:?}");
+        assert!(line.bottom() <= row.bottom());
+        // Ours come first, as "My status".
+        let mine = find("My status");
+        assert!(mine.top() < name.top());
+    }
+
+    /// Every text a frame of `page` paints, with where it painted it.
+    fn painted_texts(page: &str) -> (egui::Context, Vec<(String, egui::Rect)>) {
         let mut app = app();
         let ctx = egui::Context::default();
         app.attach(&ctx);
-        apply_flags(&mut app, Some("updates"));
+        apply_flags(&mut app, Some(page));
         render(&mut app, &ctx);
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -12071,6 +12186,47 @@ mod tests {
         for clipped in &output.shapes {
             texts(&clipped.shape, &mut drawn);
         }
+        (ctx, drawn)
+    }
+
+    /// The community overview's header is the chat header's height, and its
+    /// contents keep the same room on the left and the right.
+    #[test]
+    fn the_community_overview_lines_up_with_the_chat_header() {
+        let header_of = |page: &str| {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            apply_flags(&mut app, Some(page));
+            render(&mut app, &ctx);
+            ctx
+        };
+        let chat = header_of("chat")
+            .data(|data| data.get_temp::<egui::Rect>(crate::ui::conversation::header_rect_id()))
+            .expect("the chat header");
+        for page in ["communities", "communities,light"] {
+            let ctx = header_of(page);
+            let header = ctx
+                .data(|data| data.get_temp::<egui::Rect>(crate::ui::communities::header_rect_id()))
+                .expect("the community header");
+            assert_eq!(header.top(), chat.top(), "{page}");
+            assert_eq!(header.height(), chat.height(), "{page}");
+            let body = ctx
+                .data(|data| data.get_temp::<egui::Rect>(crate::ui::communities::body_rect_id()))
+                .expect("the overview's contents");
+            let left = body.left() - header.left();
+            let right = header.right() - body.right();
+            assert_eq!(left, right, "{page}");
+            assert_eq!(body.top() - header.bottom(), left, "{page}");
+        }
+    }
+
+    /// The Communities list lays its rows out as chat rows: name and the
+    /// line under it at the chat row's places, the name clear of the line.
+    #[test]
+    fn community_rows_lay_out_as_chat_rows() {
+        use crate::ui::chats::row_layout as layout;
+        let (ctx, drawn) = painted_texts("communities-list");
         let find = |text: &str| {
             drawn
                 .iter()
@@ -12079,21 +12235,48 @@ mod tests {
                 .unwrap_or_else(|| panic!("{text} is drawn"))
         };
         let row = ctx
-            .read_response(crate::ui::updates::row_id(SAMPLES[0].id))
-            .expect("Ada's row")
+            .read_response(crate::ui::communities::community_row_id(COMMUNITY))
+            .expect("the community's row")
             .rect;
         assert_eq!(row.height(), crate::theme::ROW_HEIGHT);
-        let name = find(SAMPLES[0].name);
-        let line = find("2 updates · 1 new");
+        let name = find("Berlin Tech Community");
+        let line = find("3 groups · 84 members");
         assert_eq!(name.left(), row.left() + layout::TEXT_LEFT);
         assert_eq!(name.top(), row.top() + layout::NAME_TOP);
         assert_eq!(line.left(), row.left() + layout::TEXT_LEFT);
         assert_eq!(line.top(), row.top() + layout::LINE_TOP);
         assert!(name.bottom() <= line.top(), "{name:?} over {line:?}");
-        assert!(line.bottom() <= row.bottom());
-        // Ours come first, as "My status".
-        let mine = find("My status");
-        assert!(mine.top() < name.top());
+        // Announcements and the joined group follow, a row each.
+        let announcements = find("Announcements");
+        assert_eq!(
+            announcements.top(),
+            row.top() + crate::theme::ROW_HEIGHT + layout::NAME_TOP
+        );
+    }
+
+    /// A community's group keeps a chat row's height in the chat list, its
+    /// badge on the name line, clear of the name and the time.
+    #[test]
+    fn a_community_badge_keeps_the_chat_row_whole() {
+        use crate::ui::chats::row_layout as layout;
+        let (ctx, drawn) = painted_texts("community-badges");
+        let row = ctx
+            .data(|data| data.get_temp::<egui::Rect>(crate::ui::chats::chat_row_id(SAMPLES[1].id)))
+            .expect("the group's row");
+        assert_eq!(row.height(), crate::theme::ROW_HEIGHT);
+        let in_row = |text: &str| {
+            drawn
+                .iter()
+                .filter(|(drawn, rect)| drawn == text && row.contains_rect(*rect))
+                .map(|(_, rect)| *rect)
+                .next()
+                .unwrap_or_else(|| panic!("{text} is drawn in the row"))
+        };
+        let name = in_row(SAMPLES[1].name);
+        let badge = in_row("Berlin Tech Community");
+        assert_eq!(name.top(), row.top() + layout::NAME_TOP);
+        assert!(name.right() < badge.left(), "{name:?} runs into {badge:?}");
+        assert!(badge.bottom() <= row.top() + layout::LINE_TOP);
     }
 
     /// The group dialog offers the pencil and the photo menu only when we may
@@ -25333,6 +25516,7 @@ mod tests {
                 Stop::Chats,
                 Stop::Calls,
                 Stop::Updates,
+                Stop::Communities,
                 Stop::Starred,
                 Stop::Archived,
                 Stop::Locked,
@@ -25451,6 +25635,7 @@ mod tests {
                         Stop::Chats,
                         Stop::Calls,
                         Stop::Updates,
+                        Stop::Communities,
                         Stop::Starred,
                         Stop::Archived,
                         Stop::Locked,

@@ -181,6 +181,16 @@ pub struct Account {
     pub status_attempt: u64,
     /// The picture pick asking now: only its answer fills the draft.
     pub status_pick_token: u64,
+    /// Participating WhatsApp Communities and their linked subgroups.
+    pub communities: Vec<crate::model::CommunityInfo>,
+    /// Whether a community refresh is currently in flight.
+    pub communities_loading: bool,
+    /// The community currently selected in the Communities tab.
+    pub selected_community: Option<ChatId>,
+    /// Search text in the Communities tab.
+    pub communities_search: String,
+    /// Subgroups whose join request is currently in flight.
+    pub joining_subgroups: HashSet<ChatId>,
 }
 
 /// A status draft as the composer holds it.
@@ -331,6 +341,11 @@ impl Account {
             status_posting: None,
             status_attempt: 0,
             status_pick_token: 0,
+            communities: Vec::new(),
+            communities_loading: false,
+            selected_community: None,
+            communities_search: String::new(),
+            joining_subgroups: HashSet::new(),
         }
     }
 

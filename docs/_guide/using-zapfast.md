@@ -1055,17 +1055,37 @@ wearing it, channels included. A label is one more chip: picking it lets go of
 the other chips, it does not narrow search or the archive. Click the active
 label chip again, or **All**, to see every chat.
 
-A thin rail runs down the left of the chat list: **Chats**, **Calls** and
-**Updates** (`Ctrl+Shift+1` to `Ctrl+Shift+3`, Command on macOS) at the top;
-**Starred**, **Archived** and **Locked** (while you have archived or locked
-chats), **Settings**, and your own picture (the account switcher) at the
+A thin rail runs down the left of the chat list: **Chats**, **Calls**,
+**Updates** and **Communities** (`Ctrl+Shift+1` to `Ctrl+Shift+4`, Command on
+macOS) at the top; **Starred**, **Archived** and **Locked** (while you have
+archived or locked chats), **Settings**, and your own picture (the account
+switcher) at the
 bottom. The one on screen is lit. The chat list's header keeps its title, **New
 chat**, and the button beside it (`Ctrl+B`), which hides the list: the chats'
 avatars then fill the rail between its top and bottom buttons. Unread chats
 show their badge, hovering names a chat, clicking opens it, and `Ctrl+B` or
-the button under **Calls** brings the full list back.
+the button under the top buttons brings the full list back.
 In a short window, scroll the rail to reach its lower buttons. Tab and
 Shift+Tab bring the focused button into view, too.
+
+## Communities
+
+**Communities** in the rail lists the WhatsApp Communities you belong to:
+each community, its **Announcements** group, and the groups of it you were
+active in last, with **View all** for the rest. ZapFast reads your communities
+and their groups from WhatsApp when it connects and keeps them in the
+account's archive; the refresh button in the list's header reads them again.
+
+- Click **Announcements** or a group to open its chat beside the list, or a
+  group you have not joined to join it. Click a community to see its
+  description and every group, with **Join** beside the ones you are not in.
+- In a group or Announcements chat of a community, the **Community** button
+  in the chat's header switches between its groups or opens the community,
+  and **Group info** (or **Community info**) shows a **Community** card.
+- In the chat list, a community's groups and Announcements carry a small
+  badge with the community's name at the end of their name line. The
+  community itself is not a chat, so it appears only under **Communities**.
+- ZapFast cannot create communities.
 
 ## Notifications and the tray
 
