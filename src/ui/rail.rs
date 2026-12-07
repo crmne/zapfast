@@ -64,6 +64,7 @@ pub fn lights_overhang(ctx: &egui::Context) -> f32 {
 pub enum Destination {
     Chats,
     Calls,
+    Communities,
     Starred,
     Archived,
     Locked,
@@ -77,6 +78,7 @@ impl Destination {
         match self {
             Self::Chats => chats && !app.show_archived && !app.locked_folder_open(),
             Self::Calls => app.page == Page::Calls,
+            Self::Communities => app.page == Page::Communities,
             Self::Starred => app.page == Page::Chats && app.show_starred,
             Self::Archived => chats && app.show_archived,
             Self::Locked => chats && app.locked_folder_open(),
@@ -119,6 +121,11 @@ impl Destination {
             Self::Calls => {
                 if app.page != Page::Calls {
                     actions.push(Action::Open(Page::Calls));
+                }
+            }
+            Self::Communities => {
+                if app.page != Page::Communities {
+                    actions.push(Action::Open(Page::Communities));
                 }
             }
             Self::Starred => {
@@ -193,8 +200,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
         .filter(|destination| destination.offered(app))
         .collect();
         let foot = bottom.len() as f32 * (PLATE + GAP) + GAP + AVATAR + GAP;
-        let minimum = 2.0 * PLATE
-            + GAP
+        let minimum = 3.0 * PLATE
+            + 2.0 * GAP
             + foot
             + if hidden {
                 CELL + GAP + MIN_AVATARS
@@ -211,9 +218,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
                 // the content keeps its minimum height and scrolls instead
                 // of leaving the bottom buttons beyond the window.
                 ui.set_height(height);
-                for (index, destination) in [Destination::Chats, Destination::Calls]
-                    .into_iter()
-                    .enumerate()
+                for (index, destination) in [
+                    Destination::Chats,
+                    Destination::Calls,
+                    Destination::Communities,
+                ]
+                .into_iter()
+                .enumerate()
                 {
                     if index > 0 {
                         ui.add_space(GAP);
@@ -319,6 +330,22 @@ fn destination_button(
                 super::keys::label("Ctrl+Shift+2")
             ),
         ),
+        Destination::Communities => {
+            badge = app
+                .communities
+                .iter()
+                .map(|c| app.community_unread(c))
+                .sum::<usize>() as u32;
+            (
+                Icon::Users,
+                Stop::Communities,
+                format!(
+                    "{} ({})",
+                    gettext(app.locale, "Communities"),
+                    super::keys::label("Ctrl+Shift+3")
+                ),
+            )
+        }
         Destination::Starred => (
             Icon::Star,
             Stop::Starred,

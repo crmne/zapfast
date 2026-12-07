@@ -49,4 +49,5 @@ src/blocking.rs
 src/ui/attachment_preview.rs
 src/ui/blocking.rs
 src/ui/chat_export.rs
+src/ui/communities.rs
 src/ui/voice_bar.rs
