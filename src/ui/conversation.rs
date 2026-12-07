@@ -8,6 +8,7 @@ use egui::{
     Align, Align2, Color32, CornerRadius, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers,
     Rect, Sense, Stroke, Vec2, pos2, vec2,
 };
+use fastframe_scroll::autoscroll;
 
 use crate::animation;
 use crate::app::{App, Conversation, JumpHighlight, KeyScroll, LinkPreviewState, RowHeight};
@@ -1365,7 +1366,6 @@ fn mention_picker(app: &mut App, ui: &mut egui::Ui, chat: &Chat, field: egui::Id
         ui.spacing_mut().item_spacing.y = 0.0;
         let visible = candidates.len().min(MENTION_ROWS);
         let mut area = egui::ScrollArea::vertical()
-            .id_salt("mention-members")
             .max_height(row_height * visible as f32)
             .auto_shrink([false, true]);
         if down || up {
@@ -1379,99 +1379,111 @@ fn mention_picker(app: &mut App, ui: &mut egui::Ui, chat: &Chat, field: egui::Id
                 offset,
             ));
         }
-        let output = area.show_rows(ui, row_height, candidates.len(), |ui, range| {
-            for index in range {
-                let (id, label) = &candidates[index];
-                let (rect, response) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::click());
-                #[cfg(test)]
-                if index == app.mention_selected {
-                    ui.data_mut(|data| data.insert_temp(mention_row_test_id(), rect));
-                }
-                if index == app.mention_selected {
-                    ui.painter()
-                        .rect_filled(rect, SUGGESTION_ROW_RADIUS, palette.surface_hover);
-                }
-                let avatar = Rect::from_center_size(
-                    pos2(rect.left() + 19.0, rect.center().y),
-                    Vec2::splat(28.0),
-                );
-                let everyone = id == crate::mentions::ALL_ID;
-                if everyone {
-                    ui.painter().circle_filled(
-                        avatar.center(),
-                        avatar.width() / 2.0,
-                        palette.avatar(crate::util::hue(id)),
+        let output = autoscroll::show_rows(
+            ui,
+            "mention-members",
+            area,
+            row_height,
+            candidates.len(),
+            |ui, range| {
+                for index in range {
+                    let (id, label) = &candidates[index];
+                    let (rect, response) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), row_height),
+                        Sense::click(),
                     );
-                    theme::paint_icon(
+                    #[cfg(test)]
+                    if index == app.mention_selected {
+                        ui.data_mut(|data| data.insert_temp(mention_row_test_id(), rect));
+                    }
+                    if index == app.mention_selected {
+                        ui.painter().rect_filled(
+                            rect,
+                            SUGGESTION_ROW_RADIUS,
+                            palette.surface_hover,
+                        );
+                    }
+                    let avatar = Rect::from_center_size(
+                        pos2(rect.left() + 19.0, rect.center().y),
+                        Vec2::splat(28.0),
+                    );
+                    let everyone = id == crate::mentions::ALL_ID;
+                    if everyone {
+                        ui.painter().circle_filled(
+                            avatar.center(),
+                            avatar.width() / 2.0,
+                            palette.avatar(crate::util::hue(id)),
+                        );
+                        theme::paint_icon(
+                            ui,
+                            Icon::Users,
+                            avatar,
+                            avatar.width() * 0.5,
+                            Color32::WHITE,
+                        );
+                    } else {
+                        let picture = app.avatar(id);
+                        widgets::paint_avatar(
+                            ui,
+                            &palette,
+                            avatar,
+                            label.trim_start_matches('~'),
+                            id,
+                            picture.as_deref(),
+                        );
+                    }
+                    let detail = if everyone
+                        && !everyone_alias.eq_ignore_ascii_case(crate::mentions::ALL_USER)
+                    {
+                        everyone_alias.clone()
+                    } else {
+                        crate::model::phone_of(id)
+                            .map(crate::util::phone)
+                            .unwrap_or_default()
+                    };
+                    let detail = widgets::line(
                         ui,
-                        Icon::Users,
-                        avatar,
-                        avatar.width() * 0.5,
-                        Color32::WHITE,
+                        &detail,
+                        theme::regular(11.5),
+                        palette.secondary,
+                        (rect.width() * 0.36).min(150.0),
+                        1,
                     );
-                } else {
-                    let picture = app.avatar(id);
-                    widgets::paint_avatar(
+                    let name = widgets::line(
                         ui,
-                        &palette,
-                        avatar,
-                        label.trim_start_matches('~'),
-                        id,
-                        picture.as_deref(),
+                        label,
+                        theme::medium(13.5),
+                        palette.text,
+                        rect.width() - detail.size().x - 62.0,
+                        1,
                     );
+                    name.paint(
+                        ui,
+                        pos2(rect.left() + 40.0, rect.center().y - name.size().y / 2.0),
+                        palette.text,
+                    );
+                    detail.paint(
+                        ui,
+                        pos2(
+                            rect.right() - detail.size().x - 8.0,
+                            rect.center().y - detail.size().y / 2.0,
+                        ),
+                        palette.secondary,
+                    );
+                    // Only a moving pointer takes the choice: one resting
+                    // over the list would take it back from the keys.
+                    if response.hovered() && pointer_moved {
+                        app.mention_selected = index;
+                    }
+                    if response
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        picked = Some((id.clone(), label.clone()));
+                    }
                 }
-                let detail = if everyone
-                    && !everyone_alias.eq_ignore_ascii_case(crate::mentions::ALL_USER)
-                {
-                    everyone_alias.clone()
-                } else {
-                    crate::model::phone_of(id)
-                        .map(crate::util::phone)
-                        .unwrap_or_default()
-                };
-                let detail = widgets::line(
-                    ui,
-                    &detail,
-                    theme::regular(11.5),
-                    palette.secondary,
-                    (rect.width() * 0.36).min(150.0),
-                    1,
-                );
-                let name = widgets::line(
-                    ui,
-                    label,
-                    theme::medium(13.5),
-                    palette.text,
-                    rect.width() - detail.size().x - 62.0,
-                    1,
-                );
-                name.paint(
-                    ui,
-                    pos2(rect.left() + 40.0, rect.center().y - name.size().y / 2.0),
-                    palette.text,
-                );
-                detail.paint(
-                    ui,
-                    pos2(
-                        rect.right() - detail.size().x - 8.0,
-                        rect.center().y - detail.size().y / 2.0,
-                    ),
-                    palette.secondary,
-                );
-                // Only a moving pointer takes the choice: one resting
-                // over the list would take it back from the keys.
-                if response.hovered() && pointer_moved {
-                    app.mention_selected = index;
-                }
-                if response
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    picked = Some((id.clone(), label.clone()));
-                }
-            }
-        });
+            },
+        );
         ui.data_mut(|data| data.insert_temp(offset_id, output.state.clamped_offset().y));
     });
     ui.ctx()
@@ -1826,6 +1838,10 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                         // Grow from one to six lines, then scroll. The height
                         // is this frame's draft, measured above, rather than
                         // the scroll area's memory of the last frame.
+                        #[expect(
+                            clippy::disallowed_methods,
+                            reason = "the composer's text field takes a middle press for pasting"
+                        )]
                         egui::ScrollArea::vertical()
                             .id_salt("composer-scroll")
                             .max_height(text_height)
@@ -3390,9 +3406,13 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     // The list has not been shown before: it starts at the top.
     let first_show = scroll_state.is_none();
     let offset = scroll_state.map_or(0.0, |state| state.clamped_offset().y);
+    // A middle click is scrolling this list. Like a wheel turn, it lets go
+    // of the newest message and stops a keyboard scroll.
+    let autoscrolled = app.autoscroll.scrolls(scroll_id);
     // A keyboard scroll under way stops for a jump to a message, for the
     // reaction bar, which holds the view still, and for a wheel or trackpad
-    // turn over the message list, before it takes another step.
+    // turn or a middle-click autoscroll of the message list, before it takes
+    // another step.
     let mut key_scroll = conversation.key_scroll.take();
     let list = ui.available_rect_before_wrap();
     // The list itself: one Tab stop over the whole message view, created
@@ -3448,7 +3468,12 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     } else {
         carried
     };
-    if view.anchor.is_some() || view.reaction.is_some() || wheel_over_list || carried != 0.0 {
+    if view.anchor.is_some()
+        || view.reaction.is_some()
+        || wheel_over_list
+        || carried != 0.0
+        || autoscrolled
+    {
         key_scroll = None;
     }
     let key_duration = ui.style().scroll_animation.duration.max;
@@ -3477,17 +3502,25 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     } else {
         scroll
     };
-    let output = scroll
-        .id_salt(("messages", &chat.id))
-        .auto_shrink([false, false])
-        .stick_to_bottom(view.reaction.is_none() && !(text_selection.is_some() && drag_frame))
-        .scroll_source(if view.reaction.is_some() {
-            egui::scroll_area::ScrollSource::NONE
-        } else {
-            Default::default()
-        })
-        .animated(false)
-        .show(ui, |ui| {
+    let output = autoscroll::show(
+        ui,
+        ("messages", &chat.id),
+        scroll
+            .auto_shrink([false, false])
+            // egui would put a list that was at its end straight back there,
+            // since autoscroll sets the offset rather than scrolling by a delta.
+            .stick_to_bottom(
+                view.reaction.is_none()
+                    && !(text_selection.is_some() && drag_frame)
+                    && !autoscrolled,
+            )
+            .scroll_source(if view.reaction.is_some() {
+                egui::scroll_area::ScrollSource::NONE
+            } else {
+                Default::default()
+            })
+            .animated(false),
+        |ui| {
             // Scroll while selecting near an edge. `scroll_with_delta` also
             // releases stick-to-bottom; setting the offset directly does not.
             let viewport = ui.clip_rect();
@@ -3938,15 +3971,18 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                                 .fold(
                                                     ui.interact(left, pick_id, sense),
                                                     |pick, (i, piece)| {
-                                                        pick | ui.interact(
+                                                        let piece = ui.interact(
                                                             piece,
                                                             pick_id.with(i),
                                                             sense,
-                                                        )
+                                                        );
+                                                        autoscroll::primary_drag(ui, &piece);
+                                                        pick | piece
                                                     },
                                                 )
                                         }
                                     };
+                                    autoscroll::primary_drag(ui, &pick);
                                     let fill = if checked {
                                         palette.accent.gamma_multiply(0.16)
                                     } else if pick.hovered() {
@@ -4378,7 +4414,8 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                 );
                 ui.ctx().request_repaint();
             }
-        });
+        },
+    );
     app.scroll_route
         .place(crate::app::ScrollPane::Messages, output.inner_rect);
     ui.ctx().data_mut(|data| match text_selection {
@@ -4407,7 +4444,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         );
     });
     // Keep the view at the end while initial content expands, until the user
-    // scrolls with the wheel, trackpad, or scrollbar.
+    // scrolls with the wheel, trackpad, scrollbar, or middle-click autoscroll.
     let bar = Rect::from_min_max(
         pos2(output.inner_rect.right() - 16.0, output.inner_rect.top()),
         output.inner_rect.right_bottom(),
@@ -4424,7 +4461,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                     .pointer
                     .interact_pos()
                     .is_some_and(|pos| bar.contains(pos)))
-    });
+    }) || autoscrolled;
     let complete = conversation.complete;
     let loading = conversation.loading_older;
     let fetching = conversation.fetching_phone;
@@ -5163,6 +5200,7 @@ fn bubble(
     if let Some(rect) = previous {
         let strip = Rect::from_x_y_ranges(ui.max_rect().x_range(), rect.y_range());
         let strip = ui.interact(strip, id.with("row"), Sense::click_and_drag());
+        autoscroll::primary_drag(ui, &strip);
         if strip.clicked() {
             actions.push(Action::FocusComposer);
         }
@@ -7339,6 +7377,7 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
         .frame(widgets::menu_frame(&palette))
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
+            #[expect(clippy::disallowed_methods, reason = "only vertical lists autoscroll")]
             egui::ScrollArea::horizontal()
                 .id_salt("reaction-summary")
                 .show(ui, |ui| {
@@ -7369,10 +7408,13 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
             let scroll = ui.spacing().scroll;
             let bar_room = scroll.bar_width + scroll.bar_outer_margin;
             let mut emoji_rects = Vec::new();
-            egui::ScrollArea::vertical()
-                .max_height(300.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
+            autoscroll::show(
+                ui,
+                "reaction-people",
+                egui::ScrollArea::vertical()
+                    .max_height(300.0)
+                    .auto_shrink([false, true]),
+                |ui| {
                     for (emoji, people) in &groups {
                         for reaction in people {
                             ui.horizontal(|ui| {
@@ -7427,7 +7469,8 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
                             });
                         }
                     }
-                });
+                },
+            );
             ui.ctx().data_mut(|data| {
                 data.insert_temp(
                     reaction_list_emoji_id(&message.chat, &message.id),
@@ -10369,6 +10412,7 @@ fn rich_body(
         id.with("body-text"),
         Sense::CLICK | Sense::DRAG,
     );
+    autoscroll::primary_drag(ui, &response);
     // The expanded target owns pointer input in the padding. Preserve the
     // bubble gestures that lived there before, while double-clicks on actual
     // text still select a word.

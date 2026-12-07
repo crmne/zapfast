@@ -1,5 +1,7 @@
 //! Blocking controls shared by the contact panel, menus and privacy dialog.
 
+use fastframe_scroll::autoscroll;
+
 use crate::app::App;
 use crate::i18n::gettext;
 use crate::model::{Action, Dialog};
@@ -156,9 +158,14 @@ pub(super) fn list(app: &mut App, ui: &mut egui::Ui) {
         .x
         + 36.0
         + ui.spacing().item_spacing.x;
-    egui::ScrollArea::vertical()
-        .max_height((ui.ctx().content_rect().height() - 220.0).max(80.0))
-        .show_rows(ui, 36.0, ids.len(), |ui, range| {
+    autoscroll::show_rows(
+        ui,
+        "blocked-contacts",
+        egui::ScrollArea::vertical()
+            .max_height((ui.ctx().content_rect().height() - 220.0).max(80.0)),
+        36.0,
+        ids.len(),
+        |ui, range| {
             for id in &ids[range] {
                 ui.push_id(id, |ui| {
                     ui.horizontal(|ui| {
@@ -193,7 +200,8 @@ pub(super) fn list(app: &mut App, ui: &mut egui::Ui) {
                     });
                 });
             }
-        });
+        },
+    );
     if theme::pill_button(ui, &palette, &gettext(app.locale, "Close"), false).clicked() {
         app.actions.push(Action::CloseDialog);
     }

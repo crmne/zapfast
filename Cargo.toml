@@ -212,7 +212,8 @@ fastframe-shell = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" 
 fastframe-titlebar = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 # One running copy per user: the lock, and the channel a second launch uses.
 fastframe-instance = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
-# The wheel step, and on Linux touchpad scale, glide and axis lock.
+# The wheel step, on Linux touchpad scale, glide and axis lock, and
+# middle-click autoscroll.
 fastframe-scroll = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 # The desktop entry name (Flatpak-aware), the GNOME check, and GNOME's clock
 # format through the desktop portal.

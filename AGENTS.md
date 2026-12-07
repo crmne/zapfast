@@ -712,6 +712,23 @@ protocol. These notes are for coding agents and new contributors.
   gesture, glide included, with the pane it began over (`ScrollRoute`, #274),
   asking `Scrolling::gliding`; the image preview pans with a touchpad and
   zooms with a wheel by `Scrolling::from_trackpad`.
+- Middle-click autoscroll is fastframe-scroll's `autoscroll`, shared with
+  Spotifast: on in Windows and, once turned on in Settings
+  (`middle_click_autoscroll`), Linux, where it is off by default as in
+  Spotifast because a middle click there pastes; never on macOS. `App`
+  calls `Autoscroll::begin` before `Scrolling::apply` (which it skips while a
+  gesture is under way) and `finish` after the views. Vertical lists show
+  through `autoscroll::show` or `show_rows` under their id salt, which note
+  where they are (`clippy.toml` refuses `ScrollArea::show` and `show_rows`
+  elsewhere; the composer, the image viewer and the horizontal strips keep
+  egui's with an `#[expect]`). The gesture belongs to the innermost list
+  under the press, and the click or Escape that stops it never reaches the
+  views. A widget that drags only with the primary button, such as
+  selectable text, a message row or the strip beside a bubble, calls
+  `autoscroll::primary_drag` so a middle press on it starts the gesture;
+  text fields and anything that drags with any button keep it. The message
+  list lets go of stick-to-bottom, the pin to the newest message and any
+  keyboard scroll while `Autoscroll::scrolls` names it.
 - Platform-specific code belongs behind `cfg` blocks; a change for one
   platform must keep the other two compiling.
 

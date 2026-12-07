@@ -264,6 +264,7 @@ pub fn selectable_rich_text(
     let width = ui.available_width().max(1.0);
     let line = line(ui, text, font, color, width, 1);
     let (rect, response) = ui.allocate_exact_size(line.size(), Sense::CLICK | Sense::DRAG);
+    fastframe_scroll::autoscroll::primary_drag(ui, &response);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), text));
     // Register emoji placements so copied text restores the original sequences.
     if let Some(rows) = ui.ctx().data(|data| {
@@ -1372,6 +1373,7 @@ fn vertical_fade(ui: &Ui, rect: Rect, top: Color32, bottom: Color32) {
 /// scroll bar, which has no room of its own and would lie over the chips: the
 /// clipped chip and the edge's fade say there is more. A plain mouse wheel
 /// scrolls the row, since most mice have no sideways wheel.
+#[expect(clippy::disallowed_methods, reason = "only vertical lists autoscroll")]
 pub fn chip_scroll_row<R>(
     ui: &mut Ui,
     id_salt: &str,
