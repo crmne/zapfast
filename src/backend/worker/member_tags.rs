@@ -102,6 +102,7 @@ impl Worker {
         if let (Some(from), Some(AwaitingAck::MemberTag(pending))) =
             (from, self.awaiting_ack.get(id))
             && from.to_non_ad_string() != pending.chat
+            && from.to_non_ad_string() != "s.whatsapp.net"
         {
             return;
         }
@@ -222,7 +223,8 @@ mod tests {
         let ack = |id: &str, rejected: bool| {
             let builder = wa_events::ServerAck::builder()
                 .id(id.to_owned())
-                .class("message".to_owned());
+                .class("message".to_owned())
+                .from("s.whatsapp.net".parse().unwrap());
             if rejected {
                 builder.error("403".to_owned()).build()
             } else {
