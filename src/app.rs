@@ -861,9 +861,6 @@ pub struct App {
     pub focus_settings_search: bool,
     pub quit_requested: bool,
     pub window_focused: bool,
-    /// A notification went out this frame: highlight the taskbar entry of a
-    /// window that is open but not focused.
-    wants_attention: bool,
     /// The live call, or the outcome of the one that just ended. One call at
     /// a time across every account: there is one microphone.
     pub call: Option<crate::calls::CallUpdate>,
@@ -1780,7 +1777,6 @@ impl App {
             focus_settings_search: false,
             quit_requested: false,
             window_focused: false,
-            wants_attention: false,
             call: None,
             call_account: None,
             call_surface_until: None,
@@ -2685,7 +2681,6 @@ impl App {
             move || waker.wake(),
             limited,
         );
-        self.wants_attention = true;
     }
 
     /// Announces a message while the app lock is on, or with notification
@@ -2702,7 +2697,6 @@ impl App {
         message: &str,
         limited: bool,
     ) {
-        self.wants_attention = true;
         let (title, body) = crate::notify::locked_lines(self.locale);
         let sound = notification_sound(&self.settings, None, is_group, false);
         let waker = self.waker.clone();
@@ -10734,7 +10728,6 @@ impl App {
         self.hold_media();
         self.follow_receipts();
         self.sync_badge();
-        self.request_attention(ctx);
     }
 
     /// Forgets remembered profile pictures whose file is gone, in every
@@ -10775,39 +10768,6 @@ impl App {
                     }
                 }
             }
-        }
-    }
-
-    /// Highlights the taskbar entry for a message that notified while the
-    /// window is open behind others, as KDE Plasma's task manager shows for
-    /// chat apps. The desktop clears it once the window is focused. Linux
-    /// only: elsewhere it would bounce the Dock or flash the taskbar. Asks the
-    /// viewport too, since `window_focused` stays false behind the app lock
-    /// even while the lock screen has the focus.
-    fn request_attention(&mut self, ctx: &egui::Context) {
-        let skip = fastframe_desktop::is_gnome()
-            || hyprland(
-                std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some(),
-                std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref(),
-            );
-        self.request_attention_on(ctx, skip);
-    }
-
-    /// [`Self::request_attention`] on a desktop that marks no taskbar entry
-    /// for the request (`skip`) or one that does. GNOME shows its own "is
-    /// ready" notice instead (#466), and Hyprland focuses the window when
-    /// `misc:focus_on_activate` is on (#530).
-    fn request_attention_on(&mut self, ctx: &egui::Context, skip: bool) {
-        if std::mem::take(&mut self.wants_attention)
-            && cfg!(target_os = "linux")
-            && !skip
-            && !self.window_hidden
-            && !self.window_focused
-            && ctx.input(|input| input.viewport().focused) != Some(true)
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
-                egui::UserAttentionType::Informational,
-            ));
         }
     }
 
@@ -12861,21 +12821,6 @@ impl PendingMaximize {
             }
         }
     }
-}
-
-/// Whether the session is Hyprland, when both its instance signature and the
-/// desktop name say so, since either alone can be left over from another
-/// session (the rule `backdrop` uses). On Wayland an attention request is an
-/// xdg-activation request, and Hyprland focuses the window for it when
-/// `misc:focus_on_activate` is on, as Omarchy sets it: a window in a special
-/// workspace then opens that workspace over what the user is doing (#530).
-fn hyprland(signature: bool, desktop: Option<&str>) -> bool {
-    signature
-        && desktop.is_some_and(|desktop| {
-            desktop
-                .split(':')
-                .any(|name| name.trim().eq_ignore_ascii_case("Hyprland"))
-        })
 }
 
 fn notification_eligible(chat: &Chat, now: i64, message_at: i64) -> bool {
@@ -27922,98 +27867,20 @@ mod app_lock_tests {
         })
     }
 
-    /// A notification highlights the taskbar entry of an open, unfocused
-    /// window, once; a hidden window has no entry to highlight.
-    #[cfg(target_os = "linux")]
+    /// A message that notifies never asks the desktop for attention: on X11
+    /// that held the keyboard focus, KDE showed its hidden panel and COSMIC
+    /// raised the window (#1333, #958, #823). The notification and the
+    /// badge announce it, as on Windows and macOS.
     #[test]
-    fn a_notification_highlights_an_unfocused_window_in_the_taskbar() {
+    fn a_notification_asks_the_desktop_for_no_attention() {
         let ctx = egui::Context::default();
         let mut app = unlocked_app();
         let message = incoming(&mut app);
         app.window_hidden = false;
         app.window_focused = false;
         app.maybe_notify(CHAT, &message);
-        app.request_attention_on(&ctx, false);
-        assert!(attention_requested(&ctx));
-
-        let ctx = egui::Context::default();
-        app.request_attention_on(&ctx, false);
-        assert!(!attention_requested(&ctx), "only once per notification");
-
-        app.window_hidden = true;
-        app.maybe_notify(CHAT, &message);
-        app.request_attention_on(&ctx, false);
-        assert!(!attention_requested(&ctx));
-    }
-
-    /// GNOME shows its own "is ready" notice for a window that asks for
-    /// attention, on top of the message's notification (#466).
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn gnome_gets_no_attention_request() {
-        let ctx = egui::Context::default();
-        let mut app = unlocked_app();
-        let message = incoming(&mut app);
-        app.window_hidden = false;
-        app.window_focused = false;
-        app.maybe_notify(CHAT, &message);
-        app.request_attention_on(&ctx, true);
-        assert!(!attention_requested(&ctx));
-        // The request is spent, not kept for another desktop later.
-        let ctx = egui::Context::default();
-        app.request_attention_on(&ctx, false);
-        assert!(!attention_requested(&ctx));
-    }
-
-    /// Hyprland is known by its instance signature and the desktop name
-    /// together, in any entry of the desktop list.
-    #[test]
-    fn hyprland_needs_its_signature_and_its_desktop_name() {
-        assert!(hyprland(true, Some("Hyprland")));
-        assert!(hyprland(true, Some("Hyprland:wlroots")));
-        assert!(hyprland(true, Some("hyprland")));
-        // A signature left over, or a desktop name alone, is not enough.
-        assert!(!hyprland(true, Some("KDE")));
-        assert!(!hyprland(true, None));
-        assert!(!hyprland(false, Some("Hyprland")));
-    }
-
-    /// Behind the app lock `window_focused` stays false, but a lock screen
-    /// that has the focus is no window to point at.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_focused_lock_screen_is_not_highlighted() {
-        let ctx = egui::Context::default();
-        let mut input = egui::RawInput::default();
-        input.viewports.insert(
-            egui::ViewportId::ROOT,
-            egui::ViewportInfo {
-                focused: Some(true),
-                ..Default::default()
-            },
-        );
-        ctx.run_ui(input, |_| {}).textures_delta.clear();
-        let mut app = unlocked_app();
-        let message = incoming(&mut app);
-        app.window_hidden = false;
-        app.lock_app();
-        assert!(!app.window_focused);
-        app.maybe_notify(CHAT, &message);
-        app.request_attention_on(&ctx, false);
-        assert!(!attention_requested(&ctx));
-    }
-
-    #[test]
-    fn reading_the_chat_asks_for_no_attention() {
-        let ctx = egui::Context::default();
-        let mut app = unlocked_app();
-        let message = incoming(&mut app);
-        app.window_hidden = false;
-        app.window_focused = true;
-        app.page = Page::Chats;
-        app.open_chat = Some(CHAT.into());
-        app.maybe_notify(CHAT, &message);
-        app.request_attention_on(&ctx, false);
+        assert!(!app.notifications.shown.is_empty(), "it notified");
+        app.background_frame(&ctx);
         assert!(!attention_requested(&ctx));
     }
 
@@ -28050,7 +27917,6 @@ mod app_lock_tests {
 
         app.maybe_notify(CHAT, &message);
         assert!(app.notifications.shown.is_empty());
-        assert!(!app.wants_attention);
 
         app.power.set_conditions(Default::default());
         app.maybe_notify(CHAT, &message);

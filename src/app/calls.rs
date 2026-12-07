@@ -537,7 +537,6 @@ impl App {
         }
         let waker = self.waker.clone();
         self.call_notified = Some(call.generation);
-        self.wants_attention = true;
         self.notifications.show(
             self.locale,
             title,
