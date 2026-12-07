@@ -12658,6 +12658,12 @@ mod tests {
     #[test]
     fn group_messages_and_quotes_show_username_without_disclosing_the_number() {
         use egui::accesskit::Role;
+        let _clock = crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+            // 14:00 UTC on Wednesday 11 March 2026.
+            now: 1_773_237_600,
+            zone: jiff::tz::TimeZone::UTC,
+            twelve_hour: false,
+        });
         for width in [1180.0, 360.0] {
             let mut app = app();
             apply_flags(&mut app, Some("group-sender-usernames"));

@@ -569,13 +569,17 @@ impl Chat {
         let Some(settings) = self.group_settings.as_mut() else {
             return false;
         };
+        let identity_owner = settings.member_id(&owner).to_owned();
         let tags = settings.member_tags.get_or_insert_with(BTreeMap::new);
         tags.retain(|id, _| !ours.contains(&id.as_str()));
         let has_identity = settings
             .member_identities
             .as_ref()
-            .is_some_and(|members| members.contains_key(&owner));
+            .is_some_and(|members| members.contains_key(&identity_owner));
         settings.member_aliases.retain(|id, target| {
+            if tag.is_empty() && has_identity {
+                return true;
+            }
             if id == &owner {
                 return false;
             }
@@ -5167,5 +5171,42 @@ mod tests {
         assert_eq!(listed.links.len(), MEDIA_LIST_LIMIT, "cut to what is shown");
         assert!(listed.links_truncated, "600 addresses do not fit");
         assert!(!listed.media_truncated && !listed.docs_truncated);
+    }
+}
+
+#[cfg(test)]
+mod member_tag_tests {
+    use super::*;
+
+    #[test]
+    fn clearing_our_member_tag_keeps_phone_keyed_identity_aliases() {
+        let lid = "200@lid";
+        let phone = "15550000001@s.whatsapp.net";
+        let mut chat = Chat::new("fixture@g.us".into(), "Fixture".into());
+        chat.participants = vec![lid.into()];
+        chat.group_settings = Some(GroupSettings {
+            member_tags_enabled: Some(true),
+            member_tags: Some([(phone.into(), "Treasurer".into())].into()),
+            member_identities: Some(
+                [(
+                    phone.into(),
+                    GroupMemberIdentity {
+                        username: Some("@fixture".into()),
+                        phone_visible: false,
+                    },
+                )]
+                .into(),
+            ),
+            member_aliases: [(lid.into(), phone.into()), ("201@lid".into(), phone.into())].into(),
+            ..Default::default()
+        });
+        assert!(chat.update_own_member_tag(&[lid, phone], String::new()));
+        for id in [lid, phone, "201@lid"] {
+            assert_eq!(chat.member_tag(id), None);
+            let settings = chat.group_settings.as_ref().unwrap();
+            let identity = &settings.member_identities.as_ref().unwrap()[settings.member_id(id)];
+            assert_eq!(identity.username.as_deref(), Some("@fixture"));
+            assert!(!identity.phone_visible);
+        }
     }
 }
