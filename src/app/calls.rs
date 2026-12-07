@@ -1339,15 +1339,33 @@ mod tests {
         assert_eq!(app.call_name(), "Call link");
         assert!(app.call_avatar().is_none());
         // A second link while that call is up is not joined.
+        let second_token = "ZyXwVu0987654321";
+        app.apply(
+            Action::OpenUrl(format!("https://call.whatsapp.com/voice/{second_token}")),
+            &ctx,
+        );
+        assert_eq!(
+            app.dialog,
+            Some(Dialog::ConfirmJoinCallLink {
+                token: second_token.to_owned(),
+                video: false,
+                proxy: None,
+            })
+        );
         app.apply(
             Action::JoinCallLink {
-                token: "AbCdEf1234567890".to_owned(),
+                token: second_token.to_owned(),
                 video: false,
                 proxy: None,
             },
             &ctx,
         );
         assert!(self::sent(&mut commands).is_empty());
+        assert!(app.dialog.is_none());
+        assert_eq!(
+            app.call.as_ref().map(|current| current.generation),
+            Some(call.generation)
+        );
     }
 
     #[test]
