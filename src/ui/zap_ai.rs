@@ -4,7 +4,7 @@ use egui::{Align, CornerRadius, Frame, Key, Layout, Margin, Stroke, Vec2, vec2};
 
 use crate::app::App;
 use crate::i18n::gettext;
-use crate::model::{Action, Page};
+use crate::model::Action;
 use crate::theme::{self, Icon, Palette};
 use crate::zap_ai::ZapAiRole;
 
@@ -51,42 +51,30 @@ fn header(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         body_rect.size(),
         Layout::left_to_right(Align::Center),
         |ui| {
-            ui.add_space(16.0 + room.left);
-            theme::paint_icon(
-                ui,
-                Icon::Sparkles,
-                egui::Rect::from_min_size(ui.cursor().min, Vec2::splat(22.0)),
-                22.0,
-                palette.accent,
-            );
-            ui.add_space(28.0);
-            ui.vertical(|ui| {
-                theme::text(ui, "Zap AI", theme::semibold(15.0), palette.text);
-                let subtitle = if app.settings.zap_ai.model.trim().is_empty() {
-                    app.settings.zap_ai.provider.label().to_owned()
-                } else {
-                    format!(
-                        "{} · {}",
-                        app.settings.zap_ai.provider.label(),
-                        app.settings.zap_ai.model.trim()
-                    )
-                };
-                theme::text(ui, subtitle, theme::regular(11.5), palette.dim);
-            });
+            ui.add_space(18.0 + room.left);
+            let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
+            theme::paint_icon(ui, Icon::Sparkles, icon_rect, 22.0, palette.accent);
+            ui.add_space(10.0);
+            Frame::new()
+                .inner_margin(Margin::symmetric(0, 11))
+                .show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        theme::text(ui, "Zap AI", theme::semibold(15.0), palette.text);
+                        let subtitle = if app.settings.zap_ai.model.trim().is_empty() {
+                            app.settings.zap_ai.provider.label().to_owned()
+                        } else {
+                            format!(
+                                "{} · {}",
+                                app.settings.zap_ai.provider.label(),
+                                app.settings.zap_ai.model.trim()
+                            )
+                        };
+                        theme::text(ui, subtitle, theme::regular(11.5), palette.dim);
+                    });
+                });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(12.0 + room.right);
-                if theme::icon_button(
-                    ui,
-                    Icon::Settings,
-                    18.0,
-                    palette.dim,
-                    palette.text,
-                    &gettext(locale, "Zap AI settings"),
-                )
-                .clicked()
-                {
-                    app.actions.push(Action::Open(Page::Settings));
-                }
                 if !app.zap_ai_messages.is_empty()
                     && theme::soft_button(
                         ui,
