@@ -438,7 +438,15 @@ impl ProxyTransportFactory {
 
 #[whatsapp_rust::async_trait]
 impl TransportFactory for ProxyTransportFactory {
-    async fn create_transport(&self) -> Result<crate::transport::Link, anyhow::Error> {
+    async fn create_transport(
+        &self,
+    ) -> Result<crate::transport::Link, whatsapp_rust::wacore::net::TransportError> {
+        Ok(self.dial().await?)
+    }
+}
+
+impl ProxyTransportFactory {
+    async fn dial(&self) -> Result<crate::transport::Link, anyhow::Error> {
         let uri: http::Uri = WHATSAPP_WEB_WS_URL.parse()?;
         let host = uri.host().unwrap_or("web.whatsapp.com").to_owned();
         let port = uri.port_u16().unwrap_or(443);

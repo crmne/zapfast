@@ -19,7 +19,7 @@ pub(super) fn invoked(base: &wa::Message) -> Option<&wa::Message> {
     base.bot_invoke_message
         .as_option()
         .and_then(|wrapper| wrapper.message.as_option())
-        .map(|inner| inner.get_base_message())
+        .map(|inner| inner.base_message())
 }
 
 /// A rich response as the text it reads as.

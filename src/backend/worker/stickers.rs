@@ -312,7 +312,7 @@ fn archived_hash(sticker: &crate::archive::ArchivedSticker) -> String {
         .as_deref()
         .and_then(|raw| wa::Message::decode_from_slice(raw).ok())
         .and_then(|message| {
-            let base = message.get_base_message();
+            let base = message.base_message();
             let sticker = base.sticker_message.as_option()?;
             sticker_hash(
                 sticker.file_sha256.as_deref(),
@@ -602,7 +602,7 @@ impl Worker {
             .into_iter()
             .filter_map(|raw| wa::Message::decode_from_slice(&raw).ok())
             .find_map(|message| {
-                let sticker = message.get_base_message().sticker_message.as_option()?;
+                let sticker = message.base_message().sticker_message.as_option()?;
                 let matches =
                     sticker_hash(sticker.file_sha256.as_deref(), None).as_deref() == Some(hash);
                 (matches && sticker.direct_path.is_some()).then(|| action_of_message(sticker))
@@ -659,7 +659,7 @@ impl Worker {
             return;
         };
         // Syncd timestamps are milliseconds; a missing one reads as the epoch.
-        let stamped = update.timestamp.timestamp_millis();
+        let stamped = update.timestamp.as_millis();
         if let Ok(Some(known)) = self.archive.favorite_sticker(&hash)
             && !known.pushed
             && known.updated_at > stamped
@@ -785,7 +785,7 @@ impl Worker {
             candidates.extend(rows.into_iter().filter_map(|sticker| {
                 let raw = sticker.raw.as_deref()?;
                 let message = wa::Message::decode_from_slice(raw).ok()?;
-                let found = message.get_base_message().sticker_message.as_option()?;
+                let found = message.base_message().sticker_message.as_option()?;
                 (sticker_hash(found.file_sha256.as_deref(), None).as_deref() == Some(hash))
                     .then_some(sticker.path)
             }));
@@ -971,7 +971,7 @@ impl Worker {
             .and_then(|raw| wa::Message::decode_from_slice(&raw).ok())
             .and_then(|message| {
                 message
-                    .get_base_message()
+                    .base_message()
                     .sticker_pack_message
                     .as_option()
                     .cloned()
@@ -1155,7 +1155,7 @@ impl Worker {
             .action
             .last_sticker_sent_ts
             .map(seconds)
-            .unwrap_or_else(|| update.timestamp.timestamp());
+            .unwrap_or_else(|| update.timestamp.as_secs());
         if let Err(error) = self.archive.remove_recent_sticker(&hash, at) {
             log::warn!("could not remove a recent sticker: {error}");
         }

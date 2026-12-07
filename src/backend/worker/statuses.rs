@@ -126,7 +126,7 @@ impl Worker {
             id: info.id.to_string(),
             sender: sender.clone(),
             sender_name,
-            timestamp: info.timestamp.timestamp(),
+            timestamp: info.timestamp.as_secs(),
             from_me,
             content,
             background,
