@@ -14346,15 +14346,17 @@ mod tests {
             width,
             height,
             rgba,
+            side,
         } = command
         else {
             unreachable!()
         };
-        app.pending[0].preview =
-            std::thread::spawn(move || crate::backend::picture_edit::preview(width, height, &rgba))
-                .join()
-                .unwrap()
-                .map(std::sync::Arc::new);
+        app.pending[0].preview = std::thread::spawn(move || {
+            crate::backend::picture_edit::preview(width, height, &rgba, side)
+        })
+        .join()
+        .unwrap()
+        .map(std::sync::Arc::new);
         assert_eq!(app.pending[0].id, target);
         render(&mut app, &ctx);
         let crate::app::Pending::Picture {

@@ -318,6 +318,9 @@ instead. The files you select there go as documents with their own name and
 bytes, pictures included, and show as files in the review area until you send
 them.
 
+The review area previews a pasted picture as it will be sent: as sharp as the
+recipient will see it, with its transparency already dropped.
+
 Videos go as playable video messages only when they are MP4. WhatsApp does
 not deliver a video message in another format, and ZapFast does not convert
 videos, so a QuickTime `.mov`, WebM, MKV, or AVI file goes as a document

@@ -9089,10 +9089,11 @@ impl Worker {
                 width,
                 height,
                 rgba,
+                side,
             } => {
                 let commands = self.commands.clone();
                 tokio::task::spawn_blocking(move || {
-                    let image = super::picture_edit::preview(width, height, &rgba);
+                    let image = super::picture_edit::preview(width, height, &rgba, side);
                     let _ = commands.send(Command::PicturePreviewReady { target, image });
                 });
             }

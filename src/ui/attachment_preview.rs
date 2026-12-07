@@ -72,7 +72,7 @@ fn image(ui: &egui::Ui, staged: &mut Staged) -> Option<egui::Image<'static>> {
                 }
                 *texture = Some(ui.ctx().load_texture(
                     format!("pending-picture-{}", staged.id),
-                    egui::ColorImage::from_rgba_unmultiplied([*width, *height], rgba),
+                    crate::backend::picture_edit::opaque([*width, *height], rgba),
                     egui::TextureOptions::LINEAR,
                 ));
             }
@@ -332,6 +332,37 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
     });
     let rect = ui.available_rect_before_wrap().shrink(20.0);
+    // A pasted picture starts with a small preview; the stage asks once for
+    // as many pixels as it draws the picture with, so a large paste looks
+    // as sharp here as it does to the recipient.
+    let mut sharpen = None;
+    if let Pending::Picture { width, height, .. } = &item.item
+        && (*width).max(*height) > crate::backend::picture_edit::PREVIEW_SIDE
+        && rect.is_positive()
+    {
+        let fit = (rect.width() / *width as f32).min(rect.height() / *height as f32);
+        let side = crate::backend::picture_edit::preview_side(
+            *width,
+            *height,
+            fit * ui.ctx().pixels_per_point(),
+        );
+        let have =
+            item.preview
+                .as_ref()
+                .map_or(crate::backend::picture_edit::PREVIEW_SIDE, |preview| {
+                    let [width, height] = preview.resolution();
+                    width.max(height)
+                });
+        let key = egui::Id::unique(("staged-picture-side", target));
+        let asked = ui
+            .ctx()
+            .data(|data| data.get_temp::<usize>(key))
+            .unwrap_or(0);
+        if side > have.max(asked) {
+            ui.ctx().data_mut(|data| data.insert_temp(key, side));
+            sharpen = Some(side);
+        }
+    }
     if rect.is_positive() {
         if let Some(image) = image(ui, item) {
             if let Ok(egui::load::TexturePoll::Ready { texture }) =
@@ -365,6 +396,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 body.label(egui::RichText::new(crate::util::bytes(size)).color(palette.secondary));
             }
         }
+    }
+    if let Some(side) = sharpen {
+        app.actions
+            .push(Action::SharpenStagedPicture { target, side });
     }
     if edit {
         app.actions.push(Action::EditPicture(target));

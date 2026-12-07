@@ -916,12 +916,14 @@ pub enum Command {
         chat: Option<ChatId>,
         quoting: Option<crate::model::ReplyTarget>,
     },
-    /// Builds a bounded pasted-picture preview away from the UI thread.
+    /// Builds a pasted-picture preview at most `side` pixels on its longer
+    /// side away from the UI thread.
     PreparePicturePreview {
         target: crate::app::AttachmentId,
         width: usize,
         height: usize,
         rgba: Arc<Vec<u8>>,
+        side: usize,
     },
     /// Internal: the bounded preview produced by a blocking worker.
     PicturePreviewReady {
@@ -2055,17 +2057,19 @@ impl Backend {
                 width,
                 height,
                 rgba,
+                side,
             } = &command
                 && let Some(events) = &self.demo_events
             {
-                let (target, width, height, rgba) = (*target, *width, *height, Arc::clone(rgba));
+                let (target, width, height, rgba, side) =
+                    (*target, *width, *height, Arc::clone(rgba), *side);
                 let events = events.clone();
                 let waker = self.demo_waker.clone();
                 // Offline demos use the same command/event boundary, without a WhatsApp runtime.
                 std::thread::Builder::new()
                     .name("demo-picture-preview".into())
                     .spawn(move || {
-                        let image = picture_edit::preview(width, height, &rgba);
+                        let image = picture_edit::preview(width, height, &rgba, side);
                         let _ = events.send(Event::PicturePreviewReady { target, image });
                         waker.wake();
                     })

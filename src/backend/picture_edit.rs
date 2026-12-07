@@ -17,35 +17,64 @@ pub struct Edited {
     pub extension: &'static str,
 }
 
-/// Largest side of a staged picture's review texture.
+/// Largest side of a staged picture's first review texture. The stage then
+/// asks for one as large as it draws the picture ([`preview_side`]).
 pub(crate) const PREVIEW_SIDE: usize = 1024;
 
-/// Resize pasted pixels on a blocking worker, premultiplying transparent colours first.
-pub(crate) fn preview(width: usize, height: usize, rgba: &[u8]) -> Option<egui::ColorImage> {
+/// Step a stage's wanted preview side is rounded up to, so resizing the
+/// window by a few points does not ask for another preview.
+const PREVIEW_STEP: usize = 64;
+
+/// The longest side, in pixels, a `width` × `height` picture needs to look
+/// sharp drawn at `scale` physical pixels per picture pixel, never more than
+/// the picture has.
+pub(crate) fn preview_side(width: usize, height: usize, scale: f32) -> usize {
+    let longest = width.max(height);
+    let drawn = (longest as f32 * scale).ceil() as usize;
+    drawn.next_multiple_of(PREVIEW_STEP).min(longest)
+}
+
+/// Pasted pixels as the recipient will see them, at most `side` pixels on
+/// their longer side, resized on a blocking worker. A pasted picture goes
+/// out as a JPEG, which keeps each pixel's colour and drops its transparency
+/// (`encode_jpeg`), so the preview does the same.
+pub(crate) fn preview(
+    width: usize,
+    height: usize,
+    rgba: &[u8],
+    side: usize,
+) -> Option<egui::ColorImage> {
     let (width, height) = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
     if width == 0 || height == 0 {
         return None;
     }
-    // Validate before allocating; opaque pastes can keep borrowing their source.
-    image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, rgba)?;
-    let mut pixels = Cow::Borrowed(rgba);
-    if rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 255) {
-        for pixel in pixels.to_mut().as_chunks_mut::<4>().0 {
-            *pixel = egui::Color32::from_rgba_unmultiplied(pixel[0], pixel[1], pixel[2], pixel[3])
-                .to_array();
-        }
-    }
-    let picture = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, &*pixels)?;
-    let scale = (PREVIEW_SIDE as f32 / width.max(height) as f32).min(1.0);
+    let picture = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, rgba)?;
+    let scale = (side as f32 / width.max(height) as f32).min(1.0);
     let (w, h) = (
         ((width as f32 * scale) as u32).max(1),
         ((height as f32 * scale) as u32).max(1),
     );
-    let small = image::imageops::resize(&picture, w, h, image::imageops::FilterType::Triangle);
-    Some(egui::ColorImage::from_rgba_premultiplied(
-        [w as usize, h as usize],
-        small.as_raw(),
-    ))
+    // A picture no larger than the side keeps borrowing its own pixels.
+    let pixels = if (w, h) == (width, height) {
+        Cow::Borrowed(rgba)
+    } else {
+        Cow::Owned(
+            image::imageops::resize(&picture, w, h, image::imageops::FilterType::Triangle)
+                .into_raw(),
+        )
+    };
+    Some(opaque([w as usize, h as usize], &pixels))
+}
+
+/// Pixels as a JPEG of them shows them: each colour kept, transparency dropped.
+pub(crate) fn opaque(size: [usize; 2], rgba: &[u8]) -> egui::ColorImage {
+    let pixels = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|[red, green, blue, _]| egui::Color32::from_rgb(*red, *green, *blue))
+        .collect();
+    egui::ColorImage::new(size, pixels)
 }
 
 /// A picture's size, read without keeping its pixels.
@@ -159,45 +188,56 @@ fn encode(picture: &image::RgbaImage) -> Result<Edited, String> {
 mod tests {
     use super::*;
 
-    /// Both orientations are bounded, alpha is retained, and malformed buffers are refused.
+    /// Both orientations are bounded by the side asked for, never grown past
+    /// the picture, and malformed buffers are refused.
     #[test]
     fn pasted_preview_is_bounded_and_rejects_bad_pixels() {
-        for (width, height, expected) in [
-            (2048, 1024, [1024, 512]),
-            (1024, 2048, [512, 1024]),
-            (8, 4, [8, 4]),
+        for (width, height, side, expected) in [
+            (2048, 1024, PREVIEW_SIDE, [1024, 512]),
+            (1024, 2048, PREVIEW_SIDE, [512, 1024]),
+            (8, 4, PREVIEW_SIDE, [8, 4]),
+            (384, 216, 256, [256, 144]),
+            (384, 216, 800, [384, 216]),
         ] {
-            let pixels = [80, 120, 180, 100].repeat(width * height);
-            let result = preview(width, height, &pixels).unwrap();
+            let pixels = [80, 120, 180, 255].repeat(width * height);
+            let result = preview(width, height, &pixels, side).unwrap();
             assert_eq!(result.resolution(), expected);
-            assert_eq!(
-                result.pixels()[0],
-                egui::Color32::from_rgba_unmultiplied(80, 120, 180, 100)
-            );
-            assert_eq!(&pixels[..4], &[80, 120, 180, 100]);
+            assert_eq!(result.pixels()[0], egui::Color32::from_rgb(80, 120, 180));
         }
-        assert!(preview(0, 1, &[]).is_none());
-        assert!(preview(2, 2, &[255; 4]).is_none());
-        assert!(preview(usize::MAX, 2, &[255; 4]).is_none());
+        assert!(preview(0, 1, &[], PREVIEW_SIDE).is_none());
+        assert!(preview(2, 2, &[255; 4], PREVIEW_SIDE).is_none());
+        assert!(preview(usize::MAX, 2, &[255; 4], PREVIEW_SIDE).is_none());
     }
 
-    /// Hidden RGB values cannot bleed through a transparent edge during downsampling.
+    /// The preview shows a pasted picture's pixels as the JPEG it is sent as
+    /// shows them, see-through ones included.
     #[test]
-    fn pasted_preview_transparent_edges_ignore_hidden_colour() {
-        let pixels = |hidden: [u8; 4]| {
-            [vec![255, 0, 0, 255], hidden.to_vec()]
-                .concat()
-                .repeat(1024)
-        };
-        let blue = preview(2048, 1, &pixels([0, 0, 255, 0])).unwrap();
-        let black = preview(2048, 1, &pixels([0, 0, 0, 0])).unwrap();
-        assert_eq!(blue.pixels(), black.pixels());
-        for pixel in blue.pixels() {
-            let [red, green, blue, alpha] = pixel.to_array();
-            assert_eq!(red, alpha);
-            assert_eq!((green, blue), (0, 0));
-            assert!((100..=155).contains(&alpha));
-        }
+    fn pasted_preview_matches_the_sent_pixels() {
+        let rgba = [
+            vec![255, 0, 0, 255],
+            vec![0, 0, 255, 0],
+            vec![10, 200, 30, 100],
+        ]
+        .concat()
+        .repeat(4);
+        let shown = preview(4, 3, &rgba, PREVIEW_SIDE).unwrap();
+        let sent = image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(4, 3, rgba).unwrap())
+            .to_rgb8();
+        let sent: Vec<_> = sent
+            .pixels()
+            .map(|pixel| egui::Color32::from_rgb(pixel[0], pixel[1], pixel[2]))
+            .collect();
+        assert_eq!(shown.pixels(), sent.as_slice());
+    }
+
+    /// The stage asks for as many pixels as it draws, in steps, up to the
+    /// picture's own.
+    #[test]
+    fn a_stage_asks_for_the_pixels_it_draws() {
+        assert_eq!(preview_side(3840, 2160, 0.5), 1920);
+        assert_eq!(preview_side(1000, 10, 0.3), 320);
+        assert_eq!(preview_side(3840, 2160, 2.0), 3840);
+        assert_eq!(preview_side(2160, 3840, 1.0), 3840);
     }
 
     /// A picture whose top-left pixel is red, so a turn can be told apart

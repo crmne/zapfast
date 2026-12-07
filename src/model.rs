@@ -3754,6 +3754,12 @@ pub enum Action {
     RemovePending(usize),
     /// Sends the one eligible staged photo as a WhatsApp view-once message.
     SetPendingViewOnce(bool),
+    /// Asks for a staged pasted picture's preview with `side` pixels on its
+    /// longer side, as many as the stage draws it with.
+    SharpenStagedPicture {
+        target: crate::app::AttachmentId,
+        side: usize,
+    },
     /// Opens the cropper on a staged picture.
     EditPicture(crate::app::AttachmentId),
     /// Keeps the crop and the turn, replacing the staged picture.

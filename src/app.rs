@@ -1171,6 +1171,7 @@ impl App {
                 width: *width,
                 height: *height,
                 rgba: std::sync::Arc::clone(rgba),
+                side: crate::backend::picture_edit::PREVIEW_SIDE,
             });
         }
         Staged {
@@ -5321,11 +5322,23 @@ impl App {
                         .find(|staged| staged.id == target)
                 });
                 if let Some(staged) = staged
-                    && matches!(staged.item, Pending::Picture { .. })
+                    && let Pending::Picture { texture, .. } = &mut staged.item
                 {
-                    staged.preview = Some(std::sync::Arc::new(
-                        image.unwrap_or_else(egui::ColorImage::example),
-                    ));
+                    let image = image.unwrap_or_else(egui::ColorImage::example);
+                    let side = |image: &egui::ColorImage| {
+                        let [width, height] = image.resolution();
+                        width.max(height)
+                    };
+                    // A first, smaller preview that lands after the stage's
+                    // sharper one does not replace it.
+                    if staged
+                        .preview
+                        .as_ref()
+                        .is_none_or(|old| side(&image) > side(old))
+                    {
+                        staged.preview = Some(std::sync::Arc::new(image));
+                        *texture = None;
+                    }
                 }
             }
 
@@ -9297,6 +9310,24 @@ impl App {
             }
             Action::SetPendingViewOnce(view_once) => {
                 self.set_pending_view_once(view_once);
+            }
+            Action::SharpenStagedPicture { target, side } => {
+                if let Some(at) = self.staged_at(target)
+                    && let Pending::Picture {
+                        width,
+                        height,
+                        rgba,
+                        ..
+                    } = &self.pending[at].item
+                {
+                    self.backend.send(Command::PreparePicturePreview {
+                        target,
+                        width: *width,
+                        height: *height,
+                        rgba: std::sync::Arc::clone(rgba),
+                        side,
+                    });
+                }
             }
             Action::EditPicture(target) => {
                 // Whatever was being waited for is not what is wanted now.
@@ -14610,6 +14641,7 @@ mod tests {
             width,
             height,
             rgba: sent,
+            side,
         } = commands.try_recv().unwrap()
         else {
             panic!("preview command")
@@ -14620,7 +14652,8 @@ mod tests {
             "staging does not copy full pixels"
         );
         assert!(app.pending[0].preview.is_none());
-        let ready = || Some(crate::backend::picture_edit::preview(width, height, &sent).unwrap());
+        let ready =
+            || Some(crate::backend::picture_edit::preview(width, height, &sent, side).unwrap());
         app.apply_backend_event(
             Event::PicturePreviewReady {
                 target,
