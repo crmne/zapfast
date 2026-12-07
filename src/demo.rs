@@ -4031,6 +4031,31 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.dialog = Some(Dialog::Labels);
             }
             "chat-search" => chat_search_sample(app, "engine"),
+            // A search typed without accents finds the words written with
+            // them, and in capitals.
+            "chat-search-accents" => {
+                let chat = SAMPLES[0].id.to_owned();
+                let now = crate::util::now();
+                if let Some(conversation) = app.conversations.get_mut(&chat) {
+                    for (index, (from_me, text)) in [
+                        (false, "Coffee first? The Café Lumière opens at eight ☕"),
+                        (true, "Their crème brûlée is worth the queue"),
+                        (false, "CAFÉ ÀS OITO, then the workshop"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        conversation.messages.push(message(
+                            &chat,
+                            &format!("zapfast-accents-demo-{index}"),
+                            from_me,
+                            now - 40 + index as i64,
+                            Content::text(text),
+                        ));
+                    }
+                }
+                chat_search_sample(app, "cafe");
+            }
             // Right-to-left previews with emoji.
             "chat-search-rtl" => chat_search_sample(app, "שלום"),
             // The same pane with the day filter open.
@@ -10006,6 +10031,7 @@ mod tests {
             "chat-search",
             "chat-search-day",
             "chat-search-rtl",
+            "chat-search-accents",
             "unread",
             "private",
             "favorites",
