@@ -5906,6 +5906,9 @@ fn bubble_frame(
     max_width: f32,
     actions: &mut Vec<Action>,
 ) -> egui::Response {
+    // What the contents ask for, to tell a click they took from one on the
+    // message itself.
+    let asked_before = actions.len();
     let palette = view.palette;
     let own = message.from_me;
     let fill = if bubbleless(&palette, message) {
@@ -6114,6 +6117,23 @@ fn bubble_frame(
     // Inner widgets own their clicks, so this fires only on the bubble's padding
     // and footer. Double-click on the body keeps selecting the word.
     reply_on_double_click(&bubble, message, actions);
+    // A click on the message makes it the list's current message, so the
+    // arrows go on from it (#892). Read from input, as the right-click is
+    // below, since the text inside owns its clicks; but a click that a
+    // quote, button or link inside acted on, or that landed on a menu over
+    // the message, is theirs. The ring still waits for the keyboard.
+    if actions.len() == asked_before
+        && let Some(pointer) = ui.input(|input| {
+            (input.pointer.primary_clicked() && input.modifiers.is_none())
+                .then(|| input.pointer.interact_pos())
+                .flatten()
+        })
+        && inner.response.rect.contains(pointer)
+        && ui.clip_rect().contains(pointer)
+        && ui.ctx().layer_id_at(pointer) == Some(ui.layer_id())
+    {
+        actions.push(Action::PointMessage(message.id.clone()));
+    }
 
     reaction_affordance(ui, view, message, &bubble, &tiles, actions);
     // Read right-click from input because inner widgets own their responses.
