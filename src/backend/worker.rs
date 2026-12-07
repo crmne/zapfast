@@ -1356,6 +1356,7 @@ pub async fn run(
         syncing: false,
         sync_deadline: None,
         group_info_requested: HashSet::new(),
+        group_info_inflight: HashMap::new(),
         leave_generation: HashMap::new(),
         subject_generation: HashMap::new(),
         settings_generation: HashMap::new(),
@@ -1942,6 +1943,10 @@ struct Worker {
     sync_deadline: Option<Instant>,
     /// Groups queued or already requested. Queries are rate-limited.
     group_info_requested: HashSet<String>,
+    /// Queries that have not returned yet, including superseded generations.
+    /// A forced refresh waits for these so the library cannot coalesce it
+    /// with a query that predates the change.
+    group_info_inflight: HashMap<String, u64>,
     /// Pending group metadata queue.
     group_info_queue: std::collections::VecDeque<String>,
     /// Group metadata attempt counts.
@@ -4591,6 +4596,10 @@ impl Worker {
             let Some(id) = self.group_info_queue.pop_front() else {
                 return;
             };
+            if self.group_info_inflight.contains_key(&id) {
+                self.group_info_queue.push_back(id);
+                continue;
+            }
             // A late failure can requeue a group deleted in the meantime.
             if self.archive.removal_point(&id).ok().flatten().is_some()
                 && self.archive.chat(&id).ok().flatten().is_none()
@@ -4640,6 +4649,8 @@ impl Worker {
         let request_generation = self.group_info_generation.entry(chat.clone()).or_default();
         *request_generation += 1;
         let request_generation = *request_generation;
+        self.group_info_inflight
+            .insert(chat.clone(), request_generation);
         // The answer can land after a leave confirmed while it was in flight.
         let leave_generation = self.leave_generation.get(id).copied().unwrap_or(0);
         // Likewise after a rename made here, which the answer may predate.
@@ -5448,6 +5459,7 @@ impl Worker {
         self.lid_to_pn.clear();
         self.contacts.clear();
         self.group_info_requested.clear();
+        self.group_info_inflight.clear();
         self.group_info_queue.clear();
         self.group_info_tries.clear();
         self.group_info_retry.clear();
@@ -10085,6 +10097,9 @@ impl Worker {
                 permanent,
                 request_generation,
             } => {
+                if self.group_info_inflight.get(&chat) == Some(&request_generation) {
+                    self.group_info_inflight.remove(&chat);
+                }
                 if request_generation == self.group_info_generation.get(&chat).copied().unwrap_or(0)
                 {
                     self.handle_failed_group(chat, permanent);
@@ -10293,8 +10308,17 @@ impl Worker {
                 settings,
                 settings_generation,
             } => {
+                if self.group_info_inflight.get(&chat) == Some(&request_generation) {
+                    self.group_info_inflight.remove(&chat);
+                }
                 if request_generation != self.group_info_generation.get(&chat).copied().unwrap_or(0)
                 {
+                    return;
+                }
+                // Metadata cannot update a row that history has not filed yet.
+                // Leave it eligible for another request once the row exists.
+                if !matches!(self.archive.chat(&chat), Ok(Some(_))) {
+                    self.group_info_requested.remove(&chat);
                     return;
                 }
                 // A snapshot asked for before a rename made here was confirmed
@@ -21878,6 +21902,91 @@ mod receipt_tests {
         assert_eq!(worker.group_info_retry.len(), 1);
     }
 
+    fn metadata_snapshot(group: &str, request_generation: u64) -> Command {
+        Command::GroupInfo {
+            chat: group.into(),
+            request_generation,
+            name: Some("Old snapshot".into()),
+            description: String::new(),
+            description_generation: 0,
+            participants: vec![PEER.into()],
+            read_only: false,
+            ephemeral_expiration: None,
+            ephemeral_setting_timestamp: None,
+            leave_generation: 0,
+            info_locked: false,
+            admin: false,
+            subject_generation: 0,
+            settings: Default::default(),
+            settings_generation: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn forced_group_metadata_waits_for_the_older_query_to_finish() {
+        for failed in [false, true] {
+            let (mut worker, _events, _inbox, _wa) = worker();
+            let group = "fixture@g.us";
+            worker.archive.ensure_chat(group, "Current title").unwrap();
+            worker.group_info_inflight.insert(group.into(), 0);
+            worker.request_group_info(group, true);
+            worker.pump_group_info();
+            worker.pump_group_info();
+            assert_eq!(worker.group_info_queue.len(), 1);
+            assert!(!worker.group_info_tries.contains_key(group));
+            assert_eq!(worker.group_info_inflight.get(group), Some(&0));
+            let completion = if failed {
+                Command::GroupInfoFailed {
+                    chat: group.into(),
+                    permanent: true,
+                    request_generation: 0,
+                }
+            } else {
+                metadata_snapshot(group, 0)
+            };
+            worker.handle_command(completion).await;
+            assert!(!worker.group_info_inflight.contains_key(group));
+            assert_eq!(
+                worker.archive.chat(group).unwrap().unwrap().name,
+                "Current title"
+            );
+            assert_eq!(
+                worker.group_info_queue.front().map(String::as_str),
+                Some(group)
+            );
+            // With the old query gone, the next turn attempts the replacement.
+            // This fixture has no client, so that attempt enters normal backoff.
+            worker.pump_group_info();
+            assert_eq!(worker.group_info_tries.get(group), Some(&1));
+
+            // A duplicate old completion cannot release a newer query.
+            worker.group_info_inflight.insert(group.into(), 2);
+            worker.handle_command(metadata_snapshot(group, 0)).await;
+            assert_eq!(worker.group_info_inflight.get(group), Some(&2));
+        }
+    }
+
+    #[tokio::test]
+    async fn group_metadata_without_an_archive_row_can_be_requested_after_history() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        let group = "fixture@g.us";
+        worker.request_group_info(group, true);
+        let generation = worker.group_info_generation[group];
+        worker.group_info_queue.clear();
+        worker.group_info_inflight.insert(group.into(), generation);
+        worker
+            .handle_command(metadata_snapshot(group, generation))
+            .await;
+        assert!(worker.archive.chat(group).unwrap().is_none());
+        assert!(!worker.group_info_inflight.contains_key(group));
+        worker.archive.ensure_chat(group, "History title").unwrap();
+        worker.request_group_info(group, false);
+        assert_eq!(
+            worker.group_info_queue.front().map(String::as_str),
+            Some(group)
+        );
+    }
+
     #[tokio::test]
     async fn superseded_group_metadata_replies_cannot_overwrite_description() {
         for newer_first in [true, false] {
@@ -22793,6 +22902,7 @@ mod receipt_tests {
             syncing: false,
             sync_deadline: None,
             group_info_requested: HashSet::new(),
+            group_info_inflight: HashMap::new(),
             leave_generation: HashMap::new(),
             subject_generation: HashMap::new(),
             settings_generation: HashMap::new(),
