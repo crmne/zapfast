@@ -258,12 +258,14 @@ name or description, in the interface language or in English.
   at once. Empty uses `ALL_PROXY` or `HTTPS_PROXY` from the environment and
   honors `NO_PROXY`. A call's signaling goes through the proxy, but its audio
   and video do not: they travel over UDP straight to WhatsApp's call relays,
-  which see this computer's address. ZapFast asks once for the current
-  proxy and remembers the answer when you continue. For a ringing call,
-  **Accept** opens the warning. Choose **Answer anyway** to answer, or
-  **Decline** to reject the call. For a call link, the join confirmation
-  includes the warning when the proxy needs approval. Changing the proxy
-  makes ZapFast ask again.
+  which see this computer's address. ZapFast remembers approval for the
+  current proxy's protocol, host, and port. Changing any of those makes
+  ZapFast ask again. Changing only the username or password keeps approval.
+  On a ringing call, **Accept** opens the warning when the proxy still needs
+  approval. Choose **Answer anyway** to answer or **Decline** to reject the
+  call. If the proxy is already approved, **Accept** answers immediately.
+  For a call link, the join confirmation includes the warning when the
+  proxy needs approval.
 - **GIPHY API key**: for GIF search, unless the build includes one. Set
   `ZAPFAST_GIPHY_KEY` at compile time to include a default key. The earlier
   `FASTSAPP_GIPHY_KEY` remains a fallback for existing builds.
