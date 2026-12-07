@@ -381,8 +381,20 @@ fn targets(ctx: &Context) -> Vec<Found> {
                                 && above_rect.expand(1.0).contains_rect(rects[index]))
                     })
             };
+            // Under its own text, the message is clicked in its padding: the
+            // text's middle may be a link, which a click there would open.
+            let under_text =
+                widgets[index + 1..]
+                    .iter()
+                    .zip(&rects[index + 1..])
+                    .any(|(above, above_rect)| {
+                        above.enabled
+                            && sweeps(ctx, above)
+                            && above_rect.expand(1.0).contains_rect(rects[index])
+                    });
             let Some(point) = points(rect)
                 .into_iter()
+                .skip(usize::from(under_text))
                 .find(|point| !covered(*point) && ctx.layer_id_at(*point) == Some(layer))
             else {
                 continue;
@@ -640,7 +652,8 @@ mod tests {
     }
 
     /// A message whose text, or whose pick while messages are selected,
-    /// lies over all of it is still labelled: a click there reaches it.
+    /// lies over all of it is still labelled: a click there reaches it, in
+    /// its padding, off any link in the text.
     #[test]
     fn a_widget_under_its_own_text_is_labelled() {
         let ctx = Context::default();
@@ -673,8 +686,14 @@ mod tests {
             );
             output.textures_delta.clear();
         }
-        let found: Vec<Id> = targets(&ctx).into_iter().map(|found| found.id).collect();
-        assert_eq!(found, [Id::unique("bubble"), Id::unique("card")]);
+        let found = targets(&ctx);
+        let ids: Vec<Id> = found.iter().map(|found| found.id).collect();
+        assert_eq!(ids, [Id::unique("bubble"), Id::unique("card")]);
+        // The bubble is clicked in its padding, not in the text's middle,
+        // which may be a link.
+        let point = found[0].point;
+        assert!(bubble.contains(point));
+        assert!(!bubble.shrink(INSET + 1.0).contains(point), "{point:?}");
     }
 
     #[test]
