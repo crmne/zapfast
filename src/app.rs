@@ -3582,7 +3582,8 @@ impl App {
         let username = identity.and_then(|identity| identity.username.clone());
         let phone = crate::model::phone_of(id)
             .filter(|_| identity.is_some_and(|identity| identity.phone_visible));
-        if name == "Unknown" || number_name(&name) {
+        let unknown = crate::i18n::gettext(self.locale, "Unknown");
+        if name == unknown || number_name(&name) {
             SenderLabels {
                 name: username
                     .or_else(|| {
@@ -3598,7 +3599,7 @@ impl App {
                         .map(str::to_owned)
                     })
                     .or_else(|| phone.and_then(crate::util::masked_phone))
-                    .unwrap_or_else(|| "Unknown".to_owned()),
+                    .unwrap_or_else(|| unknown.into_owned()),
                 detail: None,
             }
         } else {
@@ -29210,6 +29211,37 @@ mod name_tests {
         );
         app.chats.push(Chat::new(cached.into(), old_mask.into()));
         assert_eq!(app.group_sender_labels(&chat, cached, None).name, old_mask);
+    }
+
+    #[test]
+    fn group_sender_fallback_uses_the_interface_language() {
+        use crate::model::{GroupMemberIdentity, GroupSettings};
+        let mut app = app();
+        app.locale = crate::i18n::Locale::Dutch;
+        let unknown = crate::i18n::gettext(app.locale, "Unknown");
+        let me = app.me.as_deref().unwrap();
+        let sender = "900@lid";
+        let mut chat = Chat::new("fixture@g.us".into(), "Group".into());
+        let you = crate::i18n::gettext(app.locale, "You");
+        assert_ne!(you, "You");
+        assert_eq!(app.group_sender_labels(&chat, me, None).name, you);
+        assert_eq!(app.group_sender_labels(&chat, sender, None).name, unknown);
+        chat.group_settings = Some(GroupSettings {
+            member_identities: Some(
+                [(
+                    sender.into(),
+                    GroupMemberIdentity {
+                        username: Some("@fixture".into()),
+                        phone_visible: false,
+                    },
+                )]
+                .into(),
+            ),
+            ..Default::default()
+        });
+        let label = app.group_sender_labels(&chat, sender, None);
+        assert_eq!(label.name, "@fixture");
+        assert!(label.detail.is_none());
     }
 
     #[test]
