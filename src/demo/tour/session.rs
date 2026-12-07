@@ -405,6 +405,7 @@ pub(super) fn append(app: &mut App, row: Message) {
         chat.last_activity = row.timestamp;
         chat.last = Some(LastMessage {
             labelled: row.content.labelled(),
+            missed_call: false,
             from_me: row.from_me,
             sender: row.sender.clone(),
             sender_name: row.sender_name.clone(),
