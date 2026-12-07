@@ -2649,6 +2649,8 @@ pub enum Dialog {
     CreatePoll(ChatId),
     /// Picks the spot to send, from coordinates or a map link.
     SendLocation(ChatId),
+    /// Picks a contact to send to the chat as a contact card.
+    SendContact(ChatId),
     PollResults {
         chat: ChatId,
         message: String,
@@ -2930,6 +2932,14 @@ pub enum Action {
         longitude: f64,
         /// Quoted message, in this chat or, for a private reply, in its group.
         quoting: Option<ReplyTarget>,
+    },
+    /// Sends one of the reader's contacts as a contact card.
+    SendContact {
+        chat: ChatId,
+        /// The contact's id, a phone-number address.
+        contact: ChatId,
+        /// The name the card shows: how the contact is named here.
+        name: String,
     },
     ReplyInteractive {
         chat: ChatId,
