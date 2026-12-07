@@ -2827,6 +2827,9 @@ pub fn forward_limit(frequently_forwarded: bool) -> usize {
     }
 }
 
+/// The draft the composer holds: its account, chat and edited message.
+pub type DraftOwner = (AccountId, Option<ChatId>, Option<String>);
+
 /// Actions queued by views and applied after drawing.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -3210,6 +3213,21 @@ pub enum Action {
         start: usize,
         end: usize,
     },
+    /// Replaces an emoticon finished by a typed space or new line with its
+    /// emoji. `start..end` must still hold `emoticon`; `cursor` is the
+    /// composer's character cursor after the space, before the change.
+    ReplaceEmoticon {
+        /// The draft it was finished in; a different draft drops it.
+        owner: DraftOwner,
+        start: usize,
+        end: usize,
+        emoticon: String,
+        emoji: String,
+        cursor: usize,
+    },
+    /// Backspace right after a conversion: puts the emoticon back and keeps
+    /// it as text.
+    UndoEmoticon,
     CloseEmojiSuggestions,
     /// Replaces the active `@` query with a selected group member.
     InsertMention {

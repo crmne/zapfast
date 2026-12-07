@@ -454,6 +454,34 @@ fn composer_link(text: &str) -> Option<String> {
     crate::safety::first_link(text).filter(|url| crate::safety::preview_url(url).is_some())
 }
 
+pub(crate) use crate::model::DraftOwner;
+
+/// A conversion of a typed emoticon that Backspace can still undo: the
+/// draft and cursor it left, and the ones from before it.
+#[derive(Clone, Debug)]
+pub struct EmoticonUndo {
+    /// The draft it changed.
+    owner: DraftOwner,
+    after: String,
+    after_cursor: usize,
+    before: String,
+    before_cursor: usize,
+    declined: crate::emoticon::Spot,
+}
+
+impl EmoticonUndo {
+    /// Whether the composer is still as the conversion left it, in the same
+    /// draft, so Backspace undoes the conversion rather than deleting.
+    pub fn applies(&self, app: &App) -> bool {
+        self.owner == app.composer_owner() && app.composer == self.after
+    }
+
+    /// The character cursor the conversion left, where Backspace undoes it.
+    pub fn cursor(&self) -> usize {
+        self.after_cursor
+    }
+}
+
 pub struct App {
     pub dirs: AppDirs,
     pub settings: Settings,
@@ -509,6 +537,14 @@ pub struct App {
     preview_staged: bool,
     /// Byte offset of the `:` starting the active emoji query.
     pub emoji_start: Option<usize>,
+    /// The emoticon conversion that Backspace can still undo.
+    pub emoticon_undo: Option<EmoticonUndo>,
+    /// Emoticons Backspace turned back into text, each kept as text in its
+    /// own draft (chats keep separate drafts) until that draft is sent.
+    pub emoticon_declined: Vec<(DraftOwner, crate::emoticon::Spot)>,
+    /// The emoticon last typed by hand in each draft, so only a typed
+    /// emoticon converts, never a pasted one, whichever chat it is in.
+    pub emoticon_typed: Vec<(DraftOwner, crate::emoticon::Spot)>,
     /// Keyboard-highlighted emoji in suggestions or the full picker.
     pub emoji_selected: usize,
     /// Byte offset of the `@` starting the active mention query.
@@ -1617,6 +1653,9 @@ impl App {
             preview_seen: None,
             preview_staged: false,
             emoji_start: None,
+            emoticon_undo: None,
+            emoticon_declined: Vec::new(),
+            emoticon_typed: Vec::new(),
             emoji_selected: 0,
             mention_start: None,
             mention_selected: 0,
@@ -2905,6 +2944,8 @@ impl App {
             self.nav_history.forget(id);
         }
         self.drafts.remove(id);
+        let account = self.account().id.clone();
+        self.forget_emoticons_of(|of| of.0 == account && of.1.as_deref() == Some(id));
         self.draft_mentions.remove(id);
         self.attachment_drafts.remove(id);
         self.typing.remove(id);
@@ -5472,6 +5513,8 @@ impl App {
         self.clear_chat_notifications(id);
         // Clearing a chat also removes its stored draft.
         self.drafts.remove(id);
+        let account = self.account().id.clone();
+        self.forget_emoticons_of(|of| of.0 == account && of.1.as_deref() == Some(id));
         self.draft_mentions.remove(id);
         self.attachment_drafts.remove(id);
         self.search_hits
@@ -8623,6 +8666,9 @@ impl App {
                 }
             }
             Action::CancelEdit => {
+                // A discarded edit leaves nothing behind for a later one.
+                let owner = self.composer_owner();
+                self.forget_emoticons_of(|of| *of == owner);
                 if self.editing.take().is_some() {
                     self.composer.clear();
                     self.composer_mentions.clear();
@@ -8966,6 +9012,55 @@ impl App {
                     self.focus_composer = true;
                 }
                 self.emoji_start = None;
+            }
+            Action::ReplaceEmoticon {
+                owner,
+                start,
+                end,
+                emoticon,
+                emoji,
+                cursor,
+            } => {
+                // Only in the draft it was finished in, with the text unchanged.
+                if owner == self.composer_owner()
+                    && self.composer.get(start..end) == Some(emoticon.as_str())
+                {
+                    let before = self.composer.clone();
+                    self.composer.replace_range(start..end, &emoji);
+                    let after_cursor = cursor - emoticon.chars().count() + emoji.chars().count();
+                    self.set_composer_cursor(ctx, after_cursor);
+                    self.emoticon_undo = Some(EmoticonUndo {
+                        owner: self.composer_owner(),
+                        after: self.composer.clone(),
+                        after_cursor,
+                        before,
+                        before_cursor: cursor,
+                        declined: crate::emoticon::Spot {
+                            before: self.composer[..start].to_owned(),
+                            emoticon,
+                            after: self.composer[start + emoji.len()..].to_owned(),
+                        },
+                    });
+                    self.focus_composer = true;
+                }
+                self.emoji_start = None;
+            }
+            Action::UndoEmoticon => {
+                if let Some(undo) = self.emoticon_undo.take()
+                    && undo.applies(self)
+                {
+                    self.composer = undo.before;
+                    self.set_composer_cursor(ctx, undo.before_cursor);
+                    // Kept as text: it no longer counts as typed, so neither
+                    // a later space nor sending converts it again.
+                    self.emoticon_typed.retain(|(of, _)| *of != undo.owner);
+                    self.emoticon_declined.push((undo.owner, undo.declined));
+                    // Bounded, oldest first: a draft keeps only so many.
+                    if self.emoticon_declined.len() > 256 {
+                        self.emoticon_declined.remove(0);
+                    }
+                    self.focus_composer = true;
+                }
             }
             Action::CloseEmojiSuggestions => {
                 self.emoji_start = None;
@@ -11948,6 +12043,65 @@ impl App {
         self.set_composer_cursor(ctx, at + text.chars().count());
     }
 
+    /// The account, chat and edited message the composer's draft belongs to.
+    pub(crate) fn composer_owner(&self) -> DraftOwner {
+        (
+            self.account().id.clone(),
+            self.open_chat.clone(),
+            self.editing.clone(),
+        )
+    }
+
+    /// The emoticons kept as text in the composer's draft.
+    pub(crate) fn emoticons_declined_here(&self) -> Vec<crate::emoticon::Spot> {
+        let owner = self.composer_owner();
+        self.emoticon_declined
+            .iter()
+            .filter(|(of, _)| *of == owner)
+            .map(|(_, spot)| spot.clone())
+            .collect()
+    }
+
+    /// The emoticon last typed into the composer's draft.
+    pub(crate) fn emoticon_typed_here(&self) -> Option<crate::emoticon::Spot> {
+        let owner = self.composer_owner();
+        self.emoticon_typed
+            .iter()
+            .find(|(of, _)| *of == owner)
+            .map(|(_, spot)| spot.clone())
+    }
+
+    /// Records the emoticon just typed into the composer's draft, or with
+    /// `None` forgets it (after a paste).
+    pub(crate) fn set_emoticon_typed_here(&mut self, spot: Option<crate::emoticon::Spot>) {
+        let owner = self.composer_owner();
+        self.emoticon_typed.retain(|(of, _)| *of != owner);
+        if let Some(spot) = spot {
+            self.emoticon_typed.push((owner, spot));
+        }
+    }
+
+    /// Forgets the emoticon state of the composer's draft once it is sent.
+    pub(crate) fn forget_sent_emoticons(&mut self) {
+        let owner = self.composer_owner();
+        self.forget_emoticons_of(|of| *of == owner);
+    }
+
+    /// Forgets the emoticon state of every draft `gone` names: sent,
+    /// discarded, or its chat deleted or cleared. A draft only parked while
+    /// another chat is open keeps its state.
+    fn forget_emoticons_of(&mut self, gone: impl Fn(&DraftOwner) -> bool) {
+        self.emoticon_declined.retain(|(of, _)| !gone(of));
+        self.emoticon_typed.retain(|(of, _)| !gone(of));
+        if self
+            .emoticon_undo
+            .as_ref()
+            .is_some_and(|undo| gone(&undo.owner))
+        {
+            self.emoticon_undo = None;
+        }
+    }
+
     fn invalidate_composer_undo(&mut self) {
         self.composer_undo_epoch = self.composer_undo_epoch.wrapping_add(1);
     }
@@ -14230,6 +14384,79 @@ mod tests {
         assert!(
             matches!(app.pending.as_slice(), [Staged { item: Pending::File(path), .. }] if path == std::path::Path::new("First.pdf"))
         );
+    }
+
+    fn spot(before: &str, emoticon: &str) -> crate::emoticon::Spot {
+        crate::emoticon::Spot {
+            before: before.into(),
+            emoticon: emoticon.into(),
+            ..Default::default()
+        }
+    }
+
+    /// Review of #1319: a conversion finished in one draft never lands in
+    /// another, even one holding the same text.
+    #[test]
+    fn an_emoticon_conversion_for_another_draft_is_dropped() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.open_chat("first".into());
+        let first = app.composer_owner();
+        app.open_chat("second".into());
+        app.composer = "<3 ".into();
+        let replace = |owner: DraftOwner| Action::ReplaceEmoticon {
+            owner,
+            start: 0,
+            end: 2,
+            emoticon: "<3".into(),
+            emoji: "❤️".into(),
+            cursor: 3,
+        };
+        app.apply(replace(first), &ctx);
+        assert_eq!(app.composer, "<3 ", "another draft is left alone");
+        app.apply(replace(app.composer_owner()), &ctx);
+        assert_eq!(app.composer, "❤️ ", "its own draft converts");
+    }
+
+    /// Review of #1319: a discarded edit, a deleted chat and a cleared chat
+    /// leave no emoticon records behind for a later draft, while a draft only
+    /// parked behind another chat keeps them.
+    #[test]
+    fn discarded_drafts_forget_their_emoticons() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.open_chat("parked".into());
+        app.set_emoticon_typed_here(Some(spot("", "<3")));
+        app.emoticon_declined
+            .push((app.composer_owner(), spot("", ":)")));
+
+        app.open_chat("edited".into());
+        app.editing = Some("message".into());
+        app.set_emoticon_typed_here(Some(spot("", "<3")));
+        app.emoticon_declined
+            .push((app.composer_owner(), spot("", ":)")));
+        app.apply(Action::CancelEdit, &ctx);
+        let edited = |of: &DraftOwner| of.2.is_some();
+        assert!(!app.emoticon_typed.iter().any(|(of, _)| edited(of)));
+        assert!(!app.emoticon_declined.iter().any(|(of, _)| edited(of)));
+
+        for chat in ["deleted", "cleared"] {
+            app.open_chat(chat.into());
+            app.set_emoticon_typed_here(Some(spot("", "<3")));
+            app.emoticon_declined
+                .push((app.composer_owner(), spot("", ":)")));
+        }
+        app.open_chat("other".into());
+        app.forget_chat("deleted");
+        app.handle_chat_cleared("cleared", 1, true);
+        let of_chat = |chat: &str| {
+            let chat = Some(chat.to_owned());
+            app.emoticon_typed.iter().any(|(of, _)| of.1 == chat)
+                || app.emoticon_declined.iter().any(|(of, _)| of.1 == chat)
+        };
+        assert!(!of_chat("deleted"));
+        assert!(!of_chat("cleared"));
+        assert!(of_chat("parked"), "a parked draft keeps its records");
     }
 
     /// Clearing, deleting or unlinking removes the affected stored and active attachment drafts.
