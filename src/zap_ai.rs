@@ -757,7 +757,10 @@ pub fn spawn_ask(ask: ZapAiAsk, waker: Waker, tx: mpsc::Sender<ZapAiEvent>) {
                 &ask.attached_images,
                 &ask.prompt,
             );
-            let _ = tx.send(ZapAiEvent::Reply { id: ask.id, result });
+            let _ = tx.send(ZapAiEvent::Reply {
+                id: ask.id,
+                result,
+            });
             waker.wake();
         })
         .ok();
