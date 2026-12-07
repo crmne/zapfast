@@ -10680,7 +10680,7 @@ mod tests {
             |ui| app.frame_ui(ui),
         );
         let warning = crate::ui::dialogs::proxy_skipped_by_calls(app.locale);
-        for label in [warning.as_str(), "Answer anyway"] {
+        for label in [warning.as_str(), "Decline", "Answer anyway"] {
             assert!(
                 output.shapes.iter().any(|clipped| matches!(
                     &clipped.shape,

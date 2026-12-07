@@ -858,7 +858,7 @@ fn ringing(
             palette.on_accent,
             &accept,
             palette,
-            // Answering takes a few seconds; a second click would only ask again.
+            // Keep Accept disabled while the answer is pending.
             !app.call_being_answered(),
         )
         .clicked()
@@ -900,15 +900,16 @@ fn confirm_answer_without_proxy(
                 );
                 ui.add_space(10.0);
                 ui.horizontal_wrapped(|ui| {
+                    let size = fastframe_ui::Size::Medium;
                     let decline = gettext(locale, "Decline");
-                    if theme::pill_button(ui, palette, &decline, false).clicked() {
+                    if theme::pill_button_with_size(ui, palette, &decline, false, size).clicked() {
                         app.actions.push(Action::DeclineCall);
                     }
                     let answer = gettext(locale, "Answer anyway");
                     let enabled = !app.call_being_answered();
                     let response = ui
                         .add_enabled_ui(enabled, |ui| {
-                            theme::pill_button(ui, palette, &answer, true)
+                            theme::pill_button_with_size(ui, palette, &answer, true, size)
                         })
                         .inner;
                     if response.clicked() {
