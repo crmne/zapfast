@@ -336,8 +336,12 @@ fn tally(read: usize) {
 }
 
 fn parse(text: &str, mentions: &[Mention]) -> Vec<Span> {
+    let fence_len = |line: &str| {
+        let t = line.trim();
+        (t.len() >= 3 && t.bytes().all(|b| b == b'`')).then_some(t.len())
+    };
     let mut spans = Vec::new();
-    let mut in_block = false;
+    let mut in_block: Option<usize> = None;
     let mut first = true;
     for line in text.split('\n') {
         if !first {
@@ -348,17 +352,23 @@ fn parse(text: &str, mentions: &[Mention]) -> Vec<Span> {
         }
         first = false;
         let trimmed = line.trim_end();
-        // A standalone ``` toggles a block. Inline ``` is handled below.
-        if trimmed.trim() == "```" {
-            in_block = !in_block;
-            continue;
-        }
-        if in_block {
+        // A standalone fence line of three or more backticks opens a block;
+        // only a closing fence at least as long ends it, so literal ``` inside
+        // longer fences stay monospace. Inline ``` is handled below.
+        if let Some(open_len) = in_block {
+            if fence_len(trimmed).is_some_and(|len| len >= open_len) {
+                in_block = None;
+                continue;
+            }
             spans.push(Span {
                 text: line.to_owned(),
                 mono: true,
                 ..Default::default()
             });
+            continue;
+        }
+        if let Some(len) = fence_len(trimmed) {
+            in_block = Some(len);
             continue;
         }
         let mut quote = false;
@@ -1993,6 +2003,15 @@ mod monospace_tests {
         let spans = mono("```\ncode\n```\nafter");
         assert!(spans.iter().any(|(text, mono)| text == "code" && *mono));
         assert!(spans.iter().any(|(text, mono)| text == "after" && !*mono));
+    }
+
+    #[test]
+    fn a_longer_fence_preserves_inner_triple_backticks() {
+        let spans = mono("````\nbefore\n```\nafter\n````\noutside");
+        assert!(spans.iter().any(|(text, mono)| text == "before" && *mono));
+        assert!(spans.iter().any(|(text, mono)| text == "```" && *mono));
+        assert!(spans.iter().any(|(text, mono)| text == "after" && *mono));
+        assert!(spans.iter().any(|(text, mono)| text == "outside" && !*mono));
     }
 
     #[test]

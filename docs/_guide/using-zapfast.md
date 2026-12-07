@@ -461,6 +461,10 @@ Previously unsupported messages are recovered automatically from the local
 archive when their original data is available and they have not been edited.
 Existing cards gain their supported actions too. You do not need to link again.
 Edited messages keep their current text, and downloaded images stay available.
+AI assistant rich replies — including unified markdown text, code blocks, tables,
+and streamed response updates shown without an edited badge — are displayed
+directly, and previously unsupported Meta AI replies in the archive recover
+in the same way.
 
 Embedded videos, documents, and templates containing only
 a reference to server-side text still need another client. A **More content in

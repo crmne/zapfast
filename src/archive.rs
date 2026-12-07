@@ -233,6 +233,14 @@ CREATE INDEX IF NOT EXISTS edit_ids_by_message ON edit_ids (chat, id);
 CREATE TRIGGER IF NOT EXISTS delete_edit_ids AFTER DELETE ON messages BEGIN
     DELETE FROM edit_ids WHERE chat = OLD.chat AND id = OLD.id;
 END;
+-- Earliest observed timestamp of incoming `@bot` replies so delayed stream edits
+-- keep honoring chat clear/delete boundaries across restarts.
+CREATE TABLE IF NOT EXISTS bot_stream_origins (
+    chat TEXT NOT NULL,
+    id TEXT NOT NULL,
+    timestamp INTEGER NOT NULL,
+    PRIMARY KEY (chat, id)
+);
 ";
 
 const CHAT_COLUMNS: &str =
@@ -1427,6 +1435,16 @@ impl Archive {
             "DELETE FROM pending_message_removals WHERE chat = ?1",
             params![lid_chat],
         )?;
+        self.connection.execute(
+            "INSERT INTO bot_stream_origins (chat, id, timestamp)
+             SELECT ?2, id, timestamp FROM bot_stream_origins WHERE chat = ?1
+             ON CONFLICT(chat, id) DO UPDATE SET timestamp = MIN(bot_stream_origins.timestamp, excluded.timestamp)",
+            params![lid_chat, phone_chat],
+        )?;
+        self.connection.execute(
+            "DELETE FROM bot_stream_origins WHERE chat = ?1",
+            params![lid_chat],
+        )?;
         let removed = self.connection.execute(
             "DELETE FROM messages WHERE chat IN (?1, ?2) AND id IN
              (SELECT id FROM message_removals WHERE chat = ?1
@@ -2215,6 +2233,18 @@ impl Archive {
              AND ((json_extract(content, '$.kind') = 'unsupported'
                    AND json_extract(content, '$.what') = 'interactive message')
                   OR json_extract(content, '$.kind') = 'interactive')",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        rows.collect()
+    }
+
+    /// Unedited Meta AI / `@bot` replies filed as unsupported that still carry
+    /// their original protobuf bytes for recovery.
+    pub fn bot_reply_placeholders(&self) -> Result<Vec<(String, String, Vec<u8>)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT chat, id, raw FROM messages WHERE raw IS NOT NULL AND edited = 0 AND json_valid(content)
+             AND json_extract(content, '$.kind') = 'unsupported'
+             AND json_extract(content, '$.what') = 'Meta AI reply'",
         )?;
         let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         rows.collect()
@@ -3062,6 +3092,53 @@ impl Archive {
         Ok(changed > 0)
     }
 
+    /// Replaces a streaming bot reply's body, mentions, and raw protobuf while
+    /// keeping `edited = 1` in storage so history replay and chat merges do not
+    /// overwrite the streamed response (`Worker::polish` hides the edited badge
+    /// for incoming `@bot` messages).
+    pub fn set_bot_stream_content(
+        &self,
+        chat: &str,
+        id: &str,
+        content: &Content,
+        mentions: &[crate::model::MentionRef],
+        raw: &[u8],
+    ) -> Result<bool> {
+        let changed = self.connection.execute(
+            "UPDATE messages SET content = ?3, mentions = ?4, raw = ?5, edited = 1 WHERE chat = ?1 AND id = ?2",
+            params![
+                chat,
+                id,
+                serde_json::to_string(content).unwrap_or_default(),
+                serde_json::to_string(mentions).unwrap_or_default(),
+                raw,
+            ],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Persists the earliest observed timestamp for an incoming `@bot` reply so
+    /// delayed stream edits keep honoring chat clear/delete boundaries across restarts.
+    pub fn record_bot_stream_origin(&self, chat: &str, id: &str, timestamp: i64) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO bot_stream_origins (chat, id, timestamp) VALUES (?1, ?2, ?3)
+             ON CONFLICT(chat, id) DO UPDATE SET timestamp = MIN(bot_stream_origins.timestamp, excluded.timestamp)",
+            params![chat, id, timestamp],
+        )?;
+        Ok(())
+    }
+
+    /// Returns the earliest persisted origin timestamp for a bot stream message.
+    pub fn bot_stream_origin(&self, chat: &str, id: &str) -> Result<Option<i64>> {
+        self.connection
+            .query_row(
+                "SELECT timestamp FROM bot_stream_origins WHERE chat = ?1 AND id = ?2",
+                params![chat, id],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
     /// Upserts a reaction, or removes it when the emoji is empty.
     pub fn set_reaction(
         &self,
@@ -3244,7 +3321,7 @@ impl Archive {
     /// Clears all archived data during unlinking.
     pub fn clear(&self) -> Result<()> {
         self.connection.execute_batch(
-            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
+            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM bot_stream_origins; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
         )
     }
 }
