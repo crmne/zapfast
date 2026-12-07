@@ -982,6 +982,7 @@ pub struct App {
     zap_ai_request_id: u64,
     pub zap_ai_cli: crate::zap_ai::CliStatus,
     pub zap_ai_chat_context: Option<crate::zap_ai::ZapAiChatContext>,
+    pub zap_ai_modal_open: bool,
     pub zap_ai_custom_open: bool,
     pub zap_ai_draft_name: String,
     pub zap_ai_draft_url: String,
@@ -1528,10 +1529,15 @@ impl App {
         }
         let login_waker = waker.clone();
         app.login_item.read(move || login_waker.wake());
+        let zap_ai_cache_path = app.dirs.cache.join("zap_ai_discovery.json");
+        if let Some(cached) = crate::zap_ai::load_cache(&zap_ai_cache_path) {
+            app.zap_ai_cli = cached;
+        }
         if app.settings.zap_ai.auto_bootstrap_clis {
             app.zap_ai_cli.bootstrapping = true;
             crate::zap_ai::spawn_bootstrap(
                 app.settings.zap_ai.clone(),
+                Some(zap_ai_cache_path),
                 waker.clone(),
                 app.zap_ai_tx.clone(),
             );
@@ -1539,6 +1545,7 @@ impl App {
             app.zap_ai_cli.bootstrapping = true;
             crate::zap_ai::spawn_discover(
                 app.settings.zap_ai.clone(),
+                Some(zap_ai_cache_path),
                 waker.clone(),
                 app.zap_ai_tx.clone(),
             );
@@ -1876,6 +1883,7 @@ impl App {
             zap_ai_request_id: 0,
             zap_ai_cli: crate::zap_ai::CliStatus::default(),
             zap_ai_chat_context: None,
+            zap_ai_modal_open: false,
             zap_ai_custom_open: false,
             zap_ai_draft_name: String::new(),
             zap_ai_draft_url: String::new(),
@@ -10517,13 +10525,17 @@ impl App {
                     self.zap_ai_request_id = self.zap_ai_request_id.wrapping_add(1);
                 }
                 self.zap_ai_chat_context = Some(self.build_zap_ai_chat_context(&chat_id));
-                self.page = Page::ZapAi;
+                self.zap_ai_modal_open = true;
+            }
+            Action::CloseZapAiModal => {
+                self.zap_ai_modal_open = false;
             }
             Action::DetachZapAiChat => {
                 self.zap_ai_chat_context = None;
             }
             Action::UseZapAiReply { chat, text } => {
                 self.composer = text;
+                self.zap_ai_modal_open = false;
                 self.open_chat(chat);
                 self.page = Page::Chats;
             }
@@ -10559,6 +10571,7 @@ impl App {
                     self.zap_ai_cli.bootstrapping = true;
                     crate::zap_ai::spawn_bootstrap(
                         self.settings.zap_ai.clone(),
+                        Some(self.dirs.cache.join("zap_ai_discovery.json")),
                         self.waker.clone(),
                         self.zap_ai_tx.clone(),
                     );
@@ -10569,6 +10582,7 @@ impl App {
                     self.zap_ai_cli.bootstrapping = true;
                     crate::zap_ai::spawn_discover(
                         self.settings.zap_ai.clone(),
+                        Some(self.dirs.cache.join("zap_ai_discovery.json")),
                         self.waker.clone(),
                         self.zap_ai_tx.clone(),
                     );

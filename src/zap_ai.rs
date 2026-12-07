@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::backend::Waker;
 use crate::settings::{ZapAiProvider, ZapAiSettings};
@@ -33,17 +33,70 @@ pub struct ZapAiChatContext {
     pub image_paths: Vec<PathBuf>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DetectedCli {
     pub id: String,
     pub name: String,
     pub path: PathBuf,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DetectedModel {
     pub id: String,
     pub source: String,
+}
+
+const DISCOVERY_CACHE_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct ZapAiDiscoveryCache {
+    version: u32,
+    clis: Vec<DetectedCli>,
+    available_models: Vec<DetectedModel>,
+}
+
+/// Loads cached Zap AI CLI & model discovery results so the UI has instant
+/// options on startup before the background refresh finishes.
+pub fn load_cache(path: &Path) -> Option<CliStatus> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let cache: ZapAiDiscoveryCache = serde_json::from_str(&text).ok()?;
+    if cache.version != DISCOVERY_CACHE_VERSION {
+        return None;
+    }
+    let opencode = cache
+        .clis
+        .iter()
+        .find(|c| c.id == "opencode")
+        .map(|c| c.path.clone());
+    let antigravity = cache
+        .clis
+        .iter()
+        .find(|c| c.id == "antigravity")
+        .map(|c| c.path.clone());
+    Some(CliStatus {
+        opencode,
+        antigravity,
+        clis: cache.clis,
+        available_models: cache.available_models,
+        bootstrapping: false,
+        last_note: None,
+    })
+}
+
+/// Saves discovered CLIs and models (never API keys) to the local cache file.
+pub fn save_cache(path: &Path, status: &CliStatus) {
+    let cache = ZapAiDiscoveryCache {
+        version: DISCOVERY_CACHE_VERSION,
+        clis: status.clis.clone(),
+        available_models: status.available_models.clone(),
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(&cache) {
+        let _ = std::fs::write(path, json);
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -292,13 +345,21 @@ fn home_dir() -> Option<PathBuf> {
 }
 
 /// Spawns a background scan for all installed AI CLIs and available models
-/// without installing anything.
-pub fn spawn_discover(settings: ZapAiSettings, waker: Waker, tx: mpsc::Sender<ZapAiEvent>) {
+/// without installing anything, updating the optional cache file on completion.
+pub fn spawn_discover(
+    settings: ZapAiSettings,
+    cache_path: Option<PathBuf>,
+    waker: Waker,
+    tx: mpsc::Sender<ZapAiEvent>,
+) {
     std::thread::Builder::new()
         .name("zap-ai-discover".to_owned())
         .spawn(move || {
             let mut status = discover_clis();
             status.available_models = discover_models(&settings, &status.clis);
+            if let Some(path) = &cache_path {
+                save_cache(path, &status);
+            }
             let _ = tx.send(ZapAiEvent::CliStatus(status));
             waker.wake();
         })
@@ -307,8 +368,13 @@ pub fn spawn_discover(settings: ZapAiSettings, waker: Waker, tx: mpsc::Sender<Za
 
 /// Spawns a background bootstrap check that installs `opencode-ai` if missing
 /// (via bun/npm or official installer), then reports all detected CLIs and
-/// available models back.
-pub fn spawn_bootstrap(settings: ZapAiSettings, waker: Waker, tx: mpsc::Sender<ZapAiEvent>) {
+/// available models back, updating the optional cache file.
+pub fn spawn_bootstrap(
+    settings: ZapAiSettings,
+    cache_path: Option<PathBuf>,
+    waker: Waker,
+    tx: mpsc::Sender<ZapAiEvent>,
+) {
     std::thread::Builder::new()
         .name("zap-ai-bootstrap".to_owned())
         .spawn(move || {
@@ -332,14 +398,18 @@ pub fn spawn_bootstrap(settings: ZapAiSettings, waker: Waker, tx: mpsc::Sender<Z
             if !notes.is_empty() {
                 status.last_note = Some(notes.join(" "));
             }
+            if let Some(path) = &cache_path {
+                save_cache(path, &status);
+            }
             let _ = tx.send(ZapAiEvent::CliStatus(status));
             waker.wake();
         })
         .ok();
 }
 
-/// Discovers available models from Ollama, configured OpenAI-compatible
-/// endpoints, OpenCode CLI, and user-saved custom models.
+/// Discovers available models in parallel from Ollama, configured
+/// OpenAI-compatible / custom model endpoints, OpenCode CLI, and installed
+/// agent CLIs.
 pub fn discover_models(settings: &ZapAiSettings, clis: &[DetectedCli]) -> Vec<DetectedModel> {
     let mut models = Vec::new();
     let mut push_unique = |id: String, source: &str| {
@@ -364,12 +434,49 @@ pub fn discover_models(settings: &ZapAiSettings, clis: &[DetectedCli]) -> Vec<De
         }
     }
 
+    let (ollama_models, openai_models, opencode_models) = std::thread::scope(|s| {
+        let ollama_handle = s.spawn(|| probe_ollama_models(settings, clis));
+        let openai_handle = s.spawn(|| probe_openai_models(settings));
+        let opencode_handle = s.spawn(|| probe_opencode_models(clis));
+        (
+            ollama_handle.join().unwrap_or_default(),
+            openai_handle.join().unwrap_or_default(),
+            opencode_handle.join().unwrap_or_default(),
+        )
+    });
+
+    for (id, src) in ollama_models
+        .into_iter()
+        .chain(openai_models)
+        .chain(opencode_models)
+    {
+        push_unique(id, &src);
+    }
+
+    // Add standard model defaults for detected agent CLIs so the model picker
+    // always offers relevant options out-of-the-box.
+    for cli in clis {
+        let defaults: &[&str] = match cli.id.as_str() {
+            "claude" => &["claude-sonnet-4-5", "claude-opus-4-5", "claude-haiku-4-5"],
+            "codex" => &["gpt-5", "o3", "o4-mini"],
+            "gemini" => &["gemini-2.5-pro", "gemini-2.5-flash"],
+            "antigravity" => &["gemini-2.5-pro", "claude-sonnet-4-5"],
+            _ => &[],
+        };
+        for id in defaults {
+            push_unique((*id).to_owned(), &cli.name);
+        }
+    }
+
+    models
+}
+
+fn probe_ollama_models(settings: &ZapAiSettings, clis: &[DetectedCli]) -> Vec<(String, String)> {
+    let mut found = Vec::new();
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(2))
         .build()
         .ok();
-
-    let mut ollama_http_found = false;
     let ollama_base = settings.ollama_url.trim().trim_end_matches('/');
     if !ollama_base.is_empty()
         && let Some(client) = &client
@@ -379,12 +486,10 @@ pub fn discover_models(settings: &ZapAiSettings, clis: &[DetectedCli]) -> Vec<De
         && let Ok(tags) = serde_json::from_str::<OllamaTagsResponse>(&text)
     {
         for entry in tags.models {
-            ollama_http_found = true;
-            push_unique(entry.name, "Ollama");
+            found.push((entry.name, "Ollama".to_owned()));
         }
     }
-
-    if !ollama_http_found
+    if found.is_empty()
         && let Some(ollama_cli) = clis.iter().find(|c| c.id == "ollama")
         && let Ok(out) = Command::new(&ollama_cli.path).arg("list").output()
         && out.status.success()
@@ -392,15 +497,23 @@ pub fn discover_models(settings: &ZapAiSettings, clis: &[DetectedCli]) -> Vec<De
         let stdout = String::from_utf8_lossy(&out.stdout);
         for line in stdout.lines().skip(1) {
             if let Some(name) = line.split_whitespace().next() {
-                push_unique(name.to_owned(), "Ollama CLI");
+                found.push((name.to_owned(), "Ollama CLI".to_owned()));
             }
         }
     }
+    found
+}
 
+fn probe_openai_models(settings: &ZapAiSettings) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let Ok(client) = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+    else {
+        return found;
+    };
     let custom_base = settings.custom_endpoint.trim().trim_end_matches('/');
-    if !custom_base.is_empty()
-        && let Some(client) = &client
-    {
+    if !custom_base.is_empty() {
         let models_url = normalize_openai_models_endpoint(custom_base);
         let mut req = client.get(&models_url);
         if !settings.custom_api_key.trim().is_empty() {
@@ -412,11 +525,15 @@ pub fn discover_models(settings: &ZapAiSettings, clis: &[DetectedCli]) -> Vec<De
             && let Ok(parsed) = serde_json::from_str::<OpenAiModelsResponse>(&text)
         {
             for entry in parsed.data {
-                push_unique(entry.id, "OpenAI-compatible API");
+                found.push((entry.id, "OpenAI-compatible API".to_owned()));
             }
         }
     }
+    found
+}
 
+fn probe_opencode_models(clis: &[DetectedCli]) -> Vec<(String, String)> {
+    let mut found = Vec::new();
     if let Some(opencode_cli) = clis.iter().find(|c| c.id == "opencode")
         && let Ok(out) = Command::new(&opencode_cli.path).arg("models").output()
         && out.status.success()
@@ -425,12 +542,11 @@ pub fn discover_models(settings: &ZapAiSettings, clis: &[DetectedCli]) -> Vec<De
         for line in stdout.lines().take(50) {
             let trimmed = line.trim();
             if !trimmed.is_empty() && !trimmed.contains(' ') {
-                push_unique(trimmed.to_owned(), "OpenCode CLI");
+                found.push((trimmed.to_owned(), "OpenCode CLI".to_owned()));
             }
         }
     }
-
-    models
+    found
 }
 
 #[derive(Deserialize)]
@@ -1076,5 +1192,31 @@ mod tests {
         assert!(prompt.contains("User: Hi"));
         assert!(prompt.contains("Assistant: Hello!"));
         assert!(prompt.ends_with("User: Help me reply"));
+    }
+
+    #[test]
+    fn cache_round_trip_preserves_clis_and_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("zap_ai_cache.json");
+        let status = CliStatus {
+            opencode: Some(PathBuf::from("/usr/bin/opencode")),
+            antigravity: None,
+            clis: vec![DetectedCli {
+                id: "opencode".into(),
+                name: "OpenCode CLI".into(),
+                path: PathBuf::from("/usr/bin/opencode"),
+            }],
+            available_models: vec![DetectedModel {
+                id: "llama3.2".into(),
+                source: "Ollama".into(),
+            }],
+            bootstrapping: false,
+            last_note: None,
+        };
+        save_cache(&path, &status);
+        let loaded = load_cache(&path).expect("cache should load");
+        assert_eq!(loaded.opencode, status.opencode);
+        assert_eq!(loaded.clis, status.clis);
+        assert_eq!(loaded.available_models, status.available_models);
     }
 }

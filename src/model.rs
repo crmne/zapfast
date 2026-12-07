@@ -3575,8 +3575,10 @@ pub enum Action {
         path: PathBuf,
         name: String,
     },
-    /// Opens Zap AI with the given chat attached as analysis/reply context.
+    /// Opens the in-chat Zap AI modal with the given chat attached as analysis/reply context.
     OpenZapAiForChat(ChatId),
+    /// Closes the in-chat Zap AI modal.
+    CloseZapAiModal,
     /// Detaches the currently attached chat context from Zap AI.
     DetachZapAiChat,
     /// Inserts a Zap AI generated reply into the target chat's composer.
