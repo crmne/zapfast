@@ -46,129 +46,102 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     });
 }
 
-/// In-chat floating modal window for Zap AI so users stay inside their chat
-/// while analyzing messages, photos, and emojis or drafting replies.
-pub fn show_modal(app: &mut App, ctx: &egui::Context) {
-    if !app.zap_ai_modal_open {
+/// Non-blocking right-side Zap AI panel so users can scroll/copy/switch chats
+/// and reply side-by-side while analyzing messages, photos, and emojis.
+pub fn show_side_panel(app: &mut App, ui: &mut egui::Ui) {
+    if !app.zap_ai_modal_open || app.page == crate::model::Page::ZapAi {
         return;
     }
     let palette = app.palette;
     let locale = app.locale;
 
-    if ctx.input(|i| i.key_pressed(Key::Escape)) {
-        app.actions.push(Action::CloseZapAiModal);
-        return;
-    }
-
-    let screen = ctx.content_rect();
-    let backdrop = egui::Area::new(egui::Id::unique("zap-ai-modal-backdrop"))
-        .fixed_pos(screen.min)
-        .order(egui::Order::Middle)
-        .show(ctx, |ui| {
-            let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-            ui.painter()
-                .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(120));
-            if resp.clicked() {
-                app.actions.push(Action::CloseZapAiModal);
-            }
-        });
-    let _ = backdrop;
-
-    let modal_w = (screen.width() * 0.72).clamp(420.0, 780.0);
-    let modal_h = (screen.height() * 0.80).clamp(380.0, 680.0);
-    let pos = egui::pos2(
-        screen.center().x - modal_w / 2.0,
-        screen.center().y - modal_h / 2.0,
-    );
-
-    egui::Area::new(egui::Id::unique("zap-ai-modal-window"))
-        .fixed_pos(pos)
-        .order(egui::Order::Foreground)
-        .show(ctx, |ui| {
+    egui::Panel::right("zap-ai-side-panel")
+        .resizable(true)
+        .default_size(390.0)
+        .size_range(300.0..=620.0)
+        .frame(
             Frame::new()
                 .fill(palette.panel)
-                .stroke(Stroke::new(1.0, palette.outline))
-                .corner_radius(CornerRadius::same(16))
-                .shadow(palette.float_shadow())
-                .show(ui, |ui| {
-                    ui.set_width(modal_w);
-                    ui.set_height(modal_h);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        // Modal header
-                        Frame::new()
-                            .inner_margin(Margin::symmetric(16, 12))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    let (icon_rect, _) = ui.allocate_exact_size(
-                                        Vec2::splat(20.0),
-                                        egui::Sense::hover(),
-                                    );
-                                    theme::paint_icon(
-                                        ui,
-                                        Icon::Sparkles,
-                                        icon_rect,
-                                        20.0,
-                                        palette.accent,
-                                    );
-                                    ui.add_space(8.0);
-                                    theme::text(ui, "Zap AI", theme::semibold(15.0), palette.text);
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if theme::icon_button(
-                                            ui,
-                                            Icon::X,
-                                            16.0,
-                                            palette.dim,
-                                            palette.text,
-                                            &gettext(locale, "Close"),
-                                        )
-                                        .clicked()
-                                        {
-                                            app.actions.push(Action::CloseZapAiModal);
-                                        }
-                                        if !app.zap_ai_messages.is_empty()
-                                            && theme::soft_button(
-                                                ui,
-                                                &palette,
-                                                Some(Icon::Eraser),
-                                                &gettext(locale, "New chat"),
-                                                false,
-                                            )
-                                            .clicked()
-                                        {
-                                            app.actions.push(Action::ClearZapAi);
-                                        }
-                                    });
-                                });
-                            });
-                        ui.painter().hline(
-                            ui.available_rect_before_wrap().x_range(),
-                            ui.cursor().top(),
-                            Stroke::new(1.0, palette.outline),
-                        );
-                        if app.zap_ai_chat_context.is_some() {
-                            chat_context_bar(app, ui, &palette);
-                            ui.painter().hline(
-                                ui.available_rect_before_wrap().x_range(),
-                                ui.cursor().top(),
-                                Stroke::new(1.0, palette.outline),
-                            );
-                        }
-                        let composer_height = if app.zap_ai_custom_open { 232.0 } else { 112.0 };
-                        let body_height = (ui.available_height() - composer_height).max(80.0);
-                        ui.allocate_ui_with_layout(
-                            vec2(ui.available_width(), body_height),
-                            Layout::top_down(Align::Min),
-                            |ui| messages_area(app, ui, &palette),
-                        );
-                        ui.painter().hline(
-                            ui.available_rect_before_wrap().x_range(),
-                            ui.cursor().top(),
-                            Stroke::new(1.0, palette.outline),
-                        );
-                        composer(app, ui, &palette, locale);
-                    });
-                });
+                .stroke(Stroke::new(1.0, palette.outline)),
+        )
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let header_rect = egui::Rect::from_min_size(
+                    ui.cursor().min,
+                    vec2(ui.available_width(), theme::TOP_BAR_HEIGHT),
+                );
+                let room = super::caption_room(ui.ctx(), header_rect, 100.0);
+                let body_rect = egui::Rect::from_min_max(
+                    egui::pos2(header_rect.left(), header_rect.top() + room.top),
+                    header_rect.max,
+                );
+                ui.allocate_ui_with_layout(
+                    body_rect.size(),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.add_space(14.0 + room.left);
+                        let (icon_rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
+                        theme::paint_icon(ui, Icon::Sparkles, icon_rect, 20.0, palette.accent);
+                        ui.add_space(8.0);
+                        theme::text(ui, "Zap AI", theme::semibold(15.0), palette.text);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add_space(10.0 + room.right);
+                            if theme::icon_button(
+                                ui,
+                                Icon::X,
+                                16.0,
+                                palette.dim,
+                                palette.text,
+                                &gettext(locale, "Close"),
+                            )
+                            .clicked()
+                            {
+                                app.actions.push(Action::CloseZapAiModal);
+                            }
+                            if !app.zap_ai_messages.is_empty()
+                                && theme::soft_button(
+                                    ui,
+                                    &palette,
+                                    Some(Icon::Eraser),
+                                    &gettext(locale, "New chat"),
+                                    false,
+                                )
+                                .clicked()
+                            {
+                                app.actions.push(Action::ClearZapAi);
+                            }
+                        });
+                    },
+                );
+                ui.painter().hline(
+                    ui.available_rect_before_wrap().x_range(),
+                    ui.cursor().top(),
+                    Stroke::new(1.0, palette.outline),
+                );
+                if app.zap_ai_chat_context.is_some() {
+                    chat_context_bar(app, ui, &palette);
+                    ui.painter().hline(
+                        ui.available_rect_before_wrap().x_range(),
+                        ui.cursor().top(),
+                        Stroke::new(1.0, palette.outline),
+                    );
+                }
+                let composer_height = if app.zap_ai_custom_open { 232.0 } else { 116.0 };
+                let body_height = (ui.available_height() - composer_height).max(80.0);
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), body_height),
+                    Layout::top_down(Align::Min),
+                    |ui| messages_area(app, ui, &palette),
+                );
+                ui.painter().hline(
+                    ui.available_rect_before_wrap().x_range(),
+                    ui.cursor().top(),
+                    Stroke::new(1.0, palette.outline),
+                );
+                composer(app, ui, &palette, locale);
+            });
         });
 }
 

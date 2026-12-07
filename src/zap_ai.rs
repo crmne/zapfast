@@ -460,7 +460,16 @@ pub fn discover_models(settings: &ZapAiSettings, clis: &[DetectedCli]) -> Vec<De
             "claude" => &["claude-sonnet-4-5", "claude-opus-4-5", "claude-haiku-4-5"],
             "codex" => &["gpt-5", "o3", "o4-mini"],
             "gemini" => &["gemini-2.5-pro", "gemini-2.5-flash"],
-            "antigravity" => &["gemini-2.5-pro", "claude-sonnet-4-5"],
+            "antigravity" => &[
+                "gemini-2.5-pro",
+                "gemini-2.5-flash",
+                "claude-sonnet-4-5",
+                "claude-opus-4-5",
+            ],
+            "qwen" => &["qwen3-coder-plus", "qwen2.5-coder-32b"],
+            "copilot" => &["gpt-4.1", "claude-sonnet-4-5"],
+            "aider" => &["sonnet", "gpt-4o", "deepseek"],
+            "goose" | "amp" | "cline" => &["claude-sonnet-4-5", "gpt-4o"],
             _ => &[],
         };
         for id in defaults {
@@ -469,6 +478,53 @@ pub fn discover_models(settings: &ZapAiSettings, clis: &[DetectedCli]) -> Vec<De
     }
 
     models
+}
+
+/// Filters `all` models to those belonging to the currently active provider or
+/// selected CLI agent. In `Auto` mode with no specific CLI selected, returns
+/// all available models.
+pub fn models_for_selection<'a>(
+    settings: &ZapAiSettings,
+    clis: &[DetectedCli],
+    all: &'a [DetectedModel],
+) -> Vec<&'a DetectedModel> {
+    let source_filter: Option<&str> = match settings.provider {
+        ZapAiProvider::OpenCode => Some("OpenCode CLI"),
+        ZapAiProvider::AntigravityCli => Some("Antigravity CLI"),
+        ZapAiProvider::Ollama => Some("Ollama"),
+        ZapAiProvider::OpenAiCompatible => Some("OpenAI-compatible API"),
+        ZapAiProvider::CustomModel => Some("Custom"),
+        ZapAiProvider::Auto => {
+            if settings.selected_cli.trim().is_empty() {
+                None
+            } else if settings.selected_cli == "ollama" {
+                Some("Ollama")
+            } else {
+                clis.iter()
+                    .find(|c| c.id == settings.selected_cli)
+                    .map(|c| c.name.as_str())
+                    .or(Some(settings.selected_cli.as_str()))
+            }
+        }
+    };
+    let Some(target) = source_filter else {
+        return all.iter().collect();
+    };
+    let filtered: Vec<&DetectedModel> = all
+        .iter()
+        .filter(|m| {
+            if target == "Ollama" {
+                m.source == "Ollama" || m.source == "Ollama CLI"
+            } else {
+                m.source.eq_ignore_ascii_case(target)
+            }
+        })
+        .collect();
+    if filtered.is_empty() && settings.provider == ZapAiProvider::Auto {
+        all.iter().collect()
+    } else {
+        filtered
+    }
 }
 
 fn probe_ollama_models(settings: &ZapAiSettings, clis: &[DetectedCli]) -> Vec<(String, String)> {
@@ -1218,5 +1274,38 @@ mod tests {
         assert_eq!(loaded.opencode, status.opencode);
         assert_eq!(loaded.clis, status.clis);
         assert_eq!(loaded.available_models, status.available_models);
+    }
+
+    #[test]
+    fn models_filter_matches_selected_cli() {
+        let clis = vec![
+            DetectedCli {
+                id: "antigravity".into(),
+                name: "Antigravity CLI".into(),
+                path: PathBuf::from("agy"),
+            },
+            DetectedCli {
+                id: "codex".into(),
+                name: "Codex CLI".into(),
+                path: PathBuf::from("codex"),
+            },
+        ];
+        let all = vec![
+            DetectedModel {
+                id: "gemini-2.5-pro".into(),
+                source: "Antigravity CLI".into(),
+            },
+            DetectedModel {
+                id: "o3".into(),
+                source: "Codex CLI".into(),
+            },
+        ];
+        let mut settings = ZapAiSettings::default();
+        assert_eq!(models_for_selection(&settings, &clis, &all).len(), 2);
+
+        settings.selected_cli = "antigravity".into();
+        let agy_only = models_for_selection(&settings, &clis, &all);
+        assert_eq!(agy_only.len(), 1);
+        assert_eq!(agy_only[0].id, "gemini-2.5-pro");
     }
 }
