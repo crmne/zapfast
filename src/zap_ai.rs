@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::backend::Waker;
 use crate::settings::{ZapAiProvider, ZapAiSettings};
@@ -21,6 +21,16 @@ pub struct ZapAiMessage {
     pub role: ZapAiRole,
     pub text: String,
     pub provider_used: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ZapAiChatContext {
+    pub chat_id: String,
+    pub chat_title: String,
+    pub transcript: String,
+    pub message_count: usize,
+    pub emoji_summary: String,
+    pub image_paths: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -498,6 +508,7 @@ pub fn spawn_ask(
     id: u64,
     settings: ZapAiSettings,
     history: Vec<ZapAiMessage>,
+    chat_context: Option<ZapAiChatContext>,
     prompt: String,
     waker: Waker,
     tx: mpsc::Sender<ZapAiEvent>,
@@ -505,19 +516,50 @@ pub fn spawn_ask(
     std::thread::Builder::new()
         .name("zap-ai-ask".to_owned())
         .spawn(move || {
-            let result = execute_prompt(&settings, &history, &prompt);
+            let result = execute_prompt(&settings, &history, chat_context.as_ref(), &prompt);
             let _ = tx.send(ZapAiEvent::Reply { id, result });
             waker.wake();
         })
         .ok();
 }
 
+fn format_chat_context_block(ctx: &ZapAiChatContext) -> String {
+    let mut out = format!(
+        "Attached WhatsApp chat: \"{}\" ({} recent messages)\n",
+        ctx.chat_title, ctx.message_count
+    );
+    if !ctx.emoji_summary.is_empty() {
+        out.push_str(&format!("Emojis & reactions seen: {}\n", ctx.emoji_summary));
+    }
+    if !ctx.image_paths.is_empty() {
+        out.push_str("Recent downloaded photos in this chat:\n");
+        for path in &ctx.image_paths {
+            out.push_str(&format!("- {}\n", path.display()));
+        }
+    }
+    if !ctx.transcript.is_empty() {
+        out.push_str("\nRecent chat transcript:\n");
+        out.push_str(&ctx.transcript);
+        out.push('\n');
+    }
+    out
+}
+
 fn execute_prompt(
     settings: &ZapAiSettings,
     history: &[ZapAiMessage],
+    chat_context: Option<&ZapAiChatContext>,
     prompt: &str,
 ) -> Result<(String, String), String> {
-    let contextual = format_prompt_with_history(history, prompt);
+    let prompt_with_chat = match chat_context {
+        Some(ctx) => format!(
+            "{}\nUser request: {}",
+            format_chat_context_block(ctx),
+            prompt
+        ),
+        None => prompt.to_owned(),
+    };
+    let contextual = format_prompt_with_history(history, &prompt_with_chat);
     let clis = discover_clis();
     match settings.provider {
         ZapAiProvider::Auto => {
@@ -563,11 +605,12 @@ fn execute_prompt(
                 .ok_or_else(|| "Antigravity CLI (agy) was not found.".to_owned())?;
             run_antigravity(&path, &contextual).map(|reply| (reply, "Antigravity CLI".to_owned()))
         }
-        ZapAiProvider::Ollama => {
-            ask_ollama(settings, history, prompt).map(|reply| (reply, "Ollama".to_owned()))
+        ZapAiProvider::Ollama => ask_ollama(settings, history, chat_context, &prompt_with_chat)
+            .map(|reply| (reply, "Ollama".to_owned())),
+        ZapAiProvider::OpenAiCompatible => {
+            ask_openai_compatible(settings, history, chat_context, &prompt_with_chat)
+                .map(|reply| (reply, "OpenAI-compatible API".to_owned()))
         }
-        ZapAiProvider::OpenAiCompatible => ask_openai_compatible(settings, history, prompt)
-            .map(|reply| (reply, "OpenAI-compatible API".to_owned())),
         ZapAiProvider::CustomModel => {
             let selected = settings
                 .selected_custom_model
@@ -586,7 +629,8 @@ fn execute_prompt(
                 &selected.api_key,
                 &selected.model_id,
                 history,
-                prompt,
+                chat_context,
+                &prompt_with_chat,
             )
             .map(|reply| (reply, label))
         }
@@ -739,19 +783,6 @@ fn run_antigravity(path: &Path, prompt: &str) -> Result<String, String> {
     Ok(reply)
 }
 
-#[derive(Serialize)]
-struct ChatMsg<'a> {
-    role: &'a str,
-    content: &'a str,
-}
-
-#[derive(Serialize)]
-struct OllamaRequest<'a> {
-    model: &'a str,
-    messages: Vec<ChatMsg<'a>>,
-    stream: bool,
-}
-
 #[derive(Deserialize)]
 struct OllamaResponse {
     message: Option<OllamaMsg>,
@@ -763,27 +794,41 @@ struct OllamaMsg {
     content: String,
 }
 
-fn build_messages<'a>(history: &'a [ZapAiMessage], prompt: &'a str) -> Vec<ChatMsg<'a>> {
-    let mut messages: Vec<ChatMsg<'a>> = history
-        .iter()
-        .map(|m| ChatMsg {
-            role: match m.role {
-                ZapAiRole::User => "user",
-                ZapAiRole::Assistant => "assistant",
-            },
-            content: &m.text,
-        })
-        .collect();
-    messages.push(ChatMsg {
-        role: "user",
-        content: prompt,
-    });
-    messages
+fn encode_chat_images(chat_context: Option<&ZapAiChatContext>) -> Vec<(String, String)> {
+    use base64::Engine as _;
+    let Some(ctx) = chat_context else {
+        return Vec::new();
+    };
+    let mut encoded = Vec::new();
+    for path in ctx.image_paths.iter().take(2) {
+        let Ok(bytes) = std::fs::read(path) else {
+            continue;
+        };
+        if bytes.is_empty() || bytes.len() > 2 * 1024 * 1024 {
+            continue;
+        }
+        let mime = match path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("png") => "image/png",
+            Some("webp") => "image/webp",
+            _ => "image/jpeg",
+        };
+        encoded.push((
+            mime.to_owned(),
+            base64::engine::general_purpose::STANDARD.encode(bytes),
+        ));
+    }
+    encoded
 }
 
 fn ask_ollama(
     settings: &ZapAiSettings,
     history: &[ZapAiMessage],
+    chat_context: Option<&ZapAiChatContext>,
     prompt: &str,
 ) -> Result<String, String> {
     let base = settings.ollama_url.trim().trim_end_matches('/');
@@ -800,12 +845,40 @@ fn ask_ollama(
         .timeout(std::time::Duration::from_secs(120))
         .build()
         .map_err(|e| e.to_string())?;
-    let body = serde_json::to_string(&OllamaRequest {
-        model,
-        messages: build_messages(history, prompt),
-        stream: false,
+    let images: Vec<String> = encode_chat_images(chat_context)
+        .into_iter()
+        .map(|(_, b64)| b64)
+        .collect();
+    let mut messages: Vec<serde_json::Value> = history
+        .iter()
+        .map(|m| {
+            serde_json::json!({
+                "role": match m.role {
+                    ZapAiRole::User => "user",
+                    ZapAiRole::Assistant => "assistant",
+                },
+                "content": m.text,
+            })
+        })
+        .collect();
+    if images.is_empty() {
+        messages.push(serde_json::json!({
+            "role": "user",
+            "content": prompt,
+        }));
+    } else {
+        messages.push(serde_json::json!({
+            "role": "user",
+            "content": prompt,
+            "images": images,
+        }));
+    }
+    let body = serde_json::json!({
+        "model": model,
+        "messages": messages,
+        "stream": false,
     })
-    .map_err(|e| e.to_string())?;
+    .to_string();
     let resp = client
         .post(&url)
         .header("Content-Type", "application/json")
@@ -824,12 +897,6 @@ fn ask_ollama(
         .map(|m| m.content.trim().to_owned())
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "Ollama returned an empty response.".to_owned())
-}
-
-#[derive(Serialize)]
-struct OpenAiRequest<'a> {
-    model: &'a str,
-    messages: Vec<ChatMsg<'a>>,
 }
 
 #[derive(Deserialize)]
@@ -865,6 +932,7 @@ pub fn normalize_openai_endpoint(endpoint: &str) -> String {
 fn ask_openai_compatible(
     settings: &ZapAiSettings,
     history: &[ZapAiMessage],
+    chat_context: Option<&ZapAiChatContext>,
     prompt: &str,
 ) -> Result<String, String> {
     ask_openai_compatible_with(
@@ -872,6 +940,7 @@ fn ask_openai_compatible(
         &settings.custom_api_key,
         &settings.model,
         history,
+        chat_context,
         prompt,
     )
 }
@@ -881,6 +950,7 @@ fn ask_openai_compatible_with(
     api_key: &str,
     model_name: &str,
     history: &[ZapAiMessage],
+    chat_context: Option<&ZapAiChatContext>,
     prompt: &str,
 ) -> Result<String, String> {
     if endpoint.trim().is_empty() {
@@ -896,11 +966,47 @@ fn ask_openai_compatible_with(
         .timeout(std::time::Duration::from_secs(120))
         .build()
         .map_err(|e| e.to_string())?;
-    let payload = serde_json::to_string(&OpenAiRequest {
-        model,
-        messages: build_messages(history, prompt),
+    let images = encode_chat_images(chat_context);
+    let mut messages: Vec<serde_json::Value> = history
+        .iter()
+        .map(|m| {
+            serde_json::json!({
+                "role": match m.role {
+                    ZapAiRole::User => "user",
+                    ZapAiRole::Assistant => "assistant",
+                },
+                "content": m.text,
+            })
+        })
+        .collect();
+    if images.is_empty() {
+        messages.push(serde_json::json!({
+            "role": "user",
+            "content": prompt,
+        }));
+    } else {
+        let mut parts = vec![serde_json::json!({
+            "type": "text",
+            "text": prompt,
+        })];
+        for (mime, b64) in images {
+            parts.push(serde_json::json!({
+                "type": "image_url",
+                "image_url": {
+                    "url": format!("data:{mime};base64,{b64}")
+                }
+            }));
+        }
+        messages.push(serde_json::json!({
+            "role": "user",
+            "content": parts,
+        }));
+    }
+    let payload = serde_json::json!({
+        "model": model,
+        "messages": messages,
     })
-    .map_err(|e| e.to_string())?;
+    .to_string();
     let mut req = client
         .post(&url)
         .header("Content-Type", "application/json")

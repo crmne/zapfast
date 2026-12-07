@@ -20,8 +20,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ui.cursor().top(),
             Stroke::new(1.0, palette.outline),
         );
+        if app.zap_ai_chat_context.is_some() {
+            chat_context_bar(app, ui, &palette);
+            ui.painter().hline(
+                ui.available_rect_before_wrap().x_range(),
+                ui.cursor().top(),
+                Stroke::new(1.0, palette.outline),
+            );
+        }
 
-        let composer_height = 74.0;
+        let composer_height = if app.zap_ai_custom_open { 232.0 } else { 112.0 };
         let body_height = (ui.available_height() - composer_height).max(80.0);
         ui.allocate_ui_with_layout(
             vec2(ui.available_width(), body_height),
@@ -156,6 +164,20 @@ fn messages_area(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                                             {
                                                 ui.ctx().copy_text(message.text.clone());
                                             }
+                                            if let Some(ctx) = &app.zap_ai_chat_context
+                                                && theme::pill_button(
+                                                    ui,
+                                                    palette,
+                                                    "Use in reply",
+                                                    false,
+                                                )
+                                                .clicked()
+                                            {
+                                                app.actions.push(Action::UseZapAiReply {
+                                                    chat: ctx.chat_id.clone(),
+                                                    text: message.text.clone(),
+                                                });
+                                            }
                                         });
                                     }
                                 });
@@ -260,12 +282,22 @@ fn empty_state(app: &mut App, ui: &mut egui::Ui, palette: &Palette, locale: crat
             theme::paragraph(ui, note, theme::regular(12.0), palette.dim);
         }
         ui.add_space(18.0);
-        ui.horizontal_wrapped(|ui| {
-            for starter in [
+        let starters: &[&str] = if app.zap_ai_chat_context.is_some() {
+            &[
+                "Analyze this chat's conversation & tone",
+                "Suggest 3 replies I can send",
+                "Analyze the photos & emojis in this chat",
+                "Summarize key points & action items",
+            ]
+        } else {
+            &[
                 "Draft a polite reply declining a meeting",
                 "Summarize these notes into bullet points",
                 "Translate this message to Spanish",
-            ] {
+            ]
+        };
+        ui.horizontal_wrapped(|ui| {
+            for &starter in starters {
                 if theme::pill_button(ui, palette, starter, false).clicked() {
                     app.actions.push(Action::SendZapAiPrompt(starter.to_owned()));
                 }
@@ -274,10 +306,277 @@ fn empty_state(app: &mut App, ui: &mut egui::Ui, palette: &Palette, locale: crat
     });
 }
 
+fn chat_context_bar(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
+    let Some(ctx) = &app.zap_ai_chat_context else {
+        return;
+    };
+    let info = format!(
+        "Chat: {}  ·  {} msgs  ·  {} photos",
+        ctx.chat_title,
+        ctx.message_count,
+        ctx.image_paths.len()
+    );
+    Frame::new()
+        .fill(palette.surface)
+        .inner_margin(Margin::symmetric(16, 6))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                theme::text(ui, info, theme::medium(12.0), palette.accent);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::pill_button(ui, palette, "Detach", false).clicked() {
+                        app.actions.push(Action::DetachZapAiChat);
+                    }
+                });
+            });
+        });
+}
+
 fn composer(app: &mut App, ui: &mut egui::Ui, palette: &Palette, locale: crate::i18n::Locale) {
     Frame::new()
-        .inner_margin(Margin::symmetric(16, 12))
+        .inner_margin(Margin::symmetric(16, 10))
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            // Model / CLI / Custom Model selector bar (Codex / Claude Code / Antigravity style).
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let provider_label = match app.settings.zap_ai.provider {
+                    crate::settings::ZapAiProvider::Auto => {
+                        if app.settings.zap_ai.selected_cli.is_empty() {
+                            "Auto (Detected CLIs)".to_owned()
+                        } else {
+                            app.zap_ai_cli
+                                .clis
+                                .iter()
+                                .find(|c| c.id == app.settings.zap_ai.selected_cli)
+                                .map(|c| c.name.clone())
+                                .unwrap_or_else(|| app.settings.zap_ai.selected_cli.clone())
+                        }
+                    }
+                    crate::settings::ZapAiProvider::CustomModel => app
+                        .settings
+                        .zap_ai
+                        .selected_custom_model
+                        .and_then(|i| app.settings.zap_ai.custom_models.get(i))
+                        .map(|m| {
+                            if m.name.trim().is_empty() {
+                                m.model_id.clone()
+                            } else {
+                                m.name.clone()
+                            }
+                        })
+                        .unwrap_or_else(|| "Custom Model".to_owned()),
+                    other => other.label().to_owned(),
+                };
+                let mut picked_provider: Option<(
+                    crate::settings::ZapAiProvider,
+                    String,
+                    Option<usize>,
+                )> = None;
+                egui::ComboBox::from_id_salt("zap-ai-bar-provider")
+                    .selected_text(provider_label)
+                    .show_ui(ui, |ui| {
+                        let is_auto = app.settings.zap_ai.provider
+                            == crate::settings::ZapAiProvider::Auto
+                            && app.settings.zap_ai.selected_cli.is_empty();
+                        if ui
+                            .selectable_label(is_auto, "Auto (Detected CLIs)")
+                            .clicked()
+                        {
+                            picked_provider =
+                                Some((crate::settings::ZapAiProvider::Auto, String::new(), None));
+                        }
+                        for cli in &app.zap_ai_cli.clis {
+                            let active = app.settings.zap_ai.provider
+                                == crate::settings::ZapAiProvider::Auto
+                                && app.settings.zap_ai.selected_cli == cli.id;
+                            if ui.selectable_label(active, &cli.name).clicked() {
+                                picked_provider = Some((
+                                    crate::settings::ZapAiProvider::Auto,
+                                    cli.id.clone(),
+                                    None,
+                                ));
+                            }
+                        }
+                        ui.separator();
+                        for p in [
+                            crate::settings::ZapAiProvider::Ollama,
+                            crate::settings::ZapAiProvider::OpenAiCompatible,
+                        ] {
+                            if ui
+                                .selectable_label(app.settings.zap_ai.provider == p, p.label())
+                                .clicked()
+                            {
+                                picked_provider = Some((p, String::new(), None));
+                            }
+                        }
+                        if !app.settings.zap_ai.custom_models.is_empty() {
+                            ui.separator();
+                            for (idx, m) in app.settings.zap_ai.custom_models.iter().enumerate() {
+                                let label = if m.name.trim().is_empty() {
+                                    format!("Custom: {}", m.model_id)
+                                } else {
+                                    format!("Custom: {} ({})", m.name, m.model_id)
+                                };
+                                let active = app.settings.zap_ai.provider
+                                    == crate::settings::ZapAiProvider::CustomModel
+                                    && app.settings.zap_ai.selected_custom_model == Some(idx);
+                                if ui.selectable_label(active, label).clicked() {
+                                    picked_provider = Some((
+                                        crate::settings::ZapAiProvider::CustomModel,
+                                        String::new(),
+                                        Some(idx),
+                                    ));
+                                }
+                            }
+                        }
+                    });
+                if let Some((provider, cli_id, custom_idx)) = picked_provider {
+                    app.settings.zap_ai.provider = provider;
+                    app.settings.zap_ai.selected_cli = cli_id;
+                    app.settings.zap_ai.selected_custom_model = custom_idx;
+                    if let Some(idx) = custom_idx
+                        && let Some(m) = app.settings.zap_ai.custom_models.get(idx)
+                    {
+                        app.settings.zap_ai.model = m.model_id.clone();
+                    }
+                    app.mark_settings_dirty();
+                }
+
+                let model_label = if app.settings.zap_ai.model.trim().is_empty() {
+                    "Model: Default".to_owned()
+                } else {
+                    format!("Model: {}", app.settings.zap_ai.model.trim())
+                };
+                let mut picked_model: Option<Option<String>> = None;
+                egui::ComboBox::from_id_salt("zap-ai-bar-model")
+                    .selected_text(model_label)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(
+                                app.settings.zap_ai.model.trim().is_empty(),
+                                "Default (auto)",
+                            )
+                            .clicked()
+                        {
+                            picked_model = Some(None);
+                        }
+                        for m in &app.zap_ai_cli.available_models {
+                            let label = format!("{} ({})", m.id, m.source);
+                            if ui
+                                .selectable_label(app.settings.zap_ai.model == m.id, label)
+                                .clicked()
+                            {
+                                picked_model = Some(Some(m.id.clone()));
+                            }
+                        }
+                    });
+                if let Some(choice) = picked_model {
+                    match choice {
+                        None => app.settings.zap_ai.model.clear(),
+                        Some(id) => app.settings.zap_ai.model = id,
+                    }
+                    app.mark_settings_dirty();
+                }
+
+                if theme::pill_button(
+                    ui,
+                    palette,
+                    if app.zap_ai_custom_open {
+                        "Close custom"
+                    } else {
+                        "+ Custom model"
+                    },
+                    app.zap_ai_custom_open,
+                )
+                .clicked()
+                {
+                    app.zap_ai_custom_open = !app.zap_ai_custom_open;
+                }
+                if theme::icon_button(
+                    ui,
+                    Icon::Refresh,
+                    15.0,
+                    palette.dim,
+                    palette.text,
+                    "Scan AI CLIs & models",
+                )
+                .clicked()
+                    && !app.zap_ai_cli.bootstrapping
+                {
+                    app.actions.push(Action::ScanZapAi);
+                }
+            });
+
+            if app.zap_ai_custom_open {
+                Frame::new()
+                    .fill(palette.surface)
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut app.zap_ai_draft_name)
+                                    .hint_text("Name (optional)")
+                                    .desired_width(140.0),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut app.zap_ai_draft_url)
+                                    .hint_text("Base URL (https://api.openai.com/v1)")
+                                    .desired_width(240.0),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut app.zap_ai_draft_key)
+                                    .password(true)
+                                    .hint_text("API Key (sk-…)")
+                                    .desired_width(180.0),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut app.zap_ai_draft_model_id)
+                                    .hint_text("Model ID (e.g. gpt-4o-mini)")
+                                    .desired_width(160.0),
+                            );
+                            let can_save = !app.zap_ai_draft_url.trim().is_empty()
+                                && !app.zap_ai_draft_model_id.trim().is_empty();
+                            if ui
+                                .add_enabled(can_save, egui::Button::new("Save & Use"))
+                                .clicked()
+                            {
+                                let model_id = std::mem::take(&mut app.zap_ai_draft_model_id)
+                                    .trim()
+                                    .to_owned();
+                                let entry = crate::settings::CustomAiModel {
+                                    name: std::mem::take(&mut app.zap_ai_draft_name)
+                                        .trim()
+                                        .to_owned(),
+                                    url: std::mem::take(&mut app.zap_ai_draft_url)
+                                        .trim()
+                                        .to_owned(),
+                                    api_key: std::mem::take(&mut app.zap_ai_draft_key)
+                                        .trim()
+                                        .to_owned(),
+                                    model_id: model_id.clone(),
+                                };
+                                app.settings.zap_ai.custom_models.push(entry);
+                                let idx = app.settings.zap_ai.custom_models.len() - 1;
+                                app.settings.zap_ai.selected_custom_model = Some(idx);
+                                app.settings.zap_ai.provider =
+                                    crate::settings::ZapAiProvider::CustomModel;
+                                app.settings.zap_ai.model = model_id;
+                                app.zap_ai_custom_open = false;
+                                app.mark_settings_dirty();
+                                app.actions.push(Action::ScanZapAi);
+                            }
+                        });
+                    });
+            }
+
+            let hint = match &app.zap_ai_chat_context {
+                Some(ctx) => format!("Ask Zap AI about {}…", ctx.chat_title),
+                None => gettext(locale, "Ask Zap AI…").into_owned(),
+            };
             let mut send = false;
             ui.horizontal(|ui| {
                 let field_width = (ui.available_width() - 48.0).max(120.0);
@@ -289,7 +588,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, palette: &Palette, locale: crate::
                         let output = egui::TextEdit::multiline(&mut app.zap_ai_input)
                             .id(egui::Id::unique("zap-ai-composer"))
                             .hint_text(
-                                egui::RichText::new(gettext(locale, "Ask Zap AI…"))
+                                egui::RichText::new(hint)
                                     .color(palette.dim)
                                     .font(theme::regular(14.0)),
                             )

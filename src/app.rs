@@ -981,6 +981,8 @@ pub struct App {
     pub zap_ai_busy: bool,
     zap_ai_request_id: u64,
     pub zap_ai_cli: crate::zap_ai::CliStatus,
+    pub zap_ai_chat_context: Option<crate::zap_ai::ZapAiChatContext>,
+    pub zap_ai_custom_open: bool,
     pub zap_ai_draft_name: String,
     pub zap_ai_draft_url: String,
     pub zap_ai_draft_key: String,
@@ -1873,6 +1875,8 @@ impl App {
             zap_ai_busy: false,
             zap_ai_request_id: 0,
             zap_ai_cli: crate::zap_ai::CliStatus::default(),
+            zap_ai_chat_context: None,
+            zap_ai_custom_open: false,
             zap_ai_draft_name: String::new(),
             zap_ai_draft_url: String::new(),
             zap_ai_draft_key: String::new(),
@@ -3282,6 +3286,117 @@ impl App {
         match self.chat(id) {
             Some(chat) => self.chat_title(chat),
             None => self.display_name(id),
+        }
+    }
+
+    /// Collects recent messages, reactions/emojis, and downloaded photo paths
+    /// from the open chat for Zap AI analysis and reply drafting.
+    pub fn build_zap_ai_chat_context(&self, chat_id: &str) -> crate::zap_ai::ZapAiChatContext {
+        use std::collections::BTreeMap;
+        let chat_title = self.chat_title_of(chat_id);
+        let relevant: Vec<&crate::model::Message> = self
+            .conversations
+            .get(chat_id)
+            .map(|conv| {
+                conv.messages
+                    .iter()
+                    .rev()
+                    .take(40)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut lines = Vec::new();
+        let mut emoji_counts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut image_paths = Vec::new();
+
+        for msg in &relevant {
+            let who = if msg.from_me {
+                "Me".to_owned()
+            } else if let Some(name) = msg.sender_name.as_deref().filter(|s| !s.trim().is_empty()) {
+                name.to_owned()
+            } else {
+                chat_title.clone()
+            };
+            let body = match &msg.content {
+                crate::model::Content::Text { text, .. }
+                | crate::model::Content::Interactive { text, .. } => text.clone(),
+                crate::model::Content::Image { caption, media, .. } => {
+                    if let Some(path) = &media.path
+                        && path.is_file()
+                    {
+                        image_paths.push(path.clone());
+                    }
+                    match caption.as_deref().filter(|c| !c.trim().is_empty()) {
+                        Some(cap) => format!("[Photo: {cap}]"),
+                        None => "[Photo]".to_owned(),
+                    }
+                }
+                crate::model::Content::Video { caption, gif, .. } => {
+                    let tag = if *gif { "GIF" } else { "Video" };
+                    match caption.as_deref().filter(|c| !c.trim().is_empty()) {
+                        Some(cap) => format!("[{tag}: {cap}]"),
+                        None => format!("[{tag}]"),
+                    }
+                }
+                crate::model::Content::Audio { voice_note, .. } => {
+                    if *voice_note {
+                        "[Voice note]".to_owned()
+                    } else {
+                        "[Audio]".to_owned()
+                    }
+                }
+                crate::model::Content::Document {
+                    file_name, caption, ..
+                } => match caption.as_deref().filter(|c| !c.trim().is_empty()) {
+                    Some(cap) => format!("[Document {file_name}: {cap}]"),
+                    None => format!("[Document {file_name}]"),
+                },
+                crate::model::Content::Sticker { .. } => "[Sticker]".to_owned(),
+                _ => "[Message]".to_owned(),
+            };
+            for ch in body.chars() {
+                if ('\u{1F300}'..='\u{1FAFF}').contains(&ch)
+                    || ('\u{2600}'..='\u{27BF}').contains(&ch)
+                {
+                    *emoji_counts.entry(ch.to_string()).or_insert(0) += 1;
+                }
+            }
+            let mut line = format!("{who}: {body}");
+            if !msg.reactions.is_empty() {
+                let mut rx = Vec::new();
+                for r in &msg.reactions {
+                    *emoji_counts.entry(r.emoji.clone()).or_insert(0) += 1;
+                    rx.push(r.emoji.clone());
+                }
+                line.push_str(&format!(" [reactions: {}]", rx.join(" ")));
+            }
+            lines.push(line);
+        }
+
+        // Keep up to 3 most recent downloaded photos.
+        if image_paths.len() > 3 {
+            image_paths = image_paths.split_off(image_paths.len() - 3);
+        }
+        let mut emojis: Vec<(String, usize)> = emoji_counts.into_iter().collect();
+        emojis.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let emoji_summary = emojis
+            .into_iter()
+            .take(12)
+            .map(|(e, c)| format!("{e}×{c}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        crate::zap_ai::ZapAiChatContext {
+            chat_id: chat_id.to_owned(),
+            chat_title,
+            transcript: lines.join("\n"),
+            message_count: relevant.len(),
+            emoji_summary,
+            image_paths,
         }
     }
 
@@ -10391,6 +10506,27 @@ impl App {
                 }
                 self.account_mut().mark_settings_dirty();
             }
+            Action::OpenZapAiForChat(chat_id) => {
+                let switching_chat = self
+                    .zap_ai_chat_context
+                    .as_ref()
+                    .is_none_or(|c| c.chat_id != chat_id);
+                if switching_chat {
+                    self.zap_ai_messages.clear();
+                    self.zap_ai_busy = false;
+                    self.zap_ai_request_id = self.zap_ai_request_id.wrapping_add(1);
+                }
+                self.zap_ai_chat_context = Some(self.build_zap_ai_chat_context(&chat_id));
+                self.page = Page::ZapAi;
+            }
+            Action::DetachZapAiChat => {
+                self.zap_ai_chat_context = None;
+            }
+            Action::UseZapAiReply { chat, text } => {
+                self.composer = text;
+                self.open_chat(chat);
+                self.page = Page::Chats;
+            }
             Action::SendZapAiPrompt(prompt) => {
                 let prompt = prompt.trim().to_owned();
                 if !prompt.is_empty() && !self.zap_ai_busy {
@@ -10406,6 +10542,7 @@ impl App {
                         self.zap_ai_request_id,
                         self.settings.zap_ai.clone(),
                         history,
+                        self.zap_ai_chat_context.clone(),
                         prompt,
                         self.waker.clone(),
                         self.zap_ai_tx.clone(),

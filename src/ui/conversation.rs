@@ -477,14 +477,14 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                     0.0
                 };
                 let extra = room.right + caption_gap(room.right);
-                let buttons = if narrow { 3.0 } else { 2.0 } + call_buttons;
+                let buttons = if narrow { 4.0 } else { 3.0 } + call_buttons;
                 // In a narrow pane, or on vibrant glass, which takes more room,
                 // Search and the call buttons go into More rather than push
                 // the name under them.
                 let folded = !header_fits(ui.available_width(), buttons, extra, palette.vibrant())
                     && !call_here;
                 let (buttons, call_buttons) = if folded {
-                    (buttons - call_buttons - 1.0, 0.0)
+                    (buttons - call_buttons - 2.0, 0.0)
                 } else {
                     (buttons, call_buttons)
                 };
@@ -690,6 +690,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                         ui,
                         &[
                             search_label.as_ref(),
+                            "Ask Zap AI",
                             voice_call_label.as_ref(),
                             video_call_label.as_ref(),
                             info_label.as_ref(),
@@ -715,6 +716,14 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                         .frame(widgets::menu_frame(&palette))
                         .show(|ui| {
                             if folded {
+                                if widgets::menu_item(
+                                    ui,
+                                    &palette,
+                                    Some(Icon::Sparkles),
+                                    "Ask Zap AI",
+                                ) {
+                                    app.actions.push(Action::OpenZapAiForChat(chat.id.clone()));
+                                }
                                 if widgets::menu_item(
                                     ui,
                                     &palette,
@@ -935,6 +944,25 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                             } else {
                                 Action::OpenChatSearch
                             });
+                        }
+                        if palette.vibrant() {
+                            ui.add_space(BUTTON_GAP);
+                        }
+                        let ai_glass = ui.painter().add(egui::Shape::Noop);
+                        let ai_btn = theme::icon_button(
+                            ui,
+                            Icon::Sparkles,
+                            18.0,
+                            palette.accent,
+                            palette.text,
+                            "Ask Zap AI about this chat",
+                        );
+                        if palette.vibrant() {
+                            ui.painter()
+                                .set(ai_glass, glass_button(&palette, ai_btn.rect));
+                        }
+                        if ai_btn.clicked() {
+                            app.actions.push(Action::OpenZapAiForChat(chat.id.clone()));
                         }
                     }
                     // A narrow window shows the list or the chat, not both;
