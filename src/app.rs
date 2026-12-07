@@ -3584,14 +3584,20 @@ impl App {
             };
         }
         let number_name = |name: &str| crate::model::is_number_only(name.trim_start_matches('~'));
-        let name = self.display_name_or(id, hint.filter(|name| !number_name(name)));
+        let unknown = crate::i18n::gettext(self.locale, "Unknown");
+        let mut name = self.display_name_or(id, hint.filter(|name| !number_name(name)));
+        if id != sender && (name == unknown || number_name(&name)) {
+            let original = self.display_name(sender);
+            if original != unknown && !number_name(&original) {
+                name = original;
+            }
+        }
         let identity = settings
             .and_then(|settings| settings.member_identities.as_ref())
             .and_then(|members| members.get(id));
         let username = identity.and_then(|identity| identity.username.clone());
         let phone = crate::model::phone_of(id)
             .filter(|_| identity.is_some_and(|identity| identity.phone_visible));
-        let unknown = crate::i18n::gettext(self.locale, "Unknown");
         if name == unknown || number_name(&name) {
             SenderLabels {
                 name: username
@@ -29272,6 +29278,54 @@ mod name_tests {
                 label.detail.is_none(),
                 "saved contacts do not show usernames"
             );
+        }
+    }
+
+    #[test]
+    fn group_sender_keeps_privacy_id_profile_names_without_exposing_phone_numbers() {
+        use crate::model::{GroupMemberIdentity, GroupSettings};
+        for profile in [Some("Original profile"), Some("15550000009"), None] {
+            let mut app = app();
+            let sender = "900@lid";
+            let phone = "15550000009@s.whatsapp.net";
+            app.contacts.insert(
+                sender.into(),
+                Contact {
+                    id: sender.into(),
+                    full_name: None,
+                    first_name: None,
+                    push_name: profile.map(str::to_owned),
+                    saved: false,
+                },
+            );
+            let mut chat = Chat::new("fixture@g.us".into(), "Group".into());
+            chat.group_settings = Some(GroupSettings {
+                member_aliases: [(sender.into(), phone.into())].into(),
+                member_identities: Some(
+                    [(
+                        phone.into(),
+                        GroupMemberIdentity {
+                            username: Some("@fixture".into()),
+                            phone_visible: false,
+                        },
+                    )]
+                    .into(),
+                ),
+                ..Default::default()
+            });
+            let label = app.group_sender_labels(&chat, sender, None);
+            if profile == Some("Original profile") {
+                assert_eq!(label.name, "~Original profile");
+                assert_eq!(label.detail.as_deref(), Some("@fixture"));
+            } else {
+                assert_eq!(label.name, "@fixture");
+                assert!(label.detail.is_none());
+            }
+            app.chats
+                .push(Chat::new(phone.into(), "Mapped profile".into()));
+            let label = app.group_sender_labels(&chat, sender, None);
+            assert_eq!(label.name, "Mapped profile");
+            assert_eq!(label.detail.as_deref(), Some("@fixture"));
         }
     }
 
