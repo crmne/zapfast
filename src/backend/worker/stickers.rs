@@ -1116,7 +1116,17 @@ impl Worker {
                 let prepared =
                     prepare_sticker_pack(locale, &client, pack.name, publisher, pack.stickers)
                         .await?;
-                file_outbound(&client, &chat, &me, &media, prepared, None, Vec::new()).await
+                file_outbound(
+                    &client,
+                    &chat,
+                    &me,
+                    &media,
+                    prepared,
+                    None,
+                    Vec::new(),
+                    None,
+                )
+                .await
             }
             .await;
             match outcome {

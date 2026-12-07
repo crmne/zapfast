@@ -12965,7 +12965,7 @@ impl Worker {
                         return Err(UPLOAD_CANCELLED.to_owned());
                     }
                     quoted_outbound(
-                        &client, &chat, &me, &dir, prepared, caption, mentions, quote,
+                        &client, &chat, &me, &dir, prepared, caption, mentions, quote, None,
                     )
                     .await
                 }
@@ -13080,7 +13080,7 @@ impl Worker {
                     return Err(UPLOAD_CANCELLED.to_owned());
                 }
                 quoted_outbound(
-                    &client, &chat, &me, &dir, prepared, caption, mentions, quote,
+                    &client, &chat, &me, &dir, prepared, caption, mentions, quote, None,
                 )
                 .await
             }
@@ -13153,7 +13153,7 @@ impl Worker {
                 .await
                 .map_err(|error| error.to_string())??;
                 let prepared = prepare_voice(&client, bytes, seconds, waveform, context).await?;
-                file_outbound(&client, &chat, &me, &dir, prepared, None, Vec::new()).await
+                file_outbound(&client, &chat, &me, &dir, prepared, None, Vec::new(), None).await
             }
             .await;
             match outcome {
@@ -13234,41 +13234,117 @@ impl Worker {
             self.refuse(chat, quoting, Unsent::Sticker, Refusal::Offline);
             return;
         };
+        // The sticker shows in the chat at once, with its clock, under the id
+        // its upload goes out with; the upload then only settles that row.
+        let id = client.generate_message_id().into_string();
+        let shown = quote.as_ref().map(|(_, shown)| shown.clone());
+        let (bytes, shape) = match self.stage_sticker(&chat, &id, &path, shown) {
+            Ok(staged) => staged,
+            Err(error) => {
+                self.emit(Event::Error(
+                    crate::i18n::gettext(self.locale, "Could not send the sticker: {error}")
+                        .replace("{error}", &failure_text(self.locale, &error)),
+                ));
+                return;
+            }
+        };
         let commands = self.commands.clone();
         let dir = self.dirs.media_cache_dir();
         let me = self.me();
-        let locale = self.locale;
+        // Stickers picked in a row go out in the order they were picked,
+        // which is the order the chat already shows them in.
+        let (previous, turn) = self.send_turn(&chat);
 
         tokio::spawn(async move {
             let outcome = async {
-                let bytes = tokio::fs::read(&path)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let prepared = prepare_sticker(&client, bytes).await?;
-                quoted_outbound(&client, &chat, &me, &dir, prepared, None, Vec::new(), quote).await
+                let prepared = prepare_sticker(&client, bytes, shape).await?;
+                quoted_outbound(
+                    &client,
+                    &chat,
+                    &me,
+                    &dir,
+                    prepared,
+                    None,
+                    Vec::new(),
+                    quote,
+                    Some(id.clone()),
+                )
+                .await
             }
             .await;
+            if let Some(previous) = previous {
+                let _ = previous.await;
+            }
             match outcome {
                 Ok((row, raw)) => {
                     let _ = commands.send(Command::Outbound {
                         chat,
                         row: Box::new(row),
                         raw,
-                        turn: None,
+                        turn: Some(turn),
                     });
                 }
+                // The staged row turns into "Not sent"; dropping the turn
+                // lets the next sticker go.
                 Err(error) => {
                     let _ = commands.send(Command::Sent {
                         chat,
-                        id: String::new(),
-                        error: Some(
-                            crate::i18n::gettext(locale, "Could not send the sticker: {error}")
-                                .replace("{error}", &failure_text(locale, &error.to_string())),
-                        ),
+                        id,
+                        error: Some(error),
                     });
                 }
             }
         });
+    }
+
+    /// Stores a picked sticker as a message waiting to be sent, under `id`,
+    /// from a copy in the media cache at the path its upload will write, so
+    /// the bubble neither waits for the upload nor depends on the picker's
+    /// file. Returns the sticker's bytes and shape for the upload.
+    fn stage_sticker(
+        &mut self,
+        chat: &str,
+        id: &str,
+        path: &Path,
+        quoted: Option<Quoted>,
+    ) -> Result<(Vec<u8>, StickerShape), String> {
+        let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+        let shape = sticker_shape(&bytes)?;
+        let dir = self.dirs.media_cache_dir();
+        let cached = media_path(&dir, chat, id, STICKER_MIME, None);
+        std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        std::fs::write(&cached, &bytes).map_err(|error| error.to_string())?;
+        let mut media = media(
+            Some(&STICKER_MIME.to_owned()),
+            Some(bytes.len() as u64),
+            Some(shape.width),
+            Some(shape.height),
+        );
+        media.path = Some(cached);
+        let row = Message {
+            id: id.to_owned(),
+            chat: chat.to_owned(),
+            sender: self.me(),
+            sender_name: None,
+            from_me: true,
+            timestamp: crate::util::now(),
+            content: Content::Sticker {
+                media,
+                animated: shape.animated,
+            },
+            status: Delivery::Pending,
+            delivered_at: None,
+            read_at: None,
+            quoted,
+            reactions: Vec::new(),
+            history_order: None,
+            edited: false,
+            mentions: Vec::new(),
+            forwarded: false,
+            thumbnail: None,
+        };
+        self.store_message(row, None, None);
+        Ok((bytes, shape))
     }
 
     /// Dispatches a selected GIF with its explicit quote and returns both on refusal.
@@ -13311,7 +13387,18 @@ impl Worker {
                     video.width = Some(gif.width);
                     video.height = Some(gif.height);
                 }
-                quoted_outbound(&client, &chat, &me, &dir, prepared, None, Vec::new(), quote).await
+                quoted_outbound(
+                    &client,
+                    &chat,
+                    &me,
+                    &dir,
+                    prepared,
+                    None,
+                    Vec::new(),
+                    quote,
+                    None,
+                )
+                .await
             }
             .await;
             match outcome {
@@ -13356,6 +13443,14 @@ impl Worker {
             None => None,
         };
         let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(&chat)) else {
+            // A sticker's row is shown before its upload; without this it
+            // would keep its clock. Other attachments have no row yet.
+            if let Ok(true) =
+                self.archive
+                    .set_status(&chat, &row.id, Delivery::Failed, crate::util::now())
+            {
+                self.emit_message(&chat, &row.id);
+            }
             self.emit(Event::Error(
                 crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
             ));
@@ -15278,20 +15373,41 @@ async fn prepare_document(
     })
 }
 
-/// Uploads a WebP sticker and builds its message without a library builder.
-async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, String> {
-    let (animated, width, height) = tokio::task::spawn_blocking({
-        let bytes = bytes.clone();
-        move || {
-            let decoder = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(&bytes))
-                .map_err(|error| error.to_string())?;
-            let animated = decoder.has_animation();
-            let (width, height) = image::ImageDecoder::dimensions(&decoder);
-            Ok::<_, String>((animated, width, height))
-        }
+/// What the chat and the sticker message say about a WebP sticker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StickerShape {
+    animated: bool,
+    width: u32,
+    height: u32,
+}
+
+const STICKER_MIME: &str = "image/webp";
+
+/// Reads a WebP sticker's size and whether it moves from its headers,
+/// without decoding its frames.
+fn sticker_shape(bytes: &[u8]) -> Result<StickerShape, String> {
+    let decoder = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(bytes))
+        .map_err(|error| error.to_string())?;
+    let animated = decoder.has_animation();
+    let (width, height) = image::ImageDecoder::dimensions(&decoder);
+    Ok(StickerShape {
+        animated,
+        width,
+        height,
     })
-    .await
-    .map_err(|error| error.to_string())??;
+}
+
+/// Uploads a WebP sticker and builds its message without a library builder.
+async fn prepare_sticker(
+    client: &Client,
+    bytes: Vec<u8>,
+    shape: StickerShape,
+) -> Result<Prepared, String> {
+    let StickerShape {
+        animated,
+        width,
+        height,
+    } = shape;
     let upload = client
         .upload(bytes.clone(), MediaType::Sticker, UploadOptions::default())
         .await
@@ -15569,9 +15685,11 @@ async fn quoted_outbound(
     caption: Option<String>,
     mentions: Vec<String>,
     quote: Option<(wa::ContextInfo, Quoted)>,
+    id: Option<String>,
 ) -> Result<(Message, Vec<u8>), String> {
     let shown = attach_quote(&mut prepared.message, quote)?;
-    let (mut row, raw) = file_outbound(client, chat, me, dir, prepared, caption, mentions).await?;
+    let (mut row, raw) =
+        file_outbound(client, chat, me, dir, prepared, caption, mentions, id).await?;
     row.quoted = shown;
     Ok((row, raw))
 }
@@ -15670,6 +15788,7 @@ fn attachment_archive_raw(message: &wa::Message) -> Vec<u8> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn file_outbound(
     client: &Client,
     chat: &str,
@@ -15678,6 +15797,7 @@ pub(super) async fn file_outbound(
     mut prepared: Prepared,
     caption: Option<String>,
     mentions: Vec<String>,
+    id: Option<String>,
 ) -> Result<(Message, Vec<u8>), String> {
     if let Some(caption) = caption.filter(|caption| !caption.trim().is_empty()) {
         match &mut prepared.content {
@@ -15697,7 +15817,8 @@ pub(super) async fn file_outbound(
         }
     }
     add_mentions(&mut prepared.message, &mentions);
-    let id = client.generate_message_id().into_string();
+    // A row already shown under an id (a sticker) is settled under that id.
+    let id = id.unwrap_or_else(|| client.generate_message_id().into_string());
     let mut content = prepared.content;
     let thumbnail = if prepared.message.is_view_once() {
         let once = crate::model::OnceMedia::of(&content)
@@ -20132,6 +20253,7 @@ mod tests {
                 Some("Caption".into()),
                 vec!["15559876543@s.whatsapp.net".into()],
                 Some((context.clone(), quote.clone())),
+                None,
             )
             .await
             .unwrap();
@@ -22438,6 +22560,96 @@ mod receipt_tests {
             Event::ForwardLimit { from_chat, messages, limit: 1 }
                 if from_chat == PEER && messages == ["many"]
         )));
+    }
+
+    /// A sticker file as the picker hands it over, outside the media cache.
+    fn picked_sticker(worker: &Worker) -> PathBuf {
+        let mut bytes = Vec::new();
+        let picture = image::RgbaImage::from_pixel(8, 6, image::Rgba([0, 0, 255, 255]));
+        image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
+            .encode(&picture, 8, 6, image::ExtendedColorType::Rgba8)
+            .expect("encodes");
+        let dir = worker.dirs.media_cache_dir().with_file_name("picker");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("picked.webp");
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    /// A picked sticker is in the chat, waiting, before its upload starts,
+    /// and its bubble reads a copy of its own rather than the picker's file.
+    #[tokio::test]
+    async fn a_picked_sticker_shows_at_once_from_its_own_copy() {
+        let (mut worker, events, _inbox, _wa) = worker();
+        let picked = picked_sticker(&worker);
+        let (bytes, shape) = worker
+            .stage_sticker(PEER, "sticker", &picked, None)
+            .expect("stages");
+        assert_eq!(
+            shape,
+            StickerShape {
+                animated: false,
+                width: 8,
+                height: 6
+            }
+        );
+        let row = worker
+            .archive
+            .message(PEER, "sticker")
+            .unwrap()
+            .expect("stored before any upload");
+        assert!(row.from_me);
+        assert_eq!(row.status, Delivery::Pending);
+        let Content::Sticker { media, .. } = &row.content else {
+            panic!("a sticker, not {:?}", row.content);
+        };
+        let shown = media.path.clone().expect("drawn from a file");
+        assert_ne!(shown, picked);
+        std::fs::remove_file(&picked).unwrap();
+        assert_eq!(
+            std::fs::read(&shown).unwrap(),
+            bytes,
+            "the bubble outlives the picker's file"
+        );
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::Messages { messages, .. } if messages.iter().any(|message| message.id == "sticker")
+        )));
+    }
+
+    /// An upload that fails turns the sticker already shown into "Not sent",
+    /// under the id it was shown with.
+    #[tokio::test]
+    async fn a_sticker_whose_upload_fails_is_marked_not_sent() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        let picked = picked_sticker(&worker);
+        worker
+            .stage_sticker(PEER, "sticker", &picked, None)
+            .expect("stages");
+        worker
+            .handle_command(Command::Sent {
+                chat: PEER.into(),
+                id: "sticker".into(),
+                error: Some("upload failed".into()),
+            })
+            .await;
+        let row = worker.archive.message(PEER, "sticker").unwrap().unwrap();
+        assert_eq!(row.status, Delivery::Failed);
+    }
+
+    /// A sticker whose upload finishes after the link dropped does not keep
+    /// its clock forever.
+    #[tokio::test]
+    async fn a_sticker_uploaded_after_the_link_dropped_is_marked_not_sent() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        let picked = picked_sticker(&worker);
+        worker
+            .stage_sticker(PEER, "sticker", &picked, None)
+            .expect("stages");
+        let shown = worker.archive.message(PEER, "sticker").unwrap().unwrap();
+        worker.outbound(PEER.into(), shown, Vec::new(), None);
+        let row = worker.archive.message(PEER, "sticker").unwrap().unwrap();
+        assert_eq!(row.status, Delivery::Failed);
     }
 
     /// A batch belongs to the session that was sending it. The proxy-change
