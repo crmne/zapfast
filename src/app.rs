@@ -18994,10 +18994,23 @@ mod tests {
             assert_eq!(asked.indicator, None, "no busy indicator is drawn");
             asked.delay
         };
+        // Idle asks for nothing, except on Windows, which reads the panel's
+        // colour for the tray icon every few seconds since it sends no signal
+        // for it (#518).
+        let idle = |delay: Option<Duration>| match delay {
+            None => true,
+            Some(delay) => {
+                cfg!(windows) && delay > SETTINGS_SAVE_DELAY && delay <= TRAY_COLOUR_EVERY
+            }
+        };
         // A new context asks for a couple of passes of its own at first.
-        let settled = (0..4).any(|_| tick(&mut app).is_none());
+        let settled = (0..4).any(|_| idle(tick(&mut app)));
         assert!(settled, "nothing due, so the context settles");
-        assert_eq!(tick(&mut app), None, "nothing due, so no repaint is asked");
+        let delay = tick(&mut app);
+        assert!(
+            idle(delay),
+            "nothing due, so no repaint is asked: {delay:?}"
+        );
         app.settings_dirty = true;
         app.last_settings_save = Instant::now();
         let delay = tick(&mut app).expect("the save asked for a repaint");
