@@ -3026,6 +3026,35 @@ impl App {
             .is_some_and(|(chat, _)| self.open_chat.as_deref() == Some(chat.as_str()))
     }
 
+    /// The run of statuses the viewer shows, oldest first, if any.
+    fn shown_run(&self) -> Option<Vec<crate::model::StatusUpdate>> {
+        let sender = self.status_viewer.as_ref()?;
+        crate::ui::updates::grouped(&self.statuses)
+            .into_iter()
+            .find(|group| &group.sender == sender)
+            .map(|group| group.statuses)
+            .filter(|run| !run.is_empty())
+    }
+
+    /// The id of the status the viewer shows, if any.
+    fn shown_status_id(&self) -> Option<String> {
+        let run = self.shown_run()?;
+        let index = self.status_index.min(run.len() - 1);
+        run.get(index).map(|status| status.id.clone())
+    }
+
+    /// Whether the person sees the Updates viewer now: the account is on
+    /// screen, the window is shown and focused (it is not while the app is
+    /// locked), and the viewer is not behind the composer.
+    fn status_viewer_seen(&self) -> bool {
+        !self.events_hidden
+            && !self.window_hidden
+            && self.window_focused
+            && self.page == Page::Updates
+            && !self.status_composing
+            && self.status_viewer.is_some()
+    }
+
     pub fn current_chat(&self) -> Option<&Chat> {
         self.open_chat
             .as_deref()
@@ -3942,6 +3971,54 @@ impl App {
             Event::CallLog(entries) => {
                 self.call_log = entries;
                 self.call_log_loaded = true;
+            }
+            Event::Statuses(statuses) => {
+                // The viewer stays on the post it shows, even when the list
+                // around it changed. The viewer marks what it shows as it
+                // draws it, so a post that moved into its place is marked
+                // only once it is seen.
+                let shown = self.shown_status_id();
+                self.statuses = statuses;
+                self.statuses_loaded = true;
+                if let Some(id) = shown
+                    && let Some(position) = self
+                        .shown_run()
+                        .and_then(|run| run.iter().position(|status| status.id == id))
+                {
+                    self.status_index = position;
+                }
+            }
+            Event::StatusPosted { attempt } => {
+                if let Some((posting, draft)) = &self.status_posting
+                    && *posting == attempt
+                {
+                    // Only the draft that went out goes: one changed since
+                    // stays to post again.
+                    if *draft == self.status_draft() {
+                        self.clear_status_draft();
+                        self.status_composing = false;
+                    }
+                    self.status_posting = None;
+                }
+            }
+            Event::StatusFailed { attempt, error } => {
+                if self
+                    .status_posting
+                    .as_ref()
+                    .is_some_and(|(posting, _)| *posting == attempt)
+                {
+                    self.status_posting = None;
+                }
+                self.toast_error(error);
+            }
+            Event::StatusImagePicked { token, path } => {
+                if token == self.status_pick_token
+                    && self.status_composing
+                    && let Some(path) = path
+                {
+                    self.status_image = Some(path);
+                    self.status_caption.clear();
+                }
             }
             Event::Labels(labels) => {
                 self.labels = labels;
@@ -5341,6 +5418,17 @@ impl App {
                 self.drafts.clear();
                 self.draft_mentions.clear();
                 self.attachment_drafts.clear();
+                // So do the status feed, its viewer and the composer's draft.
+                self.statuses.clear();
+                self.statuses_loaded = false;
+                self.status_viewer = None;
+                self.status_index = 0;
+                self.status_composing = false;
+                self.status_text.clear();
+                self.status_image = None;
+                self.status_caption.clear();
+                self.status_posting = None;
+                self.status_pick_token += 1;
                 if live {
                     self.pending.clear();
                     self.pending_view_once = false;
@@ -7648,6 +7736,14 @@ impl App {
                     // starred messages as it replaces the chats.
                     self.show_starred = false;
                 }
+                if page == Page::Updates {
+                    self.backend.send(Command::LoadStatuses);
+                    if self.page != Page::Updates {
+                        self.status_viewer = None;
+                        self.status_composing = false;
+                    }
+                    self.show_starred = false;
+                }
                 // Typed passwords do not wait in a form nobody sees.
                 if page != Page::Settings && !self.app_lock.checking() {
                     self.app_lock.form = None;
@@ -7727,6 +7823,82 @@ impl App {
             Action::ShowNewCall(open) => {
                 self.new_call = open;
                 self.new_call_search.clear();
+            }
+            Action::OpenStatusSender(sender) => {
+                self.status_composing = false;
+                self.status_viewer = Some(sender);
+                self.status_index = 0;
+            }
+            Action::CloseStatusViewer => self.status_viewer = None,
+            Action::NextStatus => {
+                let last = self.shown_run().map_or(0, |run| run.len() - 1);
+                self.status_index = (self.status_index + 1).min(last);
+            }
+            Action::PreviousStatus => {
+                self.status_index = self.status_index.saturating_sub(1);
+            }
+            Action::ComposeStatus => {
+                self.status_composing = !self.status_composing;
+                // A picture still being picked belongs to the composition
+                // that asked for it.
+                self.status_pick_token += 1;
+                if self.status_composing {
+                    self.status_viewer = None;
+                    self.status_posting = None;
+                    self.clear_status_draft();
+                } else {
+                    // A late answer to a post must not clear a newer draft.
+                    self.status_posting = None;
+                }
+            }
+            Action::PostStatusText { text, background } => {
+                // The draft stays until the post is answered, so a failure
+                // leaves it to retry.
+                self.status_attempt += 1;
+                let attempt = self.status_attempt;
+                self.status_posting = Some((attempt, self.status_draft()));
+                self.backend.send(Command::SendStatusText {
+                    attempt,
+                    text,
+                    background,
+                });
+            }
+            Action::PickStatusImage => {
+                self.status_pick_token += 1;
+                let token = self.status_pick_token;
+                self.backend.send(Command::PickStatusImage { token });
+            }
+            Action::PostStatusImage { path, caption } => {
+                self.status_attempt += 1;
+                let attempt = self.status_attempt;
+                self.status_posting = Some((attempt, self.status_draft()));
+                self.backend.send(Command::SendStatusImage {
+                    attempt,
+                    path,
+                    caption,
+                });
+            }
+            Action::RetryStatusImage { id } => {
+                self.backend.send(Command::RetryStatusImage { id });
+            }
+            Action::MarkStatusViewed { id, sender } => {
+                // Only a post the person sees counts as seen: not one in a
+                // hidden account, a hidden or unfocused window, or behind the
+                // composer.
+                let seen = self.status_viewer_seen();
+                if let Some(status) = self
+                    .statuses
+                    .iter_mut()
+                    .find(|status| seen && status.id == id && !status.viewed)
+                {
+                    status.viewed = true;
+                    let receipts = self.account().settings.send_read_receipts;
+                    self.backend.send(Command::MarkStatusViewed {
+                        id,
+                        sender,
+                        receipts,
+                    });
+                }
             }
             Action::NavigateBack => self.navigate_back(ctx),
             Action::NavigateForward => self.navigate_forward(ctx),
@@ -20716,6 +20888,7 @@ mod tests {
             Contact {
                 id: grace.into(),
                 full_name: Some("Grace Hopper".into()),
+                saved: false,
                 ..Default::default()
             },
         );
@@ -25854,6 +26027,7 @@ mod tests {
             full_name: Some(name.into()),
             first_name: None,
             push_name: None,
+            saved: false,
         };
         // Exclude contacts that already have chats.
         app.contacts.insert(
@@ -26739,6 +26913,7 @@ mod tests {
             full_name: Some("A\u{301}ngel".into()),
             first_name: None,
             push_name: None,
+            saved: false,
         };
         app.contacts.insert(contact.id.clone(), contact);
         for query in ["angel", "ÁNGEL", "A\u{301}ngel"] {
@@ -26764,6 +26939,7 @@ mod tests {
             full_name: Some("John Doe".into()),
             first_name: None,
             push_name: None,
+            saved: false,
         };
         app.contacts.insert(contact.id.clone(), contact);
         app.search = "will shak".into();
@@ -27033,6 +27209,7 @@ mod tests {
                 full_name: Some(name.into()),
                 first_name: None,
                 push_name: None,
+                saved: false,
             };
             app.contacts.insert(id.into(), contact);
         }
@@ -27227,6 +27404,7 @@ mod tests {
                 full_name: Some("Ada".into()),
                 first_name: None,
                 push_name: None,
+                saved: false,
             },
         );
         assert_eq!(app.display_name("1@s.whatsapp.net"), "Ada");
@@ -27242,6 +27420,7 @@ mod tests {
                 full_name: None,
                 first_name: None,
                 push_name: Some("Bob".into()),
+                saved: false,
             },
         );
         assert_eq!(app.display_name("42@lid"), "~Bob");
@@ -27296,6 +27475,7 @@ mod name_tests {
                 full_name: Some("Ada Lovelace".into()),
                 first_name: None,
                 push_name: Some("Ada".into()),
+                saved: false,
             },
         );
         app.contacts.insert(
@@ -27305,6 +27485,7 @@ mod name_tests {
                 full_name: None,
                 first_name: None,
                 push_name: Some("Bob".into()),
+                saved: false,
             },
         );
         app
@@ -27355,6 +27536,7 @@ mod name_tests {
                     full_name: Some(full_name.into()),
                     first_name: first_name.map(Into::into),
                     push_name: None,
+                    saved: false,
                 },
             );
             chat.participants.push(id);
@@ -27385,6 +27567,98 @@ mod name_tests {
         assert_eq!(app.short_name(&me, "You"), "You");
     }
 
+    /// A status post keeps its draft until the worker answers it: a
+    /// failure leaves it to retry, an older attempt's late answer changes
+    /// nothing, and a success clears exactly the draft it sent.
+    #[test]
+    fn a_status_draft_waits_for_its_posts_answer() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        app.status_composing = true;
+        app.status_text = "What a day".into();
+        let background = crate::ui::updates::BACKGROUNDS[0];
+        let post = || Action::PostStatusText {
+            text: "What a day".into(),
+            background,
+        };
+        app.apply(post(), &ctx);
+        assert!(matches!(
+            commands.try_recv().expect("sent"),
+            Command::SendStatusText { attempt: 1, .. }
+        ));
+        assert_eq!(app.status_text, "What a day", "kept while sending");
+        assert!(app.status_composing);
+
+        // The worker's refusal keeps the draft open.
+        app.apply_backend_event(
+            Event::StatusFailed {
+                attempt: 1,
+                error: "offline".into(),
+            },
+            true,
+        );
+        assert_eq!(app.status_text, "What a day");
+        assert!(app.status_composing);
+        assert!(app.status_posting.is_none());
+
+        app.apply(post(), &ctx);
+        // The first attempt's late success is not this one's.
+        app.apply_backend_event(Event::StatusPosted { attempt: 1 }, true);
+        assert_eq!(app.status_text, "What a day");
+        assert!(app.status_posting.is_some());
+        app.apply_backend_event(Event::StatusPosted { attempt: 2 }, true);
+        assert!(app.status_text.is_empty());
+        assert!(!app.status_composing);
+    }
+
+    /// The viewer marks what it shows as seen only while the person sees it:
+    /// not in an unfocused window, and with the account's own receipt choice.
+    #[test]
+    fn a_status_is_marked_seen_only_while_the_viewer_is_seen() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        app.page = Page::Updates;
+        app.statuses = vec![crate::model::StatusUpdate {
+            id: "status-1".into(),
+            sender: "1@s.whatsapp.net".into(),
+            sender_name: Some("Ada".into()),
+            timestamp: crate::util::now() - 60,
+            from_me: false,
+            content: Content::text("hello"),
+            background: None,
+            viewed: false,
+            download_failed: false,
+        }];
+        app.apply(Action::OpenStatusSender("1@s.whatsapp.net".into()), &ctx);
+        let shown = || Action::MarkStatusViewed {
+            id: "status-1".into(),
+            sender: "1@s.whatsapp.net".into(),
+        };
+        app.window_focused = false;
+        app.apply(shown(), &ctx);
+        assert!(!app.statuses[0].viewed, "an unfocused window shows nothing");
+        assert!(commands.try_recv().is_err());
+
+        app.window_focused = true;
+        app.account_mut().settings.send_read_receipts = false;
+        app.apply(shown(), &ctx);
+        assert!(app.statuses[0].viewed);
+        assert!(matches!(
+            commands.try_recv().expect("sent"),
+            Command::MarkStatusViewed {
+                receipts: false,
+                ..
+            }
+        ));
+        // Once is enough.
+        app.apply(shown(), &ctx);
+        assert!(commands.try_recv().is_err());
+    }
+
     #[test]
     fn the_contact_editor_opens_with_the_saved_first_name_whole() {
         let mut app = app();
@@ -27397,6 +27671,7 @@ mod name_tests {
                     full_name: Some(full.into()),
                     first_name: first.map(Into::into),
                     push_name: None,
+                    saved: false,
                 },
             );
         };
@@ -27468,6 +27743,7 @@ mod name_tests {
                     full_name: Some((*name).into()),
                     first_name: name.split(' ').next().map(Into::into),
                     push_name: Some((*name).into()),
+                    saved: false,
                 },
             );
             chat.participants.push(id);
@@ -27512,6 +27788,7 @@ mod name_tests {
                 full_name: Some("Ada Lovelace".into()),
                 first_name: Some("Ada".into()),
                 push_name: None,
+                saved: false,
             },
         );
         chat.participants.push(id);

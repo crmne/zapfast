@@ -456,6 +456,7 @@ pub fn populate(app: &mut App) {
                 full_name: Some(name.to_owned()),
                 first_name: None,
                 push_name: None,
+                saved: false,
             },
         );
     }
@@ -467,6 +468,7 @@ pub fn populate(app: &mut App) {
             full_name: Some("Dorothy Vaughan".to_owned()),
             first_name: None,
             push_name: None,
+            saved: false,
         },
     );
     for sample in SAMPLES {
@@ -1679,6 +1681,85 @@ fn message_info_sample(app: &mut App, recorded: bool) {
     });
 }
 
+/// The Updates page's sample: our own post, a person with one post seen
+/// and one new, a new picture, a picture that could not be downloaded, and
+/// a person whose only post was seen.
+fn statuses_sample(app: &mut App) {
+    use crate::model::StatusUpdate;
+    use crate::ui::updates::BACKGROUNDS;
+    app.page = Page::Updates;
+    let now = crate::util::now();
+    let dir = app.dirs.media_cache_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let dusk = stock::save_photo(&dir, stock::DUSK);
+    let status = |id: &str, sample: usize, minutes: i64, content: Content, viewed: bool| {
+        let (sender, name) = match SAMPLES.get(sample) {
+            Some(sample) => (sample.id, Some(sample.name.to_owned())),
+            None => (ME, None),
+        };
+        StatusUpdate {
+            id: id.into(),
+            sender: sender.into(),
+            sender_name: name,
+            timestamp: now - minutes * 60,
+            from_me: sender == ME,
+            content,
+            background: Some(BACKGROUNDS[(minutes as usize) % BACKGROUNDS.len()]),
+            viewed,
+            download_failed: false,
+        }
+    };
+    let picture = |path: Option<std::path::PathBuf>, caption: Option<&str>| {
+        let mut media = media(
+            "image/jpeg",
+            stock::DUSK.bytes.len() as u64,
+            Some(stock::DUSK.width),
+            Some(stock::DUSK.height),
+        );
+        media.path = path;
+        Content::Image {
+            caption: caption.map(Into::into),
+            media,
+            motion: None,
+        }
+    };
+    let mut failed = status("status-katherine", 3, 95, picture(None, None), false);
+    failed.download_failed = true;
+    app.statuses = vec![
+        status(
+            "status-mine",
+            usize::MAX,
+            240,
+            Content::text("Slides from tonight's meetup are up"),
+            true,
+        ),
+        status(
+            "status-ada-1",
+            0,
+            180,
+            Content::text("Notes on the Analytical Engine, part one"),
+            true,
+        ),
+        status(
+            "status-ada-2",
+            0,
+            25,
+            Content::text("The engine might compose elaborate pieces of music"),
+            false,
+        ),
+        status(
+            "status-grace",
+            2,
+            12,
+            picture(Some(dusk), Some("Sunset over the harbour")),
+            false,
+        ),
+        failed,
+        status("status-margaret", 5, 600, Content::text("Launch day"), true),
+    ];
+    app.statuses_loaded = true;
+}
+
 /// Pictures with and without captions, forwarded or not, from both sides,
 /// so the forwarded label and the time over a picture can be checked.
 fn photos_sample(app: &mut App) {
@@ -2381,6 +2462,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                             full_name: Some((*name).to_owned()),
                             first_name: None,
                             push_name: None,
+                            saved: false,
                         },
                     );
                     ids.push(id);
@@ -2884,6 +2966,27 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.new_call = part == "new-call";
                 app.call_log = log;
                 app.call_log_loaded = true;
+            }
+            // The Updates page: the list of posters, the viewer on a text
+            // post, a picture and a picture that failed to download, and the
+            // composer for a new status.
+            "updates" | "updates-viewer" | "updates-picture" | "updates-retry"
+            | "updates-composer" => {
+                statuses_sample(app);
+                match part {
+                    "updates-viewer" => {
+                        app.status_viewer = Some(SAMPLES[0].id.to_owned());
+                        app.status_index = 1;
+                    }
+                    "updates-picture" => app.status_viewer = Some(SAMPLES[2].id.to_owned()),
+                    "updates-retry" => app.status_viewer = Some(SAMPLES[3].id.to_owned()),
+                    "updates-composer" => {
+                        app.status_composing = true;
+                        app.status_text = "Off to the launch, back on Monday 🚀".into();
+                        app.status_background = crate::ui::updates::BACKGROUNDS[1];
+                    }
+                    _ => {}
+                }
             }
             "call-video" => call_sample(app, false, true),
             "call-video-incoming" => call_sample(app, true, true),
@@ -6900,6 +7003,7 @@ mod tests {
                 full_name: Some("Ada King".to_owned()),
                 first_name: None,
                 push_name: None,
+                saved: false,
             },
         );
         let label = reply_of(&mut app);
@@ -10282,6 +10386,11 @@ mod tests {
             "call-video,light",
             "call-video-incoming",
             "call-video-off",
+            "updates",
+            "updates-viewer",
+            "updates-picture",
+            "updates-retry",
+            "updates-composer",
             "pinned",
         ] {
             let mut app = self::app();
@@ -11033,6 +11142,7 @@ mod tests {
             Contact {
                 id: id.into(),
                 push_name: Some("Profile Fixture".into()),
+                saved: false,
                 ..Contact::default()
             },
         );
@@ -11308,6 +11418,7 @@ mod tests {
                 Contact {
                     id: id.clone(),
                     full_name: Some(format!("Sample Member {index:02}")),
+                    saved: false,
                     ..Default::default()
                 },
             );
@@ -11873,6 +11984,116 @@ mod tests {
                 .expect("the info header");
             assert_eq!(edge, chat.bottom(), "{page}");
         }
+    }
+
+    /// The Updates pane's header is the chat header's height, and the card
+    /// under it keeps the same room on its left, right and bottom.
+    #[test]
+    fn the_updates_pane_lines_up_with_the_chat_header() {
+        let header_of = |page: &str| {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            apply_flags(&mut app, Some(page));
+            render(&mut app, &ctx);
+            ctx
+        };
+        let chat = header_of("chat")
+            .data(|data| data.get_temp::<egui::Rect>(crate::ui::conversation::header_rect_id()))
+            .expect("the chat header");
+        for page in [
+            "updates-viewer",
+            "updates-picture",
+            "updates-retry",
+            "updates-composer",
+            "updates-viewer,light",
+        ] {
+            let ctx = header_of(page);
+            let header = ctx
+                .data(|data| data.get_temp::<egui::Rect>(crate::ui::updates::header_rect_id()))
+                .expect("the Updates header");
+            assert_eq!(header.top(), chat.top(), "{page}");
+            assert_eq!(header.height(), chat.height(), "{page}");
+            let card = ctx
+                .data(|data| data.get_temp::<egui::Rect>(crate::ui::updates::card_rect_id()))
+                .expect("the card");
+            let left = card.left() - header.left();
+            let right = header.right() - card.right();
+            assert_eq!(left, right, "{page}");
+            assert!(left > 0.0, "{page}");
+            let below = 780.0 - card.bottom();
+            if page == "updates-composer" {
+                // The composer's controls sit between the card and the edge.
+                assert!(below > left, "{page}");
+            } else {
+                assert_eq!(below, left, "{page}");
+            }
+        }
+    }
+
+    /// A poster's row in Updates puts its picture, name and the line under
+    /// it where a chat row does, the name clear of the line under it.
+    #[test]
+    fn updates_rows_lay_out_as_chat_rows() {
+        use crate::ui::chats::row_layout as layout;
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("updates"));
+        render(&mut app, &ctx);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1180.0, 780.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let ctx = ui.ctx().clone();
+                app.background_frame(&ctx);
+                app.frame_ui(ui);
+            },
+        );
+        // Headless tests apply font-atlas updates themselves.
+        output.textures_delta.clear();
+        fn texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => out.push((
+                    text.galley.text().to_owned(),
+                    text.galley.rect.translate(text.pos.to_vec2()),
+                )),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+                _ => {}
+            }
+        }
+        let mut drawn = Vec::new();
+        for clipped in &output.shapes {
+            texts(&clipped.shape, &mut drawn);
+        }
+        let find = |text: &str| {
+            drawn
+                .iter()
+                .find(|(drawn, _)| drawn == text)
+                .map(|(_, rect)| *rect)
+                .unwrap_or_else(|| panic!("{text} is drawn"))
+        };
+        let row = ctx
+            .read_response(crate::ui::updates::row_id(SAMPLES[0].id))
+            .expect("Ada's row")
+            .rect;
+        assert_eq!(row.height(), crate::theme::ROW_HEIGHT);
+        let name = find(SAMPLES[0].name);
+        let line = find("2 updates · 1 new");
+        assert_eq!(name.left(), row.left() + layout::TEXT_LEFT);
+        assert_eq!(name.top(), row.top() + layout::NAME_TOP);
+        assert_eq!(line.left(), row.left() + layout::TEXT_LEFT);
+        assert_eq!(line.top(), row.top() + layout::LINE_TOP);
+        assert!(name.bottom() <= line.top(), "{name:?} over {line:?}");
+        assert!(line.bottom() <= row.bottom());
+        // Ours come first, as "My status".
+        let mine = find("My status");
+        assert!(mine.top() < name.top());
     }
 
     /// The group dialog offers the pencil and the photo menu only when we may
@@ -24021,6 +24242,7 @@ mod tests {
                 full_name: Some("Alex Fixture".into()),
                 first_name: None,
                 push_name: None,
+                saved: false,
             },
         );
         let mut row = message(
@@ -25110,6 +25332,7 @@ mod tests {
                 Stop::Messages,
                 Stop::Chats,
                 Stop::Calls,
+                Stop::Updates,
                 Stop::Starred,
                 Stop::Archived,
                 Stop::Locked,
@@ -25227,6 +25450,7 @@ mod tests {
                         Stop::Messages,
                         Stop::Chats,
                         Stop::Calls,
+                        Stop::Updates,
                         Stop::Starred,
                         Stop::Archived,
                         Stop::Locked,
@@ -28290,6 +28514,7 @@ mod rail_tests {
                     let mut expected = vec![
                         Stop::Chats,
                         Stop::Calls,
+                        Stop::Updates,
                         Stop::Starred,
                         Stop::Archived,
                         Stop::Locked,

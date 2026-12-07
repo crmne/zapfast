@@ -87,8 +87,8 @@ protocol. These notes are for coding agents and new contributors.
   Views draw the active account through `App`'s `Deref` to `Account`.
   A navigation rail (`src/ui/rail.rs`) runs down the left of the chat list
   on every platform, 52 points wide and a shade darker than the list:
-  Chats and Calls at the top, the one on screen lit (Calls and Starred
-  are left through Chats or Escape, never toggled); Starred, Archived and
+  Chats, Calls and Updates at the top, the one on screen lit (Calls,
+  Updates and Starred are left through Chats or Escape, never toggled); Starred, Archived and
   Locked (while there are such chats; they open in the list column),
   Settings and our own avatar at the bottom. While the list is hidden the
   chats' avatars fill it between the two (`chats::compact_list`); beside the
@@ -332,6 +332,15 @@ protocol. These notes are for coding agents and new contributors.
   and the phone's own message, filed later, retires it
   (`retire_local_call_twins`); local entries are never sent, read-receipted, reacted to or forwarded. The
   Calls page reads `archive::call_log` per account.
+- Status updates (the Updates page, `src/ui/updates.rs`; the worker's
+  `backend/worker/statuses.rs`) are filed in the archive's `statuses` table
+  for their 24 hours, with each post's raw protobuf so its picture can be
+  downloaded again. Posting goes through `client.status()` to the audience
+  the phone's synced status privacy names, never a wider one: an unsynced
+  audience, a restricted one that resolves to nobody, or a deny list naming
+  a privacy id with no known number refuses the post. The viewer marks a
+  post seen (`Action::MarkStatusViewed`) only while the person sees it, and
+  its receipt follows the account's read-receipt setting and privacy.
 - Poll creation, voting, and decryption use whatsapp-rust's `Client::polls()`.
   `backend/worker/polls.rs` retains the original creator identity and key in the
   encrypted archive; `archive/polls.rs` keeps each voter's latest timestamp and
