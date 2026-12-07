@@ -1033,6 +1033,16 @@ impl Archive {
                         .get_or_insert_with(|| settings.clone())
                         .rekey_member_tag(member, &phone);
                 }
+            } else if let Some(phone) = member.strip_suffix("@s.whatsapp.net") {
+                let mut query = self
+                    .connection
+                    .prepare_cached("SELECT lid FROM lids WHERE pn = ?1")?;
+                let lids = query.query_map([phone], |row| row.get::<_, String>(0))?;
+                for lid in lids {
+                    mapped
+                        .get_or_insert_with(|| settings.clone())
+                        .rekey_member_tag(&format!("{}@lid", lid?), member);
+                }
             }
         }
         self.write_group_settings(id, mapped.as_ref().unwrap_or(settings))
@@ -1052,10 +1062,11 @@ impl Archive {
     /// Reconciles cached member tags inside the same batch as the mapping.
     fn rekey_group_member_tags(&self, lid: &str, phone: &str) -> Result<bool> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT id, group_settings FROM chats WHERE instr(group_settings, ?1) > 0",
+            "SELECT id, group_settings FROM chats
+             WHERE instr(group_settings, ?1) > 0 OR instr(group_settings, ?2) > 0",
         )?;
         let candidates = statement
-            .query_map([lid], |row| {
+            .query_map([lid, phone], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?
             .collect::<Result<Vec<_>>>()?;
@@ -6089,6 +6100,31 @@ pub(crate) mod tests {
             .upsert_chat(&Chat::new(id.into(), "History name".into()))
             .unwrap();
         assert!(archive.chat(id).unwrap().unwrap().locked);
+    }
+
+    #[test]
+    fn member_tags_reconcile_phone_keyed_metadata_in_both_arrival_orders() {
+        for mapping_first in [false, true] {
+            let archive = Archive::in_memory().unwrap();
+            let group = "fixture@g.us";
+            let phone = "1@s.whatsapp.net";
+            archive.ensure_chat(group, "Fixture").unwrap();
+            let settings = GroupSettings {
+                member_tags: Some([(phone.into(), "Treasurer".into())].into()),
+                ..Default::default()
+            };
+            if mapping_first {
+                archive.put_lid("9", "1").unwrap();
+            }
+            archive.set_group_settings(group, &settings).unwrap();
+            if !mapping_first {
+                assert!(archive.put_lid("9", "1").unwrap());
+            }
+            let chat = archive.chat(group).unwrap().unwrap();
+            assert_eq!(chat.member_tag("9@lid"), Some("Treasurer"));
+            assert_eq!(chat.member_tag(phone), Some("Treasurer"));
+            assert!(!archive.put_lid("9", "1").unwrap());
+        }
     }
 
     #[test]

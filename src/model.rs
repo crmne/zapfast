@@ -398,10 +398,16 @@ impl GroupSettings {
         let Some(tags) = &mut self.member_tags else {
             return false;
         };
-        let Some(tag) = tags.remove(lid) else {
+        if let Some(tag) = tags.remove(lid) {
+            tags.entry(phone.to_owned()).or_insert(tag);
+        } else if !tags.contains_key(phone)
+            || self
+                .member_tag_aliases
+                .get(lid)
+                .is_some_and(|id| id == phone)
+        {
             return false;
-        };
-        tags.entry(phone.to_owned()).or_insert(tag);
+        }
         self.member_tag_aliases.remove(phone);
         for target in self.member_tag_aliases.values_mut() {
             if target == lid {

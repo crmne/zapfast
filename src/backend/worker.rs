@@ -6013,6 +6013,16 @@ impl Worker {
                 }
                 return;
             }
+            if protocol.r#type == Some(Type::GroupMemberLabelChange) {
+                if ChatKind::from_id(&chat) == ChatKind::Group
+                    && protocol.member_label.as_option().is_some()
+                {
+                    // The metadata is authoritative even for replayed changes.
+                    // Reuse its paced fetch rather than applying an older tag.
+                    self.request_group_info(&chat, true);
+                }
+                return;
+            }
             let Some(target) = protocol.key.as_option().and_then(|key| key.id.clone()) else {
                 return;
             };
@@ -24938,6 +24948,40 @@ mod receipt_tests {
         assert_eq!(stored.reactions[0].emoji, "🏆");
         assert_eq!(stored.reactions[0].sender, reactor);
         assert!(!stored.reactions[0].from_me);
+    }
+
+    #[test]
+    fn incoming_member_tag_changes_refresh_metadata_without_a_message_key() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        let group = "fixture@g.us";
+        worker.archive.ensure_chat(group, "Fixture").unwrap();
+        worker
+            .archive
+            .set_group_settings(
+                group,
+                &crate::model::GroupSettings {
+                    member_tags: Some(Default::default()),
+                    member_tags_enabled: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        worker.group_info_requested.insert(group.into());
+        for label in ["Treasurer", ""] {
+            worker.group_info_queue.clear();
+            let raw = whatsapp_rust::wacore::send::build_member_label_message(label.into(), 200);
+            let info = MessageInfo {
+                source: MessageSource {
+                    chat: group.parse().unwrap(),
+                    sender: PEER.parse().unwrap(),
+                    ..Default::default()
+                },
+                timestamp: whatsapp_rust::wacore::time::from_secs(200).unwrap(),
+                ..Default::default()
+            };
+            worker.ingest(&Arc::new(raw), &info);
+            assert!(worker.group_info_queue.iter().any(|id| id == group));
+        }
     }
 
     #[test]
