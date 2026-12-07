@@ -445,7 +445,8 @@ pub fn focus_ring_id() -> egui::Id {
     egui::Id::unique("focus-ring")
 }
 
-/// Tab shows where focus is; a pointer press hides it again. Widgets scroll
+/// Tab shows where focus is, as does a keyboard hint's click; a pointer
+/// press hides it again. Widgets scroll
 /// themselves into view through `theme::reveal_focus`. In a list that rings
 /// its current item (`list_nav::outline_only`), the keys that move the item
 /// count as keyboard navigation too: the reader may have reached the list by
@@ -485,7 +486,8 @@ fn track_keyboard_focus(ctx: &egui::Context) {
         data.get_temp::<bool>(theme::keyboard_focus_id())
             .unwrap_or(false)
     });
-    if navigated {
+    // A keyboard hint clicks through the pointer, but it was the keyboard.
+    if navigated || hints::clicked_this_pass(ctx) {
         keyboard = true;
     } else if pressed {
         keyboard = false;

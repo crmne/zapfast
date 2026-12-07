@@ -1169,8 +1169,9 @@ take focus by themselves, in dialogs, the info panel and the app lock form,
 keep Escape as it was. With no text field focused, `F` labels everything on
 screen you can click with a few letters, usually one or two. Type a label to
 click it: a text field takes focus, a button presses, and a message becomes
-the current one in the message list, for its keys. Backspace takes a letter
-back, and Escape, any other key, a click or a scroll takes the labels away.
+the current one in the message list, for its keys. A letter that starts no
+label is ignored, Backspace takes a letter back, and Escape, any other key, a
+click or a scroll takes the labels away.
 With the setting on, `F` in the message list shows the labels instead of
 forwarding the message; its menu still forwards it.
 

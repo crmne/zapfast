@@ -50,6 +50,17 @@ fn click_id() -> Id {
     Id::unique("keyboard-hint-click")
 }
 
+fn clicked_id() -> Id {
+    Id::unique("keyboard-hint-clicked")
+}
+
+/// Whether this pass's pointer press is a label's click, made from the
+/// keyboard: focus should stay shown as after Tab, not hide as after a
+/// pointer press.
+pub fn clicked_this_pass(ctx: &Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(clicked_id()).unwrap_or(false))
+}
+
 /// Whether the labels are on screen.
 pub fn active(ctx: &Context) -> bool {
     ctx.data(|data| data.get_temp::<Session>(session_id()).is_some())
@@ -93,8 +104,9 @@ pub fn start(ctx: &Context) -> bool {
 }
 
 /// While the labels are up, takes this pass's keys: letters narrow them
-/// down, Backspace takes the last letter back, and Escape or any other
-/// key takes them away. A full label clicks its widget. A pointer press or
+/// down (a letter no label goes on with is ignored), Backspace takes the
+/// last letter back, and Escape or any other key takes them away. A full
+/// label clicks its widget. A pointer press or
 /// a scroll takes the labels away too, and goes on to do what it does.
 ///
 /// Returns true when the keys were taken, and no other shortcut should see
@@ -176,16 +188,12 @@ pub fn handle(ctx: &Context) -> bool {
         .iter()
         .find(|target| target.label == session.typed)
     {
-        // The widget may have moved since it was labelled. One that is gone
-        // is not clicked: whatever took its place was never labelled.
-        let found = targets(ctx).into_iter().find(|found| found.id == target.id);
-        let Some(found) = found else {
-            cancel(ctx);
-            return true;
-        };
+        // The click finds its widget where this pass draws it, when it is
+        // made (see `Clicker`).
+        let id = target.id;
         ctx.data_mut(|data| {
             data.remove_temp::<Session>(session_id());
-            data.insert_temp(click_id(), found.point);
+            data.insert_temp(click_id(), id);
         });
         ctx.request_repaint();
         return true;
@@ -244,9 +252,12 @@ pub fn paint(ctx: &Context, palette: &Palette) {
     }
 }
 
-/// Clicks where a finished label asked, before the next pass reads its
+/// Clicks the widget a finished label named, before the next pass reads its
 /// input: a pointer move, press and release in one pass, which egui takes
-/// for a click, then the pointer back where it was in the pass after.
+/// for a click, then the pointer back where it was in the pass after. The
+/// widget is looked for in the pass that just ended, so a layout that moved
+/// while the label was typed is clicked where it is now, and a widget that
+/// is gone is not clicked: whatever took its place was never labelled.
 #[derive(Default)]
 pub struct Clicker {
     /// Where the real pointer was before the click, once one was made.
@@ -269,9 +280,33 @@ impl egui::plugin::Plugin for Clicker {
                 },
             );
         }
-        let Some(point) = ctx.data_mut(|data| data.remove_temp::<Pos2>(click_id())) else {
+        ctx.data_mut(|data| data.remove_temp::<bool>(clicked_id()));
+        let Some(id) = ctx.data_mut(|data| {
+            let id = data.get_temp::<Id>(click_id());
+            data.remove::<Id>(click_id());
+            id
+        }) else {
             return;
         };
+        let Some(point) = targets(ctx)
+            .into_iter()
+            .find(|found| found.id == id)
+            .map(|found| found.point)
+        else {
+            return;
+        };
+        // Where the real pointer ends up: this pass's own last move, if it
+        // has one, else where the last pass left it.
+        let real = input
+            .events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                egui::Event::PointerMoved(pos) => Some(Some(*pos)),
+                egui::Event::PointerGone => Some(None),
+                _ => None,
+            })
+            .unwrap_or_else(|| ctx.input(|input| input.pointer.latest_pos()));
         let modifiers = ctx.input(|input| input.modifiers);
         let button = |pressed| egui::Event::PointerButton {
             pos: point,
@@ -282,7 +317,8 @@ impl egui::plugin::Plugin for Clicker {
         input.events.push(egui::Event::PointerMoved(point));
         input.events.push(button(true));
         input.events.push(button(false));
-        self.restore = Some(ctx.input(|input| input.pointer.latest_pos()));
+        self.restore = Some(real);
+        ctx.data_mut(|data| data.insert_temp(clicked_id(), true));
         ctx.request_repaint();
     }
 }
@@ -324,21 +360,25 @@ fn targets(ctx: &Context) -> Vec<Found> {
                 || rect.area() > screen.area() * BACKDROP_SHARE
                 // Text that can be swept with a drag, sliders and handles
                 // are not things to click; a text field is, to type in it.
-                || (widget.sense.senses_drag()
-                    && egui::TextEdit::load_state(ctx, widget.id).is_none())
+                || sweeps(ctx, widget)
             {
                 continue;
             }
             // Widgets registered later in a layer sit on top and take the
-            // click where they overlap this one.
+            // click where they overlap this one. A surface that can be swept
+            // with a drag and lies over all of it is its own text or the
+            // pick of a message being selected: a click there still reaches
+            // the message, so it hides nothing.
             let covered = |point: Pos2| {
                 widgets[index + 1..]
                     .iter()
                     .zip(&rects[index + 1..])
-                    .any(|(above, rect)| {
+                    .any(|(above, above_rect)| {
                         above.enabled
                             && (above.sense.senses_click() || above.sense.senses_drag())
-                            && rect.contains(point)
+                            && above_rect.contains(point)
+                            && !(sweeps(ctx, above)
+                                && above_rect.expand(1.0).contains_rect(rects[index]))
                     })
             };
             let Some(point) = points(rect)
@@ -366,6 +406,12 @@ fn targets(ctx: &Context) -> Vec<Found> {
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     found
+}
+
+/// Whether a widget takes drags and is not a text field: text that can be
+/// swept, a slider, a handle.
+fn sweeps(ctx: &Context, widget: &egui::WidgetRect) -> bool {
+    widget.sense.senses_drag() && egui::TextEdit::load_state(ctx, widget.id).is_none()
 }
 
 /// The points of `rect` tried for a click, the centre first, then just
@@ -444,6 +490,10 @@ mod tests {
         clicks: [u32; 2],
         /// How many of the buttons the next pass draws.
         shown: usize,
+        /// Room left of the buttons in the next pass.
+        offset: f32,
+        /// Whether the last pass's input carried a label's click.
+        hint_click: bool,
     }
 
     impl Bench {
@@ -454,6 +504,8 @@ mod tests {
                 ctx,
                 clicks: [0, 0],
                 shown: 2,
+                offset: 0.0,
+                hint_click: false,
             }
         }
 
@@ -463,7 +515,8 @@ mod tests {
         fn pass(&mut self, events: Vec<egui::Event>, labels: bool) -> (bool, Vec<egui::Event>) {
             let mut taken = false;
             let mut left = Vec::new();
-            let (clicks, shown) = (&mut self.clicks, self.shown);
+            let (clicks, shown, offset) = (&mut self.clicks, self.shown, self.offset);
+            let mut hint_click = false;
             let mut output = self.ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
@@ -477,7 +530,9 @@ mod tests {
                         handle(ui.ctx())
                     };
                     left = ui.input(|input| input.events.clone());
+                    hint_click = clicked_this_pass(ui.ctx());
                     ui.horizontal(|ui| {
+                        ui.add_space(offset);
                         for (index, clicks) in clicks.iter_mut().enumerate().take(shown) {
                             if ui.button(format!("Button {index}")).clicked() {
                                 *clicks += 1;
@@ -489,6 +544,7 @@ mod tests {
                 },
             );
             output.textures_delta.clear();
+            self.hint_click = hint_click;
             (taken, left)
         }
 
@@ -523,6 +579,102 @@ mod tests {
             bench.ctx.input(|input| input.pointer.latest_pos()),
             Some(resting)
         );
+    }
+
+    /// The pass that clicks is the keyboard's, so focus stays shown; the
+    /// passes around it are not.
+    #[test]
+    fn a_label_click_counts_as_the_keyboard() {
+        let mut bench = Bench::new();
+        bench.pass(Vec::new(), false);
+        bench.pass(Vec::new(), true);
+        bench.pass(vec![key(Key::S)], false);
+        assert!(!bench.hint_click);
+        bench.pass(Vec::new(), false);
+        assert_eq!(bench.clicks, [1, 0]);
+        assert!(bench.hint_click);
+        bench.pass(Vec::new(), false);
+        assert!(!bench.hint_click);
+    }
+
+    /// A real pointer move in the pass the click is made in is where the
+    /// pointer goes back to, not where it was before.
+    #[test]
+    fn the_pointer_goes_back_to_a_move_made_with_the_click() {
+        let mut bench = Bench::new();
+        bench.pass(
+            vec![egui::Event::PointerMoved(Pos2::new(350.0, 250.0))],
+            false,
+        );
+        bench.pass(Vec::new(), true);
+        bench.pass(vec![key(Key::A)], false);
+        let moved = Pos2::new(300.0, 200.0);
+        bench.pass(vec![egui::Event::PointerMoved(moved)], false);
+        assert_eq!(bench.clicks, [0, 1]);
+        bench.pass(Vec::new(), false);
+        assert_eq!(
+            bench.ctx.input(|input| input.pointer.latest_pos()),
+            Some(moved)
+        );
+    }
+
+    /// The click finds its widget where the layout last put it, though it
+    /// moved while the label was typed.
+    #[test]
+    fn a_label_clicks_its_widget_where_it_moved() {
+        let mut bench = Bench::new();
+        bench.pass(Vec::new(), false);
+        bench.pass(Vec::new(), true);
+        // The first button moves where the second was as its label is typed.
+        let second = bench
+            .ctx
+            .data(|data| data.get_temp::<Session>(session_id()).unwrap().targets[1].id);
+        let width = bench
+            .ctx
+            .viewport(|viewport| viewport.prev_pass.widgets.get(second).unwrap().rect.left());
+        bench.offset = width;
+        bench.pass(vec![key(Key::S)], false);
+        bench.offset = width;
+        bench.pass(Vec::new(), false);
+        assert_eq!(bench.clicks, [1, 0]);
+    }
+
+    /// A message whose text, or whose pick while messages are selected,
+    /// lies over all of it is still labelled: a click there reaches it.
+    #[test]
+    fn a_widget_under_its_own_text_is_labelled() {
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
+        let bubble = Rect::from_min_size(Pos2::new(20.0, 20.0), vec2(160.0, 40.0));
+        let slider = Rect::from_min_size(Pos2::new(20.0, 120.0), vec2(80.0, 20.0));
+        let under_slider = slider.expand(10.0);
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.interact(bubble, Id::unique("bubble"), egui::Sense::CLICK);
+                    ui.interact(
+                        bubble,
+                        Id::unique("text"),
+                        egui::Sense::CLICK | egui::Sense::DRAG,
+                    );
+                    // A slider is smaller than what it lies on, which keeps
+                    // its edge.
+                    ui.interact(under_slider, Id::unique("card"), egui::Sense::CLICK);
+                    ui.interact(
+                        slider,
+                        Id::unique("slider"),
+                        egui::Sense::CLICK | egui::Sense::DRAG,
+                    );
+                },
+            );
+            output.textures_delta.clear();
+        }
+        let found: Vec<Id> = targets(&ctx).into_iter().map(|found| found.id).collect();
+        assert_eq!(found, [Id::unique("bubble"), Id::unique("card")]);
     }
 
     #[test]
