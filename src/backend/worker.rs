@@ -1318,7 +1318,6 @@ pub async fn run(
         group_info_generation: HashMap::new(),
         edits: HashMap::new(),
         edit_sequence: 0,
-        bot_stream_origins: HashMap::new(),
         group_info_queue: std::collections::VecDeque::new(),
         group_info_tries: HashMap::new(),
         group_info_retry: Vec::new(),
@@ -1928,9 +1927,6 @@ struct Worker {
     /// message. The archive changes only when WhatsApp accepts an edit.
     edits: HashMap<(ChatId, String), EditGenerations>,
     edit_sequence: u64,
-    /// Original timestamps of incoming `@bot` replies so streaming edits never
-    /// bypass chat clear/delete removal boundaries.
-    bot_stream_origins: HashMap<(ChatId, String), i64>,
     group_info_tries: HashMap<String, u32>,
     /// Next retry time for failed group metadata requests.
     group_info_retry: Vec<(Instant, String)>,
@@ -2645,33 +2641,24 @@ impl Worker {
     }
 
     /// Tracks the earliest observed timestamp for an incoming `@bot` reply so
-    /// subsequent stream edits keep honoring chat clear/delete boundaries.
+    /// subsequent stream edits keep honoring chat clear/delete boundaries across restarts.
     fn record_bot_stream_origin(&mut self, chat: &str, id: &str, timestamp: i64) {
-        let key = (chat.to_owned(), id.to_owned());
-        if let Some(existing) = self.bot_stream_origins.get_mut(&key) {
-            *existing = (*existing).min(timestamp);
-            return;
+        if let Err(error) = self.archive.record_bot_stream_origin(chat, id, timestamp) {
+            log::warn!("failed to persist bot stream origin {chat}/{id}: {error}");
         }
-        if self.bot_stream_origins.len() >= 256
-            && let Some(oldest) = self
-                .bot_stream_origins
-                .iter()
-                .min_by_key(|(_, ts)| **ts)
-                .map(|(k, _)| k.clone())
-        {
-            self.bot_stream_origins.remove(&oldest);
-        }
-        self.bot_stream_origins.insert(key, timestamp);
     }
 
     /// Returns the effective creation timestamp if a missing-target bot stream
     /// edit is allowed to materialize a row, or `None` if removed/cleared.
     fn bot_stream_origin_timestamp(&self, chat: &str, target: &str, fallback: i64) -> Option<i64> {
-        let origin_ts = self
-            .bot_stream_origins
-            .get(&(chat.to_owned(), target.to_owned()))
-            .copied()
-            .unwrap_or(fallback);
+        let origin_ts = match self.archive.bot_stream_origin(chat, target) {
+            Ok(Some(ts)) => ts,
+            Ok(None) => fallback,
+            Err(error) => {
+                log::warn!("failed to read bot stream origin {chat}/{target}: {error}");
+                fallback
+            }
+        };
         let removed_chat = self.archive.chat(chat).ok().flatten().is_none()
             && self.archive.removal_point(chat).ok().flatten().is_some();
         if removed_chat
@@ -5270,7 +5257,6 @@ impl Worker {
         // later write its record into the archive this logout is about to clear.
         self.shutdown_call().await;
         self.edits.clear();
-        self.bot_stream_origins.clear();
         self.sticker_download_failed.clear();
         self.sticker_clicked.clear();
         self.sticker_retried.clear();
@@ -6569,6 +6555,17 @@ impl Worker {
         mode: wa_events::DecryptFailMode,
     ) {
         self.learn_source(&info.source);
+        if info.source.chat.is_bot()
+            && !info.source.is_from_me
+            && let Some(chat) = self.message_chat(info)
+        {
+            let origin_id = info
+                .bot_info
+                .as_deref()
+                .and_then(|b| b.edit_target_id.as_deref())
+                .unwrap_or(&info.id);
+            self.record_bot_stream_origin(&chat, origin_id, info.timestamp.timestamp());
+        }
         // The sender marks internal traffic, such as reactions and protocol
         // messages, as not worth a placeholder.
         if info.source.chat.is_status_broadcast() || mode == wa_events::DecryptFailMode::Hide {
@@ -22276,7 +22273,6 @@ mod receipt_tests {
             group_info_generation: HashMap::new(),
             edits: HashMap::new(),
             edit_sequence: 0,
-            bot_stream_origins: HashMap::new(),
             group_info_queue: std::collections::VecDeque::new(),
             group_info_tries: HashMap::new(),
             group_info_retry: Vec::new(),
@@ -30360,25 +30356,56 @@ mod bot_stream_and_backfill_tests {
 
     #[test]
     fn bot_stream_missing_target_creates_row_but_respects_clear_chat_boundary() {
-        let (mut worker, _events, _inbox, _wa) = worker();
-        worker.ensure_chat(BOT, Some("Muse"));
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("archive.db");
+        let key = [42_u8; 32];
 
-        // Missing-target stream edit creates the row cleanly.
-        let first_edit = edit_protocol_message("MISSING1", "Created from stream");
-        worker.ingest(&Arc::new(first_edit), &bot_info_stanza("E1", 200));
-        let created = worker.archive.message(BOT, "MISSING1").unwrap().unwrap();
-        assert_eq!(created.content, Content::text("Created from stream"));
-        assert_eq!(created.timestamp, 200);
+        {
+            let (mut w1, _events, _inbox, _wa) = worker();
+            w1.archive = Archive::open_encrypted_for_test(&db_path, &key).unwrap();
+            w1.ensure_chat(BOT, Some("Muse"));
 
-        // Start a second stream at ts=300, then clear chat at ts=310.
-        let unparsed_base = wa::Message::default();
-        worker.ingest(&Arc::new(unparsed_base), &bot_info_stanza("STREAM2", 300));
-        worker.archive.remove_chat_through(BOT, 310, false).unwrap();
+            // Missing-target stream edit creates the row cleanly.
+            let first_edit = edit_protocol_message("MISSING1", "Created from stream");
+            w1.ingest(&Arc::new(first_edit), &bot_info_stanza("E1", 200));
+            let created = w1.archive.message(BOT, "MISSING1").unwrap().unwrap();
+            assert_eq!(created.content, Content::text("Created from stream"));
+            assert_eq!(created.timestamp, 200);
 
-        // Subsequent stream edit at ts=320 uses the recorded origin ts=300 and does NOT resurrect.
+            // Start a stream via normal unparsed base and another via undecryptable base,
+            // plus >256 unrelated stream origins so old in-memory eviction cannot happen.
+            let unparsed_base = wa::Message::default();
+            w1.ingest(&Arc::new(unparsed_base), &bot_info_stanza("STREAM2", 300));
+            w1.ingest_undecryptable(
+                &bot_info_stanza("UNDEC3", 305),
+                wa_events::UnavailableType::Unknown,
+                wa_events::DecryptFailMode::Hide,
+            );
+            for i in 0..300 {
+                w1.record_bot_stream_origin(BOT, &format!("FLOOD-{i}"), 306 + i);
+            }
+            w1.archive.remove_chat_through(BOT, 310, false).unwrap();
+        }
+
+        // Reopen archive on a fresh Worker instance (simulated restart).
+        let (mut w2, _events2, _inbox2, _wa2) = worker();
+        w2.archive = Archive::open_encrypted_for_test(&db_path, &key).unwrap();
+
+        // Delayed edits after restart keep using the persisted origins (300/305) and do NOT resurrect.
         let post_clear_edit = edit_protocol_message("STREAM2", "Should stay cleared");
-        worker.ingest(&Arc::new(post_clear_edit), &bot_info_stanza("E2", 320));
-        assert!(worker.archive.message(BOT, "STREAM2").unwrap().is_none());
+        w2.ingest(&Arc::new(post_clear_edit), &bot_info_stanza("E2", 900));
+        assert!(w2.archive.message(BOT, "STREAM2").unwrap().is_none());
+
+        let post_clear_undec = edit_protocol_message("UNDEC3", "Should stay cleared too");
+        w2.ingest(&Arc::new(post_clear_undec), &bot_info_stanza("E3", 901));
+        assert!(w2.archive.message(BOT, "UNDEC3").unwrap().is_none());
+
+        // A genuinely fresh reply started after the clear boundary (ts=950 > 310) still works.
+        let fresh_edit = edit_protocol_message("FRESH4", "Post-clear answer");
+        w2.ingest(&Arc::new(fresh_edit), &bot_info_stanza("E4", 950));
+        let fresh = w2.archive.message(BOT, "FRESH4").unwrap().unwrap();
+        assert_eq!(fresh.content, Content::text("Post-clear answer"));
+        assert_eq!(fresh.timestamp, 950);
     }
 
     #[test]

@@ -115,13 +115,18 @@ impl Archive {
                 };
                 let stamp =
                     jiff::Timestamp::from_second(at)?.to_zoned_datetime(jiff::tz::TimeZone::UTC);
+                let bot_chat = crate::model::is_bot(chat);
                 writeln!(
                     transcript,
                     "{} - {}: {}{}",
                     stamp.strftime("%d/%m/%Y, %H:%M:%S"),
                     one_line(&sender),
                     readable(&content),
-                    if edited { " [edited]" } else { "" }
+                    if edited && !(bot_chat && !own) {
+                        " [edited]"
+                    } else {
+                        ""
+                    }
                 )?;
                 for (path, name) in attachments(&content) {
                     if let Some(zip) = zip.as_mut() {
@@ -517,6 +522,73 @@ mod tests {
         );
         assert!(!target.exists());
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    /// Exported transcripts omit `[edited]` for incoming `@bot` stream updates while
+    /// preserving `[edited]` on ordinary chat edits and outgoing `@bot` edits.
+    #[test]
+    fn text_export_omits_edited_badge_for_incoming_bot_stream_only() {
+        let archive = fixture();
+        let bot_chat = "1807000000000001@bot";
+        archive.ensure_chat(bot_chat, "Muse").unwrap();
+
+        let mut incoming_bot = message(bot_chat, "bot-stream-1", 100, false);
+        incoming_bot.sender = bot_chat.into();
+        incoming_bot.sender_name = Some("Muse".into());
+        incoming_bot.content = Content::text("Initial chunk");
+        archive.insert_message(&incoming_bot, None).unwrap();
+        assert!(
+            archive
+                .set_bot_stream_content(
+                    bot_chat,
+                    "bot-stream-1",
+                    &Content::text("Completed stream reply"),
+                    &[],
+                    b"raw",
+                )
+                .unwrap()
+        );
+        assert!(
+            archive
+                .message(bot_chat, "bot-stream-1")
+                .unwrap()
+                .unwrap()
+                .edited,
+            "stored edited flag must remain 1 for replay/merge protection"
+        );
+
+        let mut outgoing_bot = message(bot_chat, "bot-out-1", 101, true);
+        outgoing_bot.content = Content::text("Prompt edit");
+        outgoing_bot.edited = true;
+        archive.insert_message(&outgoing_bot, None).unwrap();
+
+        let mut regular = message(CHAT, "regular-1", 102, false);
+        regular.content = Content::text("Human edit");
+        regular.edited = true;
+        archive.insert_message(&regular, None).unwrap();
+
+        let directory = tempfile::tempdir().unwrap();
+        let bot_target = directory.path().join("bot.txt");
+        archive
+            .export_chat(
+                bot_chat,
+                &bot_target,
+                false,
+                &AtomicBool::new(false),
+                |_| {},
+            )
+            .unwrap();
+        let bot_text = std::fs::read_to_string(bot_target).unwrap();
+        assert!(bot_text.contains("Muse: Completed stream reply\n"));
+        assert!(!bot_text.contains("Completed stream reply [edited]"));
+        assert!(bot_text.contains("You: Prompt edit [edited]\n"));
+
+        let chat_target = directory.path().join("chat.txt");
+        archive
+            .export_chat(CHAT, &chat_target, false, &AtomicBool::new(false), |_| {})
+            .unwrap();
+        let chat_text = std::fs::read_to_string(chat_target).unwrap();
+        assert!(chat_text.contains("Human edit [edited]\n"));
     }
 
     /// The export reader fails closed without a valid key and cannot create or modify an archive.
