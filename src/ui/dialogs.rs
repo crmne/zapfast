@@ -149,12 +149,14 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::ConfirmRemoveMember { chat, member } => {
                     confirm_remove_member(app, ui, &chat, &member)
                 }
-                Dialog::ConfirmCallWithoutProxy { chat, video } => {
-                    confirm_call_without_proxy(app, ui, chat, video)
+                Dialog::ConfirmCallWithoutProxy { chat, video, proxy } => {
+                    confirm_call_without_proxy(app, ui, chat, video, proxy)
                 }
-                Dialog::ConfirmJoinCallLink { token, video } => {
-                    confirm_join_call_link(app, ui, token, video)
-                }
+                Dialog::ConfirmJoinCallLink {
+                    token,
+                    video,
+                    proxy,
+                } => confirm_join_call_link(app, ui, token, video, proxy),
             }
         });
     #[cfg(any(test, feature = "demo"))]
@@ -1761,6 +1763,7 @@ fn confirm_call_without_proxy(
     ui: &mut egui::Ui,
     chat: crate::model::ChatId,
     video: bool,
+    proxy: crate::proxy::CallProxyKey,
 ) {
     let palette = app.palette;
     let locale = app.locale;
@@ -1780,7 +1783,7 @@ fn confirm_call_without_proxy(
         app,
         ui,
         crate::i18n::gettext(locale, "Call anyway").as_ref(),
-        Action::CallWithoutProxy { chat, video },
+        Action::CallWithoutProxy { chat, video, proxy },
     );
 }
 
@@ -1788,7 +1791,13 @@ fn confirm_call_without_proxy(
 /// held it may have said anything, and joining turns on the microphone.
 /// While a proxy is set it says the call goes around it too, so a link
 /// asks once.
-fn confirm_join_call_link(app: &mut App, ui: &mut egui::Ui, token: String, video: bool) {
+fn confirm_join_call_link(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    token: String,
+    video: bool,
+    proxy: Option<crate::proxy::CallProxyKey>,
+) {
     let palette = app.palette;
     let locale = app.locale;
     title(
@@ -1808,7 +1817,7 @@ fn confirm_join_call_link(app: &mut App, ui: &mut egui::Ui, token: String, video
         )
     };
     theme::paragraph(ui, said, theme::regular(13.5), palette.text);
-    if app.calls_skip_proxy() {
+    if proxy.is_some() {
         ui.add_space(4.0);
         theme::paragraph(
             ui,
@@ -1822,7 +1831,11 @@ fn confirm_join_call_link(app: &mut App, ui: &mut egui::Ui, token: String, video
         app,
         ui,
         crate::i18n::gettext(locale, "Join").as_ref(),
-        Action::JoinCallLink { token, video },
+        Action::JoinCallLink {
+            token,
+            video,
+            proxy,
+        },
     );
 }
 

@@ -669,10 +669,9 @@ pub struct App {
     /// Demo/test: keep the selection bar's delete menu open.
     #[cfg(any(test, feature = "demo"))]
     pub open_selection_delete_menu: bool,
-    /// Demo/test: whether a proxy is set, for the call warnings, in place of
-    /// Settings and the environment.
+    /// Demo/test: override the effective proxy key for call warnings.
     #[cfg(any(test, feature = "demo"))]
-    pub proxy_for_calls: Option<bool>,
+    pub proxy_for_calls: Option<Option<crate::proxy::CallProxyKey>>,
     /// Emoji-grid header to scroll into view.
     pub emoji_jump: Option<&'static str>,
     /// Attachments pending in the composer.
@@ -935,9 +934,8 @@ pub struct App {
     /// takes seconds, and the call keeps ringing on screen until it is up, so
     /// Accept stays disabled meanwhile and a second click is not sent.
     call_answering: Option<u64>,
-    /// The incoming call (by generation) whose first Accept, while a proxy
-    /// is set, only asked: the next Accept answers it around the proxy.
-    pub(crate) call_proxy_asked: Option<u64>,
+    /// The incoming call and proxy waiting for explicit confirmation.
+    pub(crate) call_proxy_asked: Option<(u64, crate::proxy::CallProxyKey)>,
     /// The ringback and ringtone, played on the default output in the real
     /// app and only tracked in tests and demos.
     call_tones: crate::call_tones::Tones,
@@ -1509,6 +1507,7 @@ impl App {
             .unwrap_or(0)
             .min(accounts.len() - 1);
         let mut app = Self::with_accounts(dirs, settings, roster, accounts, active, waker.clone());
+        app.clear_stale_call_proxy();
         app.pauses_media = true;
         app.call_tones = crate::call_tones::Tones::new(true);
         app.badge = Some(crate::notify::Badge::new(fastframe_desktop::desktop_entry(
@@ -8175,6 +8174,7 @@ impl App {
             Action::StartCall(_)
             | Action::CallWithoutProxy { .. }
             | Action::AnswerCall
+            | Action::AnswerCallWithoutProxy(..)
             | Action::DeclineCall
             | Action::HangupCall
             | Action::StartVideoCall(_)
@@ -8824,7 +8824,12 @@ impl App {
             Action::OpenUrl(url) => {
                 if let Some((token, video)) = crate::safety::call_link(&url) {
                     if crate::calls::group_calls_enabled() {
-                        self.dialog = Some(Dialog::ConfirmJoinCallLink { token, video });
+                        let proxy = self.call_proxy_to_confirm();
+                        self.dialog = Some(Dialog::ConfirmJoinCallLink {
+                            token,
+                            video,
+                            proxy,
+                        });
                     } else {
                         self.toast(crate::i18n::gettext(
                             self.locale,
@@ -8847,15 +8852,30 @@ impl App {
                     ));
                 }
             }
-            Action::JoinCallLink { token, video } => {
+            Action::JoinCallLink {
+                token,
+                video,
+                proxy,
+            } => {
                 let asked = Dialog::ConfirmJoinCallLink {
                     token: token.clone(),
                     video,
+                    proxy,
                 };
-                if self.dialog.as_ref() == Some(&asked) {
-                    self.dialog = None;
+                if self.dialog.as_ref() != Some(&asked) {
+                    return;
                 }
-                self.join_call_link(token, video);
+                let current = self.call_proxy_to_confirm();
+                if current == proxy {
+                    self.dialog = None;
+                    self.join_call_link(token, video, proxy);
+                } else {
+                    self.dialog = Some(Dialog::ConfirmJoinCallLink {
+                        token,
+                        video,
+                        proxy: current,
+                    });
+                }
             }
             Action::CopyText(text) => {
                 ctx.copy_text(text);
@@ -10840,6 +10860,7 @@ impl App {
                 self.settings.proxy = value.clone();
                 self.mark_settings_dirty();
                 crate::proxy::configure(&value);
+                self.clear_stale_call_proxy();
                 for account in &self.accounts {
                     account.backend.send(Command::SetProxy(value.clone()));
                 }

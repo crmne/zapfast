@@ -2825,27 +2825,32 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             // A call rings while a proxy is set: the prompt says the call
             // goes around it.
             "call-proxy" | "call-proxy-asked" => {
-                app.proxy_for_calls = Some(true);
+                let proxy = [1; 32];
+                app.proxy_for_calls = Some(Some(proxy));
                 call_sample(app, true, false);
                 if part == "call-proxy-asked" {
-                    app.call_proxy_asked = app.call.as_ref().map(|call| call.generation);
+                    app.call_proxy_asked = app.call.as_ref().map(|call| (call.generation, proxy));
                 }
             }
             // Placing a call while a proxy is set asks first.
             "call-without-proxy" => {
-                app.proxy_for_calls = Some(true);
+                let proxy = [1; 32];
+                app.proxy_for_calls = Some(Some(proxy));
                 app.dialog = Some(Dialog::ConfirmCallWithoutProxy {
                     chat: JONAS.to_owned(),
                     video: false,
+                    proxy,
                 });
             }
             // A call link from a message asks before joining, voice or
             // video, and with a proxy set says the call goes around it.
             "call-link-confirm" | "call-link-confirm-video" | "call-link-confirm-proxy" => {
-                app.proxy_for_calls = Some(part == "call-link-confirm-proxy");
+                let proxy = (part == "call-link-confirm-proxy").then_some([1; 32]);
+                app.proxy_for_calls = Some(proxy);
                 app.dialog = Some(Dialog::ConfirmJoinCallLink {
                     token: "AbCdEf1234567890".to_owned(),
                     video: part == "call-link-confirm-video",
+                    proxy,
                 });
             }
             "call-active" => call_sample(app, false, false),
@@ -10653,6 +10658,37 @@ mod tests {
                 },
             );
             output.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn incoming_proxy_confirmation_fits_the_minimum_window_at_150_percent() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.locale = crate::i18n::Locale::English;
+        app.settings.zoom = 1.5;
+        apply_flags(&mut app, Some("call-proxy-asked"));
+        // egui receives the window size in points after applying the zoom.
+        let size = egui::vec2(400.0, 300.0) / app.settings.zoom;
+        render_sized(&mut app, &ctx, size);
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+            |ui| app.frame_ui(ui),
+        );
+        let warning = crate::ui::dialogs::proxy_skipped_by_calls(app.locale);
+        for label in [warning.as_str(), "Answer anyway"] {
+            assert!(
+                output.shapes.iter().any(|clipped| matches!(
+                    &clipped.shape,
+                    egui::Shape::Text(text) if text.galley.text() == label
+                        && clipped.clip_rect.contains_rect(text.visual_bounding_rect())
+                )),
+                "{label:?} should be fully visible"
+            );
         }
     }
 

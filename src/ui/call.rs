@@ -757,10 +757,13 @@ fn ringing(
     area: Rect,
 ) {
     let locale = app.locale;
+    if let Some(proxy) = app.call_proxy_confirmation() {
+        confirm_answer_without_proxy(ui, app, call.generation, proxy, palette, area);
+        return;
+    }
     let proxy_note = app
-        .calls_skip_proxy()
-        .then(|| super::dialogs::proxy_skipped_by_calls(locale));
-    let asked = proxy_note.is_some() && app.call_proxy_asked();
+        .call_proxy_to_confirm()
+        .map(|_| super::dialogs::proxy_skipped_by_calls(locale));
     // Everything above the answers stays above them: in a short window it
     // scrolls rather than running into Accept and Decline.
     let above = Rect::from_min_max(
@@ -795,8 +798,7 @@ fn ringing(
                         0.0
                     };
                     // The name, the call line, and the gaps egui keeps between them.
-                    let question = if asked { 30.0 } else { 0.0 };
-                    let words = 120.0 + note + question + pictures;
+                    let words = 120.0 + note + pictures;
                     let room = (above.height() - words).max(0.0);
                     let size = (area.height() * 0.24).clamp(96.0, 160.0).min(room);
                     ui.add_space((area.height() * 0.18).min(room - size));
@@ -818,19 +820,6 @@ fn ringing(
                     if let Some(note) = proxy_note {
                         ui.add_space(10.0);
                         theme::paragraph(ui, note, theme::regular(13.5), palette.secondary);
-                        // After the first Accept the prompt asks outright.
-                        if asked {
-                            ui.add_space(6.0);
-                            theme::paragraph(
-                                ui,
-                                gettext(
-                                    locale,
-                                    "Answer without the proxy? Accept again to answer.",
-                                ),
-                                theme::medium(13.5),
-                                palette.text,
-                            );
-                        }
                     }
                     // Who is on the group call already, by their pictures.
                     let joined: Vec<&CallPerson> =
@@ -876,6 +865,58 @@ fn ringing(
         {
             app.actions.push(Action::AnswerCall);
         }
+    });
+}
+
+/// The warning comes before the explicit answer in the same scroll area.
+fn confirm_answer_without_proxy(
+    ui: &mut egui::Ui,
+    app: &mut App,
+    generation: u64,
+    proxy: crate::proxy::CallProxyKey,
+    palette: &Palette,
+    area: Rect,
+) {
+    let locale = app.locale;
+    let width = area.width().min(380.0);
+    let content = Rect::from_center_size(area.center(), vec2(width, area.height()));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt(("answer-without-proxy", generation))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                theme::paragraph(
+                    ui,
+                    gettext(locale, "Answer without the proxy?"),
+                    theme::semibold(16.0),
+                    palette.text,
+                );
+                ui.add_space(6.0);
+                theme::paragraph(
+                    ui,
+                    super::dialogs::proxy_skipped_by_calls(locale),
+                    theme::regular(13.5),
+                    palette.text,
+                );
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    let decline = gettext(locale, "Decline");
+                    if theme::pill_button(ui, palette, &decline, false).clicked() {
+                        app.actions.push(Action::DeclineCall);
+                    }
+                    let answer = gettext(locale, "Answer anyway");
+                    let enabled = !app.call_being_answered();
+                    let response = ui
+                        .add_enabled_ui(enabled, |ui| {
+                            theme::pill_button(ui, palette, &answer, true)
+                        })
+                        .inner;
+                    if response.clicked() {
+                        app.actions
+                            .push(Action::AnswerCallWithoutProxy(generation, proxy));
+                    }
+                });
+            });
     });
 }
 
