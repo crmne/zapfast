@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 mod windows_key_backup;
 
 #[cfg(windows)]
-pub(crate) use windows_key_backup::ARCHIVE_KEY_BACKUP_SUFFIX;
+pub(crate) use windows_key_backup::move_archive_with_key_backup;
 
 const HEADER: &[u8; 16] = b"SQLite format 3\0";
 

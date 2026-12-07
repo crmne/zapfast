@@ -1616,22 +1616,19 @@ fn set_aside_unreadable_archive(dirs: &AccountDirs) -> std::io::Result<PathBuf> 
         .strftime("%Y%m%d-%H%M%S")
         .to_string();
     let kept = archive.with_file_name(format!("archive-unreadable-{stamp}.db"));
-    std::fs::rename(&archive, &kept)?;
     #[cfg(windows)]
-    if let Err(backup_error) =
-        move_archive_side_file(&archive, &kept, crate::archive::ARCHIVE_KEY_BACKUP_SUFFIX)
-    {
-        // Keep the primary archive in place when Windows is holding its key
-        // backup open so Start over can be retried with the same session.
-        std::fs::rename(&kept, &archive).map_err(|rollback_error| {
-            std::io::Error::other(format!(
-                "Could not return the archive to its original name after the Windows key backup failed to move ({backup_error}): {rollback_error}"
-            ))
-        })?;
-        return Err(backup_error);
-    }
+    crate::archive::move_archive_with_key_backup(&archive, &kept)?;
+    #[cfg(not(windows))]
+    std::fs::rename(&archive, &kept)?;
     for suffix in ["-wal", "-shm", "-journal"] {
-        move_archive_side_file(&archive, &kept, suffix)?;
+        let mut from = archive.clone().into_os_string();
+        from.push(suffix);
+        let mut to = kept.clone().into_os_string();
+        to.push(suffix);
+        match std::fs::rename(&from, &to) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
     }
     let session = dirs.session_db();
     for suffix in ["", "-wal", "-shm", "-journal"] {
@@ -1643,19 +1640,6 @@ fn set_aside_unreadable_archive(dirs: &AccountDirs) -> std::io::Result<PathBuf> 
         }
     }
     Ok(kept)
-}
-
-/// Moves an optional SQLite side file or Windows key backup beside its renamed
-/// archive. A missing file needs no move. Other errors go back to Start over.
-fn move_archive_side_file(archive: &Path, kept: &Path, suffix: &str) -> std::io::Result<()> {
-    let mut from = archive.as_os_str().to_os_string();
-    from.push(suffix);
-    let mut to = kept.as_os_str().to_os_string();
-    to.push(suffix);
-    match std::fs::rename(from, to) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
 }
 
 /// A short explanation for a failed invite lookup or join, said in the

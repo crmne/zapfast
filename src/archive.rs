@@ -19,7 +19,7 @@ pub use calls::CALL_LOG_LIMIT;
 mod drafts;
 mod encryption;
 #[cfg(windows)]
-pub(crate) use encryption::ARCHIVE_KEY_BACKUP_SUFFIX;
+pub(crate) use encryption::move_archive_with_key_backup;
 pub use encryption::{archive_key_identity, copy_archive_key, forget_archive_key};
 mod favorites;
 pub use favorites::Favorite;
