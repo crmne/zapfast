@@ -3571,11 +3571,20 @@ impl App {
         }
         let settings = chat.group_settings.as_ref();
         let id = settings.map_or(sender, |settings| settings.member_id(sender));
+        if self.is_saved_contact(id) || self.me.as_deref() == Some(id) {
+            return SenderLabels {
+                name: self.display_name(id),
+                detail: None,
+            };
+        }
+        if self.is_saved_contact(sender) {
+            return SenderLabels {
+                name: self.display_name(sender),
+                detail: None,
+            };
+        }
         let number_name = |name: &str| crate::model::is_number_only(name.trim_start_matches('~'));
         let name = self.display_name_or(id, hint.filter(|name| !number_name(name)));
-        if self.is_saved_contact(id) || self.me.as_deref() == Some(id) {
-            return SenderLabels { name, detail: None };
-        }
         let identity = settings
             .and_then(|settings| settings.member_identities.as_ref())
             .and_then(|members| members.get(id));
@@ -29211,6 +29220,59 @@ mod name_tests {
         );
         app.chats.push(Chat::new(cached.into(), old_mask.into()));
         assert_eq!(app.group_sender_labels(&chat, cached, None).name, old_mask);
+    }
+
+    #[test]
+    fn group_sender_keeps_saved_privacy_id_names_after_learning_the_phone_id() {
+        use crate::model::{GroupMemberIdentity, GroupSettings};
+        for canonical_saved in [false, true] {
+            let mut app = app();
+            let sender = "900@lid";
+            let phone = "15550000009@s.whatsapp.net";
+            for (id, saved) in [
+                (sender, Some("Original saved name")),
+                (phone, canonical_saved.then_some("Canonical saved name")),
+            ] {
+                app.contacts.insert(
+                    id.into(),
+                    Contact {
+                        id: id.into(),
+                        full_name: saved.map(str::to_owned),
+                        first_name: None,
+                        push_name: Some("Profile name".into()),
+                        saved: saved.is_some(),
+                    },
+                );
+            }
+            let mut chat = Chat::new("fixture@g.us".into(), "Group".into());
+            chat.group_settings = Some(GroupSettings {
+                member_aliases: [(sender.into(), phone.into())].into(),
+                member_identities: Some(
+                    [(
+                        phone.into(),
+                        GroupMemberIdentity {
+                            username: Some("@fixture".into()),
+                            phone_visible: false,
+                        },
+                    )]
+                    .into(),
+                ),
+                ..Default::default()
+            });
+            let label = app.group_sender_labels(&chat, sender, Some("Message profile"));
+            assert_eq!(
+                label.name,
+                if canonical_saved {
+                    "Canonical saved name"
+                } else {
+                    "Original saved name"
+                }
+            );
+            assert!(
+                label.detail.is_none(),
+                "saved contacts do not show usernames"
+            );
+        }
     }
 
     #[test]
