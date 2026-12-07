@@ -370,17 +370,40 @@ pub fn paint_avatar(
     if !painted {
         let fill = palette.avatar(crate::util::hue(id));
         ui.painter().circle_filled(rect.center(), size / 2.0, fill);
-        if crate::model::ChatKind::from_id(id) == crate::model::ChatKind::Group {
-            theme::paint_icon(ui, Icon::Users, rect, size * 0.5, Color32::WHITE);
-        } else {
-            ui.painter().text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                crate::util::initials(name),
-                theme::semibold(size * 0.38),
-                Color32::WHITE,
-            );
+        match placeholder(name, id) {
+            Placeholder::Icon(icon) => {
+                theme::paint_icon(ui, icon, rect, size * 0.5, Color32::WHITE);
+            }
+            Placeholder::Initials(initials) => {
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    initials,
+                    theme::semibold(size * 0.38),
+                    Color32::WHITE,
+                );
+            }
         }
+    }
+}
+
+/// What an avatar without a picture shows on its coloured circle.
+#[derive(Debug, PartialEq)]
+enum Placeholder {
+    Icon(Icon),
+    Initials(String),
+}
+
+/// A group gets the people icon. A person known only by their number gets
+/// the person icon: a number's first and last digits would read as a country
+/// code they are not (#1209). Everyone else gets their initials.
+fn placeholder(name: &str, id: &str) -> Placeholder {
+    if crate::model::ChatKind::from_id(id) == crate::model::ChatKind::Group {
+        Placeholder::Icon(Icon::Users)
+    } else if crate::model::is_number_only(name) {
+        Placeholder::Icon(Icon::User)
+    } else {
+        Placeholder::Initials(crate::util::initials(name))
     }
 }
 
@@ -2130,6 +2153,33 @@ fn unread_chats_label(locale: crate::i18n::Locale, label: &str, count: usize) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A person known only by their number gets the person icon, never two
+    /// of its digits (#1209); names keep their initials and groups their icon.
+    #[test]
+    fn a_number_only_avatar_shows_the_person_icon() {
+        let person = "4915123456789@s.whatsapp.net";
+        for number in ["+49 151 23456789", "+1 (555) 010-4477", "+55∙∙∙∙∙∙∙∙12"] {
+            assert_eq!(
+                placeholder(number, person),
+                Placeholder::Icon(Icon::User),
+                "{number}"
+            );
+        }
+        assert_eq!(
+            placeholder("Ada Lovelace", person),
+            Placeholder::Initials("AL".into())
+        );
+        assert_eq!(
+            placeholder("Agent 47", person),
+            Placeholder::Initials("A4".into()),
+            "a name with digits is still a name"
+        );
+        assert_eq!(
+            placeholder("+49 151 23456789", "120363000000000000@g.us"),
+            Placeholder::Icon(Icon::Users)
+        );
+    }
 
     /// A menu open over a button, with a row for each of `labels` (one
     /// starting with `~` disabled), its first row focused, and the frames
