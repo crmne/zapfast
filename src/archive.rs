@@ -18,6 +18,8 @@ pub mod chat_export;
 pub use calls::CALL_LOG_LIMIT;
 mod drafts;
 mod encryption;
+#[cfg(windows)]
+pub(crate) use encryption::ARCHIVE_KEY_BACKUP_SUFFIX;
 pub use encryption::{archive_key_identity, copy_archive_key, forget_archive_key};
 mod favorites;
 pub use favorites::Favorite;
@@ -534,8 +536,8 @@ const LINK_PREVIEWS_DISABLED: &str = "link_previews_disabled";
 const LINK_PREVIEWS_DISABLED_AT: &str = "link_previews_disabled_at";
 
 impl Archive {
-    /// Unlocks the on-disk archive with its OS keyring key, migrating plaintext
-    /// archives before their first encrypted use. Never falls back to plaintext.
+    /// Unlocks the on-disk archive with its saved key, migrating plaintext
+    /// archives before their first encrypted use.
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         let key = encryption::key_for(path)?;
         Self::open_with_key(path, &key)

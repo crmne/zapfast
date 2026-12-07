@@ -8,6 +8,12 @@ use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+#[cfg(windows)]
+mod windows_key_backup;
+
+#[cfg(windows)]
+pub(crate) use windows_key_backup::ARCHIVE_KEY_BACKUP_SUFFIX;
+
 const HEADER: &[u8; 16] = b"SQLite format 3\0";
 
 fn plaintext(path: &Path) -> Result<bool> {
@@ -24,6 +30,8 @@ fn plaintext(path: &Path) -> Result<bool> {
     Ok(&header == HEADER)
 }
 
+/// Gets the archive's current key. A new key is saved only for a new or
+/// plaintext archive, since it cannot unlock existing encrypted data.
 pub(super) fn key_for(path: &Path) -> Result<Zeroizing<[u8; 32]>> {
     let parent = path.parent().context("Archive has no parent directory")?;
     fs::create_dir_all(parent)?;
@@ -65,26 +73,8 @@ fn copy_archive_key_in(
         .build("rocks.zapfast.ZapFast", &identity_for(old_parent)?, None)
         .map_err(keyring_error)
         .context("The OS keyring could not open ZapFast's archive key")?;
-    let key = match old_entry.get_secret() {
-        Ok(secret) => {
-            ensure!(
-                secret.len() == 32,
-                "The archive key in the OS keyring is invalid"
-            );
-            let mut key = Zeroizing::new([0; 32]);
-            key.copy_from_slice(&secret);
-            key
-        }
-        Err(keyring_core::Error::NoEntry) => {
-            ensure!(
-                plaintext(old_archive)?,
-                "The archive is encrypted but its OS keyring key is missing. Restore the original keyring; the archive has not been changed"
-            );
-            return Ok(());
-        }
-        Err(error) => {
-            return Err(keyring_error(error)).context("Unlock your OS keyring and restart ZapFast");
-        }
+    let Some(key) = read_archive_key(old_archive, old_entry.get_secret())? else {
+        return Ok(());
     };
     let new_entry = store
         .build("rocks.zapfast.ZapFast", &identity_for(new_parent)?, None)
@@ -151,15 +141,29 @@ fn platform_store() -> Result<std::sync::Arc<dyn CredentialStoreApi>> {
         as std::sync::Arc<dyn CredentialStoreApi>)
 }
 
+/// Resolves an archive key and saves a new one if the archive can accept it.
 fn key_from_entry(path: &Path, entry: &keyring_core::Entry) -> Result<Zeroizing<[u8; 32]>> {
-    match entry.get_secret() {
+    match read_archive_key(path, entry.get_secret())? {
+        Some(key) => Ok(key),
+        None => create_key(entry),
+    }
+}
+
+/// Resolves the current credential. An encrypted Windows archive can use its
+/// protected copy when the credential is missing. Only an archive without
+/// encrypted data can proceed to key creation.
+fn read_archive_key(
+    path: &Path,
+    credential: keyring_core::Result<Vec<u8>>,
+) -> Result<Option<Zeroizing<[u8; 32]>>> {
+    match credential {
         Ok(secret) => {
             let secret = Zeroizing::new(secret);
             // Start over moves the unreadable archive aside but leaves its
             // credential behind. Replace an invalid credential only when no
             // archive remains at this path, never while protecting an archive.
             if secret.len() != 32 && !path.try_exists()? {
-                return create_key(entry);
+                return Ok(None);
             }
             ensure!(
                 secret.len() == 32,
@@ -167,14 +171,22 @@ fn key_from_entry(path: &Path, entry: &keyring_core::Entry) -> Result<Zeroizing<
             );
             let mut key = Zeroizing::new([0; 32]);
             key.copy_from_slice(&secret);
-            Ok(key)
+            Ok(Some(key))
         }
         Err(keyring_core::Error::NoEntry) => {
-            ensure!(
-                plaintext(path)?,
+            if plaintext(path)? {
+                return Ok(None);
+            }
+            #[cfg(windows)]
+            if let Some(key) = windows_key_backup::load(path)? {
+                log::info!(
+                    "using the Windows archive key backup because the OS keyring key is missing"
+                );
+                return Ok(Some(key));
+            }
+            anyhow::bail!(
                 "The archive is encrypted but its OS keyring key is missing. Restore the original keyring; the archive has not been changed"
-            );
-            create_key(entry)
+            )
         }
         Err(error) => {
             Err(keyring_error(error)).context("Unlock your OS keyring and restart ZapFast")
@@ -282,6 +294,9 @@ fn private_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Opens the encrypted archive, migrating plaintext before use. On Windows,
+/// a successfully verified SQLCipher key also seeds or repairs its protected
+/// copy. A backup write failure is logged while the archive is still usable.
 pub(super) fn open(path: &Path, key: &[u8; 32]) -> Result<Connection> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -345,6 +360,10 @@ pub(super) fn open(path: &Path, key: &[u8; 32]) -> Result<Connection> {
     if staging.try_exists()? {
         fs::remove_file(staging)?;
     }
+    #[cfg(windows)]
+    if let Err(error) = windows_key_backup::save(path, key) {
+        log::warn!("could not save the Windows archive key backup: {error:#}");
+    }
     Ok(connection)
 }
 
@@ -378,6 +397,8 @@ mod tests {
             .unwrap();
         drop(connection);
         let original = fs::read(&path).unwrap();
+        #[cfg(windows)]
+        fs::remove_file(path.with_added_extension("key")).unwrap();
         entry.delete_credential().unwrap();
         assert!(
             key_from_entry(&path, &entry)
@@ -501,6 +522,51 @@ mod tests {
             assert!(entry.get_secret().unwrap().is_empty());
             assert_eq!(fs::read(&path).unwrap(), contents);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_backup_reopens_an_existing_archive_when_the_credential_is_missing() {
+        let directory = directory();
+        let path = directory.path().join("archive.db");
+        let original = keyed(&path, &[7; 32]).unwrap();
+        original
+            .execute_batch(
+                "CREATE TABLE secrets(value TEXT); INSERT INTO secrets VALUES ('saved history');",
+            )
+            .unwrap();
+        drop(original);
+
+        assert!(read_archive_key(&path, Err(keyring_core::Error::NoEntry)).is_err());
+        drop(open(&path, &[7; 32]).unwrap());
+        let encrypted_archive = fs::read(&path).unwrap();
+
+        assert!(open(&path, &[8; 32]).is_err());
+        let recovered = read_archive_key(&path, Err(keyring_core::Error::NoEntry))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            read_secret(&read_only(&path, &recovered).unwrap()),
+            "saved history"
+        );
+        assert_eq!(fs::read(&path).unwrap(), encrypted_archive);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_backup_only_decrypts_in_its_own_archive_folder() {
+        let directory = directory();
+        let archive = directory.path().join("archive.db");
+        windows_key_backup::save(&archive, &[7; 32]).unwrap();
+
+        let other_account = tempfile::tempdir_in(directory.path()).unwrap();
+        let other_archive = other_account.path().join("archive.db");
+        fs::copy(
+            archive.with_added_extension("key"),
+            other_archive.with_added_extension("key"),
+        )
+        .unwrap();
+        assert!(windows_key_backup::load(&other_archive).is_err());
     }
 
     #[test]

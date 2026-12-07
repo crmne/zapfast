@@ -1607,10 +1607,9 @@ enum RuntimeEvent {
     LinkPreviewsRead { generation: u64, complete: bool },
 }
 
-/// Renames an archive whose key is gone, with its SQLite side files, and
-/// removes the linked session so the next link replays history into a new
-/// archive. Nothing is deleted from the archive: restoring the original
-/// keyring and renaming the file back recovers it.
+/// Renames an unreadable archive with its SQLite side files and any Windows
+/// key backup. Removing the session lets the next link open a fresh archive
+/// while preserving the files needed to recover the old one.
 fn set_aside_unreadable_archive(dirs: &AccountDirs) -> std::io::Result<PathBuf> {
     let archive = dirs.archive_db();
     let stamp = jiff::ZonedDateTime::now()
@@ -1618,7 +1617,13 @@ fn set_aside_unreadable_archive(dirs: &AccountDirs) -> std::io::Result<PathBuf> 
         .to_string();
     let kept = archive.with_file_name(format!("archive-unreadable-{stamp}.db"));
     std::fs::rename(&archive, &kept)?;
-    for suffix in ["-wal", "-shm", "-journal"] {
+    for suffix in [
+        "-wal",
+        "-shm",
+        "-journal",
+        #[cfg(windows)]
+        crate::archive::ARCHIVE_KEY_BACKUP_SUFFIX,
+    ] {
         let mut from = archive.clone().into_os_string();
         from.push(suffix);
         let mut to = kept.clone().into_os_string();
@@ -19774,7 +19779,19 @@ mod tests {
         wal.push("-wal");
         std::fs::write(&wal, b"log").unwrap();
         std::fs::write(dirs.session_db(), b"keys").unwrap();
+        #[cfg(windows)]
+        let key_backup = dirs.archive_db().with_added_extension("key");
+        #[cfg(windows)]
+        std::fs::write(&key_backup, b"protected archive key").unwrap();
         let kept = set_aside_unreadable_archive(&dirs.as_account()).unwrap();
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                std::fs::read(kept.with_added_extension("key")).unwrap(),
+                b"protected archive key"
+            );
+            assert!(!key_backup.exists());
+        }
         assert_eq!(std::fs::read(&kept).unwrap(), b"encrypted");
         let mut kept_wal = kept.clone().into_os_string();
         kept_wal.push("-wal");

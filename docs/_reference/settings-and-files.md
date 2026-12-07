@@ -89,15 +89,21 @@ uses the permissions inherited from your user profile.
 The message archive is a SQLCipher database. Its key is a random 256-bit
 secret in the OS credential store: Secret Service on Linux (GNOME Keyring, or
 KeePassXC with Secret Service enabled), Keychain on macOS, or Windows
-Credential Manager. Back up both the archive and its keyring entry: copying
-only `archive.db` to another computer is not enough.
+Credential Manager. Back up both the archive and its keyring entry when
+moving to another computer.
+
+On Windows, opening an archive also saves `archive.db.key` next to it.
+Windows Data Protection API (DPAPI) protects this copy for your Windows user
+and ZapFast ties it to the archive's folder. ZapFast can use it if Credential
+Manager loses the original entry. The file is for recovery in the same
+Windows profile and folder.
 
 If the keyring is locked or unavailable, unlock it and click **Retry**;
 ZapFast keeps the archive intact and waits before connecting. It never saves
 a replacement plaintext archive.
 
-A missing key is different from a locked keyring. Restore the original
-credential store or profile location if you can. Deleting the archive or
+If ZapFast still reports a missing key, restore the original credential
+store or profile location if you can. Deleting the archive or
 creating new credentials will not help: neither can decrypt the existing
 archive. If the key cannot come back, **Start over…** renames the unreadable
 archive to `archive-unreadable-<date>.db`, forgets the linked session, and

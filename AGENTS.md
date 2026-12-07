@@ -117,8 +117,9 @@ protocol. These notes are for coding agents and new contributors.
   the keys to fetch an attachment live in it. `src/archive/encryption.rs` opens
   the archive with SQLCipher and a random key stored in the OS keyring. Plaintext
   migration checkpoints the old WAL and verifies an encrypted staging file before
-  atomic replacement. A locked or missing key stops linking; never fall back to
-  a disposable archive. Tests use fixtures and mock credentials only.
+  atomic replacement. On Windows, a current-user DPAPI copy beside the archive
+  can recover a missing credential. If no saved key can unlock the archive,
+  linking stops. Tests use fixtures and mock credentials only.
   Each history chunk, and each run of runtime events already queued (up to
   `EVENT_BATCH` or `EVENT_BATCH_TIME`), commits once (`Archive::begin_batch`):
   committed write by write, a first sync wrote fifteen times the archive's
