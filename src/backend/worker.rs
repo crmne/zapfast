@@ -10352,6 +10352,10 @@ impl Worker {
                 if current {
                     let _ = self.archive.set_group_rights(&chat, info_locked, admin);
                     let _ = self.archive.set_group_settings(&chat, &settings);
+                } else {
+                    // Keep our accepted changes, then recover peer updates
+                    // from a snapshot taken after those changes.
+                    self.request_group_info(&chat, true);
                 }
                 if description_generation
                     >= self.description_generation.get(&chat).copied().unwrap_or(0)

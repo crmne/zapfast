@@ -187,6 +187,82 @@ impl Worker {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn a_stale_member_tag_snapshot_is_replaced_after_our_tag_is_accepted() {
+        use crate::model::GroupSettings;
+        const GROUP: &str = "120363000000000012@g.us";
+        const ME: &str = "15550000001@s.whatsapp.net";
+        const PEER: &str = "15550000002@s.whatsapp.net";
+        let (mut worker, _events, _commands, _wa) = super::super::receipt_tests::worker();
+        worker.me_pn = Some(ME.into());
+        worker.archive.ensure_chat(GROUP, "Club").unwrap();
+        worker
+            .archive
+            .set_group_info(GROUP, Some("Club"), &[ME.into(), PEER.into()], false)
+            .unwrap();
+        let settings = |mine: &str, peer: &str| GroupSettings {
+            member_tags_enabled: Some(true),
+            member_tags: Some([(ME.into(), mine.into()), (PEER.into(), peer.into())].into()),
+            ..Default::default()
+        };
+        worker
+            .archive
+            .set_group_settings(GROUP, &settings("Before", "Old peer tag"))
+            .unwrap();
+        let snapshot = |request_generation, settings_generation, mine, peer| Command::GroupInfo {
+            chat: GROUP.into(),
+            name: Some("Club".into()),
+            description: String::new(),
+            description_generation: 0,
+            request_generation,
+            participants: vec![ME.into(), PEER.into()],
+            read_only: false,
+            ephemeral_expiration: None,
+            ephemeral_setting_timestamp: None,
+            leave_generation: 0,
+            info_locked: false,
+            admin: false,
+            subject_generation: 0,
+            settings: settings(mine, peer),
+            settings_generation,
+        };
+        // A peer's label change starts a query before our own save is accepted.
+        worker.request_group_info(GROUP, true);
+        let requested = worker.group_info_generation[GROUP];
+        worker.group_info_queue.clear();
+        worker.group_info_inflight.insert(GROUP.into(), requested);
+        worker.file_member_tag(GROUP, "Captain".into()).unwrap();
+        worker
+            .handle_command(snapshot(requested, 0, "Before", "New peer tag"))
+            .await;
+        let row = worker.archive.chat(GROUP).unwrap().unwrap();
+        assert_eq!(row.member_tag(ME), Some("Captain"));
+        assert_eq!(row.member_tag(PEER), Some("Old peer tag"));
+        assert_eq!(
+            worker.group_info_queue.front().map(String::as_str),
+            Some(GROUP)
+        );
+        assert!(!worker.group_info_inflight.contains_key(GROUP));
+
+        // The queued replacement can apply both accepted tags together.
+        let replacement = worker.group_info_generation[GROUP];
+        let current_settings = worker.settings_generation[GROUP];
+        worker.group_info_queue.clear();
+        worker.group_info_inflight.insert(GROUP.into(), replacement);
+        worker
+            .handle_command(snapshot(
+                replacement,
+                current_settings,
+                "Captain",
+                "New peer tag",
+            ))
+            .await;
+        let row = worker.archive.chat(GROUP).unwrap().unwrap();
+        assert_eq!(row.member_tag(ME), Some("Captain"));
+        assert_eq!(row.member_tag(PEER), Some("New peer tag"));
+        assert!(worker.group_info_queue.is_empty());
+    }
+
     #[test]
     fn our_member_tag_changes_only_after_a_matching_ack() {
         const GROUP: &str = "120363000000000012@g.us";
