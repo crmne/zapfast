@@ -948,14 +948,27 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                         if palette.vibrant() {
                             ui.add_space(BUTTON_GAP);
                         }
+                        let ai_active = app.zap_ai_modal_open
+                            && app
+                                .zap_ai_chat_context
+                                .as_ref()
+                                .is_some_and(|c| c.chat_id == chat.id);
                         let ai_glass = ui.painter().add(egui::Shape::Noop);
                         let ai_btn = theme::icon_button(
                             ui,
                             Icon::Sparkles,
                             18.0,
-                            palette.accent,
+                            if ai_active {
+                                palette.accent
+                            } else {
+                                palette.secondary
+                            },
                             palette.text,
-                            "Ask Zap AI about this chat",
+                            if ai_active {
+                                "Hide Zap AI panel"
+                            } else {
+                                "Ask Zap AI about this chat"
+                            },
                         );
                         if palette.vibrant() {
                             ui.painter()

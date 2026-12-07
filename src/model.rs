@@ -3586,6 +3586,12 @@ pub enum Action {
         chat: ChatId,
         text: String,
     },
+    /// Opens a file picker to attach photos to the Zap AI prompt.
+    PickZapAiPhotos,
+    /// Removes an attached photo from the Zap AI composer by index.
+    RemoveZapAiPhoto(usize),
+    /// Recalls an older per-chat Zap AI conversation thread by key.
+    SelectZapAiHistory(String),
     /// Sends a prompt to the Zap AI assistant.
     SendZapAiPrompt(String),
     /// Clears the current Zap AI conversation.

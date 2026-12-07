@@ -10,17 +10,61 @@ use serde::{Deserialize, Serialize};
 use crate::backend::Waker;
 use crate::settings::{ZapAiProvider, ZapAiSettings};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ZapAiRole {
     User,
     Assistant,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ZapAiMessage {
     pub role: ZapAiRole,
     pub text: String,
     pub provider_used: Option<String>,
+}
+
+pub const GENERAL_THREAD_KEY: &str = "__general__";
+const HISTORY_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ZapAiThread {
+    pub key: String,
+    pub title: String,
+    pub messages: Vec<ZapAiMessage>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct ZapAiHistoryStore {
+    version: u32,
+    threads: Vec<ZapAiThread>,
+}
+
+pub fn load_history(path: &Path) -> Vec<ZapAiThread> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(store) = serde_json::from_str::<ZapAiHistoryStore>(&text) else {
+        return Vec::new();
+    };
+    if store.version != HISTORY_VERSION {
+        return Vec::new();
+    }
+    store.threads
+}
+
+pub fn save_history(path: &Path, threads: &[ZapAiThread]) {
+    let store = ZapAiHistoryStore {
+        version: HISTORY_VERSION,
+        threads: threads.to_vec(),
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(&store) {
+        let _ = std::fs::write(path, json);
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -111,10 +155,27 @@ pub struct CliStatus {
 
 pub enum ZapAiEvent {
     CliStatus(CliStatus),
+    AttachedPhotos(Vec<PathBuf>),
     Reply {
         id: u64,
         result: Result<(String, String), String>,
     },
+}
+
+/// Opens a native file dialog on a background thread to pick photos for Zap AI.
+pub fn spawn_pick_photos(waker: Waker, tx: mpsc::Sender<ZapAiEvent>) {
+    std::thread::Builder::new()
+        .name("zap-ai-pick-photos".to_owned())
+        .spawn(move || {
+            if let Some(paths) = rfd::FileDialog::new()
+                .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif"])
+                .pick_files()
+            {
+                let _ = tx.send(ZapAiEvent::AttachedPhotos(paths));
+                waker.wake();
+            }
+        })
+        .ok();
 }
 
 struct CliSpec {
@@ -675,21 +736,28 @@ fn try_install_opencode() -> Option<String> {
     Some("OpenCode CLI not installed automatically (install bun/npm or run https://opencode.ai/install).".to_owned())
 }
 
-/// Sends `prompt` to the configured Zap AI backend on a background thread.
-pub fn spawn_ask(
-    id: u64,
-    settings: ZapAiSettings,
-    history: Vec<ZapAiMessage>,
-    chat_context: Option<ZapAiChatContext>,
-    prompt: String,
-    waker: Waker,
-    tx: mpsc::Sender<ZapAiEvent>,
-) {
+pub struct ZapAiAsk {
+    pub id: u64,
+    pub settings: ZapAiSettings,
+    pub history: Vec<ZapAiMessage>,
+    pub chat_context: Option<ZapAiChatContext>,
+    pub attached_images: Vec<PathBuf>,
+    pub prompt: String,
+}
+
+/// Sends `ask.prompt` to the configured Zap AI backend on a background thread.
+pub fn spawn_ask(ask: ZapAiAsk, waker: Waker, tx: mpsc::Sender<ZapAiEvent>) {
     std::thread::Builder::new()
         .name("zap-ai-ask".to_owned())
         .spawn(move || {
-            let result = execute_prompt(&settings, &history, chat_context.as_ref(), &prompt);
-            let _ = tx.send(ZapAiEvent::Reply { id, result });
+            let result = execute_prompt(
+                &ask.settings,
+                &ask.history,
+                ask.chat_context.as_ref(),
+                &ask.attached_images,
+                &ask.prompt,
+            );
+            let _ = tx.send(ZapAiEvent::Reply { id: ask.id, result });
             waker.wake();
         })
         .ok();
@@ -721,9 +789,10 @@ fn execute_prompt(
     settings: &ZapAiSettings,
     history: &[ZapAiMessage],
     chat_context: Option<&ZapAiChatContext>,
+    attached_images: &[PathBuf],
     prompt: &str,
 ) -> Result<(String, String), String> {
-    let prompt_with_chat = match chat_context {
+    let mut prompt_with_chat = match chat_context {
         Some(ctx) => format!(
             "{}\nUser request: {}",
             format_chat_context_block(ctx),
@@ -731,6 +800,12 @@ fn execute_prompt(
         ),
         None => prompt.to_owned(),
     };
+    if !attached_images.is_empty() {
+        prompt_with_chat.push_str("\nUser-attached photos:\n");
+        for p in attached_images {
+            prompt_with_chat.push_str(&format!("- {}\n", p.display()));
+        }
+    }
     let contextual = format_prompt_with_history(history, &prompt_with_chat);
     let clis = discover_clis();
     match settings.provider {
@@ -777,12 +852,22 @@ fn execute_prompt(
                 .ok_or_else(|| "Antigravity CLI (agy) was not found.".to_owned())?;
             run_antigravity(&path, &contextual).map(|reply| (reply, "Antigravity CLI".to_owned()))
         }
-        ZapAiProvider::Ollama => ask_ollama(settings, history, chat_context, &prompt_with_chat)
-            .map(|reply| (reply, "Ollama".to_owned())),
-        ZapAiProvider::OpenAiCompatible => {
-            ask_openai_compatible(settings, history, chat_context, &prompt_with_chat)
-                .map(|reply| (reply, "OpenAI-compatible API".to_owned()))
-        }
+        ZapAiProvider::Ollama => ask_ollama(
+            settings,
+            history,
+            chat_context,
+            attached_images,
+            &prompt_with_chat,
+        )
+        .map(|reply| (reply, "Ollama".to_owned())),
+        ZapAiProvider::OpenAiCompatible => ask_openai_compatible(
+            settings,
+            history,
+            chat_context,
+            attached_images,
+            &prompt_with_chat,
+        )
+        .map(|reply| (reply, "OpenAI-compatible API".to_owned())),
         ZapAiProvider::CustomModel => {
             let selected = settings
                 .selected_custom_model
@@ -802,6 +887,7 @@ fn execute_prompt(
                 &selected.model_id,
                 history,
                 chat_context,
+                attached_images,
                 &prompt_with_chat,
             )
             .map(|reply| (reply, label))
@@ -966,13 +1052,21 @@ struct OllamaMsg {
     content: String,
 }
 
-fn encode_chat_images(chat_context: Option<&ZapAiChatContext>) -> Vec<(String, String)> {
+fn encode_chat_images(
+    chat_context: Option<&ZapAiChatContext>,
+    attached_images: &[PathBuf],
+) -> Vec<(String, String)> {
     use base64::Engine as _;
-    let Some(ctx) = chat_context else {
-        return Vec::new();
-    };
+    let mut all_paths: Vec<&PathBuf> = attached_images.iter().collect();
+    if let Some(ctx) = chat_context {
+        for p in &ctx.image_paths {
+            if !all_paths.contains(&p) {
+                all_paths.push(p);
+            }
+        }
+    }
     let mut encoded = Vec::new();
-    for path in ctx.image_paths.iter().take(2) {
+    for path in all_paths.into_iter().take(4) {
         let Ok(bytes) = std::fs::read(path) else {
             continue;
         };
@@ -1001,6 +1095,7 @@ fn ask_ollama(
     settings: &ZapAiSettings,
     history: &[ZapAiMessage],
     chat_context: Option<&ZapAiChatContext>,
+    attached_images: &[PathBuf],
     prompt: &str,
 ) -> Result<String, String> {
     let base = settings.ollama_url.trim().trim_end_matches('/');
@@ -1017,7 +1112,7 @@ fn ask_ollama(
         .timeout(std::time::Duration::from_secs(120))
         .build()
         .map_err(|e| e.to_string())?;
-    let images: Vec<String> = encode_chat_images(chat_context)
+    let images: Vec<String> = encode_chat_images(chat_context, attached_images)
         .into_iter()
         .map(|(_, b64)| b64)
         .collect();
@@ -1105,6 +1200,7 @@ fn ask_openai_compatible(
     settings: &ZapAiSettings,
     history: &[ZapAiMessage],
     chat_context: Option<&ZapAiChatContext>,
+    attached_images: &[PathBuf],
     prompt: &str,
 ) -> Result<String, String> {
     ask_openai_compatible_with(
@@ -1113,6 +1209,7 @@ fn ask_openai_compatible(
         &settings.model,
         history,
         chat_context,
+        attached_images,
         prompt,
     )
 }
@@ -1123,6 +1220,7 @@ fn ask_openai_compatible_with(
     model_name: &str,
     history: &[ZapAiMessage],
     chat_context: Option<&ZapAiChatContext>,
+    attached_images: &[PathBuf],
     prompt: &str,
 ) -> Result<String, String> {
     if endpoint.trim().is_empty() {
@@ -1138,7 +1236,7 @@ fn ask_openai_compatible_with(
         .timeout(std::time::Duration::from_secs(120))
         .build()
         .map_err(|e| e.to_string())?;
-    let images = encode_chat_images(chat_context);
+    let images = encode_chat_images(chat_context, attached_images);
     let mut messages: Vec<serde_json::Value> = history
         .iter()
         .map(|m| {
@@ -1307,5 +1405,23 @@ mod tests {
         let agy_only = models_for_selection(&settings, &clis, &all);
         assert_eq!(agy_only.len(), 1);
         assert_eq!(agy_only[0].id, "gemini-2.5-pro");
+    }
+
+    #[test]
+    fn history_round_trip_preserves_threads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("zap_ai_history.json");
+        let threads = vec![ZapAiThread {
+            key: "12345@s.whatsapp.net".into(),
+            title: "Alice".into(),
+            messages: vec![ZapAiMessage {
+                role: ZapAiRole::User,
+                text: "Analyze this chat".into(),
+                provider_used: None,
+            }],
+        }];
+        save_history(&path, &threads);
+        let loaded = load_history(&path);
+        assert_eq!(loaded, threads);
     }
 }

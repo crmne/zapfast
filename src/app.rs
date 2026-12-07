@@ -982,6 +982,8 @@ pub struct App {
     zap_ai_request_id: u64,
     pub zap_ai_cli: crate::zap_ai::CliStatus,
     pub zap_ai_chat_context: Option<crate::zap_ai::ZapAiChatContext>,
+    pub zap_ai_threads: Vec<crate::zap_ai::ZapAiThread>,
+    pub zap_ai_attached_images: Vec<std::path::PathBuf>,
     pub zap_ai_modal_open: bool,
     pub zap_ai_custom_open: bool,
     pub zap_ai_model_search: String,
@@ -1530,6 +1532,8 @@ impl App {
         }
         let login_waker = waker.clone();
         app.login_item.read(move || login_waker.wake());
+        let zap_ai_history_path = app.dirs.state.join("zap_ai_history.json");
+        app.zap_ai_threads = crate::zap_ai::load_history(&zap_ai_history_path);
         let zap_ai_cache_path = app.dirs.cache.join("zap_ai_discovery.json");
         if let Some(cached) = crate::zap_ai::load_cache(&zap_ai_cache_path) {
             app.zap_ai_cli = cached;
@@ -1884,6 +1888,8 @@ impl App {
             zap_ai_request_id: 0,
             zap_ai_cli: crate::zap_ai::CliStatus::default(),
             zap_ai_chat_context: None,
+            zap_ai_threads: Vec::new(),
+            zap_ai_attached_images: Vec::new(),
             zap_ai_modal_open: false,
             zap_ai_custom_open: false,
             zap_ai_model_search: String::new(),
@@ -2951,6 +2957,13 @@ impl App {
                 crate::zap_ai::ZapAiEvent::CliStatus(status) => {
                     self.zap_ai_cli = status;
                 }
+                crate::zap_ai::ZapAiEvent::AttachedPhotos(paths) => {
+                    for p in paths {
+                        if !self.zap_ai_attached_images.contains(&p) {
+                            self.zap_ai_attached_images.push(p);
+                        }
+                    }
+                }
                 crate::zap_ai::ZapAiEvent::Reply { id, result } => {
                     if id != self.zap_ai_request_id {
                         continue;
@@ -2972,6 +2985,7 @@ impl App {
                             });
                         }
                     }
+                    self.sync_zap_ai_thread();
                 }
             }
         }
@@ -3297,6 +3311,35 @@ impl App {
             Some(chat) => self.chat_title(chat),
             None => self.display_name(id),
         }
+    }
+
+    /// Saves the active Zap AI messages into the per-chat history list and
+    /// persists them to disk so switching chats or toggling the panel keeps
+    /// every chat's AI history intact.
+    pub fn sync_zap_ai_thread(&mut self) {
+        let (key, title) = match &self.zap_ai_chat_context {
+            Some(ctx) => (ctx.chat_id.clone(), ctx.chat_title.clone()),
+            None => (
+                crate::zap_ai::GENERAL_THREAD_KEY.to_owned(),
+                "General".to_owned(),
+            ),
+        };
+        if let Some(pos) = self.zap_ai_threads.iter().position(|t| t.key == key) {
+            if self.zap_ai_messages.is_empty() {
+                self.zap_ai_threads.remove(pos);
+            } else {
+                self.zap_ai_threads[pos].title = title;
+                self.zap_ai_threads[pos].messages = self.zap_ai_messages.clone();
+            }
+        } else if !self.zap_ai_messages.is_empty() {
+            self.zap_ai_threads.push(crate::zap_ai::ZapAiThread {
+                key,
+                title,
+                messages: self.zap_ai_messages.clone(),
+            });
+        }
+        let history_path = self.dirs.state.join("zap_ai_history.json");
+        crate::zap_ai::save_history(&history_path, &self.zap_ai_threads);
     }
 
     /// Collects recent messages, reactions/emojis, and downloaded photo paths
@@ -10517,47 +10560,94 @@ impl App {
                 self.account_mut().mark_settings_dirty();
             }
             Action::OpenZapAiForChat(chat_id) => {
-                let switching_chat = self
+                let same_chat = self
                     .zap_ai_chat_context
                     .as_ref()
-                    .is_none_or(|c| c.chat_id != chat_id);
-                if switching_chat {
-                    self.zap_ai_messages.clear();
-                    self.zap_ai_busy = false;
-                    self.zap_ai_request_id = self.zap_ai_request_id.wrapping_add(1);
+                    .is_some_and(|c| c.chat_id == chat_id);
+                if self.zap_ai_modal_open && same_chat {
+                    self.sync_zap_ai_thread();
+                    self.zap_ai_modal_open = false;
+                } else {
+                    if !same_chat {
+                        self.sync_zap_ai_thread();
+                        self.zap_ai_busy = false;
+                        self.zap_ai_request_id = self.zap_ai_request_id.wrapping_add(1);
+                        self.zap_ai_messages = self
+                            .zap_ai_threads
+                            .iter()
+                            .find(|t| t.key == chat_id)
+                            .map(|t| t.messages.clone())
+                            .unwrap_or_default();
+                    }
+                    self.zap_ai_chat_context = Some(self.build_zap_ai_chat_context(&chat_id));
+                    self.zap_ai_modal_open = true;
                 }
-                self.zap_ai_chat_context = Some(self.build_zap_ai_chat_context(&chat_id));
-                self.zap_ai_modal_open = true;
             }
             Action::CloseZapAiModal => {
+                self.sync_zap_ai_thread();
                 self.zap_ai_modal_open = false;
             }
             Action::DetachZapAiChat => {
+                self.sync_zap_ai_thread();
                 self.zap_ai_chat_context = None;
+                self.zap_ai_messages = self
+                    .zap_ai_threads
+                    .iter()
+                    .find(|t| t.key == crate::zap_ai::GENERAL_THREAD_KEY)
+                    .map(|t| t.messages.clone())
+                    .unwrap_or_default();
             }
             Action::UseZapAiReply { chat, text } => {
                 self.composer = text;
-                self.zap_ai_modal_open = false;
                 self.open_chat(chat);
                 self.page = Page::Chats;
+            }
+            Action::PickZapAiPhotos => {
+                crate::zap_ai::spawn_pick_photos(self.waker.clone(), self.zap_ai_tx.clone());
+            }
+            Action::RemoveZapAiPhoto(idx) => {
+                if idx < self.zap_ai_attached_images.len() {
+                    self.zap_ai_attached_images.remove(idx);
+                }
+            }
+            Action::SelectZapAiHistory(key) => {
+                self.sync_zap_ai_thread();
+                self.zap_ai_busy = false;
+                self.zap_ai_request_id = self.zap_ai_request_id.wrapping_add(1);
+                self.zap_ai_messages = self
+                    .zap_ai_threads
+                    .iter()
+                    .find(|t| t.key == key)
+                    .map(|t| t.messages.clone())
+                    .unwrap_or_default();
+                if key == crate::zap_ai::GENERAL_THREAD_KEY {
+                    self.zap_ai_chat_context = None;
+                } else {
+                    self.zap_ai_chat_context = Some(self.build_zap_ai_chat_context(&key));
+                }
             }
             Action::SendZapAiPrompt(prompt) => {
                 let prompt = prompt.trim().to_owned();
                 if !prompt.is_empty() && !self.zap_ai_busy {
                     let history = self.zap_ai_messages.clone();
+                    let attached = std::mem::take(&mut self.zap_ai_attached_images);
                     self.zap_ai_messages.push(crate::zap_ai::ZapAiMessage {
                         role: crate::zap_ai::ZapAiRole::User,
                         text: prompt.clone(),
                         provider_used: None,
                     });
+                    self.sync_zap_ai_thread();
                     self.zap_ai_busy = true;
                     self.zap_ai_request_id = self.zap_ai_request_id.wrapping_add(1);
                     crate::zap_ai::spawn_ask(
-                        self.zap_ai_request_id,
-                        self.settings.zap_ai.clone(),
-                        history,
-                        self.zap_ai_chat_context.clone(),
-                        prompt,
+                        crate::zap_ai::ZapAiAsk {
+                            id: self.zap_ai_request_id,
+                            settings: self.settings.zap_ai.clone(),
+                            history,
+                            chat_context: self.zap_ai_chat_context.clone(),
+                            attached_images: attached,
+                            prompt,
+                        },
                         self.waker.clone(),
                         self.zap_ai_tx.clone(),
                     );
@@ -10565,8 +10655,10 @@ impl App {
             }
             Action::ClearZapAi => {
                 self.zap_ai_messages.clear();
+                self.zap_ai_attached_images.clear();
                 self.zap_ai_busy = false;
                 self.zap_ai_request_id = self.zap_ai_request_id.wrapping_add(1);
+                self.sync_zap_ai_thread();
             }
             Action::BootstrapZapAiClis => {
                 if !self.zap_ai_cli.bootstrapping {

@@ -29,7 +29,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             );
         }
 
-        let composer_height = if app.zap_ai_custom_open { 232.0 } else { 112.0 };
+        let composer_height = composer_reserved_height(app);
         let body_height = (ui.available_height() - composer_height).max(80.0);
         ui.allocate_ui_with_layout(
             vec2(ui.available_width(), body_height),
@@ -88,30 +88,20 @@ pub fn show_side_panel(app: &mut App, ui: &mut egui::Ui) {
                         theme::text(ui, "Zap AI", theme::semibold(15.0), palette.text);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.add_space(10.0 + room.right);
-                            if theme::icon_button(
-                                ui,
-                                Icon::X,
-                                16.0,
-                                palette.dim,
-                                palette.text,
-                                &gettext(locale, "Close"),
-                            )
-                            .clicked()
-                            {
-                                app.actions.push(Action::CloseZapAiModal);
-                            }
                             if !app.zap_ai_messages.is_empty()
-                                && theme::soft_button(
+                                && theme::icon_button(
                                     ui,
-                                    &palette,
-                                    Some(Icon::Eraser),
+                                    Icon::Eraser,
+                                    16.0,
+                                    palette.dim,
+                                    palette.text,
                                     &gettext(locale, "New chat"),
-                                    false,
                                 )
                                 .clicked()
                             {
                                 app.actions.push(Action::ClearZapAi);
                             }
+                            history_selector(app, ui);
                         });
                     },
                 );
@@ -128,7 +118,7 @@ pub fn show_side_panel(app: &mut App, ui: &mut egui::Ui) {
                         Stroke::new(1.0, palette.outline),
                     );
                 }
-                let composer_height = if app.zap_ai_custom_open { 232.0 } else { 116.0 };
+                let composer_height = composer_reserved_height(app);
                 let body_height = (ui.available_height() - composer_height).max(80.0);
                 ui.allocate_ui_with_layout(
                     vec2(ui.available_width(), body_height),
@@ -194,6 +184,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                 {
                     app.actions.push(Action::ClearZapAi);
                 }
+                history_selector(app, ui);
             });
         },
     );
@@ -212,13 +203,18 @@ fn messages_area(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                     return;
                 }
                 ui.spacing_mut().item_spacing.y = 12.0;
-                let max_bubble = (ui.available_width() * 0.76).clamp(240.0, 680.0);
+                let max_bubble = (ui.available_width() * 0.86).clamp(220.0, 680.0);
                 for message in &app.zap_ai_messages {
                     let is_user = message.role == ZapAiRole::User;
                     let fill = if is_user {
                         palette.bubble_out
                     } else {
-                        palette.bubble_in
+                        palette.surface
+                    };
+                    let stroke = if is_user {
+                        Stroke::NONE
+                    } else {
+                        Stroke::new(1.0, palette.outline)
                     };
                     let layout = if is_user {
                         Layout::right_to_left(Align::Min)
@@ -228,6 +224,7 @@ fn messages_area(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                     ui.with_layout(layout, |ui| {
                         Frame::new()
                             .fill(fill)
+                            .stroke(stroke)
                             .corner_radius(CornerRadius::same(12))
                             .inner_margin(Margin::symmetric(14, 10))
                             .show(ui, |ui| {
@@ -298,111 +295,139 @@ fn messages_area(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         });
 }
 
-fn empty_state(app: &mut App, ui: &mut egui::Ui, palette: &Palette, locale: crate::i18n::Locale) {
-    ui.add_space(24.0);
-    ui.vertical_centered(|ui| {
-        theme::text(
-            ui,
-            gettext(locale, "Ask Zap AI anything").as_ref(),
-            theme::semibold(20.0),
-            palette.text,
-        );
-        ui.add_space(6.0);
-        theme::paragraph(
-            ui,
-            gettext(
-                locale,
-                "Powered by OpenCode and Antigravity CLI by default, or connect Ollama / any OpenAI-compatible API in Settings.",
-            )
-            .as_ref(),
-            theme::regular(13.0),
-            palette.secondary,
-        );
-        ui.add_space(14.0);
-        let cli_summary = if app.zap_ai_cli.clis.is_empty() {
-            "No AI CLIs detected on PATH".to_owned()
-        } else {
-            let names = app
-                .zap_ai_cli
-                .clis
-                .iter()
-                .map(|c| c.name.as_str())
-                .collect::<Vec<_>>()
-                .join("  ·  ");
-            format!("Detected CLIs: {names}")
-        };
-        theme::text(ui, cli_summary, theme::regular(12.0), palette.dim);
-        if !app.zap_ai_cli.available_models.is_empty() {
-            ui.add_space(4.0);
-            theme::text(
-                ui,
-                format!(
-                    "{} model(s) detected (configure in Settings > Zap AI)",
-                    app.zap_ai_cli.available_models.len()
-                ),
-                theme::regular(12.0),
-                palette.dim,
-            );
-        }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if theme::soft_button(
-                ui,
-                palette,
-                Some(Icon::Refresh),
-                if app.zap_ai_cli.bootstrapping {
-                    "Scanning…"
-                } else {
-                    "Scan CLIs & Models"
-                },
-                false,
-            )
-            .clicked()
-                && !app.zap_ai_cli.bootstrapping
-            {
-                app.actions.push(Action::ScanZapAi);
-            }
-            if app.zap_ai_cli.opencode.is_none()
-                && theme::soft_button(
-                    ui,
-                    palette,
-                    Some(Icon::Download),
-                    "Install OpenCode",
-                    false,
-                )
-                .clicked()
-                && !app.zap_ai_cli.bootstrapping
-            {
-                app.actions.push(Action::BootstrapZapAiClis);
-            }
-        });
-        if let Some(note) = &app.zap_ai_cli.last_note {
-            ui.add_space(6.0);
-            theme::paragraph(ui, note, theme::regular(12.0), palette.dim);
-        }
-        ui.add_space(18.0);
-        let starters: &[&str] = if app.zap_ai_chat_context.is_some() {
-            &[
-                "Analyze this chat's conversation & tone",
-                "Suggest 3 replies I can send",
-                "Analyze the photos & emojis in this chat",
-                "Summarize key points & action items",
-            ]
-        } else {
-            &[
-                "Draft a polite reply declining a meeting",
-                "Summarize these notes into bullet points",
-                "Translate this message to Spanish",
-            ]
-        };
-        ui.horizontal_wrapped(|ui| {
-            for &starter in starters {
-                if theme::pill_button(ui, palette, starter, false).clicked() {
-                    app.actions.push(Action::SendZapAiPrompt(starter.to_owned()));
+fn composer_reserved_height(app: &App) -> f32 {
+    let mut h = 132.0;
+    if !app.zap_ai_attached_images.is_empty() {
+        h += 34.0;
+    }
+    if app.zap_ai_custom_open {
+        h += 116.0;
+    }
+    h
+}
+
+fn history_selector(app: &mut App, ui: &mut egui::Ui) {
+    if app.zap_ai_threads.is_empty() {
+        return;
+    }
+    let active_key = app
+        .zap_ai_chat_context
+        .as_ref()
+        .map(|c| c.chat_id.as_str())
+        .unwrap_or(crate::zap_ai::GENERAL_THREAD_KEY);
+    let mut picked: Option<String> = None;
+    egui::ComboBox::from_id_salt("zap-ai-history-select")
+        .selected_text(format!("History ({})", app.zap_ai_threads.len()))
+        .show_ui(ui, |ui| {
+            for thread in app.zap_ai_threads.iter().rev() {
+                let label = format!("{} ({})", thread.title, thread.messages.len());
+                if ui
+                    .selectable_label(thread.key == active_key, label)
+                    .clicked()
+                {
+                    picked = Some(thread.key.clone());
                 }
             }
         });
+    if let Some(key) = picked {
+        app.actions.push(Action::SelectZapAiHistory(key));
+    }
+}
+
+fn empty_state(app: &mut App, ui: &mut egui::Ui, palette: &Palette, locale: crate::i18n::Locale) {
+    ui.add_space(18.0);
+    ui.vertical_centered(|ui| {
+        Frame::new()
+            .fill(palette.surface)
+            .stroke(Stroke::new(1.0, palette.outline))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                let (icon_rect, _) =
+                    ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
+                theme::paint_icon(ui, Icon::Sparkles, icon_rect, 22.0, palette.accent);
+            });
+        ui.add_space(12.0);
+        theme::text(
+            ui,
+            gettext(locale, "How can I help?").as_ref(),
+            theme::semibold(18.0),
+            palette.text,
+        );
+        ui.add_space(4.0);
+        let subtitle = if let Some(ctx) = &app.zap_ai_chat_context {
+            format!(
+                "Ready to analyze {} ({} msgs, {} photos)",
+                ctx.chat_title,
+                ctx.message_count,
+                ctx.image_paths.len()
+            )
+        } else {
+            "Ask a question, attach photos, or pick a prompt below.".to_owned()
+        };
+        theme::paragraph(ui, &subtitle, theme::regular(12.5), palette.dim);
+        if let Some(note) = &app.zap_ai_cli.last_note {
+            ui.add_space(6.0);
+            theme::paragraph(ui, note, theme::regular(11.5), palette.dim);
+        }
+        ui.add_space(16.0);
     });
+
+    let starters: &[(&str, &str)] = if app.zap_ai_chat_context.is_some() {
+        &[
+            (
+                "Analyze chat & tone",
+                "Analyze this chat's conversation & tone",
+            ),
+            ("Draft 3 replies", "Suggest 3 replies I can send"),
+            (
+                "Analyze photos & emojis",
+                "Analyze the photos & emojis in this chat",
+            ),
+            (
+                "Summarize key points",
+                "Summarize key points & action items",
+            ),
+        ]
+    } else {
+        &[
+            (
+                "Decline a meeting politely",
+                "Draft a polite reply declining a meeting",
+            ),
+            (
+                "Summarize notes",
+                "Summarize these notes into bullet points",
+            ),
+            ("Translate to Spanish", "Translate this message to Spanish"),
+        ]
+    };
+
+    ui.spacing_mut().item_spacing.y = 8.0;
+    for &(title, prompt) in starters {
+        let card = Frame::new()
+            .fill(palette.surface)
+            .stroke(Stroke::new(1.0, palette.outline))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.vertical(|ui| {
+                    theme::text(ui, title, theme::semibold(13.0), palette.text);
+                    theme::text(ui, prompt, theme::regular(11.5), palette.dim);
+                });
+            });
+        let resp = ui
+            .interact(
+                card.response.rect,
+                ui.scope_id().with(title),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if resp.clicked() {
+            app.actions.push(Action::SendZapAiPrompt(prompt.to_owned()));
+        }
+    }
 }
 
 fn chat_context_bar(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
@@ -593,6 +618,18 @@ fn composer(app: &mut App, ui: &mut egui::Ui, palette: &Palette, locale: crate::
                 }
                 if theme::icon_button(
                     ui,
+                    Icon::Image,
+                    16.0,
+                    palette.dim,
+                    palette.text,
+                    "Attach photos",
+                )
+                .clicked()
+                {
+                    app.actions.push(Action::PickZapAiPhotos);
+                }
+                if theme::icon_button(
+                    ui,
                     Icon::Refresh,
                     15.0,
                     palette.dim,
@@ -672,6 +709,22 @@ fn composer(app: &mut App, ui: &mut egui::Ui, palette: &Palette, locale: crate::
                     });
             }
 
+            if !app.zap_ai_attached_images.is_empty() {
+                let mut remove_idx = None;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for (idx, path) in app.zap_ai_attached_images.iter().enumerate() {
+                        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("photo");
+                        if theme::pill_button(ui, palette, &format!("{name} ×"), false).clicked() {
+                            remove_idx = Some(idx);
+                        }
+                    }
+                });
+                if let Some(idx) = remove_idx {
+                    app.actions.push(Action::RemoveZapAiPhoto(idx));
+                }
+            }
+
             let hint = match &app.zap_ai_chat_context {
                 Some(ctx) => format!("Ask Zap AI about {}…", ctx.chat_title),
                 None => gettext(locale, "Ask Zap AI…").into_owned(),
@@ -681,7 +734,8 @@ fn composer(app: &mut App, ui: &mut egui::Ui, palette: &Palette, locale: crate::
                 let field_width = (ui.available_width() - 48.0).max(120.0);
                 Frame::new()
                     .fill(palette.surface)
-                    .corner_radius(CornerRadius::same(18))
+                    .stroke(Stroke::new(1.0, palette.outline))
+                    .corner_radius(CornerRadius::same(14))
                     .inner_margin(Margin::symmetric(14, 10))
                     .show(ui, |ui| {
                         let output = egui::TextEdit::multiline(&mut app.zap_ai_input)
