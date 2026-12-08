@@ -5178,7 +5178,7 @@ fn bubble(
     let swipe = previous.filter(|_| !carousel).map_or(0.0, |rect| {
         let strip = Rect::from_x_y_ranges(ui.max_rect().x_range(), rect.y_range());
         let over = ui.rect_contains_pointer(strip);
-        swipe_to_reply(ui, view, id, over, message, actions)
+        swipe_to_reply(ui, view, id, over, message, album, actions)
     });
     let first_shape = ui.painter().add(egui::Shape::Noop);
     let mut response = None;
@@ -5362,6 +5362,7 @@ fn swipe_to_reply(
     id: egui::Id,
     over: bool,
     message: &Message,
+    album: Option<&[Message]>,
     actions: &mut Vec<Action>,
 ) -> f32 {
     let key = id.with("swipe");
@@ -5385,17 +5386,7 @@ fn swipe_to_reply(
         ui.ctx().data_mut(|data| data.remove::<Swipe>(key));
         swipe = Swipe::default();
     }
-    if !(replyable && (mine || (owner.is_none() && over))) {
-        // A row that stops taking the gesture (a selection started, the
-        // message was revoked, the swipe went stale off screen) drops its
-        // swipe without replying.
-        if swipe != Swipe::default() {
-            ui.ctx().data_mut(|data| data.remove::<Swipe>(key));
-        }
-        if mine {
-            ui.ctx()
-                .data_mut(|data| data.remove::<(egui::Id, u64)>(owner_key));
-        }
+    if !mine && (owner.is_some() || !over) {
         return 0.0;
     }
     let (dx, ended) = {
@@ -5423,6 +5414,28 @@ fn swipe_to_reply(
                 })
         })
     };
+    // Cancellation consumes the rest of the same gesture, even over another row.
+    let cancelled_key = owner_key.with("cancelled");
+    let cancelled: Option<(f64, u64)> = ui.ctx().data(|data| data.get_temp(cancelled_key));
+    if cancelled.is_some_and(|(until, seen)| frame == seen || now <= until) || (mine && !replyable)
+    {
+        let until = if ended {
+            f64::NEG_INFINITY
+        } else if dx != 0.0 || (mine && !replyable) {
+            now + SWIPE_QUIET
+        } else {
+            cancelled.map_or(now, |(until, _)| until)
+        };
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(cancelled_key, (until, frame));
+            data.remove::<Swipe>(key);
+            data.remove::<(egui::Id, u64)>(owner_key);
+        });
+        return 0.0;
+    }
+    if !replyable {
+        return 0.0;
+    }
     if swipe.target.is_none() && !swipe.spent && dx > 0.0 {
         let tile = ui.input(|input| input.pointer.hover_pos()).and_then(|pos| {
             let tiles: Vec<(Rect, String)> =
@@ -5438,6 +5451,16 @@ fn swipe_to_reply(
     if (ended || now - swipe.last > SWIPE_QUIET)
         && let Some(target) = swipe.target.take()
         && reply
+        && (target == message.id
+            || album.is_some_and(|members| {
+                members.iter().any(|member| {
+                    member.id == target
+                        && !matches!(
+                            member.content,
+                            Content::Revoked | Content::PhoneOnly { .. } | Content::Call { .. }
+                        )
+                })
+            }))
     {
         actions.push(Action::Reply(target));
     }
@@ -13425,6 +13448,18 @@ END:VCARD"
         time: f64,
         actions: &mut Vec<Action>,
     ) -> Vec<f32> {
+        swipe_album_frame(ctx, view, rows, events, time, actions, None)
+    }
+
+    fn swipe_album_frame(
+        ctx: &egui::Context,
+        view: &View<'_>,
+        rows: &[(&str, bool)],
+        events: Vec<egui::Event>,
+        time: f64,
+        actions: &mut Vec<Action>,
+        album: Option<&[Message]>,
+    ) -> Vec<f32> {
         let mut offsets = Vec::new();
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -13448,6 +13483,7 @@ END:VCARD"
                         egui::Id::unique(row),
                         *over,
                         &item,
+                        album,
                         actions,
                     ));
                 }
@@ -13501,6 +13537,15 @@ END:VCARD"
                 &mut actions,
             );
             assert_eq!(offsets, [0.0]);
+            swipe_frame(
+                &ctx,
+                view,
+                &[("b", true)],
+                vec![sideways(point, 80.0)],
+                1.05,
+                &mut actions,
+            );
+            swipe_frame(&ctx, view, &[("b", true)], vec![], 1.25, &mut actions);
             swipe_frame(&ctx, view, &[("a", true)], vec![], 2.0, &mut actions);
             assert!(actions.is_empty(), "a cancelled swipe never replies");
             // A mouse wheel turned sideways never swipes.
@@ -13534,27 +13579,58 @@ END:VCARD"
             });
             let point = egui::MouseWheelUnit::Point;
             let mut actions = Vec::new();
+            let second = Message {
+                id: "second".into(),
+                ..message(Content::Text {
+                    text: "photo".into(),
+                    preview: None,
+                })
+            };
+            let members = [second.clone()];
+            let album = Some(members.as_slice());
             let start = vec![
                 egui::Event::PointerMoved(tile.center()),
                 sideways(point, 40.0),
             ];
-            swipe_frame(&ctx, view, &[("a", true)], start, 1.0, &mut actions);
+            swipe_album_frame(&ctx, view, &[("a", true)], start, 1.0, &mut actions, album);
             let rows = &[("b", true), ("a", false)];
-            swipe_frame(
+            swipe_album_frame(
                 &ctx,
                 view,
                 rows,
                 vec![sideways(point, -40.0)],
                 1.02,
                 &mut actions,
+                album,
             );
             let resume = vec![
                 egui::Event::PointerMoved(pos2(80.0, 80.0)),
                 sideways(point, 80.0),
             ];
-            swipe_frame(&ctx, view, rows, resume, 1.04, &mut actions);
-            swipe_frame(&ctx, view, rows, vec![], 1.22, &mut actions);
+            swipe_album_frame(&ctx, view, rows, resume, 1.04, &mut actions, album);
+            swipe_album_frame(&ctx, view, rows, vec![], 1.22, &mut actions, album);
             assert!(matches!(&actions[..], [Action::Reply(id)] if id == "second"));
+            actions.clear();
+            let start = vec![
+                egui::Event::PointerMoved(tile.center()),
+                sideways(point, 80.0),
+            ];
+            swipe_album_frame(&ctx, view, rows, vec![], 1.5, &mut actions, album);
+            swipe_album_frame(&ctx, view, &[("a", true)], start, 2.0, &mut actions, album);
+            let revoked = [Message {
+                content: Content::Revoked,
+                ..second
+            }];
+            swipe_album_frame(
+                &ctx,
+                view,
+                &[("a", true)],
+                vec![],
+                2.2,
+                &mut actions,
+                Some(&revoked),
+            );
+            assert!(actions.is_empty());
         });
     }
 
