@@ -13933,12 +13933,17 @@ fn named_media_path(dir: &Path, mime: &str, file_name: &str) -> Option<PathBuf> 
 
 fn media_path(dir: &Path, chat: &str, id: &str, mime: &str, file_name: Option<&str>) -> PathBuf {
     let extension = extension_for(mime, file_name);
-    let mut stem = match file_name.and_then(|name| Path::new(name).file_stem()?.to_str()) {
-        Some(name) => format!("{}-{}", sanitize(id), sanitize(name)),
+    let stem = match file_name.and_then(|name| Path::new(name).file_stem()?.to_str()) {
+        Some(name) => {
+            // A sender's document name can be any length, so only it is cut:
+            // the id stays whole and keeps every message's file its own.
+            let id = sanitize(id);
+            let mut name = sanitize(name);
+            cut_to_bytes(&mut name, MAX_STEM_BYTES.saturating_sub(id.len() + 1));
+            format!("{id}-{name}")
+        }
         None => format!("{}-{}", sanitize(chat), sanitize(id)),
     };
-    // A sender's document name can be any length; the id before it stays whole.
-    cut_to_bytes(&mut stem, MAX_STEM_BYTES);
     // The stem contains only ASCII alphanumerics, '_' and '-', and the validated
     // extension only alphanumerics and '-'. The single literal dot cannot create
     // a path component, drive prefix or alternate data stream on either OS.
@@ -17630,6 +17635,21 @@ mod tests {
             }
         }
         assert!(too_long.is_empty(), "{}", too_long.join("\n"));
+
+        // Cutting never touches the id, so two messages keep two files.
+        let long_id = "A".repeat(220);
+        for name in [None, Some(names[0].as_str())] {
+            let path = |last| {
+                media_path(
+                    dir,
+                    "1@s.whatsapp.net",
+                    &format!("{long_id}{last}"),
+                    "application/pdf",
+                    name,
+                )
+            };
+            assert_ne!(path('1'), path('2'), "{name:?}");
+        }
     }
 
     #[test]
