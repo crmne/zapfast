@@ -463,6 +463,42 @@ fn sections(app: &App) -> Vec<Section> {
 
     let mut chats = Section::new(translated(locale, "Chats"));
     chats.toggle(
+        translated(locale, "Show label badges in chat list"),
+        translated(
+            locale,
+            "Show coloured mini pills for each chat's labels under its message preview.",
+        ),
+        |settings| &mut settings.show_label_pills,
+    );
+    chats.row(
+        translated(locale, "Maximum label badges per chat"),
+        translated(
+            locale,
+            "Auto fits as many label pills as the row allows; extra labels collapse into +N.",
+        ),
+        move |ui, app| {
+            let auto_label = crate::i18n::gettext(app.locale, "Auto");
+            let choices: [(Option<u8>, Cow<'_, str>); 4] = [
+                (Some(3), Cow::Borrowed("3")),
+                (Some(2), Cow::Borrowed("2")),
+                (Some(1), Cow::Borrowed("1")),
+                (None, auto_label),
+            ];
+            ui.add_enabled_ui(app.settings.show_label_pills, |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (value, label) in choices {
+                    let active = app.settings.max_label_pills == value;
+                    if theme::soft_button(ui, &palette, None, label.as_ref(), active).clicked()
+                        && !active
+                    {
+                        app.settings.max_label_pills = value;
+                        app.actions.push(Action::SettingsChanged);
+                    }
+                }
+            });
+        },
+    );
+    chats.toggle(
         translated(locale, "Enter sends"),
         keyed(translated(locale, "When off, Ctrl+Enter sends.")),
         |settings| &mut settings.enter_sends,

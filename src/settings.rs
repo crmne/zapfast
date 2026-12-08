@@ -481,6 +481,12 @@ pub struct Settings {
     /// The hint bar under the composer, hidden with its × and shown again
     /// from the Keyboard shortcuts dialog.
     pub show_shortcut_hints: bool,
+    /// Show coloured mini pill badges for each chat's labels in the chat list.
+    pub show_label_pills: bool,
+    /// Maximum number of label mini pills drawn per chat card (`None` fits as
+    /// many as the row width allows, with `+N` for overflow).
+    #[serde(default)]
+    pub max_label_pills: Option<u8>,
     /// Recently used emoji, newest first.
     pub recent_emoji: Vec<String>,
     /// Emoji reaction usage on this device, most-used first (recent breaks ties).
@@ -587,6 +593,8 @@ impl Default for Settings {
             wallpaper_image: None,
             last_chat: None,
             show_shortcut_hints: true,
+            show_label_pills: true,
+            max_label_pills: None,
             recent_emoji: Vec::new(),
             reaction_emoji: Vec::new(),
             giphy_key: String::new(),
