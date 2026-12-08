@@ -13872,16 +13872,30 @@ fn extension_for(mime: &str, file_name: Option<&str>) -> String {
     })
 }
 
+/// The most bytes a media file's name keeps before its extension. Linux and
+/// macOS allow 255 bytes in one name (Windows 255 UTF-16 units, which a name
+/// never has more of than UTF-8 bytes), and it must still fit with a `.` and
+/// a validated extension (17 bytes at most), a ` (999)` copy number from
+/// `publish_beside` (6), and the hidden staging file's `.` and
+/// `.{16 hex digits}.part` (23).
+const MAX_STEM_BYTES: usize = 200;
+
+/// Cuts `text` to at most `max` bytes, never inside a character.
+fn cut_to_bytes(text: &mut String, max: usize) {
+    text.truncate(text.floor_char_boundary(max));
+}
+
 /// A document's own name in the reader's download folder, made safe for
 /// every platform's file system: no path, no characters Windows refuses, no
-/// device names, no leading dot, at most 120 characters before a validated
-/// extension. `None` when nothing of the name is left.
+/// device names, no leading dot, at most 120 characters and
+/// `MAX_STEM_BYTES` bytes before a validated extension. `None` when nothing
+/// of the name is left.
 fn named_media_path(dir: &Path, mime: &str, file_name: &str) -> Option<PathBuf> {
     let extension = extension_for(mime, Some(file_name));
     // Only the last component of whatever path the sender's name holds.
     let name = file_name.rsplit(['/', '\\']).next().unwrap_or_default();
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    let stem: String = stem
+    let mut stem: String = stem
         .chars()
         .map(|c| {
             if c.is_control()
@@ -13895,6 +13909,9 @@ fn named_media_path(dir: &Path, mime: &str, file_name: &str) -> Option<PathBuf> 
         })
         .take(120)
         .collect();
+    // Chinese, Japanese and Korean characters take three bytes each and emoji
+    // four, so 120 of them would not fit.
+    cut_to_bytes(&mut stem, MAX_STEM_BYTES);
     let stem = stem
         .trim_start_matches(['.', ' '])
         .trim_end_matches(['.', ' ']);
@@ -13916,10 +13933,12 @@ fn named_media_path(dir: &Path, mime: &str, file_name: &str) -> Option<PathBuf> 
 
 fn media_path(dir: &Path, chat: &str, id: &str, mime: &str, file_name: Option<&str>) -> PathBuf {
     let extension = extension_for(mime, file_name);
-    let stem = match file_name.and_then(|name| Path::new(name).file_stem()?.to_str()) {
+    let mut stem = match file_name.and_then(|name| Path::new(name).file_stem()?.to_str()) {
         Some(name) => format!("{}-{}", sanitize(id), sanitize(name)),
         None => format!("{}-{}", sanitize(chat), sanitize(id)),
     };
+    // A sender's document name can be any length; the id before it stays whole.
+    cut_to_bytes(&mut stem, MAX_STEM_BYTES);
     // The stem contains only ASCII alphanumerics, '_' and '-', and the validated
     // extension only alphanumerics and '-'. The single literal dot cannot create
     // a path component, drive prefix or alternate data stream on either OS.
@@ -17565,6 +17584,52 @@ mod tests {
             let path = named(hostile).unwrap();
             assert_eq!(path.parent(), Some(dir), "{hostile}");
         }
+    }
+
+    /// Every name a download writes (the file, a numbered copy beside it, and
+    /// its hidden `.part` staging file) must fit the 255 bytes Linux and macOS
+    /// allow in one name, or the download fails with "File name too long".
+    #[test]
+    fn long_document_names_fit_the_file_system() {
+        const NAME_MAX: usize = 255;
+        let dir = Path::new("/downloads");
+        let id = "3EB0C431C26A1916E9A5F2";
+        let names = [
+            "a".repeat(300) + ".pdf",
+            // 3 bytes a character in UTF-8.
+            "報告書".repeat(40) + ".pdf",
+            // 4 bytes a character in UTF-8.
+            "📄".repeat(120) + ".pdf",
+        ];
+        let mut too_long = Vec::new();
+        for name in &names {
+            let paths = [
+                (
+                    "cache",
+                    media_path(dir, "1@s.whatsapp.net", id, "application/pdf", Some(name)),
+                ),
+                (
+                    "download folder",
+                    named_media_path(dir, "application/pdf", name).expect("a name is left"),
+                ),
+            ];
+            for (kind, path) in paths {
+                for candidate in [
+                    path.clone(),
+                    numbered_path(&path, 999),
+                    temporary_attachment_path(&numbered_path(&path, 999)),
+                ] {
+                    let bytes = candidate.file_name().unwrap().len();
+                    if bytes > NAME_MAX {
+                        too_long.push(format!(
+                            "{kind}: a {}-character name became {bytes} bytes",
+                            name.chars().count()
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(too_long.is_empty(), "{}", too_long.join("\n"));
     }
 
     #[test]
