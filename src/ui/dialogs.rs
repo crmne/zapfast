@@ -79,6 +79,19 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::ConfirmResetInviteLink(_)
                 | Dialog::ConfirmRemoveMember { .. }
                 | Dialog::ConfirmJoinCallLink { .. } => 380.0,
+                Dialog::ConfirmUnlinkCommunitySubgroup { .. }
+                | Dialog::ConfirmDeactivateCommunity(_)
+                | Dialog::ConfirmRemoveCommunityMember { .. } => {
+                    380.0_f32.min((ui.ctx().content_rect().width() - 48.0).max(200.0))
+                }
+                Dialog::CreateCommunity
+                | Dialog::LinkCommunityGroups(_)
+                | Dialog::CreateCommunitySubgroup(_)
+                | Dialog::EditCommunityInfo(_)
+                | Dialog::AddCommunityMembers(_)
+                | Dialog::CommunityMembers(_) => {
+                    440.0_f32.min((ui.ctx().content_rect().width() - 48.0).max(200.0))
+                }
             });
             ui.spacing_mut().item_spacing.y = 8.0;
             match dialog {
@@ -150,6 +163,32 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 }
                 Dialog::ConfirmJoinCallLink { token, video } => {
                     confirm_join_call_link(app, ui, token, video)
+                }
+                Dialog::CreateCommunity => super::communities::create_dialog(app, ui),
+                Dialog::LinkCommunityGroups(community) => {
+                    super::communities::link_groups_dialog(app, ui, &community)
+                }
+                Dialog::CreateCommunitySubgroup(community) => {
+                    super::communities::create_subgroup_dialog(app, ui, &community)
+                }
+                Dialog::ConfirmUnlinkCommunitySubgroup {
+                    community,
+                    subgroup,
+                } => super::communities::confirm_unlink_dialog(app, ui, &community, &subgroup),
+                Dialog::ConfirmDeactivateCommunity(community) => {
+                    super::communities::confirm_deactivate_dialog(app, ui, &community)
+                }
+                Dialog::EditCommunityInfo(community) => {
+                    super::communities::edit_info_dialog(app, ui, &community)
+                }
+                Dialog::AddCommunityMembers(community) => {
+                    super::communities::add_members_dialog(app, ui, &community)
+                }
+                Dialog::ConfirmRemoveCommunityMember { community, member } => {
+                    super::communities::confirm_remove_member_dialog(app, ui, &community, &member)
+                }
+                Dialog::CommunityMembers(community) => {
+                    super::communities::members_dialog(app, ui, &community)
                 }
             }
         });

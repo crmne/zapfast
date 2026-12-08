@@ -4251,6 +4251,39 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     _ => {}
                 }
             }
+            "community-create" => {
+                communities_sample(app);
+                app.page = Page::Communities;
+                app.open_chat = None;
+                app.selected_community = Some(COMMUNITY.into());
+                app.dialog = Some(Dialog::CreateCommunity);
+            }
+            "community-members" => {
+                communities_sample(app);
+                app.page = Page::Communities;
+                app.open_chat = None;
+                let community = COMMUNITY.to_owned();
+                app.selected_community = Some(community.clone());
+                app.community_ui.members_chat = Some(community.clone());
+                app.community_ui.members = vec![
+                    crate::model::CommunityMember {
+                        id: "491702222222@s.whatsapp.net".into(),
+                        is_owner: true,
+                        is_admin: true,
+                    },
+                    crate::model::CommunityMember {
+                        id: "491701111111@s.whatsapp.net".into(),
+                        is_owner: false,
+                        is_admin: false,
+                    },
+                    crate::model::CommunityMember {
+                        id: "491703333333@s.whatsapp.net".into(),
+                        is_owner: false,
+                        is_admin: false,
+                    },
+                ];
+                app.dialog = Some(Dialog::CommunityMembers(community));
+            }
             // A community's group in the chat list and open, with its info
             // panel (`community-chat`) or without (`community-badges`).
             "community-chat" | "community-badges" => {
@@ -10422,6 +10455,8 @@ mod tests {
             "communities-list",
             "communities-chat",
             "community-badges",
+            "community-create",
+            "community-members",
             "community-chat",
             "community-chat,light",
             "chat-search",

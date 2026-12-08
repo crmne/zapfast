@@ -6,7 +6,7 @@ use egui::{
 
 use crate::app::App;
 use crate::i18n::{Locale, gettext, ngettext};
-use crate::model::{Action, Chat, CommunityInfo, CommunitySubgroup};
+use crate::model::{Action, Chat, CommunityInfo, CommunitySubgroup, Dialog};
 use crate::theme::{self, Icon, Palette};
 
 use super::chats::row_layout;
@@ -163,12 +163,28 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
                 )
                 .as_ref(),
             );
+            if app.is_connected() {
+                ui.add_space(12.0);
+                ui.vertical_centered(|ui| {
+                    if theme::pill_button(
+                        ui,
+                        &palette,
+                        gettext(locale, "New community").as_ref(),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        app.actions
+                            .push(Action::ShowDialog(Dialog::CreateCommunity));
+                    }
+                });
+            }
         }
         return;
     }
 
     let needle = crate::util::search_key(app.communities_search.trim());
-    let communities: Vec<CommunityInfo> = app
+    let mut communities: Vec<CommunityInfo> = app
         .communities
         .iter()
         .filter(|community| {
@@ -182,6 +198,22 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
         })
         .cloned()
         .collect();
+    communities.sort_by(|a, b| {
+        let a_pin = app.pinned_community_index(&a.id);
+        let b_pin = app.pinned_community_index(&b.id);
+        match (a_pin, b_pin) {
+            (Some(ai), Some(bi)) => ai.cmp(&bi),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => {
+                let a_activity = app.community_last_activity(a);
+                let b_activity = app.community_last_activity(b);
+                b_activity
+                    .cmp(&a_activity)
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            }
+        }
+    });
 
     if communities.is_empty() {
         widgets::empty_state(
@@ -193,6 +225,11 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
         );
         return;
     }
+
+    let pinned_count = communities
+        .iter()
+        .filter(|c| app.is_community_pinned(&c.id))
+        .count();
 
     egui::ScrollArea::vertical()
         .id_salt("communities-list")
@@ -213,7 +250,18 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
                         Stroke::new(1.0, palette.outline),
                     );
                 }
-                community_rows(app, ui, community, &needle, &mut stop_index);
+                let can_move_up = needle.is_empty() && index < pinned_count && index > 0;
+                let can_move_down =
+                    needle.is_empty() && index < pinned_count && index + 1 < pinned_count;
+                community_rows(
+                    app,
+                    ui,
+                    community,
+                    &needle,
+                    can_move_up,
+                    can_move_down,
+                    &mut stop_index,
+                );
             }
         });
 }
@@ -382,18 +430,33 @@ fn community_meta(locale: Locale, groups: usize, members: Option<u32>) -> String
 
 /// One community in the list: its own row, its Announcements, up to three
 /// of its groups that were active last, and View all.
+#[allow(clippy::too_many_arguments)]
 fn community_rows(
     app: &mut App,
     ui: &mut egui::Ui,
     community: &CommunityInfo,
     needle: &str,
+    can_move_up: bool,
+    can_move_down: bool,
     stop_index: &mut u16,
 ) {
     let palette = app.palette;
     let locale = app.locale;
     let visible_count = visible_subgroups(app, community).len();
     let unread = app.community_unread(community);
-    let meta = community_meta(locale, visible_count, community.participant_count);
+    let pinned = app.is_community_pinned(&community.id);
+    let searching = !needle.is_empty();
+    let collapsed = !searching && app.is_community_collapsed(&community.id);
+    let last_activity = app.community_last_activity(community);
+    let stamp = if last_activity > 0 {
+        crate::util::chat_stamp(locale, last_activity)
+    } else {
+        String::new()
+    };
+    let mut meta = community_meta(locale, visible_count, community.participant_count);
+    if pinned {
+        meta = format!("{} · {meta}", gettext(locale, "Pinned"));
+    }
     let response = entry_row(
         app,
         ui,
@@ -405,7 +468,7 @@ fn community_rows(
             },
             title: &community.name,
             line: &meta,
-            stamp: String::new(),
+            stamp,
             unread: (unread > 0).then(|| (u32::try_from(unread).unwrap_or(u32::MAX), false, false)),
             chevron: true,
             selected: app.selected_community.as_deref() == Some(community.id.as_str())
@@ -413,9 +476,79 @@ fn community_rows(
             stop: next_stop(stop_index, Stop::CommunityList),
         },
     );
+    egui::Popup::context_menu(&response)
+        .width(196.0)
+        .frame(widgets::menu_frame(&palette))
+        .show(|ui| {
+            let (pin_icon, pin_label) = if pinned {
+                (Icon::PinOff, gettext(locale, "Unpin community"))
+            } else {
+                (Icon::Pin, gettext(locale, "Pin community"))
+            };
+            if widgets::menu_item(ui, &palette, Some(pin_icon), pin_label.as_ref()) {
+                app.actions
+                    .push(Action::TogglePinCommunity(community.id.clone()));
+                ui.close();
+            }
+            if can_move_up
+                && widgets::menu_item(
+                    ui,
+                    &palette,
+                    Some(Icon::ChevronUp),
+                    gettext(locale, "Move up").as_ref(),
+                )
+            {
+                app.actions.push(Action::MovePinnedCommunity {
+                    community: community.id.clone(),
+                    up: true,
+                });
+                ui.close();
+            }
+            if can_move_down
+                && widgets::menu_item(
+                    ui,
+                    &palette,
+                    Some(Icon::ChevronDown),
+                    gettext(locale, "Move down").as_ref(),
+                )
+            {
+                app.actions.push(Action::MovePinnedCommunity {
+                    community: community.id.clone(),
+                    up: false,
+                });
+                ui.close();
+            }
+            if !searching {
+                let (fold_icon, fold_label) = if collapsed {
+                    (Icon::ChevronDown, gettext(locale, "Expand"))
+                } else {
+                    (Icon::ChevronUp, gettext(locale, "Collapse"))
+                };
+                if widgets::menu_item(ui, &palette, Some(fold_icon), fold_label.as_ref()) {
+                    app.actions
+                        .push(Action::ToggleCollapseCommunity(community.id.clone()));
+                    ui.close();
+                }
+            }
+            widgets::menu_separator(ui, &palette);
+            if widgets::menu_item(
+                ui,
+                &palette,
+                Some(Icon::ChevronRight),
+                gettext(locale, "Open overview").as_ref(),
+            ) {
+                app.actions
+                    .push(Action::OpenCommunity(community.id.clone()));
+                ui.close();
+            }
+        });
     if response.clicked() {
         app.actions
             .push(Action::OpenCommunity(community.id.clone()));
+    }
+
+    if collapsed {
+        return;
     }
 
     if let Some(announce) = visible_announcements(app, community) {
@@ -506,8 +639,12 @@ fn subgroup_row(
     if is_locked(app, &sg.id) {
         return;
     }
+    let palette = app.palette;
     let locale = app.locale;
     let chat = visible_chat(app, &sg.id).filter(|c| !c.left).cloned();
+    let joined = chat.is_some();
+    let connected = app.is_connected();
+    let can_activate = joined || connected;
     let title = if is_announcements {
         gettext(locale, "Announcements").into_owned()
     } else {
@@ -519,6 +656,7 @@ fn subgroup_row(
             .as_ref()
             .map(|last| last_message_preview(app, last))
             .unwrap_or_default(),
+        None if !connected => gettext(locale, "Connect to join").into_owned(),
         None => match sg.participant_count {
             Some(count) => format!(
                 "{} · {}",
@@ -561,8 +699,24 @@ fn subgroup_row(
             stop,
         },
     );
-    if response.clicked() {
-        if chat.is_some() {
+    if connected && !is_announcements && app.can_manage_community(&community.id) {
+        egui::Popup::context_menu(&response)
+            .width(200.0)
+            .frame(widgets::menu_frame(&palette))
+            .show(|ui| {
+                let label = gettext(locale, "Remove from community");
+                if widgets::menu_item(ui, &palette, Some(Icon::Trash), label.as_ref()) {
+                    app.actions
+                        .push(Action::ShowDialog(Dialog::ConfirmUnlinkCommunitySubgroup {
+                            community: community.id.clone(),
+                            subgroup: sg.id.clone(),
+                        }));
+                    ui.close();
+                }
+            });
+    }
+    if can_activate && response.clicked() {
+        if joined {
             app.actions.push(Action::OpenChat(sg.id.clone()));
         } else {
             app.actions.push(Action::JoinCommunitySubgroup {
@@ -717,19 +871,28 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         .data_mut(|data| data.insert_temp(body_rect_id(), body));
                     ui.spacing_mut().item_spacing.y = 0.0;
 
-                    // Action bar
+                    let can_manage = app.can_manage_community(&community.id);
+                    let connected = app.is_connected();
+                    let pinned = app.is_community_pinned(&community.id);
+
+                    // Primary action toolbar (single row; secondary & danger actions live in overflow menu)
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                         if let Some(announce) = visible_announcements(app, &community) {
                             let joined_announce = is_joined(app, &announce.id);
-                            let btn = theme::pill_button(
-                                ui,
-                                &palette,
-                                gettext(locale, "Open Announcements").as_ref(),
-                                true,
-                            )
-                            .tab_stop(next_stop(&mut overview_stop, Stop::CommunityOverview));
-                            if btn.clicked() {
+                            let can_open_announce = joined_announce || connected;
+                            let announce_label = if joined_announce {
+                                gettext(locale, "Open Announcements")
+                            } else {
+                                gettext(locale, "Join Announcements")
+                            };
+                            let btn = ui
+                                .add_enabled_ui(can_open_announce, |ui| {
+                                    theme::pill_button(ui, &palette, announce_label.as_ref(), true)
+                                })
+                                .inner
+                                .tab_stop(next_stop(&mut overview_stop, Stop::CommunityOverview));
+                            if can_open_announce && btn.clicked() {
                                 if joined_announce {
                                     app.actions.push(Action::OpenChat(announce.id.clone()));
                                 } else {
@@ -740,20 +903,139 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                 }
                             }
                         }
-                        let refresh_label = if app.communities_loading {
-                            gettext(locale, "Refreshing…")
-                        } else {
-                            gettext(locale, "Refresh")
+                        let members_label = match community.participant_count {
+                            Some(n) => format!("{} ({n})", gettext(locale, "Members")),
+                            None => gettext(locale, "Members").into_owned(),
                         };
-                        let refresh_btn =
-                            theme::pill_button(ui, &palette, refresh_label.as_ref(), false)
-                                .tab_stop(next_stop(&mut overview_stop, Stop::CommunityOverview));
-                        if refresh_btn.clicked() {
-                            app.actions.push(Action::RefreshCommunities);
+                        let members_btn = theme::pill_button(ui, &palette, &members_label, false)
+                            .tab_stop(next_stop(&mut overview_stop, Stop::CommunityOverview));
+                        if members_btn.clicked() {
+                            app.actions
+                                .push(Action::ShowDialog(Dialog::CommunityMembers(
+                                    community.id.clone(),
+                                )));
                         }
+                        if connected {
+                            let add_existing_btn = theme::pill_button(
+                                ui,
+                                &palette,
+                                gettext(locale, "Add groups").as_ref(),
+                                false,
+                            )
+                            .tab_stop(next_stop(&mut overview_stop, Stop::CommunityOverview));
+                            if add_existing_btn.clicked() {
+                                app.actions
+                                    .push(Action::ShowDialog(Dialog::LinkCommunityGroups(
+                                        community.id.clone(),
+                                    )));
+                            }
+                            let new_group_btn = theme::pill_button(
+                                ui,
+                                &palette,
+                                gettext(locale, "New group").as_ref(),
+                                false,
+                            )
+                            .tab_stop(next_stop(&mut overview_stop, Stop::CommunityOverview));
+                            if new_group_btn.clicked() {
+                                app.actions.push(Action::ShowDialog(
+                                    Dialog::CreateCommunitySubgroup(community.id.clone()),
+                                ));
+                            }
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let more_btn = theme::icon_button(
+                                ui,
+                                Icon::Ellipsis,
+                                18.0,
+                                palette.secondary,
+                                palette.text,
+                                gettext(locale, "Community options").as_ref(),
+                            )
+                            .tab_stop(next_stop(&mut overview_stop, Stop::CommunityOverview));
+                            let edit_label = gettext(locale, "Edit community info");
+                            let pin_label = if pinned {
+                                gettext(locale, "Unpin community")
+                            } else {
+                                gettext(locale, "Pin community")
+                            };
+                            let refresh_label = if app.communities_loading {
+                                gettext(locale, "Refreshing…")
+                            } else {
+                                gettext(locale, "Refresh")
+                            };
+                            let deactivate_label = gettext(locale, "Deactivate community");
+                            let mut width_labels: Vec<&str> =
+                                vec![pin_label.as_ref(), refresh_label.as_ref()];
+                            if can_manage && connected {
+                                width_labels.push(edit_label.as_ref());
+                                width_labels.push(deactivate_label.as_ref());
+                            }
+                            let menu_w = widgets::menu_width(ui, &width_labels, true);
+                            egui::Popup::menu(&more_btn)
+                                .width(menu_w)
+                                .frame(widgets::menu_frame(&palette))
+                                .show(|ui| {
+                                    if can_manage
+                                        && connected
+                                        && widgets::menu_item(
+                                            ui,
+                                            &palette,
+                                            Some(Icon::Pencil),
+                                            edit_label.as_ref(),
+                                        )
+                                    {
+                                        app.actions.push(Action::ShowDialog(
+                                            Dialog::EditCommunityInfo(community.id.clone()),
+                                        ));
+                                        ui.close();
+                                    }
+                                    let pin_icon = if pinned { Icon::PinOff } else { Icon::Pin };
+                                    if widgets::menu_item(
+                                        ui,
+                                        &palette,
+                                        Some(pin_icon),
+                                        pin_label.as_ref(),
+                                    ) {
+                                        app.actions
+                                            .push(Action::TogglePinCommunity(community.id.clone()));
+                                        ui.close();
+                                    }
+                                    if widgets::menu_item_enabled(
+                                        ui,
+                                        &palette,
+                                        Some(Icon::Refresh),
+                                        refresh_label.as_ref(),
+                                        !app.communities_loading,
+                                    ) {
+                                        app.actions.push(Action::RefreshCommunities);
+                                        ui.close();
+                                    }
+                                    if can_manage && connected {
+                                        widgets::menu_separator(ui, &palette);
+                                        if widgets::menu_item(
+                                            ui,
+                                            &palette,
+                                            Some(Icon::Trash),
+                                            deactivate_label.as_ref(),
+                                        ) {
+                                            app.actions.push(Action::ShowDialog(
+                                                Dialog::ConfirmDeactivateCommunity(
+                                                    community.id.clone(),
+                                                ),
+                                            ));
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                        });
                     });
 
-                    if let Some(description) = community.description.as_deref() {
+                    // Description card (with inline edit affordance for community admins)
+                    if let Some(description) = community
+                        .description
+                        .as_deref()
+                        .filter(|d| !d.trim().is_empty())
+                    {
                         ui.add_space(SECTION_GAP);
                         Frame::new()
                             .fill(palette.surface)
@@ -762,12 +1044,76 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             .inner_margin(Margin::symmetric(14, 12))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                theme::paragraph(
-                                    ui,
-                                    description,
-                                    theme::regular(13.5),
-                                    palette.secondary,
-                                );
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        theme::paragraph(
+                                            ui,
+                                            description,
+                                            theme::regular(13.5),
+                                            palette.secondary,
+                                        );
+                                    });
+                                    if can_manage && connected {
+                                        ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+                                            if theme::icon_button(
+                                                ui,
+                                                Icon::Pencil,
+                                                15.0,
+                                                palette.dim,
+                                                palette.text,
+                                                gettext(locale, "Edit community info").as_ref(),
+                                            )
+                                            .tab_stop(next_stop(
+                                                &mut overview_stop,
+                                                Stop::CommunityOverview,
+                                            ))
+                                            .clicked()
+                                            {
+                                                app.actions.push(Action::ShowDialog(
+                                                    Dialog::EditCommunityInfo(community.id.clone()),
+                                                ));
+                                            }
+                                        });
+                                    }
+                                });
+                            });
+                    } else if can_manage && connected {
+                        ui.add_space(SECTION_GAP);
+                        Frame::new()
+                            .fill(palette.surface)
+                            .stroke(Stroke::new(1.0, palette.outline))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::symmetric(14, 10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    theme::text(
+                                        ui,
+                                        gettext(locale, "Add a community description").as_ref(),
+                                        theme::regular(13.0),
+                                        palette.dim,
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if theme::icon_button(
+                                            ui,
+                                            Icon::Pencil,
+                                            15.0,
+                                            palette.secondary,
+                                            palette.text,
+                                            gettext(locale, "Edit community info").as_ref(),
+                                        )
+                                        .tab_stop(next_stop(
+                                            &mut overview_stop,
+                                            Stop::CommunityOverview,
+                                        ))
+                                        .clicked()
+                                        {
+                                            app.actions.push(Action::ShowDialog(
+                                                Dialog::EditCommunityInfo(community.id.clone()),
+                                            ));
+                                        }
+                                    });
+                                });
                             });
                     }
 
@@ -813,10 +1159,18 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             ),
                         );
                         for sg in &unjoined {
-                            let stop = next_stop(&mut overview_stop, Stop::CommunityOverview);
-                            unjoined_subgroup_row(app, ui, &community, sg, stop);
+                            unjoined_subgroup_row(
+                                app,
+                                ui,
+                                &community,
+                                sg,
+                                can_manage,
+                                &mut overview_stop,
+                            );
                         }
                     }
+
+                    ui.add_space(20.0);
                 });
         });
 }
@@ -838,11 +1192,17 @@ fn unjoined_subgroup_row(
     ui: &mut egui::Ui,
     community: &CommunityInfo,
     sg: &CommunitySubgroup,
-    stop: Stop,
+    can_manage: bool,
+    overview_stop: &mut u16,
 ) {
     let palette = app.palette;
     let locale = app.locale;
     let joining = app.joining_subgroups.contains(&sg.id);
+    let connected = app.is_connected();
+    let can_join = !joining && connected;
+    let show_remove = can_manage && connected && !joining && !sg.is_default_sub_group;
+    let remove_stop = show_remove.then(|| next_stop(overview_stop, Stop::CommunityOverview));
+    let join_stop = next_stop(overview_stop, Stop::CommunityOverview);
     let (rect, _) = ui.allocate_exact_size(
         vec2(ui.available_width(), theme::ROW_HEIGHT),
         Sense::hover(),
@@ -867,19 +1227,49 @@ fn unjoined_subgroup_row(
             .max_rect(button_area)
             .layout(Layout::right_to_left(Align::Center)),
     );
-    let button = theme::pill_button(&mut child, &palette, label.as_ref(), !joining).tab_stop(stop);
+    child.spacing_mut().item_spacing.x = 8.0;
+    let button = child
+        .add_enabled_ui(can_join, |ui| {
+            theme::pill_button(ui, &palette, label.as_ref(), can_join)
+        })
+        .inner
+        .tab_stop(join_stop);
     theme::reveal_focus(&button);
     button.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, !joining, format!("{label} {}", sg.name))
+        egui::WidgetInfo::labeled(egui::Role::Button, can_join, format!("{label} {}", sg.name))
     });
-    if !joining && button.clicked() {
+    if can_join && button.clicked() {
         app.actions.push(Action::JoinCommunitySubgroup {
             community: community.id.clone(),
             subgroup: sg.id.clone(),
         });
     }
+    let mut text_right = button.rect.left() - 8.0;
+    if let Some(stop) = remove_stop {
+        let remove_label = gettext(locale, "Remove");
+        let remove_full = gettext(locale, "Remove from community");
+        let remove_button = theme::pill_button(&mut child, &palette, remove_label.as_ref(), false)
+            .tab_stop(stop)
+            .on_hover_text(remove_full.as_ref());
+        theme::reveal_focus(&remove_button);
+        remove_button.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::Button,
+                true,
+                format!("{remove_full} {}", sg.name),
+            )
+        });
+        if remove_button.clicked() {
+            app.actions
+                .push(Action::ShowDialog(Dialog::ConfirmUnlinkCommunitySubgroup {
+                    community: community.id.clone(),
+                    subgroup: sg.id.clone(),
+                }));
+        }
+        text_right = remove_button.rect.left() - 8.0;
+    }
     let left = rect.left() + row_layout::TEXT_LEFT;
-    let right = button.rect.left() - 8.0;
+    let right = text_right;
     widgets::line(
         ui,
         &sg.name,
@@ -919,6 +1309,7 @@ pub fn switcher_popup(
 ) {
     let palette = app.palette;
     let locale = app.locale;
+    let connected = app.is_connected();
     let visible = visible_subgroups(app, community);
     ui.spacing_mut().item_spacing.y = 4.0;
 
@@ -968,8 +1359,13 @@ pub fn switcher_popup(
             for sg in &visible {
                 let is_active = sg.id == active_chat_id;
                 let joined = is_joined(app, &sg.id);
-                let (rect, resp) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
+                let can_activate = joined || connected;
+                let sense = if can_activate {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                };
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), sense);
                 theme::reveal_focus(&resp);
                 let title_text = if sg.is_default_sub_group {
                     gettext(locale, "Announcements").into_owned()
@@ -979,7 +1375,7 @@ pub fn switcher_popup(
                 resp.widget_info(|| {
                     egui::WidgetInfo::selected(
                         egui::Role::Button,
-                        ui.is_enabled(),
+                        ui.is_enabled() && can_activate,
                         is_active,
                         &title_text,
                     )
@@ -991,7 +1387,7 @@ pub fn switcher_popup(
                             CornerRadius::same(8),
                             palette.surface_active,
                         );
-                    } else if resp.hovered() || resp.has_focus() {
+                    } else if can_activate && (resp.hovered() || resp.has_focus()) {
                         ui.painter().rect_filled(
                             rect,
                             CornerRadius::same(8),
@@ -1037,10 +1433,15 @@ pub fn switcher_popup(
                         );
                         badge_right -= w + 6.0;
                     } else if !joined {
+                        let tag_color = if connected {
+                            palette.accent
+                        } else {
+                            palette.dim
+                        };
                         let tag = ui.painter().layout_no_wrap(
                             gettext(locale, "Join").into_owned(),
                             theme::medium(11.0),
-                            palette.accent,
+                            tag_color,
                         );
                         ui.painter().galley(
                             pos2(
@@ -1048,26 +1449,33 @@ pub fn switcher_popup(
                                 rect.center().y - tag.size().y / 2.0,
                             ),
                             tag.clone(),
-                            palette.accent,
+                            tag_color,
                         );
                         badge_right -= tag.size().x + 8.0;
                     }
 
+                    let title_color = if can_activate {
+                        palette.text
+                    } else {
+                        palette.dim
+                    };
                     let title = widgets::line(
                         ui,
                         &title_text,
                         theme::medium(12.5),
-                        palette.text,
+                        title_color,
                         (badge_right - left).max(30.0),
                         1,
                     );
-                    title.paint(ui, pos2(left, rect.top() + 5.0), palette.text);
+                    title.paint(ui, pos2(left, rect.top() + 5.0), title_color);
 
                     let sub = if let Some(c) = chat {
                         c.last
                             .as_ref()
                             .map(|last| last_message_preview(app, last))
                             .unwrap_or_default()
+                    } else if !connected {
+                        gettext(locale, "Connect to join").into_owned()
                     } else {
                         sg.participant_count
                             .map(|n| members_count_label(locale, n as usize))
@@ -1085,10 +1493,12 @@ pub fn switcher_popup(
                         sub_line.paint(ui, pos2(left, rect.top() + 22.0), palette.dim);
                     }
                 }
-                if resp
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
+                let resp = if can_activate {
+                    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                } else {
+                    resp
+                };
+                if can_activate && resp.clicked() {
                     if joined {
                         app.actions.push(Action::OpenChat(sg.id.clone()));
                     } else {
@@ -1125,6 +1535,7 @@ pub fn info_section(
 ) {
     let palette = app.palette;
     let locale = app.locale;
+    let connected = app.is_connected();
     let visible = visible_subgroups(app, community);
     ui.add_space(6.0);
     theme::text(
@@ -1168,22 +1579,29 @@ pub fn info_section(
                 theme::paragraph(ui, desc, theme::regular(12.0), palette.secondary);
             }
 
-            if !is_announcements
-                && let Some(announce) = visible_announcements(app, community)
-                && widgets::menu_item(
-                    ui,
-                    &palette,
-                    Some(Icon::Bell),
-                    gettext(locale, "Open Announcements").as_ref(),
-                )
-            {
-                if is_joined(app, &announce.id) {
-                    app.actions.push(Action::OpenChat(announce.id.clone()));
+            if !is_announcements && let Some(announce) = visible_announcements(app, community) {
+                let joined_announce = is_joined(app, &announce.id);
+                let can_activate = joined_announce || connected;
+                let label = if joined_announce {
+                    gettext(locale, "Open Announcements")
                 } else {
-                    app.actions.push(Action::JoinCommunitySubgroup {
-                        community: community.id.clone(),
-                        subgroup: announce.id.clone(),
-                    });
+                    gettext(locale, "Join Announcements")
+                };
+                if ui
+                    .add_enabled_ui(can_activate, |ui| {
+                        widgets::menu_item(ui, &palette, Some(Icon::Bell), label.as_ref())
+                    })
+                    .inner
+                    && can_activate
+                {
+                    if joined_announce {
+                        app.actions.push(Action::OpenChat(announce.id.clone()));
+                    } else {
+                        app.actions.push(Action::JoinCommunitySubgroup {
+                            community: community.id.clone(),
+                            subgroup: announce.id.clone(),
+                        });
+                    }
                 }
             }
 
@@ -1208,12 +1626,19 @@ pub fn info_section(
                 );
                 for sg in others {
                     let joined = is_joined(app, &sg.id);
+                    let can_activate = joined || connected;
                     let label = if joined {
                         sg.name.clone()
                     } else {
                         format!("{} ({})", sg.name, gettext(locale, "Join"))
                     };
-                    if widgets::menu_item(ui, &palette, Some(Icon::Users), &label) {
+                    if ui
+                        .add_enabled_ui(can_activate, |ui| {
+                            widgets::menu_item(ui, &palette, Some(Icon::Users), &label)
+                        })
+                        .inner
+                        && can_activate
+                    {
                         if joined {
                             app.actions.push(Action::OpenChat(sg.id.clone()));
                         } else {
@@ -1237,6 +1662,1576 @@ pub fn info_section(
                     .push(Action::OpenCommunity(community.id.clone()));
             }
         });
+}
+
+fn modal_header(app: &mut App, ui: &mut egui::Ui, heading: &str) {
+    let palette = app.palette;
+    ui.horizontal(|ui| {
+        theme::text(ui, heading, theme::bold(18.0), palette.text);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if theme::icon_button(
+                ui,
+                Icon::X,
+                16.0,
+                palette.secondary,
+                palette.text,
+                gettext(app.locale, "Close").as_ref(),
+            )
+            .clicked()
+            {
+                app.actions.push(Action::CloseDialog);
+            }
+        });
+    });
+    ui.add_space(2.0);
+}
+
+fn modal_error(ui: &mut egui::Ui, palette: &Palette, error: Option<&str>) {
+    if let Some(message) = error {
+        theme::paragraph(ui, message, theme::regular(12.5), palette.danger);
+    }
+}
+
+/// Modal dialog for creating a new WhatsApp Community.
+pub fn create_dialog(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let locale = app.locale;
+    modal_header(app, ui, gettext(locale, "New community").as_ref());
+    theme::paragraph(
+        ui,
+        gettext(
+            locale,
+            "Bring related groups together and send announcements to everyone at once.",
+        )
+        .as_ref(),
+        theme::regular(13.0),
+        palette.secondary,
+    );
+
+    let busy = app.community_ui.busy;
+    ui.add_space(4.0);
+    theme::text(
+        ui,
+        gettext(locale, "Community name").as_ref(),
+        theme::medium(12.5),
+        palette.secondary,
+    );
+    let mut name = std::mem::take(&mut app.community_ui.create_name);
+    let name_frame = Frame::new()
+        .fill(palette.surface)
+        .stroke(Stroke::new(1.0, palette.outline))
+        .corner_radius(CornerRadius::same(theme::RADIUS))
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.add_enabled(
+                !busy,
+                egui::TextEdit::singleline(&mut name)
+                    .id(egui::Id::unique("create-community-name"))
+                    .hint_text(
+                        egui::RichText::new(gettext(locale, "e.g. Product Team").as_ref())
+                            .color(palette.dim)
+                            .font(theme::regular(13.5)),
+                    )
+                    .font(theme::regular(13.5))
+                    .text_color(palette.text)
+                    .frame(Frame::NONE)
+                    .char_limit(100)
+                    .desired_width(f32::INFINITY),
+            )
+        });
+    theme::focus_outline(
+        ui,
+        name_frame.inner.id,
+        name_frame.response.rect,
+        f32::from(theme::RADIUS),
+    );
+    app.community_ui.create_name = name;
+
+    ui.add_space(4.0);
+    theme::text(
+        ui,
+        gettext(locale, "Description (optional)").as_ref(),
+        theme::medium(12.5),
+        palette.secondary,
+    );
+    let mut description = std::mem::take(&mut app.community_ui.create_description);
+    let desc_frame = Frame::new()
+        .fill(palette.surface)
+        .stroke(Stroke::new(1.0, palette.outline))
+        .corner_radius(CornerRadius::same(theme::RADIUS))
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.add_enabled(
+                !busy,
+                egui::TextEdit::multiline(&mut description)
+                    .id(egui::Id::unique("create-community-description"))
+                    .hint_text(
+                        egui::RichText::new(
+                            gettext(locale, "What is this community about?").as_ref(),
+                        )
+                        .color(palette.dim)
+                        .font(theme::regular(13.5)),
+                    )
+                    .font(theme::regular(13.5))
+                    .text_color(palette.text)
+                    .frame(Frame::NONE)
+                    .char_limit(crate::model::GROUP_DESCRIPTION_LIMIT)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY),
+            )
+        });
+    theme::focus_outline(
+        ui,
+        desc_frame.inner.id,
+        desc_frame.response.rect,
+        f32::from(theme::RADIUS),
+    );
+    app.community_ui.create_description = description;
+
+    ui.add_space(2.0);
+    ui.add_enabled_ui(!busy, |ui| {
+        ui.checkbox(
+            &mut app.community_ui.create_general,
+            egui::RichText::new(gettext(locale, "Create a General group").as_ref())
+                .font(theme::regular(13.0))
+                .color(palette.text),
+        );
+    });
+
+    let err = app.community_ui.error.clone();
+    modal_error(ui, &palette, err.as_deref());
+
+    let can_submit = !busy && !app.community_ui.create_name.trim().is_empty();
+    ui.add_space(6.0);
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let submit_label = if busy {
+            gettext(locale, "Creating…")
+        } else {
+            gettext(locale, "Create")
+        };
+        if ui
+            .add_enabled_ui(can_submit, |ui| {
+                theme::pill_button(ui, &palette, submit_label.as_ref(), true)
+            })
+            .inner
+            .clicked()
+            && can_submit
+        {
+            app.actions.push(Action::CreateCommunity {
+                name: app.community_ui.create_name.clone(),
+                description: app.community_ui.create_description.clone(),
+                create_general_chat: app.community_ui.create_general,
+            });
+        }
+        if theme::pill_button(ui, &palette, gettext(locale, "Cancel").as_ref(), false).clicked() {
+            app.actions.push(Action::CloseDialog);
+        }
+    });
+}
+
+/// Modal dialog for linking one or more existing groups to a community.
+pub fn link_groups_dialog(app: &mut App, ui: &mut egui::Ui, community_id: &str) {
+    let palette = app.palette;
+    let locale = app.locale;
+    let community_name = app
+        .community(community_id)
+        .map(|c| c.name.clone())
+        .unwrap_or_else(|| gettext(locale, "Community").into_owned());
+    modal_header(app, ui, gettext(locale, "Add existing groups").as_ref());
+
+    let max_modal = (ui.ctx().content_rect().height() - 56.0).max(120.0);
+    let footer_reserve = if app.community_ui.error.is_some() {
+        92.0
+    } else {
+        52.0
+    };
+    let body_max = (max_modal - 36.0 - footer_reserve).max(48.0);
+    let list_max = 280.0_f32.min((body_max - 110.0).max(68.0));
+
+    let busy = app.community_ui.busy;
+    let mut eligible_ids = std::collections::HashSet::new();
+    egui::ScrollArea::vertical()
+        .id_salt(("link-community-groups-body", community_id))
+        .max_height(body_max)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            theme::paragraph(
+                ui,
+                gettext(locale, "Choose groups you administer to add to {name}.")
+                    .replace("{name}", &community_name),
+                theme::regular(13.0),
+                palette.secondary,
+            );
+
+            let mut search = std::mem::take(&mut app.community_ui.link_search);
+            widgets::search_field(
+                ui,
+                locale,
+                &palette,
+                egui::Id::unique(("link-community-groups-search", community_id)),
+                &mut search,
+                gettext(locale, "Search groups").as_ref(),
+                ui.available_width(),
+            );
+            app.community_ui.link_search = search;
+
+            let needle = crate::util::search_key(app.community_ui.link_search.trim());
+            let linkable = app.linkable_groups_for_community();
+            eligible_ids = linkable
+                .iter()
+                .filter(|chat| chat.can_manage_group())
+                .map(|chat| chat.id.clone())
+                .collect();
+            let candidates: Vec<(String, String, usize, bool)> = linkable
+                .into_iter()
+                .filter_map(|chat| {
+                    let title = app.chat_title(chat);
+                    if !needle.is_empty() && !app.name_matches(&title, &needle) {
+                        return None;
+                    }
+                    Some((
+                        chat.id.clone(),
+                        title,
+                        chat.participants.len(),
+                        chat.can_manage_group(),
+                    ))
+                })
+                .collect();
+            // Prune groups that ceased to be eligible while keeping search-hidden valid selections.
+            app.community_ui
+                .link_selected
+                .retain(|id| eligible_ids.contains(id));
+
+            if candidates.is_empty() {
+                widgets::empty_state(
+                    ui,
+                    &palette,
+                    Icon::Users,
+                    gettext(locale, "No eligible groups").as_ref(),
+                    gettext(
+                        locale,
+                        "Standalone groups that are not already in a community appear here.",
+                    )
+                    .as_ref(),
+                );
+            } else {
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    egui::ScrollArea::vertical()
+                        .id_salt(("link-community-groups-list", community_id))
+                        .max_height(list_max)
+                        .auto_shrink([false, true])
+                        .show_rows(ui, 42.0, candidates.len(), |ui, range| {
+                            for (id, title, members, is_admin) in &candidates[range] {
+                                let selectable = !busy && *is_admin;
+                                let selected =
+                                    *is_admin && app.community_ui.link_selected.contains(id);
+                                let sense = if selectable {
+                                    Sense::click()
+                                } else {
+                                    Sense::hover()
+                                };
+                                let (rect, resp) =
+                                    ui.allocate_exact_size(vec2(ui.available_width(), 42.0), sense);
+                                let resp = if selectable {
+                                    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                                } else {
+                                    resp
+                                };
+                                resp.widget_info(|| {
+                                    egui::WidgetInfo::selected(
+                                        egui::Role::Button,
+                                        selectable,
+                                        selected,
+                                        title,
+                                    )
+                                });
+                                if ui.is_rect_visible(rect) {
+                                    let fill = if selected {
+                                        palette.surface_active
+                                    } else if selectable && resp.hovered() {
+                                        palette.surface_hover
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    };
+                                    if fill != Color32::TRANSPARENT {
+                                        ui.painter().rect_filled(rect, 8.0, fill);
+                                    }
+                                    let picture = app.avatar(id);
+                                    let avatar_rect = Rect::from_center_size(
+                                        pos2(rect.left() + 20.0, rect.center().y),
+                                        Vec2::splat(30.0),
+                                    );
+                                    widgets::paint_avatar(
+                                        ui,
+                                        &palette,
+                                        avatar_rect,
+                                        title,
+                                        id,
+                                        picture.as_deref(),
+                                    );
+                                    let check_rect = Rect::from_center_size(
+                                        pos2(rect.right() - 18.0, rect.center().y),
+                                        Vec2::splat(18.0),
+                                    );
+                                    if selected {
+                                        ui.painter().circle_filled(
+                                            check_rect.center(),
+                                            9.0,
+                                            palette.accent,
+                                        );
+                                        theme::paint_icon(
+                                            ui,
+                                            Icon::Check,
+                                            check_rect,
+                                            12.0,
+                                            palette.on_accent,
+                                        );
+                                    } else {
+                                        let stroke_color = if *is_admin {
+                                            palette.outline
+                                        } else {
+                                            palette.outline.gamma_multiply(0.45)
+                                        };
+                                        ui.painter().circle_stroke(
+                                            check_rect.center(),
+                                            8.5,
+                                            Stroke::new(1.2, stroke_color),
+                                        );
+                                    }
+                                    let left = rect.left() + 42.0;
+                                    let right = check_rect.left() - 8.0;
+                                    let title_color = if *is_admin {
+                                        palette.text
+                                    } else {
+                                        palette.secondary
+                                    };
+                                    let title_line = widgets::line(
+                                        ui,
+                                        title,
+                                        theme::medium(13.0),
+                                        title_color,
+                                        (right - left).max(20.0),
+                                        1,
+                                    );
+                                    title_line.paint(ui, pos2(left, rect.top() + 5.0), title_color);
+                                    let members_label = members_count_label(locale, *members);
+                                    let subtitle = if *is_admin {
+                                        members_label
+                                    } else {
+                                        format!(
+                                            "{members_label} · {}",
+                                            gettext(locale, "Admin required")
+                                        )
+                                    };
+                                    let sub_line = widgets::line(
+                                        ui,
+                                        &subtitle,
+                                        theme::regular(11.5),
+                                        palette.dim,
+                                        (right - left).max(20.0),
+                                        1,
+                                    );
+                                    sub_line.paint(ui, pos2(left, rect.top() + 23.0), palette.dim);
+                                }
+                                if selectable && resp.clicked() {
+                                    if selected {
+                                        app.community_ui.link_selected.remove(id);
+                                    } else {
+                                        app.community_ui.link_selected.insert(id.clone());
+                                    }
+                                }
+                            }
+                        });
+                });
+            }
+        });
+
+    let err = app.community_ui.error.clone();
+    modal_error(ui, &palette, err.as_deref());
+
+    let selected_count = app.community_ui.link_selected.len();
+    let can_submit = !busy && selected_count > 0;
+    ui.add_space(6.0);
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let submit_label = if busy {
+            gettext(locale, "Adding…").into_owned()
+        } else if selected_count > 0 {
+            format!("{} ({selected_count})", gettext(locale, "Add"))
+        } else {
+            gettext(locale, "Add").into_owned()
+        };
+        if ui
+            .add_enabled_ui(can_submit, |ui| {
+                theme::pill_button(ui, &palette, &submit_label, true)
+            })
+            .inner
+            .clicked()
+            && can_submit
+        {
+            let mut subgroups: Vec<String> = app
+                .community_ui
+                .link_selected
+                .iter()
+                .filter(|id| eligible_ids.contains(*id))
+                .cloned()
+                .collect();
+            subgroups.sort();
+            app.actions.push(Action::LinkCommunitySubgroups {
+                community: community_id.to_owned(),
+                subgroups,
+            });
+        }
+        if theme::pill_button(ui, &palette, gettext(locale, "Cancel").as_ref(), false).clicked() {
+            app.actions.push(Action::CloseDialog);
+        }
+    });
+}
+
+/// Modal dialog for creating a new group directly inside a community.
+pub fn create_subgroup_dialog(app: &mut App, ui: &mut egui::Ui, community_id: &str) {
+    let palette = app.palette;
+    let locale = app.locale;
+    modal_header(app, ui, gettext(locale, "New group in community").as_ref());
+
+    let max_modal = (ui.ctx().content_rect().height() - 56.0).max(120.0);
+    let footer_reserve = if app.community_ui.error.is_some() {
+        92.0
+    } else {
+        52.0
+    };
+    let body_max = (max_modal - 36.0 - footer_reserve).max(48.0);
+    let list_max = 210.0_f32.min((body_max - 120.0).max(68.0));
+
+    let busy = app.community_ui.busy;
+    egui::ScrollArea::vertical()
+        .id_salt(("create-subgroup-body", community_id))
+        .max_height(body_max)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            theme::text(
+                ui,
+                gettext(locale, "Group name").as_ref(),
+                theme::medium(12.5),
+                palette.secondary,
+            );
+            let mut name = std::mem::take(&mut app.community_ui.subgroup_name);
+            let name_frame = Frame::new()
+                .fill(palette.surface)
+                .stroke(Stroke::new(1.0, palette.outline))
+                .corner_radius(CornerRadius::same(theme::RADIUS))
+                .inner_margin(Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.add_enabled(
+                        !busy,
+                        egui::TextEdit::singleline(&mut name)
+                            .id(egui::Id::unique(("create-subgroup-name", community_id)))
+                            .hint_text(
+                                egui::RichText::new(gettext(locale, "Group subject").as_ref())
+                                    .color(palette.dim)
+                                    .font(theme::regular(13.5)),
+                            )
+                            .font(theme::regular(13.5))
+                            .text_color(palette.text)
+                            .frame(Frame::NONE)
+                            .char_limit(100)
+                            .desired_width(f32::INFINITY),
+                    )
+                });
+            theme::focus_outline(
+                ui,
+                name_frame.inner.id,
+                name_frame.response.rect,
+                f32::from(theme::RADIUS),
+            );
+            app.community_ui.subgroup_name = name;
+
+            ui.add_space(4.0);
+            theme::text(
+                ui,
+                gettext(locale, "Members (optional)").as_ref(),
+                theme::medium(12.5),
+                palette.secondary,
+            );
+            let mut search = std::mem::take(&mut app.community_ui.subgroup_search);
+            widgets::search_field(
+                ui,
+                locale,
+                &palette,
+                egui::Id::unique(("create-subgroup-search", community_id)),
+                &mut search,
+                gettext(locale, "Search contacts").as_ref(),
+                ui.available_width(),
+            );
+            app.community_ui.subgroup_search = search;
+
+            let needle = crate::util::search_key(app.community_ui.subgroup_search.trim());
+            let ours = app.our_ids();
+            let mut contacts: Vec<(String, String)> = app
+                .contacts
+                .keys()
+                .filter(|id| !ours.iter().any(|me| me == id))
+                .map(|id| (id.clone(), app.display_name(id)))
+                .filter(|(id, display)| {
+                    needle.is_empty()
+                        || app.name_matches(display, &needle)
+                        || id.to_ascii_lowercase().contains(&needle)
+                })
+                .collect();
+            contacts.sort_by_key(|a| a.1.to_lowercase());
+
+            if !contacts.is_empty() {
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    egui::ScrollArea::vertical()
+                        .id_salt(("create-subgroup-contacts", community_id))
+                        .max_height(list_max)
+                        .auto_shrink([false, true])
+                        .show_rows(ui, 34.0, contacts.len(), |ui, range| {
+                            for (id, display) in &contacts[range] {
+                                let selected = app.community_ui.subgroup_selected.contains(id);
+                                let sense = if busy { Sense::hover() } else { Sense::click() };
+                                let (rect, resp) =
+                                    ui.allocate_exact_size(vec2(ui.available_width(), 34.0), sense);
+                                let resp = if busy {
+                                    resp
+                                } else {
+                                    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                                };
+                                resp.widget_info(|| {
+                                    egui::WidgetInfo::selected(
+                                        egui::Role::Button,
+                                        !busy,
+                                        selected,
+                                        display,
+                                    )
+                                });
+                                if ui.is_rect_visible(rect) {
+                                    if selected {
+                                        ui.painter().rect_filled(rect, 6.0, palette.surface_active);
+                                    } else if !busy && resp.hovered() {
+                                        ui.painter().rect_filled(rect, 6.0, palette.surface_hover);
+                                    }
+                                    let picture = app.avatar(id);
+                                    let avatar_rect = Rect::from_center_size(
+                                        pos2(rect.left() + 18.0, rect.center().y),
+                                        Vec2::splat(24.0),
+                                    );
+                                    widgets::paint_avatar(
+                                        ui,
+                                        &palette,
+                                        avatar_rect,
+                                        display.trim_start_matches('~'),
+                                        id,
+                                        picture.as_deref(),
+                                    );
+                                    let check_rect = Rect::from_center_size(
+                                        pos2(rect.right() - 16.0, rect.center().y),
+                                        Vec2::splat(16.0),
+                                    );
+                                    if selected {
+                                        ui.painter().circle_filled(
+                                            check_rect.center(),
+                                            8.0,
+                                            palette.accent,
+                                        );
+                                        theme::paint_icon(
+                                            ui,
+                                            Icon::Check,
+                                            check_rect,
+                                            11.0,
+                                            palette.on_accent,
+                                        );
+                                    } else {
+                                        ui.painter().circle_stroke(
+                                            check_rect.center(),
+                                            7.5,
+                                            Stroke::new(1.2, palette.outline),
+                                        );
+                                    }
+                                    let line = widgets::line(
+                                        ui,
+                                        display,
+                                        theme::regular(13.0),
+                                        palette.text,
+                                        (check_rect.left() - rect.left() - 42.0).max(20.0),
+                                        1,
+                                    );
+                                    line.paint(
+                                        ui,
+                                        pos2(
+                                            rect.left() + 36.0,
+                                            rect.center().y - line.size().y / 2.0,
+                                        ),
+                                        palette.text,
+                                    );
+                                }
+                                if !busy && resp.clicked() {
+                                    if selected {
+                                        app.community_ui.subgroup_selected.remove(id);
+                                    } else {
+                                        app.community_ui.subgroup_selected.insert(id.clone());
+                                    }
+                                }
+                            }
+                        });
+                });
+            }
+        });
+
+    let err = app.community_ui.error.clone();
+    modal_error(ui, &palette, err.as_deref());
+
+    let can_submit = !busy && !app.community_ui.subgroup_name.trim().is_empty();
+    ui.add_space(6.0);
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let submit_label = if busy {
+            gettext(locale, "Creating…")
+        } else {
+            gettext(locale, "Create group")
+        };
+        if ui
+            .add_enabled_ui(can_submit, |ui| {
+                theme::pill_button(ui, &palette, submit_label.as_ref(), true)
+            })
+            .inner
+            .clicked()
+            && can_submit
+        {
+            let mut participants: Vec<String> =
+                app.community_ui.subgroup_selected.iter().cloned().collect();
+            participants.sort();
+            app.actions.push(Action::CreateCommunitySubgroup {
+                community: community_id.to_owned(),
+                name: app.community_ui.subgroup_name.clone(),
+                participants,
+            });
+        }
+        if theme::pill_button(ui, &palette, gettext(locale, "Cancel").as_ref(), false).clicked() {
+            app.actions.push(Action::CloseDialog);
+        }
+    });
+}
+
+/// Confirmation dialog for unlinking a group from its community.
+pub fn confirm_unlink_dialog(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    community_id: &str,
+    subgroup_id: &str,
+) {
+    let palette = app.palette;
+    let locale = app.locale;
+    let group_name = app
+        .chat(subgroup_id)
+        .map(|chat| app.chat_title(chat))
+        .or_else(|| {
+            app.community(community_id)
+                .and_then(|c| c.subgroups.iter().find(|sg| sg.id == subgroup_id))
+                .map(|sg| sg.name.clone())
+        })
+        .unwrap_or_else(|| subgroup_id.to_owned());
+
+    modal_header(
+        app,
+        ui,
+        gettext(locale, "Remove group from community?").as_ref(),
+    );
+    theme::paragraph(
+        ui,
+        gettext(
+            locale,
+            "{group} will stay as a standalone group and will no longer be linked to this community.",
+        )
+        .replace("{group}", &group_name),
+        theme::regular(13.0),
+        palette.secondary,
+    );
+    let busy = app.community_ui.busy;
+    ui.add_enabled_ui(!busy, |ui| {
+        ui.checkbox(
+            &mut app.community_ui.unlink_remove_orphans,
+            egui::RichText::new(
+                gettext(locale, "Remove members who are only in this group").as_ref(),
+            )
+            .font(theme::regular(13.0))
+            .color(palette.text),
+        );
+    });
+    let err = app.community_ui.error.clone();
+    modal_error(ui, &palette, err.as_deref());
+
+    ui.add_space(6.0);
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let label = if busy {
+            gettext(locale, "Removing…")
+        } else {
+            gettext(locale, "Remove")
+        };
+        if ui
+            .add_enabled_ui(!busy, |ui| {
+                super::dialogs::danger_button(ui, app, label.as_ref())
+            })
+            .inner
+            .clicked()
+            && !busy
+        {
+            app.actions.push(Action::UnlinkCommunitySubgroup {
+                community: community_id.to_owned(),
+                subgroup: subgroup_id.to_owned(),
+                remove_orphan_members: app.community_ui.unlink_remove_orphans,
+            });
+        }
+        if theme::pill_button(ui, &palette, gettext(locale, "Cancel").as_ref(), false).clicked() {
+            app.actions.push(Action::CloseDialog);
+        }
+    });
+}
+
+/// Confirmation dialog for deactivating a community.
+pub fn confirm_deactivate_dialog(app: &mut App, ui: &mut egui::Ui, community_id: &str) {
+    let palette = app.palette;
+    let locale = app.locale;
+    let name = app
+        .community(community_id)
+        .map(|c| c.name.clone())
+        .unwrap_or_else(|| community_id.to_owned());
+    modal_header(app, ui, gettext(locale, "Deactivate community?").as_ref());
+    theme::paragraph(
+        ui,
+        gettext(
+            locale,
+            "{name} will be permanently deactivated. Its subgroups will be unlinked and kept as standalone groups.",
+        )
+        .replace("{name}", &name),
+        theme::regular(13.0),
+        palette.secondary,
+    );
+    let err = app.community_ui.error.clone();
+    modal_error(ui, &palette, err.as_deref());
+
+    let busy = app.community_ui.busy;
+    ui.add_space(6.0);
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let label = if busy {
+            gettext(locale, "Deactivating…")
+        } else {
+            gettext(locale, "Deactivate")
+        };
+        if ui
+            .add_enabled_ui(!busy, |ui| {
+                super::dialogs::danger_button(ui, app, label.as_ref())
+            })
+            .inner
+            .clicked()
+            && !busy
+        {
+            app.actions
+                .push(Action::DeactivateCommunity(community_id.to_owned()));
+        }
+        if theme::pill_button(ui, &palette, gettext(locale, "Cancel").as_ref(), false).clicked() {
+            app.actions.push(Action::CloseDialog);
+        }
+    });
+}
+
+/// Modal dialog showing all members across a community's linked groups, with live search
+/// and admin management actions (add members, promote/dismiss admin, remove from community).
+pub fn members_dialog(app: &mut App, ui: &mut egui::Ui, community_id: &str) {
+    use crate::model::CommunityMemberChange;
+
+    let palette = app.palette;
+    let locale = app.locale;
+    let can_manage = app.can_manage_community(community_id);
+    let connected = app.is_connected();
+    let busy = app.community_ui.busy;
+    let total = if app.community_ui.members.is_empty() {
+        app.community(community_id)
+            .and_then(|c| c.participant_count)
+            .map(|n| n as usize)
+    } else {
+        Some(app.community_ui.members.len())
+    };
+    let heading = match total {
+        Some(n) => format!("{} ({n})", gettext(locale, "Members")),
+        None => gettext(locale, "Members").into_owned(),
+    };
+    modal_header(app, ui, &heading);
+
+    if can_manage && connected {
+        ui.horizontal(|ui| {
+            let add_label = gettext(locale, "Add members");
+            let add_width = ui
+                .painter()
+                .layout_no_wrap(
+                    add_label.as_ref().to_owned(),
+                    theme::medium(13.0),
+                    palette.text,
+                )
+                .size()
+                .x
+                + 28.0;
+            let search_width = (ui.available_width() - add_width - 8.0).max(120.0);
+            let mut search = std::mem::take(&mut app.community_ui.members_search);
+            widgets::search_field(
+                ui,
+                locale,
+                &palette,
+                egui::Id::unique(("community-members-search", community_id)),
+                &mut search,
+                gettext(locale, "Search members").as_ref(),
+                search_width,
+            );
+            app.community_ui.members_search = search;
+            if ui
+                .add_enabled_ui(!busy, |ui| {
+                    theme::pill_button(ui, &palette, add_label.as_ref(), true)
+                })
+                .inner
+                .clicked()
+                && !busy
+            {
+                app.actions
+                    .push(Action::ShowDialog(Dialog::AddCommunityMembers(
+                        community_id.to_owned(),
+                    )));
+            }
+        });
+    } else {
+        let mut search = std::mem::take(&mut app.community_ui.members_search);
+        widgets::search_field(
+            ui,
+            locale,
+            &palette,
+            egui::Id::unique(("community-members-search", community_id)),
+            &mut search,
+            gettext(locale, "Search members").as_ref(),
+            ui.available_width(),
+        );
+        app.community_ui.members_search = search;
+    }
+
+    let action_error = app.community_ui.error.clone();
+    modal_error(ui, &palette, action_error.as_deref());
+
+    if app.community_ui.members_loading && app.community_ui.members.is_empty() {
+        widgets::empty_state(
+            ui,
+            &palette,
+            Icon::Users,
+            gettext(locale, "Loading members").as_ref(),
+            gettext(locale, "Fetching community members…").as_ref(),
+        );
+        return;
+    }
+
+    let refresh_error = if app.community_ui.members.is_empty() {
+        if let Some(error) = app.community_ui.members_error.clone() {
+            modal_error(ui, &palette, Some(&error));
+            ui.add_space(6.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::pill_button(ui, &palette, gettext(locale, "Try again").as_ref(), true)
+                    .clicked()
+                {
+                    app.actions
+                        .push(Action::LoadCommunityMembers(community_id.to_owned()));
+                }
+                if theme::pill_button(ui, &palette, gettext(locale, "Close").as_ref(), false)
+                    .clicked()
+                {
+                    app.actions.push(Action::CloseDialog);
+                }
+            });
+            return;
+        }
+        None
+    } else {
+        app.community_ui.members_error.clone()
+    };
+
+    if let Some(error) = refresh_error.as_deref() {
+        modal_error(ui, &palette, Some(error));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if theme::pill_button(ui, &palette, gettext(locale, "Try again").as_ref(), false)
+                .clicked()
+            {
+                app.actions
+                    .push(Action::LoadCommunityMembers(community_id.to_owned()));
+            }
+        });
+        ui.add_space(4.0);
+    }
+
+    let needle = crate::util::search_key(app.community_ui.members_search.trim());
+    let ours = app.our_ids();
+    let rows: Vec<(String, String, bool, bool, bool)> = app
+        .community_ui
+        .members
+        .iter()
+        .filter_map(|member| {
+            let is_me = ours.iter().any(|me| *me == member.id);
+            let name = if is_me {
+                gettext(locale, "You").into_owned()
+            } else {
+                app.display_name(&member.id)
+            };
+            if !needle.is_empty()
+                && !app.name_matches(&name, &needle)
+                && !member.id.to_ascii_lowercase().contains(&needle)
+            {
+                return None;
+            }
+            Some((
+                member.id.clone(),
+                name,
+                member.is_owner,
+                member.is_admin,
+                is_me,
+            ))
+        })
+        .collect();
+
+    if rows.is_empty() {
+        widgets::empty_state(
+            ui,
+            &palette,
+            Icon::Search,
+            gettext(locale, "No matching members").as_ref(),
+            gettext(locale, "Try another name or number.").as_ref(),
+        );
+    } else {
+        let mut start_chat: Option<(String, String)> = None;
+        let mut member_action: Option<(String, CommunityMemberChange)> = None;
+        let has_banner = refresh_error.is_some() || action_error.is_some();
+        let list_max = 360.0_f32.min(
+            (ui.ctx().content_rect().height() - if has_banner { 230.0 } else { 185.0 }).max(80.0),
+        );
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            egui::ScrollArea::vertical()
+                .id_salt(("community-members-list", community_id))
+                .max_height(list_max)
+                .auto_shrink([false, true])
+                .show_rows(ui, 38.0, rows.len(), |ui, range| {
+                    for (id, name, is_owner, is_admin, is_me) in &rows[range] {
+                        let sense = if *is_me {
+                            Sense::hover()
+                        } else {
+                            Sense::click()
+                        };
+                        let (rect, _) = ui
+                            .allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
+                        let can_act = can_manage && connected && !*is_me && !*is_owner && !busy;
+                        let more = can_act.then(|| {
+                            let spot = Rect::from_center_size(
+                                pos2(rect.right() - 16.0, rect.center().y),
+                                Vec2::splat(24.0),
+                            );
+                            let btn = ui
+                                .interact(
+                                    spot,
+                                    egui::Id::unique(("community-member-menu", community_id, id)),
+                                    Sense::click(),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let label =
+                                gettext(locale, "Options for {name}").replace("{name}", name);
+                            btn.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::Role::Button, true, &label)
+                            });
+                            btn
+                        });
+                        let row_rect = match &more {
+                            Some(btn) => Rect::from_min_max(
+                                rect.min,
+                                pos2(btn.rect.left() - 2.0, rect.max.y),
+                            ),
+                            None => rect,
+                        };
+                        let row_id = egui::Id::unique(("community-member-row", community_id, id));
+                        let resp = ui.interact(row_rect, row_id, sense);
+                        theme::reveal_focus(&resp);
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, !*is_me, name)
+                        });
+                        if ui.is_rect_visible(rect) {
+                            let row_hovered = resp.hovered()
+                                || more.as_ref().is_some_and(egui::Response::hovered);
+                            if !*is_me && row_hovered {
+                                ui.painter().rect_filled(rect, 6.0, palette.surface_hover);
+                            }
+                            let picture = app.avatar(id);
+                            let avatar_rect = Rect::from_center_size(
+                                pos2(rect.left() + 18.0, rect.center().y),
+                                Vec2::splat(26.0),
+                            );
+                            widgets::paint_avatar(
+                                ui,
+                                &palette,
+                                avatar_rect,
+                                name.trim_start_matches('~'),
+                                id,
+                                picture.as_deref(),
+                            );
+                            let mut right = rect.right() - 6.0;
+                            if let Some(btn) = &more {
+                                if btn.hovered() {
+                                    ui.painter().circle_filled(
+                                        btn.rect.center(),
+                                        12.0,
+                                        palette.surface_active,
+                                    );
+                                }
+                                let icon_color = if btn.hovered() {
+                                    palette.text
+                                } else {
+                                    palette.secondary
+                                };
+                                theme::paint_icon(ui, Icon::Ellipsis, btn.rect, 15.0, icon_color);
+                                right = btn.rect.left() - 6.0;
+                            }
+                            let role_badge = if *is_owner {
+                                Some(gettext(locale, "Owner"))
+                            } else if *is_admin {
+                                Some(gettext(locale, "Admin"))
+                            } else {
+                                None
+                            };
+                            if let Some(badge) = role_badge {
+                                let tag = widgets::line(
+                                    ui,
+                                    badge.as_ref(),
+                                    theme::regular(11.5),
+                                    palette.accent,
+                                    80.0,
+                                    1,
+                                );
+                                let pill = Rect::from_min_size(
+                                    pos2(
+                                        right - tag.size().x - 12.0,
+                                        rect.center().y - tag.size().y / 2.0 - 2.0,
+                                    ),
+                                    tag.size() + vec2(12.0, 4.0),
+                                );
+                                ui.painter().rect_filled(
+                                    pill,
+                                    6.0,
+                                    palette.accent.gamma_multiply(0.14),
+                                );
+                                tag.paint(ui, pill.min + vec2(6.0, 2.0), palette.accent);
+                                right = pill.left() - 6.0;
+                            }
+                            let line = widgets::line(
+                                ui,
+                                name,
+                                theme::regular(13.0),
+                                palette.text,
+                                (right - rect.left() - 38.0).max(20.0),
+                                1,
+                            );
+                            line.paint(
+                                ui,
+                                pos2(rect.left() + 38.0, rect.center().y - line.size().y / 2.0),
+                                palette.text,
+                            );
+                        }
+                        if !*is_me {
+                            let msg_label = gettext(locale, "Message");
+                            let promote_label = gettext(locale, "Make community admin");
+                            let demote_label = gettext(locale, "Dismiss as admin");
+                            let remove_label = gettext(locale, "Remove from community");
+                            let menu_labels: Vec<&str> = if can_act {
+                                vec![
+                                    msg_label.as_ref(),
+                                    if *is_admin {
+                                        demote_label.as_ref()
+                                    } else {
+                                        promote_label.as_ref()
+                                    },
+                                    remove_label.as_ref(),
+                                ]
+                            } else {
+                                vec![msg_label.as_ref()]
+                            };
+                            let menu_w = widgets::menu_width(ui, &menu_labels, true);
+                            let mut show_member_menu = |ui: &mut egui::Ui| {
+                                if widgets::menu_item(
+                                    ui,
+                                    &palette,
+                                    Some(Icon::MessageCircle),
+                                    msg_label.as_ref(),
+                                ) {
+                                    start_chat = Some((id.clone(), name.clone()));
+                                    ui.close();
+                                }
+                                if can_act {
+                                    widgets::menu_separator(ui, &palette);
+                                    if *is_admin {
+                                        if widgets::menu_item(
+                                            ui,
+                                            &palette,
+                                            Some(Icon::ShieldOff),
+                                            demote_label.as_ref(),
+                                        ) {
+                                            member_action =
+                                                Some((id.clone(), CommunityMemberChange::Demote));
+                                            ui.close();
+                                        }
+                                    } else if widgets::menu_item(
+                                        ui,
+                                        &palette,
+                                        Some(Icon::Shield),
+                                        promote_label.as_ref(),
+                                    ) {
+                                        member_action =
+                                            Some((id.clone(), CommunityMemberChange::Promote));
+                                        ui.close();
+                                    }
+                                    if widgets::menu_item(
+                                        ui,
+                                        &palette,
+                                        Some(Icon::UserMinus),
+                                        remove_label.as_ref(),
+                                    ) {
+                                        member_action =
+                                            Some((id.clone(), CommunityMemberChange::Remove));
+                                        ui.close();
+                                    }
+                                }
+                            };
+                            if let Some(btn) = &more {
+                                egui::Popup::menu(btn)
+                                    .width(menu_w)
+                                    .frame(widgets::menu_frame(&palette))
+                                    .show(|ui| show_member_menu(ui));
+                            }
+                            egui::Popup::context_menu(&resp)
+                                .width(menu_w)
+                                .frame(widgets::menu_frame(&palette))
+                                .show(|ui| show_member_menu(ui));
+                            if resp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                start_chat = Some((id.clone(), name.clone()));
+                            }
+                        }
+                    }
+                });
+        });
+        if let Some((member, change)) = member_action {
+            match change {
+                CommunityMemberChange::Remove => {
+                    app.actions
+                        .push(Action::ShowDialog(Dialog::ConfirmRemoveCommunityMember {
+                            community: community_id.to_owned(),
+                            member,
+                        }));
+                }
+                CommunityMemberChange::Promote | CommunityMemberChange::Demote => {
+                    app.actions.push(Action::ChangeCommunityMember {
+                        community: community_id.to_owned(),
+                        member,
+                        change,
+                    });
+                }
+            }
+        } else if let Some((id, name)) = start_chat {
+            app.actions.push(Action::StartChat {
+                id,
+                name,
+                dismiss_dialog: true,
+            });
+        }
+    }
+}
+
+/// Modal dialog for editing a community's name and description.
+pub fn edit_info_dialog(app: &mut App, ui: &mut egui::Ui, community_id: &str) {
+    let palette = app.palette;
+    let locale = app.locale;
+    modal_header(app, ui, gettext(locale, "Edit community info").as_ref());
+
+    let busy = app.community_ui.busy;
+    ui.add_space(4.0);
+    theme::text(
+        ui,
+        gettext(locale, "Community name").as_ref(),
+        theme::medium(12.5),
+        palette.secondary,
+    );
+    let mut name = std::mem::take(&mut app.community_ui.edit_name);
+    let name_frame = Frame::new()
+        .fill(palette.surface)
+        .stroke(Stroke::new(1.0, palette.outline))
+        .corner_radius(CornerRadius::same(theme::RADIUS))
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.add_enabled(
+                !busy,
+                egui::TextEdit::singleline(&mut name)
+                    .id(egui::Id::unique(("edit-community-name", community_id)))
+                    .hint_text(
+                        egui::RichText::new(gettext(locale, "Community name").as_ref())
+                            .color(palette.dim)
+                            .font(theme::regular(13.5)),
+                    )
+                    .font(theme::regular(13.5))
+                    .text_color(palette.text)
+                    .frame(Frame::NONE)
+                    .char_limit(100)
+                    .desired_width(f32::INFINITY),
+            )
+        });
+    theme::focus_outline(
+        ui,
+        name_frame.inner.id,
+        name_frame.response.rect,
+        f32::from(theme::RADIUS),
+    );
+    app.community_ui.edit_name = name;
+
+    ui.add_space(4.0);
+    theme::text(
+        ui,
+        gettext(locale, "Description").as_ref(),
+        theme::medium(12.5),
+        palette.secondary,
+    );
+    let mut description = std::mem::take(&mut app.community_ui.edit_description);
+    let desc_frame = Frame::new()
+        .fill(palette.surface)
+        .stroke(Stroke::new(1.0, palette.outline))
+        .corner_radius(CornerRadius::same(theme::RADIUS))
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.add_enabled(
+                !busy,
+                egui::TextEdit::multiline(&mut description)
+                    .id(egui::Id::unique((
+                        "edit-community-description",
+                        community_id,
+                    )))
+                    .hint_text(
+                        egui::RichText::new(
+                            gettext(locale, "What is this community about?").as_ref(),
+                        )
+                        .color(palette.dim)
+                        .font(theme::regular(13.5)),
+                    )
+                    .font(theme::regular(13.5))
+                    .text_color(palette.text)
+                    .frame(Frame::NONE)
+                    .char_limit(crate::model::GROUP_DESCRIPTION_LIMIT)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY),
+            )
+        });
+    theme::focus_outline(
+        ui,
+        desc_frame.inner.id,
+        desc_frame.response.rect,
+        f32::from(theme::RADIUS),
+    );
+    app.community_ui.edit_description = description;
+
+    let err = app.community_ui.error.clone();
+    modal_error(ui, &palette, err.as_deref());
+
+    let can_submit = !busy && !app.community_ui.edit_name.trim().is_empty();
+    ui.add_space(6.0);
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let submit_label = if busy {
+            gettext(locale, "Saving…")
+        } else {
+            gettext(locale, "Save")
+        };
+        if ui
+            .add_enabled_ui(can_submit, |ui| {
+                theme::pill_button(ui, &palette, submit_label.as_ref(), true)
+            })
+            .inner
+            .clicked()
+            && can_submit
+        {
+            app.actions.push(Action::UpdateCommunityInfo {
+                community: community_id.to_owned(),
+                name: app.community_ui.edit_name.clone(),
+                description: app.community_ui.edit_description.clone(),
+            });
+        }
+        if theme::pill_button(ui, &palette, gettext(locale, "Cancel").as_ref(), false).clicked() {
+            app.actions.push(Action::CloseDialog);
+        }
+    });
+}
+
+/// Modal dialog for adding contacts directly to a community.
+pub fn add_members_dialog(app: &mut App, ui: &mut egui::Ui, community_id: &str) {
+    let palette = app.palette;
+    let locale = app.locale;
+    modal_header(app, ui, gettext(locale, "Add members").as_ref());
+
+    let max_modal = (ui.ctx().content_rect().height() - 56.0).max(120.0);
+    let footer_reserve = if app.community_ui.error.is_some() {
+        92.0
+    } else {
+        52.0
+    };
+    let body_max = (max_modal - 36.0 - footer_reserve).max(48.0);
+    let list_max = 280.0_f32.min((body_max - 80.0).max(68.0));
+
+    let busy = app.community_ui.busy;
+    egui::ScrollArea::vertical()
+        .id_salt(("add-community-members-body", community_id))
+        .max_height(body_max)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            let mut search = std::mem::take(&mut app.community_ui.add_members_search);
+            widgets::search_field(
+                ui,
+                locale,
+                &palette,
+                egui::Id::unique(("add-community-members-search", community_id)),
+                &mut search,
+                gettext(locale, "Search contacts").as_ref(),
+                ui.available_width(),
+            );
+            app.community_ui.add_members_search = search;
+
+            let needle = crate::util::search_key(app.community_ui.add_members_search.trim());
+            let ours = app.our_ids();
+            let existing: std::collections::HashSet<&str> =
+                if app.community_ui.members_chat.as_deref() == Some(community_id) {
+                    app.community_ui
+                        .members
+                        .iter()
+                        .map(|m| m.id.as_str())
+                        .collect()
+                } else {
+                    std::collections::HashSet::new()
+                };
+            let mut contacts: Vec<(String, String)> = app
+                .contacts
+                .keys()
+                .filter(|id| !ours.iter().any(|me| me == id) && !existing.contains(id.as_str()))
+                .map(|id| (id.clone(), app.display_name(id)))
+                .filter(|(id, display)| {
+                    needle.is_empty()
+                        || app.name_matches(display, &needle)
+                        || id.to_ascii_lowercase().contains(&needle)
+                })
+                .collect();
+            contacts.sort_by_key(|a| a.1.to_lowercase());
+
+            if contacts.is_empty() {
+                widgets::empty_state(
+                    ui,
+                    &palette,
+                    Icon::Users,
+                    gettext(locale, "No contacts to add").as_ref(),
+                    gettext(locale, "Try another search or add contacts first.").as_ref(),
+                );
+            } else {
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    egui::ScrollArea::vertical()
+                        .id_salt(("add-community-members-contacts", community_id))
+                        .max_height(list_max)
+                        .auto_shrink([false, true])
+                        .show_rows(ui, 34.0, contacts.len(), |ui, range| {
+                            for (id, display) in &contacts[range] {
+                                let selected = app.community_ui.add_members_selected.contains(id);
+                                let sense = if busy { Sense::hover() } else { Sense::click() };
+                                let (rect, resp) =
+                                    ui.allocate_exact_size(vec2(ui.available_width(), 34.0), sense);
+                                let resp = if busy {
+                                    resp
+                                } else {
+                                    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                                };
+                                resp.widget_info(|| {
+                                    egui::WidgetInfo::selected(
+                                        egui::Role::Button,
+                                        !busy,
+                                        selected,
+                                        display,
+                                    )
+                                });
+                                if ui.is_rect_visible(rect) {
+                                    if selected {
+                                        ui.painter().rect_filled(rect, 6.0, palette.surface_active);
+                                    } else if !busy && resp.hovered() {
+                                        ui.painter().rect_filled(rect, 6.0, palette.surface_hover);
+                                    }
+                                    let picture = app.avatar(id);
+                                    let avatar_rect = Rect::from_center_size(
+                                        pos2(rect.left() + 18.0, rect.center().y),
+                                        Vec2::splat(24.0),
+                                    );
+                                    widgets::paint_avatar(
+                                        ui,
+                                        &palette,
+                                        avatar_rect,
+                                        display.trim_start_matches('~'),
+                                        id,
+                                        picture.as_deref(),
+                                    );
+                                    let check_rect = Rect::from_center_size(
+                                        pos2(rect.right() - 16.0, rect.center().y),
+                                        Vec2::splat(16.0),
+                                    );
+                                    if selected {
+                                        ui.painter().circle_filled(
+                                            check_rect.center(),
+                                            8.0,
+                                            palette.accent,
+                                        );
+                                        theme::paint_icon(
+                                            ui,
+                                            Icon::Check,
+                                            check_rect,
+                                            11.0,
+                                            palette.on_accent,
+                                        );
+                                    } else {
+                                        ui.painter().circle_stroke(
+                                            check_rect.center(),
+                                            7.5,
+                                            Stroke::new(1.2, palette.outline),
+                                        );
+                                    }
+                                    let line = widgets::line(
+                                        ui,
+                                        display,
+                                        theme::regular(13.0),
+                                        palette.text,
+                                        (check_rect.left() - rect.left() - 42.0).max(20.0),
+                                        1,
+                                    );
+                                    line.paint(
+                                        ui,
+                                        pos2(
+                                            rect.left() + 36.0,
+                                            rect.center().y - line.size().y / 2.0,
+                                        ),
+                                        palette.text,
+                                    );
+                                }
+                                if !busy && resp.clicked() {
+                                    if selected {
+                                        app.community_ui.add_members_selected.remove(id);
+                                    } else {
+                                        app.community_ui.add_members_selected.insert(id.clone());
+                                    }
+                                }
+                            }
+                        });
+                });
+            }
+        });
+
+    let err = app.community_ui.error.clone();
+    modal_error(ui, &palette, err.as_deref());
+
+    let selected_count = app.community_ui.add_members_selected.len();
+    let can_submit = !busy && selected_count > 0;
+    ui.add_space(6.0);
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let submit_label = if busy {
+            gettext(locale, "Adding…").into_owned()
+        } else if selected_count > 0 {
+            format!("{} ({selected_count})", gettext(locale, "Add"))
+        } else {
+            gettext(locale, "Add").into_owned()
+        };
+        if ui
+            .add_enabled_ui(can_submit, |ui| {
+                theme::pill_button(ui, &palette, &submit_label, true)
+            })
+            .inner
+            .clicked()
+            && can_submit
+        {
+            let mut members: Vec<String> = app
+                .community_ui
+                .add_members_selected
+                .iter()
+                .cloned()
+                .collect();
+            members.sort();
+            app.actions.push(Action::AddCommunityMembers {
+                community: community_id.to_owned(),
+                members,
+            });
+        }
+        if theme::pill_button(ui, &palette, gettext(locale, "Cancel").as_ref(), false).clicked() {
+            app.actions
+                .push(Action::ShowDialog(Dialog::CommunityMembers(
+                    community_id.to_owned(),
+                )));
+        }
+    });
+}
+
+/// Confirmation dialog for removing a member from a community and all of its linked groups.
+pub fn confirm_remove_member_dialog(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    community_id: &str,
+    member_id: &str,
+) {
+    let palette = app.palette;
+    let locale = app.locale;
+    let member_name = app.display_name(member_id);
+    let community_name = app
+        .community(community_id)
+        .map(|c| c.name.clone())
+        .unwrap_or_else(|| gettext(locale, "this community").into_owned());
+    modal_header(app, ui, gettext(locale, "Remove from community?").as_ref());
+    theme::paragraph(
+        ui,
+        gettext(
+            locale,
+            "{member} will be removed from {community} and all of its groups.",
+        )
+        .replace("{member}", &member_name)
+        .replace("{community}", &community_name),
+        theme::regular(13.0),
+        palette.secondary,
+    );
+    let err = app.community_ui.error.clone();
+    modal_error(ui, &palette, err.as_deref());
+
+    let busy = app.community_ui.busy;
+    ui.add_space(6.0);
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let label = if busy {
+            gettext(locale, "Removing…")
+        } else {
+            gettext(locale, "Remove")
+        };
+        if ui
+            .add_enabled_ui(!busy, |ui| {
+                super::dialogs::danger_button(ui, app, label.as_ref())
+            })
+            .inner
+            .clicked()
+            && !busy
+        {
+            app.actions.push(Action::ChangeCommunityMember {
+                community: community_id.to_owned(),
+                member: member_id.to_owned(),
+                change: crate::model::CommunityMemberChange::Remove,
+            });
+        }
+        if theme::pill_button(ui, &palette, gettext(locale, "Cancel").as_ref(), false).clicked() {
+            app.actions
+                .push(Action::ShowDialog(Dialog::CommunityMembers(
+                    community_id.to_owned(),
+                )));
+        }
+    });
 }
 
 #[cfg(test)]
@@ -1467,5 +3462,995 @@ mod tests {
             crate::ui::focus::control(&ctx, Stop::CommunityBack).is_some(),
             "the community overview must offer a Back control"
         );
+    }
+
+    #[test]
+    fn community_management_helpers_and_members_modal_filter_correctly() {
+        use crate::model::{CommunityMember, Contact};
+
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+
+        app.communities = vec![CommunityInfo {
+            id: "comm@g.us".into(),
+            name: "Builders".into(),
+            description: None,
+            participant_count: Some(3),
+            subgroups: vec![CommunitySubgroup {
+                id: "ann@g.us".into(),
+                name: "Announcements".into(),
+                participant_count: Some(3),
+                is_default_sub_group: true,
+                is_general_chat: false,
+                is_hidden_group: false,
+            }],
+        }];
+
+        let mut ann = Chat::new("ann@g.us".into(), "Announcements".into());
+        ann.parent_group_jid = Some("comm@g.us".into());
+        ann.is_default_sub_group = true;
+        ann.admin = true;
+
+        let mut admin_group = Chat::new("admin@g.us".into(), "Core Eng".into());
+        admin_group.admin = true;
+        admin_group.last_activity = 50;
+
+        let mut regular_group = Chat::new("regular@g.us".into(), "Random".into());
+        regular_group.last_activity = 200;
+
+        let mut locked_group = Chat::new("locked@g.us".into(), "Secret".into());
+        locked_group.locked = true;
+
+        let mut left_group = Chat::new("left@g.us".into(), "Old".into());
+        left_group.left = true;
+
+        let mut parent_group = Chat::new("comm@g.us".into(), "Builders".into());
+        parent_group.is_parent_group = true;
+
+        app.chats = vec![
+            ann,
+            regular_group,
+            admin_group,
+            locked_group,
+            left_group,
+            parent_group,
+            Chat::new("15550001@s.whatsapp.net".into(), "Direct".into()),
+        ];
+
+        assert!(app.can_manage_community("comm@g.us"));
+        let linkable: Vec<&str> = app
+            .linkable_groups_for_community()
+            .into_iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(linkable, vec!["admin@g.us", "regular@g.us"]);
+
+        // Community members modal filters accent-insensitively.
+        app.contacts.insert(
+            "15550001@s.whatsapp.net".into(),
+            Contact {
+                id: "15550001@s.whatsapp.net".into(),
+                full_name: Some("José Silva".into()),
+                first_name: None,
+                push_name: None,
+                saved: true,
+            },
+        );
+        app.contacts.insert(
+            "15550002@s.whatsapp.net".into(),
+            Contact {
+                id: "15550002@s.whatsapp.net".into(),
+                full_name: Some("Ada Lovelace".into()),
+                first_name: None,
+                push_name: None,
+                saved: true,
+            },
+        );
+        app.community_ui.members_chat = Some("comm@g.us".into());
+        app.community_ui.members = vec![
+            CommunityMember {
+                id: "15550001@s.whatsapp.net".into(),
+                is_owner: true,
+                is_admin: true,
+            },
+            CommunityMember {
+                id: "15550002@s.whatsapp.net".into(),
+                is_owner: false,
+                is_admin: false,
+            },
+        ];
+        app.community_ui.members_search = "jose".into();
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let draw_members = |app: &mut App| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(440.0, 520.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    members_dialog(app, ui, "comm@g.us");
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let _ = draw_members(&mut app);
+        let output = draw_members(&mut app);
+        let labels: Vec<String> = output
+            .platform_output
+            .accesskit_update
+            .map(|u| {
+                u.nodes
+                    .into_iter()
+                    .filter_map(|(_, n)| n.label().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(labels.iter().any(|l| l == "José Silva"), "{labels:?}");
+        assert!(!labels.iter().any(|l| l == "Ada Lovelace"), "{labels:?}");
+    }
+
+    #[test]
+    fn communities_sort_pinned_then_newest_activity_and_support_collapse_expand() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+
+        let make_comm = |id: &str, name: &str, sub_id: &str| CommunityInfo {
+            id: id.into(),
+            name: name.into(),
+            description: None,
+            participant_count: Some(5),
+            subgroups: vec![CommunitySubgroup {
+                id: sub_id.into(),
+                name: format!("{name} Chat"),
+                participant_count: Some(5),
+                is_default_sub_group: false,
+                is_general_chat: false,
+                is_hidden_group: false,
+            }],
+        };
+
+        app.communities = vec![
+            make_comm("alpha@g.us", "Alpha", "alpha-sub@g.us"),
+            make_comm("beta@g.us", "Beta", "beta-sub@g.us"),
+            make_comm("gamma@g.us", "Gamma", "gamma-sub@g.us"),
+        ];
+
+        let mut c_alpha = Chat::new("alpha-sub@g.us".into(), "Alpha Chat".into());
+        c_alpha.last_activity = 100;
+        let mut c_beta = Chat::new("beta-sub@g.us".into(), "Beta Chat".into());
+        c_beta.last_activity = 500;
+        let mut c_gamma = Chat::new("gamma-sub@g.us".into(), "Gamma Chat".into());
+        c_gamma.last_activity = 300;
+        app.chats = vec![c_alpha, c_beta, c_gamma];
+
+        // Pin Alpha even though it has the oldest activity; order must be Alpha, Beta, Gamma.
+        app.account_mut()
+            .settings
+            .pinned_communities
+            .push("alpha@g.us".into());
+        // Collapse Beta so its subgroup row is hidden unless searching.
+        app.account_mut()
+            .settings
+            .collapsed_communities
+            .push("beta@g.us".into());
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let draw_list = |app: &mut App| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(360.0, 720.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    list(app, ui);
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+
+        let _ = draw_list(&mut app);
+        let output = draw_list(&mut app);
+        let nodes = output
+            .platform_output
+            .accesskit_update
+            .expect("accessibility tree")
+            .nodes;
+        let header_y = |label: &str| {
+            nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .and_then(|(_, node)| node.bounds().map(|b| b.y0))
+                .unwrap_or_else(|| panic!("missing header {label}"))
+        };
+        assert!(
+            header_y("Alpha, Pinned · 1 group · 5 members") < header_y("Beta, 1 group · 5 members")
+        );
+        assert!(header_y("Beta, 1 group · 5 members") < header_y("Gamma, 1 group · 5 members"));
+
+        // Collapsed Beta hides its subgroup row when not searching.
+        assert!(
+            !nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Beta Chat")),
+            "collapsed community hides subgroup rows"
+        );
+        // Expanded Alpha and Gamma show their subgroup rows.
+        assert!(
+            nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Alpha Chat"))
+        );
+        assert!(
+            nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Gamma Chat"))
+        );
+
+        // Pin Gamma too: pinned communities keep their manual order (Alpha then Gamma),
+        // ahead of unpinned Beta even though Beta has the newest chat activity.
+        app.account_mut()
+            .settings
+            .pinned_communities
+            .push("gamma@g.us".into());
+        app.actions.push(Action::MovePinnedCommunity {
+            community: "gamma@g.us".into(),
+            up: true,
+        });
+        let mut frame_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(360.0, 720.0))),
+                ..Default::default()
+            },
+            |ui| {
+                app.frame_ui(ui);
+            },
+        );
+        frame_out.textures_delta.clear();
+        assert_eq!(
+            app.account().settings.pinned_communities,
+            vec!["gamma@g.us", "alpha@g.us"],
+            "MovePinnedCommunity swaps pinned communities in manual order"
+        );
+        assert!(
+            app.account().settings_dirty,
+            "reordering pinned communities marks account settings dirty"
+        );
+        let _ = draw_list(&mut app);
+        let reordered = draw_list(&mut app);
+        let reordered_nodes = reordered
+            .platform_output
+            .accesskit_update
+            .expect("reordered tree")
+            .nodes;
+        let reordered_y = |label: &str| {
+            reordered_nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .and_then(|(_, node)| node.bounds().map(|b| b.y0))
+                .unwrap_or_else(|| panic!("missing header {label}"))
+        };
+        assert!(
+            reordered_y("Gamma, Pinned · 1 group · 5 members")
+                < reordered_y("Alpha, Pinned · 1 group · 5 members")
+        );
+        assert!(
+            reordered_y("Alpha, Pinned · 1 group · 5 members")
+                < reordered_y("Beta, 1 group · 5 members")
+        );
+
+        // Searching temporarily expands matching collapsed communities and hides collapse buttons.
+        app.communities_search = "Beta Chat".into();
+        let _ = draw_list(&mut app);
+        let search_out = draw_list(&mut app);
+        let search_nodes = search_out
+            .platform_output
+            .accesskit_update
+            .expect("search tree")
+            .nodes;
+        assert!(
+            search_nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Beta Chat")),
+            "search reveals subgroup inside collapsed community"
+        );
+        assert!(
+            !search_nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Expand Beta")
+                    || node.label() == Some("Collapse Beta")),
+            "collapse toggle is hidden while searching"
+        );
+    }
+
+    #[test]
+    fn community_request_ownership_and_subgroup_index_work() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+
+        // Start a request for CreateCommunity, then close and open a different dialog.
+        let req1 = app
+            .community_ui
+            .start_request(Some(Dialog::CreateCommunity));
+        assert!(app.community_ui.busy);
+        app.community_ui.reset_forms();
+        assert!(
+            app.community_ui.busy,
+            "closing the modal keeps busy set until the in-flight request completes"
+        );
+        let newer = Dialog::LinkCommunityGroups("comm@g.us".into());
+        assert!(
+            !app.community_ui.finish_request(req1, Some(&newer)),
+            "finishing an earlier request must not close a newer dialog"
+        );
+        assert!(!app.community_ui.busy);
+
+        // When the same dialog stays open, finish_request claims ownership.
+        let req2 = app
+            .community_ui
+            .start_request(Some(Dialog::CreateCommunity));
+        assert!(
+            app.community_ui
+                .finish_request(req2, Some(&Dialog::CreateCommunity))
+        );
+
+        // Rebuilding the subgroup index serves O(1) community and announcement lookups.
+        app.communities = vec![CommunityInfo {
+            id: "comm@g.us".into(),
+            name: "Builders".into(),
+            description: None,
+            participant_count: Some(10),
+            subgroups: vec![
+                CommunitySubgroup {
+                    id: "ann@g.us".into(),
+                    name: "Announcements".into(),
+                    participant_count: Some(10),
+                    is_default_sub_group: true,
+                    is_general_chat: false,
+                    is_hidden_group: false,
+                },
+                CommunitySubgroup {
+                    id: "sub@g.us".into(),
+                    name: "General".into(),
+                    participant_count: Some(5),
+                    is_default_sub_group: false,
+                    is_general_chat: true,
+                    is_hidden_group: false,
+                },
+            ],
+        }];
+        app.rebuild_community_subgroup_index();
+        let ann = Chat::new("ann@g.us".into(), "Announcements".into());
+        let sub = Chat::new("sub@g.us".into(), "General".into());
+        let other = Chat::new("standalone@g.us".into(), "Standalone".into());
+        assert_eq!(
+            app.community_of_chat(&ann).map(|c| c.id.as_str()),
+            Some("comm@g.us")
+        );
+        assert!(app.is_community_announcements(&ann));
+        assert_eq!(
+            app.community_of_chat(&sub).map(|c| c.id.as_str()),
+            Some("comm@g.us")
+        );
+        assert!(!app.is_community_announcements(&sub));
+        assert!(app.community_of_chat(&other).is_none());
+        assert!(!app.is_community_announcements(&other));
+    }
+
+    #[test]
+    fn open_community_discards_voice_recording_and_communities_unread_matches_sum() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        app.communities = vec![
+            CommunityInfo {
+                id: "comm-1@g.us".into(),
+                name: "One".into(),
+                description: None,
+                participant_count: Some(5),
+                subgroups: vec![
+                    CommunitySubgroup {
+                        id: "sg-1@g.us".into(),
+                        name: "Unread".into(),
+                        participant_count: Some(5),
+                        is_default_sub_group: false,
+                        is_general_chat: false,
+                        is_hidden_group: false,
+                    },
+                    CommunitySubgroup {
+                        id: "sg-arch@g.us".into(),
+                        name: "Archived".into(),
+                        participant_count: Some(5),
+                        is_default_sub_group: false,
+                        is_general_chat: false,
+                        is_hidden_group: false,
+                    },
+                ],
+            },
+            CommunityInfo {
+                id: "comm-2@g.us".into(),
+                name: "Two".into(),
+                description: None,
+                participant_count: Some(5),
+                subgroups: vec![CommunitySubgroup {
+                    id: "sg-2@g.us".into(),
+                    name: "Marked".into(),
+                    participant_count: Some(5),
+                    is_default_sub_group: true,
+                    is_general_chat: false,
+                    is_hidden_group: false,
+                }],
+            },
+        ];
+        let mut sg1 = Chat::new("sg-1@g.us".into(), "Unread".into());
+        sg1.unread = 2;
+        let mut arch = Chat::new("sg-arch@g.us".into(), "Archived".into());
+        arch.archived = true;
+        arch.unread = 3;
+        let mut sg2 = Chat::new("sg-2@g.us".into(), "Marked".into());
+        sg2.marked_unread = true;
+        app.chats = vec![sg1, arch, sg2];
+
+        let expected: usize = app
+            .communities
+            .iter()
+            .map(|c| app.community_unread(c))
+            .sum();
+        assert_eq!(expected, 2);
+        assert_eq!(app.communities_unread(), expected);
+
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let run_action = |app: &mut App, action: Action| {
+            app.actions.push(action);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0))),
+                    ..Default::default()
+                },
+                |ui| app.frame_ui(ui),
+            );
+            output.textures_delta.clear();
+        };
+        app.open_chat = Some("sg-1@g.us".into());
+        app.composer = "Keep me".into();
+        run_action(&mut app, Action::StartRecording);
+        assert!(app.recording.is_some());
+
+        run_action(&mut app, Action::OpenCommunity("comm-1@g.us".into()));
+        assert!(
+            app.recording.is_none(),
+            "closing conversation must discard active recording"
+        );
+        assert_eq!(app.open_chat, None);
+        assert_eq!(
+            app.drafts.get("sg-1@g.us").map(String::as_str),
+            Some("Keep me")
+        );
+    }
+
+    #[test]
+    fn members_modal_shows_refresh_error_with_cached_rows_and_keys_rows_by_member_id() {
+        use crate::model::{CommunityMember, Contact};
+
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        app.community_ui.members_chat = Some("comm@g.us".into());
+        app.contacts.insert(
+            "15550002@s.whatsapp.net".into(),
+            Contact {
+                id: "15550002@s.whatsapp.net".into(),
+                full_name: Some("José Silva".into()),
+                first_name: None,
+                push_name: None,
+                saved: true,
+            },
+        );
+        app.community_ui.members = vec![CommunityMember {
+            id: "15550002@s.whatsapp.net".into(),
+            is_owner: false,
+            is_admin: true,
+        }];
+        app.community_ui.members_loading = false;
+        app.community_ui.members_error = Some("Refresh failed".into());
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let draw = |app: &mut App| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(440.0, 520.0))),
+                    ..Default::default()
+                },
+                |ui| members_dialog(app, ui, "comm@g.us"),
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let _ = draw(&mut app);
+        let out = draw(&mut app);
+        let labels: Vec<String> = out
+            .platform_output
+            .accesskit_update
+            .map(|u| {
+                u.nodes
+                    .into_iter()
+                    .filter_map(|(_, n)| n.label().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(labels.iter().any(|l| l == "José Silva"), "{labels:?}");
+        assert!(labels.iter().any(|l| l == "Try again"), "{labels:?}");
+
+        // Member focus follows the member ID even when another row is inserted ahead.
+        let jose_id = egui::Id::unique((
+            "community-member-row",
+            "comm@g.us",
+            "15550002@s.whatsapp.net",
+        ));
+        ctx.memory_mut(|mem| mem.request_focus(jose_id));
+        app.community_ui.members.insert(
+            0,
+            CommunityMember {
+                id: "15550001@s.whatsapp.net".into(),
+                is_owner: false,
+                is_admin: false,
+            },
+        );
+        let _ = draw(&mut app);
+        assert!(
+            ctx.memory(|mem| mem.has_focus(jose_id)),
+            "keyboard focus must stay bound to the member ID when earlier rows shift"
+        );
+    }
+
+    #[test]
+    fn link_groups_dialog_blocks_non_admin_prunes_stale_and_fits_short_windows() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        app.communities = vec![CommunityInfo {
+            id: "comm@g.us".into(),
+            name: "Builders".into(),
+            description: None,
+            participant_count: Some(5),
+            subgroups: Vec::new(),
+        }];
+        let mut eligible = Chat::new("admin@g.us".into(), "Core Eng".into());
+        eligible.admin = true;
+        eligible.last_activity = 200;
+        let mut hidden = Chat::new("hidden@g.us".into(), "Design".into());
+        hidden.admin = true;
+        hidden.last_activity = 150;
+        let mut non_admin = Chat::new("regular@g.us".into(), "Random".into());
+        non_admin.admin = false;
+        non_admin.last_activity = 100;
+        app.chats = vec![eligible, hidden, non_admin];
+
+        // Search hides `Design` (`hidden@g.us`); `stale@g.us` is no longer eligible.
+        app.community_ui.link_search = "Random".into();
+        app.community_ui.link_selected.insert("hidden@g.us".into());
+        app.community_ui.link_selected.insert("stale@g.us".into());
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+
+        let draw_modal = |app: &mut App, events: Vec<egui::Event>, height: f32| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, height))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| super::super::dialogs::show(app, ui.ctx()),
+            );
+            out.textures_delta.clear();
+            out
+        };
+
+        app.dialog = Some(Dialog::LinkCommunityGroups("comm@g.us".into()));
+        let _ = draw_modal(&mut app, vec![], 600.0);
+        assert!(app.community_ui.link_selected.contains("hidden@g.us"));
+        assert!(!app.community_ui.link_selected.contains("stale@g.us"));
+
+        // Clicking the non-admin row must not select it.
+        let out = draw_modal(&mut app, vec![], 600.0);
+        let regular_bounds = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .and_then(|u| {
+                u.nodes
+                    .iter()
+                    .find_map(|(_, n)| (n.label() == Some("Random")).then(|| n.bounds()).flatten())
+            })
+            .expect("Random row bounds");
+        let click_pos = pos2(
+            ((regular_bounds.x0 + regular_bounds.x1) * 0.5) as f32,
+            ((regular_bounds.y0 + regular_bounds.y1) * 0.5) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = draw_modal(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(click_pos),
+                    egui::Event::PointerButton {
+                        pos: click_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                600.0,
+            );
+        }
+        assert!(
+            !app.community_ui.link_selected.contains("regular@g.us"),
+            "non-admin group marked Admin required must not be selectable"
+        );
+
+        // Populate enough groups and contacts so both pickers overflow a 300pt window.
+        for i in 0..10 {
+            let mut extra = Chat::new(format!("extra-{i}@g.us"), format!("Team {i:02}"));
+            extra.admin = true;
+            extra.last_activity = 50 + i as i64;
+            app.chats.push(extra);
+            let cid = format!("1555010{i:02}@s.whatsapp.net");
+            app.contacts.insert(
+                cid.clone(),
+                crate::model::Contact {
+                    id: cid,
+                    full_name: Some(format!("Member {i:02}")),
+                    first_name: None,
+                    push_name: None,
+                    saved: true,
+                },
+            );
+        }
+
+        // Short 300pt window keeps LinkCommunityGroups footer reachable inside content_rect.
+        app.community_ui.link_search.clear();
+        let _ = draw_modal(&mut app, vec![], 300.0);
+        let short_link = draw_modal(&mut app, vec![], 300.0);
+        let link_nodes = short_link.platform_output.accesskit_update.unwrap().nodes;
+        for target in ["Cancel", "Add (1)"] {
+            let bounds = link_nodes
+                .iter()
+                .find_map(|(_, n)| (n.label() == Some(target)).then(|| n.bounds()).flatten())
+                .unwrap_or_else(|| panic!("missing footer button {target} in link_groups_dialog"));
+            assert!(
+                bounds.y1 <= 300.0 && bounds.y0 >= 0.0,
+                "{target} clipped in 300pt window: {bounds:?}"
+            );
+        }
+
+        // Short 300pt window keeps CreateCommunitySubgroup footer reachable too.
+        app.dialog = Some(Dialog::CreateCommunitySubgroup("comm@g.us".into()));
+        let _ = draw_modal(&mut app, vec![], 300.0);
+        let short_sub = draw_modal(&mut app, vec![], 300.0);
+        let sub_nodes = short_sub.platform_output.accesskit_update.unwrap().nodes;
+        for target in ["Cancel", "Create group"] {
+            let bounds = sub_nodes
+                .iter()
+                .find_map(|(_, n)| (n.label() == Some(target)).then(|| n.bounds()).flatten())
+                .unwrap_or_else(|| {
+                    panic!("missing footer button {target} in create_subgroup_dialog")
+                });
+            assert!(
+                bounds.y1 <= 300.0 && bounds.y0 >= 0.0,
+                "{target} clipped in 300pt window: {bounds:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unjoined_subgroup_row_exposes_remove_to_admins_only_for_non_announcements() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        app.link = crate::backend::LinkStatus::Connected;
+        app.page = Page::Communities;
+        app.selected_community = Some("comm@g.us".into());
+        app.communities = vec![CommunityInfo {
+            id: "comm@g.us".into(),
+            name: "Builders".into(),
+            description: None,
+            participant_count: Some(10),
+            subgroups: vec![
+                CommunitySubgroup {
+                    id: "ann@g.us".into(),
+                    name: "Announcements".into(),
+                    participant_count: Some(10),
+                    is_default_sub_group: true,
+                    is_general_chat: false,
+                    is_hidden_group: false,
+                },
+                CommunitySubgroup {
+                    id: "unjoined@g.us".into(),
+                    name: "Topic Chat".into(),
+                    participant_count: Some(4),
+                    is_default_sub_group: false,
+                    is_general_chat: false,
+                    is_hidden_group: false,
+                },
+            ],
+        }];
+        let mut parent = Chat::new("comm@g.us".into(), "Builders".into());
+        parent.is_parent_group = true;
+        parent.admin = true;
+        app.chats = vec![parent];
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        let draw = |app: &mut App| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0))),
+                    ..Default::default()
+                },
+                |ui| app.frame_ui(ui),
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let _ = draw(&mut app);
+        let out = draw(&mut app);
+        let labels: Vec<String> = out
+            .platform_output
+            .accesskit_update
+            .map(|u| {
+                u.nodes
+                    .into_iter()
+                    .filter_map(|(_, n)| n.label().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            labels
+                .iter()
+                .any(|l| l == "Remove from community Topic Chat"),
+            "{labels:?}"
+        );
+        assert!(
+            !labels
+                .iter()
+                .any(|l| l == "Remove from community Announcements"),
+            "{labels:?}"
+        );
+
+        // While joining the subgroup, Remove is hidden and an unlink request is rejected.
+        app.joining_subgroups.insert("unjoined@g.us".into());
+        let _ = draw(&mut app);
+        let joining_out = draw(&mut app);
+        let joining_labels: Vec<String> = joining_out
+            .platform_output
+            .accesskit_update
+            .map(|u| {
+                u.nodes
+                    .into_iter()
+                    .filter_map(|(_, n)| n.label().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            !joining_labels
+                .iter()
+                .any(|l| l == "Remove from community Topic Chat"),
+            "Remove must stay hidden while joining: {joining_labels:?}"
+        );
+
+        app.actions.push(Action::UnlinkCommunitySubgroup {
+            community: "comm@g.us".into(),
+            subgroup: "unjoined@g.us".into(),
+            remove_orphan_members: false,
+        });
+        let _ = draw(&mut app);
+        assert!(!app.community_ui.busy);
+        assert!(app.community_ui.error.is_some());
+    }
+
+    #[test]
+    fn overview_uses_overflow_menu_and_edit_info_dialog_prefills_fields() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        app.link = crate::backend::LinkStatus::Connected;
+        app.page = Page::Communities;
+        app.communities = vec![CommunityInfo {
+            id: "comm@g.us".into(),
+            name: "Builders".into(),
+            description: Some("Original mission".into()),
+            participant_count: Some(12),
+            subgroups: vec![CommunitySubgroup {
+                id: "ann@g.us".into(),
+                name: "Announcements".into(),
+                participant_count: Some(12),
+                is_default_sub_group: true,
+                is_general_chat: false,
+                is_hidden_group: false,
+            }],
+        }];
+        let mut parent = Chat::new("comm@g.us".into(), "Builders".into());
+        parent.admin = true;
+        let mut ann = Chat::new("ann@g.us".into(), "Announcements".into());
+        ann.admin = true;
+        app.chats = vec![parent, ann];
+        app.selected_community = Some("comm@g.us".into());
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        let draw = |app: &mut App| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0))),
+                    ..Default::default()
+                },
+                |ui| app.frame_ui(ui),
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let _ = draw(&mut app);
+        let out = draw(&mut app);
+        let labels: Vec<String> = out
+            .platform_output
+            .accesskit_update
+            .map(|u| {
+                u.nodes
+                    .into_iter()
+                    .filter_map(|(_, n)| n.label().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            labels.iter().any(|l| l == "Community options"),
+            "{labels:?}"
+        );
+        assert!(labels.iter().any(|l| l == "Add groups"), "{labels:?}");
+        assert!(
+            !labels.iter().any(|l| l == "Deactivate community"),
+            "Deactivate community should live inside the overflow menu: {labels:?}"
+        );
+
+        app.actions
+            .push(Action::ShowDialog(Dialog::EditCommunityInfo(
+                "comm@g.us".into(),
+            )));
+        let _ = draw(&mut app);
+        assert_eq!(app.community_ui.edit_name, "Builders");
+        assert_eq!(app.community_ui.edit_description, "Original mission");
+    }
+
+    #[test]
+    fn members_dialog_exposes_add_and_admin_controls_except_for_owner() {
+        use crate::model::{CommunityMember, Contact};
+
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        app.link = crate::backend::LinkStatus::Connected;
+        app.me = Some("15550000@s.whatsapp.net".into());
+        app.communities = vec![CommunityInfo {
+            id: "comm@g.us".into(),
+            name: "Builders".into(),
+            description: None,
+            participant_count: Some(3),
+            subgroups: Vec::new(),
+        }];
+        let mut parent = Chat::new("comm@g.us".into(), "Builders".into());
+        parent.admin = true;
+        app.chats = vec![parent];
+        for (id, name) in [
+            ("15550001@s.whatsapp.net", "Owner User"),
+            ("15550002@s.whatsapp.net", "Regular Member"),
+            ("15550003@s.whatsapp.net", "New Contact"),
+        ] {
+            app.contacts.insert(
+                id.into(),
+                Contact {
+                    id: id.into(),
+                    full_name: Some(name.into()),
+                    first_name: None,
+                    push_name: None,
+                    saved: true,
+                },
+            );
+        }
+        app.community_ui.members_chat = Some("comm@g.us".into());
+        app.community_ui.members = vec![
+            CommunityMember {
+                id: "15550001@s.whatsapp.net".into(),
+                is_owner: true,
+                is_admin: true,
+            },
+            CommunityMember {
+                id: "15550002@s.whatsapp.net".into(),
+                is_owner: false,
+                is_admin: false,
+            },
+        ];
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let draw_members = |app: &mut App| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(440.0, 520.0))),
+                    ..Default::default()
+                },
+                |ui| members_dialog(app, ui, "comm@g.us"),
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let _ = draw_members(&mut app);
+        let out = draw_members(&mut app);
+        let labels: Vec<String> = out
+            .platform_output
+            .accesskit_update
+            .map(|u| {
+                u.nodes
+                    .into_iter()
+                    .filter_map(|(_, n)| n.label().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(labels.iter().any(|l| l == "Add members"), "{labels:?}");
+        assert!(
+            labels.iter().any(|l| l == "Options for Regular Member"),
+            "non-owner member should have admin menu button: {labels:?}"
+        );
+        assert!(
+            !labels.iter().any(|l| l == "Options for Owner User"),
+            "owner must not show admin demote/remove menu button: {labels:?}"
+        );
+
+        // Add members modal only lists non-member contacts.
+        let mut add_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(440.0, 520.0))),
+                ..Default::default()
+            },
+            |ui| add_members_dialog(&mut app, ui, "comm@g.us"),
+        );
+        add_out.textures_delta.clear();
+        let add_labels: Vec<String> = add_out
+            .platform_output
+            .accesskit_update
+            .map(|u| {
+                u.nodes
+                    .into_iter()
+                    .filter_map(|(_, n)| n.label().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            add_labels.iter().any(|l| l == "New Contact"),
+            "{add_labels:?}"
+        );
+        assert!(
+            !add_labels.iter().any(|l| l == "Regular Member"),
+            "existing members should be excluded from add-members picker: {add_labels:?}"
+        );
+
+        // Remove confirmation dialog renders cleanly.
+        let mut remove_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(440.0, 320.0))),
+                ..Default::default()
+            },
+            |ui| confirm_remove_member_dialog(&mut app, ui, "comm@g.us", "15550002@s.whatsapp.net"),
+        );
+        remove_out.textures_delta.clear();
     }
 }

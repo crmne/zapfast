@@ -734,18 +734,23 @@ impl Archive {
     pub fn upsert_chat(&self, chat: &Chat) -> Result<()> {
         self.connection.execute(
             "INSERT INTO chats (id, name, kind, last_activity, unread, archived, pinned,
-                muted_until, pinned_at, group_subject_known, mute_updated_at, is_parent_group)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
-                CASE
-                    WHEN (SELECT mute_updated_at FROM chat_removals WHERE chat = ?1) IS NOT NULL
-                        THEN (SELECT muted_until FROM chat_removals WHERE chat = ?1)
-                    WHEN ?8 IS NULL
-                        THEN (SELECT muted_until FROM chat_removals WHERE chat = ?1)
-                    ELSE ?8
-                END,
-                ?9, ?10,
-                (SELECT mute_updated_at FROM chat_removals WHERE chat = ?1),
-                EXISTS(SELECT 1 FROM communities WHERE id = ?1))
+                muted_until, pinned_at, group_subject_known, mute_updated_at,
+                is_parent_group, parent_group_jid, is_default_sub_group)
+             VALUES (
+                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
+                 CASE
+                     WHEN (SELECT mute_updated_at FROM chat_removals WHERE chat = ?1) IS NOT NULL
+                         THEN (SELECT muted_until FROM chat_removals WHERE chat = ?1)
+                     WHEN ?8 IS NULL
+                         THEN (SELECT muted_until FROM chat_removals WHERE chat = ?1)
+                     ELSE ?8
+                 END,
+                 ?9, ?10,
+                 (SELECT mute_updated_at FROM chat_removals WHERE chat = ?1),
+                 EXISTS(SELECT 1 FROM communities WHERE id = ?1),
+                 (SELECT community_id FROM community_subgroups WHERE subgroup_id = ?1 ORDER BY community_id ASC LIMIT 1),
+                 COALESCE((SELECT is_default_sub_group FROM community_subgroups WHERE subgroup_id = ?1 ORDER BY community_id ASC LIMIT 1), 0)
+             )
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 group_subject_known = excluded.group_subject_known,
@@ -754,7 +759,9 @@ impl Archive {
                 pinned = CASE WHEN pin_updated_at IS NULL THEN excluded.pinned ELSE pinned END,
                 pinned_at = CASE WHEN pin_updated_at IS NULL THEN excluded.pinned_at ELSE pinned_at END,
                 muted_until = CASE WHEN mute_updated_at IS NULL THEN excluded.muted_until ELSE muted_until END,
-                is_parent_group = MAX(is_parent_group, excluded.is_parent_group)",
+                is_parent_group = MAX(is_parent_group, excluded.is_parent_group),
+                parent_group_jid = COALESCE(parent_group_jid, excluded.parent_group_jid),
+                is_default_sub_group = CASE WHEN parent_group_jid IS NULL THEN excluded.is_default_sub_group ELSE is_default_sub_group END",
             params![
                 chat.id,
                 chat.name,
@@ -850,6 +857,24 @@ impl Archive {
         Ok(())
     }
 
+    /// Removes a unlinked subgroup from the cached community roster and clears
+    /// its parent/role metadata on the chat row in one transaction.
+    pub fn unlink_community_subgroup(&self, community_id: &str, subgroup_id: &str) -> Result<()> {
+        let batch = Batch::begin(&self.connection)?;
+        self.connection.execute(
+            "DELETE FROM community_subgroups WHERE community_id = ?1 AND subgroup_id = ?2",
+            params![community_id, subgroup_id],
+        )?;
+        self.connection.execute(
+            "UPDATE chats
+             SET parent_group_jid = NULL, is_parent_group = 0, is_default_sub_group = 0
+             WHERE id = ?1 AND parent_group_jid = ?2",
+            params![subgroup_id, community_id],
+        )?;
+        batch.commit()?;
+        Ok(())
+    }
+
     /// Replaces cached communities and subgroups inside a nestable savepoint,
     /// propagating links onto existing chat rows.
     ///
@@ -879,6 +904,12 @@ impl Archive {
             .collect();
         let next_ids: std::collections::HashSet<&str> =
             communities.iter().map(|(c, _)| c.id.as_str()).collect();
+        // Exclude cached subgroup rows whose ownership now appears in a freshly loaded community.
+        let fresh_subgroups: std::collections::HashSet<&str> = communities
+            .iter()
+            .filter(|(_, loaded)| *loaded)
+            .flat_map(|(c, _)| c.subgroups.iter().map(|sg| sg.id.as_str()))
+            .collect();
 
         // Clear links for communities no longer present in the participating snapshot.
         for old_id in &prev_ids {
@@ -925,13 +956,15 @@ impl Archive {
                 "UPDATE chats SET is_parent_group = 1 WHERE id = ?1",
                 params![community.id],
             )?;
-            let effective_subgroups: &[crate::model::CommunitySubgroup] = if *subgroups_loaded {
-                &community.subgroups
+            let effective_subgroups: Vec<&crate::model::CommunitySubgroup> = if *subgroups_loaded {
+                community.subgroups.iter().collect()
             } else {
                 prev_subgroups
                     .get(&community.id)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[])
+                    .into_iter()
+                    .flatten()
+                    .filter(|sg| !fresh_subgroups.contains(sg.id.as_str()))
+                    .collect()
             };
             for subgroup in effective_subgroups {
                 self.connection.execute(
@@ -8257,5 +8290,129 @@ mod media_path_tests {
             .query_row("SELECT COUNT(*) FROM community_subgroups", [], |r| r.get(0))
             .unwrap();
         assert_eq!(remaining_subgroups, 0);
+    }
+
+    #[test]
+    fn save_communities_excludes_stale_cached_ownership_and_unlink_stays_consistent() {
+        let archive = Archive::in_memory().expect("opens");
+        archive.ensure_chat("comm-a@g.us", "Community A").unwrap();
+        archive.ensure_chat("comm-b@g.us", "Community B").unwrap();
+        archive.ensure_chat("sg@g.us", "Moving Group").unwrap();
+
+        let sg_in_a = crate::model::CommunitySubgroup {
+            id: "sg@g.us".into(),
+            name: "Moving Group".into(),
+            participant_count: Some(8),
+            is_default_sub_group: true,
+            is_general_chat: false,
+            is_hidden_group: false,
+        };
+        let comm_a = crate::model::CommunityInfo {
+            id: "comm-a@g.us".into(),
+            name: "Community A".into(),
+            description: None,
+            participant_count: Some(8),
+            subgroups: vec![sg_in_a],
+        };
+        let comm_b_empty = crate::model::CommunityInfo {
+            id: "comm-b@g.us".into(),
+            name: "Community B".into(),
+            description: None,
+            participant_count: Some(8),
+            subgroups: Vec::new(),
+        };
+        archive
+            .save_communities(&[(comm_a, true), (comm_b_empty.clone(), true)])
+            .unwrap();
+
+        // Now community A fails subgroup lookup (subgroups_loaded = false), while community B
+        // freshly claims ownership of `sg@g.us` with is_default_sub_group = false.
+        let comm_a_failed = crate::model::CommunityInfo {
+            id: "comm-a@g.us".into(),
+            name: "Community A".into(),
+            description: None,
+            participant_count: Some(8),
+            subgroups: Vec::new(),
+        };
+        let mut comm_b_claimed = comm_b_empty;
+        comm_b_claimed
+            .subgroups
+            .push(crate::model::CommunitySubgroup {
+                id: "sg@g.us".into(),
+                name: "Moving Group".into(),
+                participant_count: Some(8),
+                is_default_sub_group: false,
+                is_general_chat: false,
+                is_hidden_group: false,
+            });
+        archive
+            .save_communities(&[(comm_a_failed, false), (comm_b_claimed, true)])
+            .unwrap();
+
+        let communities = archive.communities().unwrap();
+        let a_subs: Vec<&str> = communities
+            .iter()
+            .find(|c| c.id == "comm-a@g.us")
+            .unwrap()
+            .subgroups
+            .iter()
+            .map(|sg| sg.id.as_str())
+            .collect();
+        let b_subs: Vec<&str> = communities
+            .iter()
+            .find(|c| c.id == "comm-b@g.us")
+            .unwrap()
+            .subgroups
+            .iter()
+            .map(|sg| sg.id.as_str())
+            .collect();
+        assert!(
+            a_subs.is_empty(),
+            "stale cached link must be excluded: {a_subs:?}"
+        );
+        assert_eq!(b_subs, vec!["sg@g.us"]);
+
+        // Re-upserting a newly created chat row reads parent and default flag from the same row.
+        archive
+            .connection
+            .execute(
+                "INSERT INTO community_subgroups (community_id, subgroup_id, name, is_default_sub_group, is_general_chat, is_hidden_group)
+                 VALUES ('comm-a@g.us', 'fresh@g.us', 'Fresh', 0, 0, 0),
+                        ('comm-z@g.us', 'fresh@g.us', 'Fresh', 1, 0, 0)",
+                [],
+            )
+            .unwrap();
+        let fresh_chat = Chat::new("fresh@g.us".into(), "Fresh".into());
+        archive.upsert_chat(&fresh_chat).unwrap();
+        let stored = archive.chat("fresh@g.us").unwrap().unwrap();
+        assert_eq!(stored.parent_group_jid.as_deref(), Some("comm-a@g.us"));
+        assert!(!stored.is_default_sub_group);
+
+        // Unlinking from an older community after ownership moved must not wipe the newer parent link.
+        archive
+            .unlink_community_subgroup("comm-a@g.us", "sg@g.us")
+            .unwrap();
+        let still_linked = archive.chat("sg@g.us").unwrap().unwrap();
+        assert_eq!(
+            still_linked.parent_group_jid.as_deref(),
+            Some("comm-b@g.us")
+        );
+
+        // Unlinking removes both the cached community_subgroups entry and chat metadata atomically.
+        archive
+            .unlink_community_subgroup("comm-b@g.us", "sg@g.us")
+            .unwrap();
+        let remaining_b: usize = archive
+            .communities()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == "comm-b@g.us")
+            .unwrap()
+            .subgroups
+            .len();
+        assert_eq!(remaining_b, 0);
+        let unlinked_chat = archive.chat("sg@g.us").unwrap().unwrap();
+        assert_eq!(unlinked_chat.parent_group_jid, None);
+        assert!(!unlinked_chat.is_default_sub_group);
     }
 }

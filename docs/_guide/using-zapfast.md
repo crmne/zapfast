@@ -1088,13 +1088,24 @@ account's archive; the refresh button in the list's header reads them again.
 - Click **Announcements** or a group to open its chat beside the list, or a
   group you have not joined to join it. Click a community to see its
   description and every group, with **Join** beside the ones you are not in.
+- Communities are sorted with **pinned** communities at the top (in your own
+  order) followed by unpinned communities ordered by most recent chat activity.
+  Right-click a community card to **Pin** or **Unpin**, **Move up** / **Move
+  down** among pinned communities, or **Collapse** / **Expand** its subgroup
+  list.
+- Use the **+** button in the Communities header to create a **New community**
+  (with optional description and General group). From a community overview, use
+  **Add existing groups** to link standalone groups you administer, **New
+  group** to create a group directly inside the community, **Members** to
+  search and manage community members/admins, or the overflow menu to **Edit
+  community info** or **Deactivate community**. Admins can also right-click a
+  subgroup to **Remove from community**.
 - In a group or Announcements chat of a community, the **Community** button
   in the chat's header switches between its groups or opens the community,
   and **Group info** (or **Community info**) shows a **Community** card.
 - In the chat list, a community's groups and Announcements carry a small
   badge with the community's name at the end of their name line. The
   community itself is not a chat, so it appears only under **Communities**.
-- ZapFast cannot create communities.
 
 ## Notifications and the tray
 
