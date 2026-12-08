@@ -590,7 +590,7 @@ async fn fetch_attachment(
             drop(writer);
             // The staging file is removed on the way out if it was not
             // published.
-            publish_download(&temporary, &target, keep_others && target == path, cache).await
+            publish_download(&temporary, &target, keep_others, cache).await
         }
         Err(error) => {
             let error = error.to_string();
@@ -654,8 +654,9 @@ async fn publish_download(
             tokio::fs::copy(temporary, &staging)
                 .await
                 .map_err(|error| error.to_string())?;
-            publish_attachment(&staging, cache).await?;
-            Ok(cache.to_owned())
+            publish_beside(&staging, cache)
+                .await
+                .map_err(|error| error.to_string())
         }
     }
 }
@@ -683,7 +684,7 @@ async fn publish_attachment(temporary: &Path, path: &Path) -> Result<(), String>
 async fn publish_beside(temporary: &Path, path: &Path) -> io::Result<PathBuf> {
     let (temporary, path) = (temporary.to_path_buf(), path.to_path_buf());
     tokio::task::spawn_blocking(move || {
-        for candidate in (0..1000).map(|n| numbered_path(&path, n)) {
+        for candidate in (0u32..).map(|n| numbered_path(&path, n)) {
             match std::fs::hard_link(&temporary, &candidate) {
                 Ok(()) => {
                     let _ = std::fs::remove_file(&temporary);
@@ -1376,6 +1377,7 @@ pub async fn run(
         poll_sending: HashSet::new(),
         prefetch: prefetch::State::default(),
         chat_export: chat_export::State::default(),
+        export_allowed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         older_serial: 0,
         late_older: VecDeque::new(),
         older_ids_match: false,
@@ -1863,6 +1865,9 @@ struct Worker {
     /// Serial background phone-history prefetch.
     prefetch: prefetch::State,
     chat_export: chat_export::State,
+    /// Shared with blocking selection-save tasks so locking the app cancels
+    /// pending writes even while a folder picker is open.
+    export_allowed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Numbers phone-history requests, so a send result or a late answer is
     /// matched to the request it belongs to rather than to whichever request
     /// the chat has now.
@@ -3174,9 +3179,15 @@ impl Worker {
         });
     }
 
-    /// The file of this name in the media cache, if the attachment has one.
-    fn cached_copy(&self, path: &Path) -> Option<PathBuf> {
+    /// The file of this name in the media cache, only when the filename carries
+    /// the message's own sanitized id (legacy cache layout) so clean basenames
+    /// like `image.jpg` never cross-link unrelated messages.
+    fn cached_copy(&self, id: &str, path: &Path) -> Option<PathBuf> {
         let name = path.file_name()?;
+        let safe_id = sanitize(id);
+        if safe_id.is_empty() || !name.to_string_lossy().contains(&safe_id) {
+            return None;
+        }
         Some(self.dirs.media_cache_dir().join(name)).filter(|copy| copy.exists())
     }
 
@@ -3193,7 +3204,7 @@ impl Worker {
         {
             return;
         }
-        let copy = self.cached_copy(path);
+        let copy = self.cached_copy(id, path);
         if matches!(
             self.archive
                 .put_media_path_at(chat, id, card, copy.as_deref()),
@@ -3236,7 +3247,7 @@ impl Worker {
             if path.exists() {
                 continue;
             }
-            match self.cached_copy(&path) {
+            match self.cached_copy(&id, &path) {
                 Some(candidate) => {
                     if self
                         .archive
@@ -8279,6 +8290,8 @@ impl Worker {
             Command::LoadChat { chat, before } => self.load_chat(chat, before),
             Command::SetChatExportAllowed(allowed) => {
                 self.chat_export.allowed = allowed;
+                self.export_allowed
+                    .store(allowed, std::sync::atomic::Ordering::Relaxed);
                 if !allowed {
                     self.stop_chat_export().await;
                 }
@@ -8939,14 +8952,18 @@ impl Worker {
                     }
                 });
             }
-            Command::SaveAttachments { files } => {
+            Command::SaveAttachments { files, text_files } => {
+                if !self.chat_export.allowed {
+                    return;
+                }
                 let events = self.events.clone();
                 let waker = self.waker.clone();
                 let locale = self.locale;
+                let export_allowed = self.export_allowed.clone();
 
                 tokio::task::spawn_blocking(move || {
                     let mut dialog = rfd::FileDialog::new()
-                        .set_title(crate::i18n::gettext(locale, "Save album"));
+                        .set_title(crate::i18n::gettext(locale, "Save attachments"));
                     if let Some(downloads) = directories::UserDirs::new()
                         .and_then(|dirs| dirs.download_dir().map(Path::to_path_buf))
                     {
@@ -8955,17 +8972,31 @@ impl Worker {
                     let Some(folder) = dialog.pick_folder() else {
                         return;
                     };
+                    if !export_allowed.load(std::sync::atomic::Ordering::Relaxed) {
+                        return;
+                    }
                     let mut saved = 0usize;
                     let mut failed = Vec::new();
                     for (source, name) in files {
+                        if !export_allowed.load(std::sync::atomic::Ordering::Relaxed) {
+                            return;
+                        }
                         match save_album_copy(&source, &folder, &name) {
                             Ok(_) => saved += 1,
                             Err(error) => failed.push(format!("{name}: {error}")),
                         }
                     }
-                    let saved_words =
-                        crate::i18n::gettext(locale, "Saved {saved} album attachments")
-                            .replace("{saved}", &saved.to_string());
+                    for (name, content) in text_files {
+                        if !export_allowed.load(std::sync::atomic::Ordering::Relaxed) {
+                            return;
+                        }
+                        match save_text_copy(&folder, &name, content.as_bytes()) {
+                            Ok(_) => saved += 1,
+                            Err(error) => failed.push(format!("{name}: {error}")),
+                        }
+                    }
+                    let saved_words = crate::i18n::gettext(locale, "Saved {saved} attachments")
+                        .replace("{saved}", &saved.to_string());
                     let event = if failed.is_empty() {
                         Event::Info(saved_words)
                     } else {
@@ -11626,9 +11657,6 @@ impl Worker {
         };
         let dir = self.download_dir(&chat);
         let cache = self.dirs.media_cache_dir();
-        // In the reader's own folder a document keeps the name it was sent
-        // with (#363); the cache keeps names unique by message.
-        let own_folder = dir != self.dirs.media_cache_dir();
         let commands = self.commands.clone();
         // A card's picture is small and has no ring of its own.
         let progress = card.is_none().then(|| {
@@ -11644,15 +11672,9 @@ impl Worker {
             )
         });
         tokio::spawn(async move {
-            let cache_id = card.map_or_else(|| id.clone(), |index| format!("{id}-card-{index}"));
-            let cache_path = media_path(&cache, &chat, &cache_id, &mime, file_name.as_deref());
-            let named = file_name
-                .as_deref()
-                .filter(|_| own_folder)
-                .and_then(|name| named_media_path(&dir, &mime, name));
-            let keep_others = named.is_some();
-            let path = named
-                .unwrap_or_else(|| media_path(&dir, &chat, &cache_id, &mime, file_name.as_deref()));
+            let cache_path = clean_media_path(&cache, &mime, file_name.as_deref());
+            let path = clean_media_path(&dir, &mime, file_name.as_deref());
+            let keep_others = true;
             let result = with_attachment_deadline(deadline, async {
                 match fetch_attachment(
                     &client,
@@ -13881,7 +13903,10 @@ fn named_media_path(dir: &Path, mime: &str, file_name: &str) -> Option<PathBuf> 
     // Only the last component of whatever path the sender's name holds.
     let name = file_name.rsplit(['/', '\\']).next().unwrap_or_default();
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    let stem: String = stem
+    // Keep the stem within 120 chars and 180 UTF-8 bytes so extension,
+    // staging `.part` suffixes, and collision numbers always fit in 255 bytes.
+    let mut stem_buf = String::new();
+    for c in stem
         .chars()
         .map(|c| {
             if c.is_control()
@@ -13894,8 +13919,13 @@ fn named_media_path(dir: &Path, mime: &str, file_name: &str) -> Option<PathBuf> 
             }
         })
         .take(120)
-        .collect();
-    let stem = stem
+    {
+        if stem_buf.len() + c.len_utf8() > 180 {
+            break;
+        }
+        stem_buf.push(c);
+    }
+    let stem = stem_buf
         .trim_start_matches(['.', ' '])
         .trim_end_matches(['.', ' ']);
     if stem.is_empty() {
@@ -13912,6 +13942,29 @@ fn named_media_path(dir: &Path, mime: &str, file_name: &str) -> Option<PathBuf> 
         stem.to_owned()
     };
     Some(dir.join(format!("{stem}.{extension}")))
+}
+
+/// A human-readable attachment path without chat JID or message ID prefixes.
+/// Documents keep their sanitized name; other media gets a clean type-based name
+/// (`image.jpg`, `video.mp4`, `audio.ogg`, `sticker.was`, etc.).
+fn clean_media_path(dir: &Path, mime: &str, file_name: Option<&str>) -> PathBuf {
+    if let Some(path) = file_name.and_then(|name| named_media_path(dir, mime, name)) {
+        return path;
+    }
+    let extension = extension_for(mime, file_name);
+    let base_mime = mime.split(';').next().unwrap_or(mime).trim();
+    let stem = if base_mime == "application/was" {
+        "sticker"
+    } else if base_mime.starts_with("image/") {
+        "image"
+    } else if base_mime.starts_with("video/") {
+        "video"
+    } else if base_mime.starts_with("audio/") {
+        "audio"
+    } else {
+        "file"
+    };
+    dir.join(format!("{stem}.{extension}"))
 }
 
 fn media_path(dir: &Path, chat: &str, id: &str, mime: &str, file_name: Option<&str>) -> PathBuf {
@@ -13989,6 +14042,78 @@ fn save_album_copy(source: &Path, folder: &Path, name: &str) -> std::io::Result<
             }
             Err(error) if error.kind() == ErrorKind::AlreadyExists => number += 1,
             Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Writes `bytes` into `folder` under `name`, staging to a hidden temporary
+/// file first and publishing atomically at `name` or `name (2).ext`, etc.,
+/// so partial contents are never visible and nothing is ever overwritten.
+fn save_text_copy(folder: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::{ErrorKind, Write};
+    let name = Path::new(name)
+        .file_name()
+        .ok_or_else(|| std::io::Error::new(ErrorKind::InvalidInput, "Invalid attachment name"))?;
+    let path = Path::new(name);
+    let stem = path.file_stem().unwrap_or(name).to_string_lossy();
+    let extension = path
+        .extension()
+        .map(|value| format!(".{}", value.to_string_lossy()))
+        .unwrap_or_default();
+    let base_target = folder.join(name);
+    let (temporary, mut output) =
+        temporary_attachment_file(&base_target).map_err(io::Error::other)?;
+    if let Err(error) = output.write_all(bytes).and_then(|()| output.flush()) {
+        drop(output);
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
+    drop(output);
+
+    let mut number = 1usize;
+    loop {
+        let target = if number == 1 {
+            base_target.clone()
+        } else {
+            folder.join(format!("{stem} ({number}){extension}"))
+        };
+        match std::fs::hard_link(&temporary, &target) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&temporary);
+                return Ok(target);
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                number += 1;
+                continue;
+            }
+            Err(_) => {}
+        }
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+        {
+            Ok(reserved) => {
+                drop(reserved);
+                #[cfg(windows)]
+                if let Err(error) = std::fs::remove_file(&target) {
+                    let _ = std::fs::remove_file(&temporary);
+                    return Err(error);
+                }
+                return match std::fs::rename(&temporary, &target) {
+                    Ok(()) => Ok(target),
+                    Err(error) => {
+                        let _ = std::fs::remove_file(&target);
+                        let _ = std::fs::remove_file(&temporary);
+                        Err(error)
+                    }
+                };
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => number += 1,
+            Err(error) => {
+                let _ = std::fs::remove_file(&temporary);
+                return Err(error);
+            }
         }
     }
 }
@@ -15710,21 +15835,23 @@ pub(super) async fn file_outbound(
         };
         None
     } else {
-        let path = media_path(
-            dir,
-            chat,
-            &id,
-            &prepared.mime,
-            prepared.file_name.as_deref(),
-        );
+        let path = clean_media_path(dir, &prepared.mime, prepared.file_name.as_deref());
         tokio::fs::create_dir_all(dir)
             .await
             .map_err(|error| error.to_string())?;
-        tokio::fs::write(&path, &prepared.bytes)
-            .await
-            .map_err(|error| error.to_string())?;
+        let dir_owned = dir.to_path_buf();
+        let file_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file.bin".to_owned());
+        let bytes = prepared.bytes;
+        let saved =
+            tokio::task::spawn_blocking(move || save_text_copy(&dir_owned, &file_name, &bytes))
+                .await
+                .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string())?;
         if let Some(media) = content.media_mut() {
-            media.path = Some(path);
+            media.path = Some(saved);
         }
         prepared.thumbnail
     };
@@ -17565,6 +17692,42 @@ mod tests {
             let path = named(hostile).unwrap();
             assert_eq!(path.parent(), Some(dir), "{hostile}");
         }
+    }
+
+    #[test]
+    fn clean_media_paths_omit_chat_and_message_prefixes() {
+        let dir = Path::new("/downloads");
+        assert_eq!(
+            clean_media_path(dir, "application/pdf", Some("Relatorio 2026.pdf")),
+            PathBuf::from("/downloads/Relatorio 2026.pdf")
+        );
+        assert_eq!(
+            clean_media_path(dir, "image/jpeg", None),
+            PathBuf::from("/downloads/image.jpg")
+        );
+        assert_eq!(
+            clean_media_path(dir, "video/mp4", None),
+            PathBuf::from("/downloads/video.mp4")
+        );
+        assert_eq!(
+            clean_media_path(dir, "audio/ogg; codecs=opus", None),
+            PathBuf::from("/downloads/audio.ogg")
+        );
+        assert_eq!(
+            clean_media_path(dir, "application/was", None),
+            PathBuf::from("/downloads/sticker.was")
+        );
+    }
+
+    #[test]
+    fn save_text_copy_numbers_collisions_without_overwriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = save_text_copy(dir.path(), "location.txt", b"first").unwrap();
+        let second = save_text_copy(dir.path(), "location.txt", b"second").unwrap();
+        assert_eq!(first, dir.path().join("location.txt"));
+        assert_eq!(second, dir.path().join("location (2).txt"));
+        assert_eq!(std::fs::read(&first).unwrap(), b"first");
+        assert_eq!(std::fs::read(&second).unwrap(), b"second");
     }
 
     #[test]
@@ -22623,6 +22786,7 @@ mod receipt_tests {
             poll_sending: HashSet::new(),
             prefetch: prefetch::State::default(),
             chat_export: chat_export::State::default(),
+            export_allowed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             older_serial: 0,
             late_older: VecDeque::new(),
             older_ids_match: false,
@@ -29551,12 +29715,20 @@ mod missing_attachment_tests {
         worker.privacy_ready = true;
         let cache = worker.dirs.media_cache_dir();
         std::fs::create_dir_all(&cache).unwrap();
-        let copy = cache.join("moved.jpg");
+        let copy = cache.join("chat-file.jpg");
         std::fs::write(&copy, b"jpeg").unwrap();
-        let gone = cache.join("old").join("moved.jpg");
+        let gone = cache.join("old").join("chat-file.jpg");
         let row = stored(&worker, &gone);
         worker.attachment_missing(&row.chat, &row.id, None, &gone);
         assert_eq!(path_of(&worker, &row), Some(copy));
+
+        // A generic basename without the message id must not cross-link.
+        let generic_copy = cache.join("moved.jpg");
+        std::fs::write(&generic_copy, b"jpeg").unwrap();
+        let generic_gone = cache.join("old").join("moved.jpg");
+        let generic_row = stored(&worker, &generic_gone);
+        worker.attachment_missing(&generic_row.chat, &generic_row.id, None, &generic_gone);
+        assert_eq!(path_of(&worker, &generic_row), None);
     }
 
     #[test]
