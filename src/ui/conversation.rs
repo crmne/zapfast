@@ -5320,8 +5320,9 @@ const SWIPE_MAX: f32 = 96.0;
 const SWIPE_QUIET: f64 = 0.15;
 
 /// One message's horizontal swipe, kept between frames.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Swipe {
+    target: Option<String>,
     offset: f32,
     last: f64,
     /// Let go already: the rest of this gesture (a glide included) is ignored.
@@ -5340,8 +5341,8 @@ impl Swipe {
         }
         let quiet = now - self.last > SWIPE_QUIET;
         let mut reply = false;
-        if (ended || quiet) && !self.spent && self.offset > 0.0 {
-            reply = self.offset >= SWIPE_REPLY;
+        if (ended || quiet) && !self.spent && (self.offset > 0.0 || self.target.is_some()) {
+            reply = self.offset > SWIPE_REPLY;
             self.offset = 0.0;
             self.spent = true;
         }
@@ -5422,14 +5423,32 @@ fn swipe_to_reply(
                 })
         })
     };
-    let before = swipe;
-    if swipe.step(dx, ended, now) {
-        actions.push(Action::Reply(message.id.clone()));
+    if swipe.target.is_none() && !swipe.spent && dx > 0.0 {
+        let tile = ui.input(|input| input.pointer.hover_pos()).and_then(|pos| {
+            let tiles: Vec<(Rect, String)> =
+                ui.ctx().data(|data| data.get_temp(album_tiles_id(id)))?;
+            tiles
+                .into_iter()
+                .find(|(rect, _)| rect.contains(pos))
+                .map(|(_, id)| id)
+        });
+        swipe.target = Some(tile.unwrap_or_else(|| message.id.clone()));
     }
-    if swipe != before {
-        ui.ctx().data_mut(|data| data.insert_temp(key, swipe));
+    let reply = swipe.step(dx, ended, now);
+    if (ended || now - swipe.last > SWIPE_QUIET)
+        && let Some(target) = swipe.target.take()
+        && reply
+    {
+        actions.push(Action::Reply(target));
     }
-    if swipe.offset == 0.0 && !swipe.spent {
+    if !mine && swipe.target.is_none() && !swipe.spent {
+        return 0.0;
+    }
+    let shown = ui
+        .ctx()
+        .animate_value_with_time(key.with("shown"), swipe.offset, 0.08);
+    if swipe.target.is_none() && !swipe.spent && shown <= 0.5 {
+        ui.ctx().data_mut(|data| data.remove::<Swipe>(key));
         if mine {
             ui.ctx()
                 .data_mut(|data| data.remove::<(egui::Id, u64)>(owner_key));
@@ -5446,8 +5465,8 @@ fn swipe_to_reply(
     }
     ui.ctx()
         .request_repaint_after(std::time::Duration::from_secs_f64(SWIPE_QUIET));
-    ui.ctx()
-        .animate_value_with_time(key.with("shown"), swipe.offset, 0.08)
+    ui.ctx().data_mut(|data| data.insert_temp(key, swipe));
+    shown
 }
 
 /// The reply arrow in the gap a swiped row leaves, filling in as the swipe
@@ -5462,7 +5481,7 @@ fn paint_swipe_reply(ui: &egui::Ui, view: &View<'_>, row: Rect, swipe: f32) {
         pos2(row.left() + swipe / 2.0, row.center().y),
         Vec2::splat(size),
     );
-    floating_circle(ui, &view.palette, rect, progress >= 1.0);
+    floating_circle(ui, &view.palette, rect, swipe > SWIPE_REPLY);
     theme::paint_icon(
         ui,
         Icon::Reply,
@@ -13503,6 +13522,43 @@ END:VCARD"
     }
 
     #[test]
+    fn swipe_keeps_its_album_tile_across_a_direction_change() {
+        let ctx = egui::Context::default();
+        with_still_view(|view| {
+            let tile = Rect::from_min_size(pos2(20.0, 20.0), vec2(30.0, 30.0));
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    album_tiles_id(egui::Id::unique("a")),
+                    vec![(tile, String::from("second"))],
+                )
+            });
+            let point = egui::MouseWheelUnit::Point;
+            let mut actions = Vec::new();
+            let start = vec![
+                egui::Event::PointerMoved(tile.center()),
+                sideways(point, 40.0),
+            ];
+            swipe_frame(&ctx, view, &[("a", true)], start, 1.0, &mut actions);
+            let rows = &[("b", true), ("a", false)];
+            swipe_frame(
+                &ctx,
+                view,
+                rows,
+                vec![sideways(point, -40.0)],
+                1.02,
+                &mut actions,
+            );
+            let resume = vec![
+                egui::Event::PointerMoved(pos2(80.0, 80.0)),
+                sideways(point, 80.0),
+            ];
+            swipe_frame(&ctx, view, rows, resume, 1.04, &mut actions);
+            swipe_frame(&ctx, view, rows, vec![], 1.22, &mut actions);
+            assert!(matches!(&actions[..], [Action::Reply(id)] if id == "second"));
+        });
+    }
+
+    #[test]
     fn hidden_rows_and_momentum_do_not_reply() {
         let ctx = egui::Context::default();
         with_still_view(|view| {
@@ -13656,6 +13712,9 @@ END:VCARD"
         assert!(!swipe.step(30.0, false, 1.0));
         assert!(!swipe.step(0.0, true, 1.01));
         assert_eq!(swipe.offset, 0.0);
+        let mut boundary = Swipe::default();
+        assert!(!boundary.step(SWIPE_REPLY, false, 1.5));
+        assert!(!boundary.step(0.0, true, 1.51));
         // A long one replies when the fingers lift, and its glide is ignored.
         let mut swipe = Swipe::default();
         assert!(!swipe.step(40.0, false, 2.0));
