@@ -13685,6 +13685,31 @@ END:VCARD"
     }
 
     #[test]
+    fn a_short_swipe_animates_back_after_a_quiet_release() {
+        let ctx = egui::Context::default();
+        with_still_view(|view| {
+            let mut actions = Vec::new();
+            let row = &[("a", true)];
+            swipe_frame(
+                &ctx,
+                view,
+                row,
+                vec![sideways(egui::MouseWheelUnit::Point, 40.0)],
+                1.0,
+                &mut actions,
+            );
+            let start = swipe_frame(&ctx, view, row, vec![], 1.2, &mut actions)[0];
+            let midway = swipe_frame(&ctx, view, row, vec![], 1.24, &mut actions)[0];
+            assert!(midway > 0.0 && midway < start);
+            assert_eq!(
+                swipe_frame(&ctx, view, row, vec![], 1.4, &mut actions),
+                [0.0]
+            );
+            assert!(actions.is_empty());
+        });
+    }
+
+    #[test]
     fn hidden_rows_and_momentum_do_not_reply() {
         let ctx = egui::Context::default();
         with_still_view(|view| {
