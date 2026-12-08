@@ -238,54 +238,62 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
             } else {
                 0.0
             };
+        // Only a window too short for the rail scrolls it. One that fits
+        // holds it still, so a touchpad over it cannot nudge the top plate
+        // under the edge.
+        let fits = ui.available_height() >= minimum;
         let height = ui.available_height().max(minimum);
-        egui::ScrollArea::vertical()
+        let mut area = egui::ScrollArea::vertical()
             .id_salt("navigation-rail")
             .auto_shrink([false, false])
             .min_scrolled_height(0.0)
-            .show(ui, |ui| {
-                // Keep the usual spacing in a tall window. In a short one
-                // the content keeps its minimum height and scrolls instead
-                // of leaving the bottom buttons beyond the window.
-                ui.set_height(height);
-                for (index, destination) in top.into_iter().enumerate() {
-                    if index > 0 {
-                        ui.add_space(GAP);
-                    }
-                    destination_button(app, ui, &palette, destination, PLATE);
-                }
-                if hidden {
-                    // A cell of its own under the top buttons: nothing above it moves
-                    // when the list comes and goes.
-                    show_list_button(app, ui, &palette);
-                    ui.add_space(GAP / 2.0);
-                    let line = Rect::from_center_size(
-                        ui.cursor().min + vec2(width / 2.0, 0.0),
-                        vec2(DIVIDER, 1.0),
-                    );
-                    ui.painter().rect_filled(line, 0.0, palette.outline);
-                    ui.add_space(GAP / 2.0);
-                    let middle = (ui.available_height() - foot).max(MIN_AVATARS);
-                    ui.allocate_ui_with_layout(
-                        vec2(width, middle),
-                        egui::Layout::top_down(egui::Align::Center),
-                        |ui| {
-                            ui.spacing_mut().item_spacing.y = row_gap;
-                            super::chats::compact_list(app, ui);
-                        },
-                    );
-                }
-                let rest = (ui.available_height() - foot).max(0.0);
-                ui.add_space(rest);
-                for destination in bottom {
+            .vscroll(!fits);
+        if fits {
+            area = area.vertical_scroll_offset(0.0);
+        }
+        area.show(ui, |ui| {
+            // Keep the usual spacing in a tall window. In a short one
+            // the content keeps its minimum height and scrolls instead
+            // of leaving the bottom buttons beyond the window.
+            ui.set_height(height);
+            for (index, destination) in top.into_iter().enumerate() {
+                if index > 0 {
                     ui.add_space(GAP);
-                    destination_button(app, ui, &palette, destination, PLATE);
                 }
+                destination_button(app, ui, &palette, destination, PLATE);
+            }
+            if hidden {
+                // A cell of its own under the top buttons: nothing above it moves
+                // when the list comes and goes.
+                show_list_button(app, ui, &palette);
+                ui.add_space(GAP / 2.0);
+                let line = Rect::from_center_size(
+                    ui.cursor().min + vec2(width / 2.0, 0.0),
+                    vec2(DIVIDER, 1.0),
+                );
+                ui.painter().rect_filled(line, 0.0, palette.outline);
+                ui.add_space(GAP / 2.0);
+                let middle = (ui.available_height() - foot).max(MIN_AVATARS);
+                ui.allocate_ui_with_layout(
+                    vec2(width, middle),
+                    egui::Layout::top_down(egui::Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.y = row_gap;
+                        super::chats::compact_list(app, ui);
+                    },
+                );
+            }
+            let rest = (ui.available_height() - foot).max(0.0);
+            ui.add_space(rest);
+            for destination in bottom {
                 ui.add_space(GAP);
-                ui.vertical_centered(|ui| {
-                    super::accounts::avatar_button(app, ui, AVATAR).tab_stop(Stop::Profile);
-                });
+                destination_button(app, ui, &palette, destination, PLATE);
+            }
+            ui.add_space(GAP);
+            ui.vertical_centered(|ui| {
+                super::accounts::avatar_button(app, ui, AVATAR).tab_stop(Stop::Profile);
             });
+        });
     });
     let rect = response.response.rect;
     ui.ctx().data_mut(|data| data.insert_temp(rect_id(), rect));
