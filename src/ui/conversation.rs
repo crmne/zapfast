@@ -55,6 +55,7 @@ const MESSAGES_BUBBLE_MARGIN: Margin = Margin {
 const SELECT_BOX: f32 = 18.0;
 const SELECT_GUTTER: f32 = SELECT_BOX + 14.0;
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    update_cancelled_swipe(ui);
     let Some(chat) = app.current_chat().cloned() else {
         super::banner(app, ui);
         super::voice_bar::show(app, ui);
@@ -5353,6 +5354,59 @@ impl Swipe {
     }
 }
 
+fn swipe_travel(ui: &egui::Ui) -> (f32, bool) {
+    ui.input(|input| {
+        input
+            .events
+            .iter()
+            .fold((0.0, false), |(dx, ended), event| match event {
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta,
+                    phase,
+                    source,
+                    ..
+                } if *source != egui::MouseWheelSource::Momentum => (
+                    // A vertical scroll's sideways wobble is not a swipe.
+                    dx + if delta.x.abs() > delta.y.abs() {
+                        delta.x
+                    } else {
+                        0.0
+                    },
+                    ended || matches!(phase, egui::TouchPhase::End | egui::TouchPhase::Cancel),
+                ),
+                _ => (dx, ended),
+            })
+    })
+}
+
+// A release outside all message rows must still end cancellation.
+fn update_cancelled_swipe(ui: &egui::Ui) {
+    let key = egui::Id::unique("message-swipe-owner").with("cancelled");
+    let Some((until, last_frame)) = ui.ctx().data(|data| data.get_temp::<(f64, u64)>(key)) else {
+        return;
+    };
+    let frame = ui.ctx().cumulative_frame_nr();
+    if frame == last_frame {
+        return;
+    }
+    let now = ui.input(|input| input.time);
+    if now > until {
+        ui.ctx().data_mut(|data| data.remove::<(f64, u64)>(key));
+        return;
+    }
+    let (dx, ended) = swipe_travel(ui);
+    let until = if ended {
+        f64::NEG_INFINITY
+    } else if dx != 0.0 {
+        now + SWIPE_QUIET
+    } else {
+        until
+    };
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(key, (until, frame)));
+}
+
 /// Follows a rightward touchpad swipe over the message's row, as the phone's
 /// swipe to reply does, and returns how far to draw the row moved. Only
 /// trackpad travel (points) counts; a mouse wheel never swipes.
@@ -5389,48 +5443,26 @@ fn swipe_to_reply(
     if !mine && (owner.is_some() || !over) {
         return 0.0;
     }
-    let (dx, ended) = {
-        ui.input(|input| {
-            input
-                .events
-                .iter()
-                .fold((0.0, false), |(dx, ended), event| match event {
-                    egui::Event::MouseWheel {
-                        unit: egui::MouseWheelUnit::Point,
-                        delta,
-                        phase,
-                        source,
-                        ..
-                    } if *source != egui::MouseWheelSource::Momentum => (
-                        // A vertical scroll's sideways wobble is not a swipe.
-                        dx + if delta.x.abs() > delta.y.abs() {
-                            delta.x
-                        } else {
-                            0.0
-                        },
-                        ended || matches!(phase, egui::TouchPhase::End | egui::TouchPhase::Cancel),
-                    ),
-                    _ => (dx, ended),
-                })
-        })
-    };
-    // Cancellation consumes the rest of the same gesture, even over another row.
+    let (dx, ended) = swipe_travel(ui);
     let cancelled_key = owner_key.with("cancelled");
-    let cancelled: Option<(f64, u64)> = ui.ctx().data(|data| data.get_temp(cancelled_key));
-    if cancelled.is_some_and(|(until, seen)| frame == seen || now <= until) || (mine && !replyable)
-    {
+    if mine && !replyable {
         let until = if ended {
             f64::NEG_INFINITY
-        } else if dx != 0.0 || (mine && !replyable) {
-            now + SWIPE_QUIET
         } else {
-            cancelled.map_or(now, |(until, _)| until)
+            now + SWIPE_QUIET
         };
         ui.ctx().data_mut(|data| {
             data.insert_temp(cancelled_key, (until, frame));
             data.remove::<Swipe>(key);
             data.remove::<(egui::Id, u64)>(owner_key);
         });
+        return 0.0;
+    }
+    if ui
+        .ctx()
+        .data(|data| data.get_temp::<(f64, u64)>(cancelled_key))
+        .is_some()
+    {
         return 0.0;
     }
     if !replyable {
@@ -13469,6 +13501,7 @@ END:VCARD"
                 ..Default::default()
             },
             |ui| {
+                update_cancelled_swipe(ui);
                 for (row, over) in rows {
                     let item = Message {
                         id: (*row).into(),
@@ -13545,9 +13578,26 @@ END:VCARD"
                 1.05,
                 &mut actions,
             );
-            swipe_frame(&ctx, view, &[("b", true)], vec![], 1.25, &mut actions);
-            swipe_frame(&ctx, view, &[("a", true)], vec![], 2.0, &mut actions);
+            let end = egui::Event::MouseWheel {
+                unit: point,
+                delta: Vec2::ZERO,
+                phase: egui::TouchPhase::End,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            };
+            swipe_frame(&ctx, view, &[], vec![end], 1.06, &mut actions);
             assert!(actions.is_empty(), "a cancelled swipe never replies");
+            swipe_frame(
+                &ctx,
+                view,
+                &[("b", true)],
+                vec![sideways(point, 80.0)],
+                1.07,
+                &mut actions,
+            );
+            swipe_frame(&ctx, view, &[("b", true)], vec![], 1.3, &mut actions);
+            assert!(matches!(&actions[..], [Action::Reply(id)] if id == "b"));
+            actions.clear();
             // A mouse wheel turned sideways never swipes.
             let events = vec![sideways(egui::MouseWheelUnit::Line, 80.0)];
             let offsets = swipe_frame(&ctx, view, &[("c", true)], events, 3.0, &mut actions);
