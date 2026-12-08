@@ -56,6 +56,11 @@ const SELECT_BOX: f32 = 18.0;
 const SELECT_GUTTER: f32 = SELECT_BOX + 14.0;
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     update_cancelled_swipe(ui);
+    draw_conversation(app, ui);
+    expire_swipe_owner(ui, 0);
+}
+
+fn draw_conversation(app: &mut App, ui: &mut egui::Ui) {
     let Some(chat) = app.current_chat().cloned() else {
         super::banner(app, ui);
         super::voice_bar::show(app, ui);
@@ -5380,8 +5385,43 @@ fn swipe_travel(ui: &egui::Ui) -> (f32, bool) {
     })
 }
 
+// A row can disappear during a frame, or while the conversation is hidden.
+fn expire_swipe_owner(ui: &egui::Ui, allowed_gap: u64) {
+    let owner = egui::Id::unique("message-swipe-owner");
+    let frame = ui.ctx().cumulative_frame_nr();
+    let Some((row, seen)) = ui
+        .ctx()
+        .data(|data| data.get_temp::<(egui::Id, u64)>(owner))
+    else {
+        return;
+    };
+    if frame.saturating_sub(seen) <= allowed_gap {
+        return;
+    }
+    let now = ui.input(|input| input.time);
+    let (dx, ended) = swipe_travel(ui);
+    ui.ctx().data_mut(|data| {
+        if let Some(swipe) = data.get_temp::<Swipe>(row)
+            && (swipe.target.is_some() || swipe.spent)
+            && now <= swipe.last + SWIPE_QUIET
+        {
+            let until = if ended {
+                f64::NEG_INFINITY
+            } else if dx != 0.0 {
+                now + SWIPE_QUIET
+            } else {
+                swipe.last + SWIPE_QUIET
+            };
+            data.insert_temp(owner.with("cancelled"), (until, frame));
+        }
+        data.remove::<Swipe>(row);
+        data.remove::<(egui::Id, u64)>(owner);
+    });
+}
+
 // A release outside all message rows must still end cancellation.
 fn update_cancelled_swipe(ui: &egui::Ui) {
+    expire_swipe_owner(ui, 1);
     let key = egui::Id::unique("message-swipe-owner").with("cancelled");
     let Some((until, last_frame)) = ui.ctx().data(|data| data.get_temp::<(f64, u64)>(key)) else {
         return;
@@ -5434,7 +5474,6 @@ fn swipe_to_reply(
     let frame = ui.ctx().cumulative_frame_nr();
     let owner_key = egui::Id::unique("message-swipe-owner");
     let owner: Option<(egui::Id, u64)> = ui.ctx().data(|data| data.get_temp(owner_key));
-    let owner = owner.filter(|(_, seen)| frame.saturating_sub(*seen) <= 1);
     let mine = owner.is_some_and(|(owner, _)| owner == key);
     if !mine && swipe != Swipe::default() {
         ui.ctx().data_mut(|data| data.remove::<Swipe>(key));
@@ -13520,6 +13559,7 @@ END:VCARD"
                         actions,
                     ));
                 }
+                expire_swipe_owner(ui, 0);
             },
         );
         output.textures_delta.clear();
@@ -13725,6 +13765,15 @@ END:VCARD"
                 &mut actions,
             );
             swipe_frame(&ctx, view, &[], vec![], 1.02, &mut actions);
+            swipe_frame(
+                &ctx,
+                view,
+                &[("b", true)],
+                vec![sideways(point, 80.0)],
+                1.04,
+                &mut actions,
+            );
+            swipe_frame(&ctx, view, &[("b", true)], vec![], 1.24, &mut actions);
             swipe_frame(&ctx, view, row, vec![], 1.5, &mut actions);
             assert!(actions.is_empty());
 
