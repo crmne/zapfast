@@ -533,7 +533,7 @@ fn header_button_row(app: &mut App, ui: &mut egui::Ui, buttons: &[HeaderButton],
                     palette.text,
                     crate::i18n::gettext(app.locale, "Refresh communities").as_ref(),
                 )
-                .tab_stop(Stop::NewChat)
+                .tab_stop(Stop::RefreshCommunities)
                 .clicked()
                 {
                     app.actions.push(Action::RefreshCommunities);

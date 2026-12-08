@@ -49,6 +49,7 @@ pub enum Stop {
     Profile,
     Back,
     NewChat,
+    RefreshCommunities,
     Sidebar,
     Search,
     /// The first chip, All, on the chat list and on the Calls page.

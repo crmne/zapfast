@@ -3248,26 +3248,39 @@ impl Worker {
             .is_none_or(|c| c.description.as_deref().unwrap_or("").trim() != trimmed_desc);
         let commands = self.commands.clone();
         let session = self.account_session;
+        let locale = self.locale;
         tokio::spawn(async move {
+            let mut changed = false;
             let outcome: Result<(), String> = async {
-                if name_changed {
-                    let subject = whatsapp_rust::GroupSubject::new(&trimmed_name)
-                        .map_err(|error| error.to_string())?;
-                    client
-                        .groups()
-                        .set_subject(&community_jid, subject)
-                        .await
-                        .map_err(|error| error.to_string())?;
-                }
-                if desc_changed {
-                    let desc = if trimmed_desc.is_empty() {
+                let subject = if name_changed {
+                    Some(
+                        whatsapp_rust::GroupSubject::new(&trimmed_name)
+                            .map_err(|error| error.to_string())?,
+                    )
+                } else {
+                    None
+                };
+                let desc = if desc_changed {
+                    Some(if trimmed_desc.is_empty() {
                         None
                     } else {
                         Some(
                             whatsapp_rust::GroupDescription::new(&trimmed_desc)
                                 .map_err(|error| error.to_string())?,
                         )
-                    };
+                    })
+                } else {
+                    None
+                };
+                if let Some(subject) = subject {
+                    client
+                        .groups()
+                        .set_subject(&community_jid, subject)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    changed = true;
+                }
+                if let Some(desc) = desc {
                     client
                         .groups()
                         .set_description(
@@ -3276,7 +3289,18 @@ impl Worker {
                             whatsapp_rust::PreviousDescription::Resolve,
                         )
                         .await
-                        .map_err(|error| error.to_string())?;
+                        .map_err(|error| {
+                            if changed {
+                                crate::i18n::gettext(
+                                    locale,
+                                    "Name updated, but description could not be saved: {error}",
+                                )
+                                .replace("{error}", &error.to_string())
+                            } else {
+                                error.to_string()
+                            }
+                        })?;
+                    changed = true;
                 }
                 Ok(())
             }
@@ -3285,6 +3309,7 @@ impl Worker {
                 session,
                 request,
                 community,
+                changed,
                 error: outcome.err(),
             });
         });
@@ -10999,12 +11024,13 @@ impl Worker {
                 session,
                 request,
                 community,
+                changed,
                 error,
             } => {
                 if session != self.account_session {
                     return;
                 }
-                if error.is_none() {
+                if changed || error.is_none() {
                     self.refresh_communities();
                 }
                 self.emit(Event::CommunityInfoUpdated {

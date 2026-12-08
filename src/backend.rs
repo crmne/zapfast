@@ -1371,6 +1371,7 @@ pub enum Command {
         session: u64,
         request: u64,
         community: ChatId,
+        changed: bool,
         error: Option<String>,
     },
     /// Adds members to a community.
