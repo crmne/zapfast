@@ -84,8 +84,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 || app.group_description_edit.is_some()))
         && !egui::Popup::is_any_open(ctx);
     focus::begin(ctx, main_navigation);
-    // The open chat's composer records its rect again below, if there is one.
-    ctx.data_mut(|data| data.remove::<egui::Rect>(composer_rect_id()));
+    ctx.data_mut(|data| {
+        data.remove::<egui::Rect>(composer_rect_id());
+        data.remove::<egui::Rect>(conversation::header_row_id());
+        data.remove::<egui::Rect>(chats::header_row_id());
+    });
     titlebar_strip(app, ui);
     if !app.is_linked() {
         login::show(app, ui);
@@ -695,8 +698,17 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
         .iter()
         .any(|toast| toast.kind == ToastKind::Error);
     let mut actions = Vec::new();
+    // An error stays until dismissed. Keep it below the header buttons.
+    let window = ctx.content_rect();
+    let top = ctx.data(|data| {
+        [conversation::header_row_id(), chats::header_row_id()]
+            .into_iter()
+            .filter_map(|id| data.get_temp::<egui::Rect>(id))
+            .map(|rect| rect.bottom() - window.top())
+            .fold(theme::TOP_BAR_HEIGHT, f32::max)
+    });
     egui::Area::new(egui::Id::unique("toasts"))
-        .anchor(Align2::RIGHT_TOP, vec2(-20.0))
+        .anchor(Align2::RIGHT_TOP, vec2(-20.0, top + 12.0))
         .order(egui::Order::Tooltip)
         .interactable(has_error)
         .show(ctx, |ui| {
