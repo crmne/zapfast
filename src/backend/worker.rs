@@ -56,6 +56,7 @@ use early_events::WaitingReaction;
 mod favorite_chats;
 mod group_admin;
 mod interactive;
+mod labels;
 mod link_preview;
 mod link_preview_setting;
 mod link_watch;
@@ -1184,6 +1185,7 @@ fn behind_a_search(queued: Vec<Command>) -> BehindASearch {
 pub async fn run(
     dirs: AccountDirs,
     locale: crate::i18n::Locale,
+    sync_whatsapp_lists: bool,
     events: std::sync::mpsc::Sender<Event>,
     commands: mpsc::UnboundedSender<Command>,
     mut inbox: mpsc::UnboundedReceiver<Command>,
@@ -1192,6 +1194,7 @@ pub async fn run(
     // The interface's language, from before there is a worker to keep it: an
     // archive that will not open is reported in it too.
     let mut locale = locale;
+    let mut sync_whatsapp_lists = sync_whatsapp_lists;
     let archive = loop {
         let path = dirs.archive_db();
         let opened = tokio::task::spawn_blocking(move || Archive::open(&path)).await;
@@ -1236,6 +1239,9 @@ pub async fn run(
                         Some(Command::Shutdown) | None => return,
                         // No worker exists yet to keep it.
                         Some(Command::SetLocale(told)) => locale = told,
+                        Some(Command::SetSyncWhatsAppLists(enabled)) => {
+                            sync_whatsapp_lists = enabled;
+                        }
                         _ => {}
                     }
                 }
@@ -1307,13 +1313,34 @@ pub async fn run(
             && archive
                 .set_meta(star_recovery::STARS_RECOVERED, "complete")
                 .is_ok());
+    let pending_archive_clear = dirs.state.join("archive-clear-pending").exists();
+    let (
+        privacy_confirmed,
+        privacy_snapshot,
+        phone_unarchive_chats,
+        phone_unarchive_unread,
+        link_previews_disabled,
+        link_previews_unknown,
+    ) = if pending_archive_clear {
+        (false, false, None, false, true, true)
+    } else {
+        (
+            privacy_confirmed,
+            privacy_snapshot,
+            phone_unarchive_chats,
+            phone_unarchive_unread,
+            link_previews_disabled,
+            link_previews_unknown,
+        )
+    };
     let mut worker = Worker {
         cache_drops_after_commit: Default::default(),
         locale,
         privacy_ready: privacy_confirmed,
         privacy_confirmed,
         privacy_snapshot,
-        privacy_reveal_at: (!privacy_confirmed).then(|| Instant::now() + PRIVACY_GRACE),
+        privacy_reveal_at: (!privacy_confirmed && !pending_archive_clear)
+            .then(|| Instant::now() + PRIVACY_GRACE),
         privacy_attempts: 0,
         privacy_warned: false,
         privacy_recovering: false,
@@ -1370,6 +1397,10 @@ pub async fn run(
         download_folder: None,
         cleaned_download_folders: HashSet::new(),
         keep_chats_archived: true,
+        sync_whatsapp_lists,
+        batch_depth: 0,
+        pending_archive_clear,
+        pending_logout_restart: false,
         phone_unarchive_chats,
         phone_unarchive_unread,
         link_previews_disabled,
@@ -1412,6 +1443,7 @@ pub async fn run(
         status_downloads: HashSet::new(),
         read_sync: ReadSync::default(),
         favorite_chats: Default::default(),
+        label_sync: Default::default(),
         poll_decrypting: 0,
         poll_history: Default::default(),
         poll_sending: HashSet::new(),
@@ -1429,19 +1461,21 @@ pub async fn run(
         link_watch: Default::default(),
         forward_queue: None,
     };
-    worker.load_state();
-    worker.backfill();
-    worker.backfill_wrapped_stickers();
-    worker.backfill_extended_polls();
-    worker.backfill_media_albums();
-    worker.backfill_video_notes();
-    worker.backfill_view_once();
-    worker.backfill_motion_photos();
-    worker.backfill_hd_copies();
-    worker.backfill_group_status_mentions();
-    worker.backfill_interactive();
-    worker.adopt_broadcast_lists();
-    worker.relocate_media();
+    if !worker.pending_archive_clear {
+        worker.load_state();
+        worker.backfill();
+        worker.backfill_wrapped_stickers();
+        worker.backfill_extended_polls();
+        worker.backfill_media_albums();
+        worker.backfill_video_notes();
+        worker.backfill_view_once();
+        worker.backfill_motion_photos();
+        worker.backfill_hd_copies();
+        worker.backfill_group_status_mentions();
+        worker.backfill_interactive();
+        worker.adopt_broadcast_lists();
+        worker.relocate_media();
+    }
     discard_attachment_staging(&worker.dirs.media_cache_dir());
     discard_attachment_staging(&worker.dirs.sticker_cache_dir());
     // Saved stickers are user data, but an interrupted download's staging
@@ -1544,6 +1578,7 @@ pub async fn run(
                 worker.resume_sticker_fetches();
                 worker.pump_read_sync();
                 worker.pump_favorite_chats();
+                worker.pump_labels();
                 worker.pump_poll_votes();
                 worker.pump_poll_history();
                 worker.pump_prefetch();
@@ -1573,7 +1608,7 @@ impl Worker {
         self.runtime_event(first).await;
         let started = Instant::now();
         for _ in 1..EVENT_BATCH {
-            if started.elapsed() >= EVENT_BATCH_TIME {
+            if self.pending_logout_restart || started.elapsed() >= EVENT_BATCH_TIME {
                 break;
             }
             let Ok(event) = waiting.try_recv() else {
@@ -1582,6 +1617,21 @@ impl Worker {
             self.runtime_event(event).await;
         }
         self.close_batch(batched);
+        if self.pending_logout_restart {
+            self.pending_logout_restart = false;
+            if !self.pending_archive_clear {
+                self.emit_labels();
+                self.start_bot().await;
+            } else {
+                self.set_status(LinkStatus::Failed(
+                    crate::i18n::gettext(
+                        self.locale,
+                        "Could not clear the previous account's archive. Try reconnecting to retry.",
+                    )
+                    .into_owned(),
+                ));
+            }
+        }
     }
 
     /// Handles one event from the protocol runtime.
@@ -1605,6 +1655,12 @@ impl Worker {
                 complete,
             } => {
                 self.favorite_chats_read(generation, complete);
+            }
+            RuntimeEvent::LabelsRead {
+                generation,
+                complete,
+            } => {
+                self.labels_read(generation, complete);
             }
             RuntimeEvent::LinkPreviewsRead {
                 generation,
@@ -1649,6 +1705,8 @@ enum RuntimeEvent {
     },
     /// The one-time read of the phone's favorite chats finished.
     FavoriteChatsRead { generation: u64, complete: bool },
+    /// The one-time read of the phone's custom lists and labels finished.
+    LabelsRead { generation: u64, complete: bool },
     /// The one-time read of the phone's link preview setting finished.
     LinkPreviewsRead { generation: u64, complete: bool },
 }
@@ -1883,6 +1941,8 @@ struct Worker {
     read_sync: ReadSync,
     /// Sending favorite chats to the phone, and reading its list once.
     favorite_chats: favorite_chats::FavoriteChats,
+    /// Syncing custom lists and chat labels with the phone.
+    label_sync: labels::LabelSync,
     poll_decrypting: usize,
     poll_history: poll_history::Requests,
     poll_sending: HashSet<(ChatId, String)>,
@@ -1987,6 +2047,17 @@ struct Worker {
     /// sent its own. Off, a new message unarchives its chat here, as the
     /// phone does; WhatsApp sends no mutation for it.
     keep_chats_archived: bool,
+    /// Settings' "Sync labels with WhatsApp Lists". Off pauses inbound and
+    /// outbound WhatsApp Lists sync without deleting local labels.
+    sync_whatsapp_lists: bool,
+    /// Current savepoint nesting depth opened via `open_batch` / `close_batch`.
+    batch_depth: usize,
+    /// Set when `Archive::clear()` is pending commit or failed during logout so
+    /// the archive cannot be linked to a replacement account until cleared.
+    pending_archive_clear: bool,
+    /// Set when `on_logged_out()` ran inside an outer archive batch and must
+    /// wait for that outer commit to succeed before starting replacement link.
+    pending_logout_restart: bool,
     /// The phone's own "Keep chats archived", inverted as WhatsApp sends it
     /// (`Some(true)`: a new message unarchives). It wins over Settings'.
     phone_unarchive_chats: Option<bool>,
@@ -2912,19 +2983,6 @@ impl Worker {
         }
     }
 
-    /// Creates a label. The app refuses a full set or a taken name first,
-    /// in the user's language; the archive checks again and says nothing.
-    fn create_label(&mut self, name: String, color_hex: String) {
-        match self
-            .archive
-            .create_label(&name, &color_hex, crate::util::now())
-        {
-            Ok(Some(_)) => self.emit_labels(),
-            Ok(None) => log::info!("label not created: full, empty, or taken"),
-            Err(error) => log::warn!("could not create label: {error}"),
-        }
-    }
-
     /// Hands the starred list to the interface.
     fn emit_starred(&mut self) {
         match self.archive.starred(STARRED_LIMIT) {
@@ -3751,7 +3809,86 @@ impl Worker {
         }
     }
 
+    fn archive_clear_sentinel(&self) -> PathBuf {
+        self.dirs.state.join("archive-clear-pending")
+    }
+
+    fn mark_archive_clear_pending(&mut self) -> std::io::Result<()> {
+        self.pending_archive_clear = true;
+        let sentinel = self.archive_clear_sentinel();
+        if let Some(parent) = sentinel.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(sentinel, b"1")
+    }
+
+    fn remove_session_files(&self) -> std::io::Result<()> {
+        let session = self.dirs.session_db();
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut path = session.clone().into_os_string();
+            path.push(suffix);
+            match std::fs::remove_file(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    fn clear_archive_clear_pending(&mut self) -> std::io::Result<()> {
+        match std::fs::remove_file(self.archive_clear_sentinel()) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        self.pending_archive_clear = false;
+        Ok(())
+    }
+
     async fn start_bot(&mut self) {
+        if self.pending_archive_clear {
+            if self.batch_depth > 0 {
+                return;
+            }
+            match self.archive.clear() {
+                Ok(()) => {
+                    if let Err(error) = self.remove_session_files() {
+                        log::warn!("could not remove departed session files: {error}");
+                        self.set_status(LinkStatus::Failed(
+                            crate::i18n::gettext(
+                                self.locale,
+                                "Could not clear the archive: {error}",
+                            )
+                            .replace("{error}", &error.to_string()),
+                        ));
+                        return;
+                    }
+                    let _ = std::fs::remove_dir_all(self.dirs.avatar_cache_dir());
+                    let _ = std::fs::remove_dir_all(self.dirs.media_cache_dir());
+                    if let Err(error) = self.clear_archive_clear_pending() {
+                        log::warn!("could not clear archive cleanup marker: {error}");
+                        self.set_status(LinkStatus::Failed(
+                            crate::i18n::gettext(
+                                self.locale,
+                                "Could not clear the archive: {error}",
+                            )
+                            .replace("{error}", &error.to_string()),
+                        ));
+                        return;
+                    }
+                    self.emit_labels();
+                }
+                Err(error) => {
+                    log::warn!("could not clear the archive: {error}");
+                    self.set_status(LinkStatus::Failed(
+                        crate::i18n::gettext(self.locale, "Could not clear the archive: {error}")
+                            .replace("{error}", &error.to_string()),
+                    ));
+                    return;
+                }
+            }
+        }
         let path = self.dirs.session_db();
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -4834,6 +4971,9 @@ impl Worker {
                 self.retry_avatars();
                 self.pump_read_sync();
                 self.pump_favorite_chats();
+                let _ = self.archive.retry_failed_label_sync();
+                self.label_sync.wake();
+                self.pump_labels();
                 self.poll_history.reconnect(Instant::now());
                 self.push_favorites();
                 self.fetch_missing_favorites();
@@ -5188,6 +5328,8 @@ impl Worker {
             E::RemoveRecentStickerUpdate(update) => self.recent_sticker_removed(update),
             E::FavoriteStickerUpdate(update) => self.favorite_sticker_update(update),
             E::FavoritesUpdate(update) => self.favorite_chats_update(update),
+            E::LabelEditUpdate(update) => self.label_edit_update(update),
+            E::LabelAssociationUpdate(update) => self.label_association_update(update).await,
             E::StarUpdate(update) => self.star_update(update),
             E::LockChatUpdate(update) => {
                 let chat = self.canonical(&update.jid);
@@ -5433,9 +5575,24 @@ impl Worker {
         self.sticker_retried.clear();
         self.sticker_arrivals = 0;
         self.stop_bot().await;
-        if let Err(error) = self.archive.clear() {
-            log::warn!("could not clear the archive: {error}");
-        }
+        let sentinel_written = match self.mark_archive_clear_pending() {
+            Ok(()) => true,
+            Err(error) => {
+                log::warn!("could not persist archive cleanup marker: {error}");
+                false
+            }
+        };
+        let archive_cleared = if sentinel_written {
+            match self.archive.clear() {
+                Ok(()) => true,
+                Err(error) => {
+                    log::warn!("could not clear the archive: {error}");
+                    false
+                }
+            }
+        } else {
+            false
+        };
         self.lid_to_pn.clear();
         self.contacts.clear();
         self.group_info_requested.clear();
@@ -5445,6 +5602,7 @@ impl Worker {
         self.presence_subscribed.clear();
         self.read_sync = ReadSync::default();
         self.favorite_chats = Default::default();
+        self.label_sync = Default::default();
         self.poll_sending.clear();
         self.interactive_sending.clear();
         self.poll_history = Default::default();
@@ -5478,18 +5636,46 @@ impl Worker {
         self.pair_code = None;
         self.pairing_phone = None;
         self.set_syncing(false);
-        let session = self.dirs.session_db();
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            let mut path = session.clone().into_os_string();
-            path.push(suffix);
-            let _ = std::fs::remove_file(path);
+        let session_removed = if sentinel_written {
+            match self.remove_session_files() {
+                Ok(()) => true,
+                Err(error) => {
+                    log::warn!("could not remove departed session files: {error}");
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        if sentinel_written {
+            let _ = std::fs::remove_dir_all(self.dirs.avatar_cache_dir());
+            let _ = std::fs::remove_dir_all(self.dirs.media_cache_dir());
         }
-        let _ = std::fs::remove_dir_all(self.dirs.avatar_cache_dir());
-        let _ = std::fs::remove_dir_all(self.dirs.media_cache_dir());
+        let clear_ok = if sentinel_written && archive_cleared && session_removed {
+            if self.batch_depth == 0 {
+                match self.clear_archive_clear_pending() {
+                    Ok(()) => true,
+                    Err(error) => {
+                        log::warn!("could not clear archive cleanup marker: {error}");
+                        false
+                    }
+                }
+            } else {
+                true
+            }
+        } else {
+            false
+        };
         self.emit(Event::Chats(Vec::new()));
-        self.emit_labels();
-        self.emit_communities();
+        if self.pending_archive_clear {
+            self.emit(Event::Labels(Vec::new()));
+            self.emit(Event::Communities(Vec::new()));
+        } else {
+            self.emit_labels();
+            self.emit_communities();
+        }
         self.emit(Event::Drafts(Vec::new()));
+        self.emit(Event::CallLog(Vec::new()));
         self.privacy_ready = false;
         self.privacy_confirmed = false;
         self.privacy_snapshot = false;
@@ -5511,6 +5697,20 @@ impl Worker {
         self.privacy_recovering = false;
         self.privacy_retry = Instant::now();
         self.set_status(LinkStatus::LoggedOut);
+        if !clear_ok {
+            self.set_status(LinkStatus::Failed(
+                crate::i18n::gettext(
+                    self.locale,
+                    "Could not clear the previous account's archive. Try reconnecting to retry.",
+                )
+                .into_owned(),
+            ));
+            return;
+        }
+        if self.batch_depth > 0 {
+            self.pending_logout_restart = true;
+            return;
+        }
         // Recreate the store so the next connection starts linking.
         self.start_bot().await;
     }
@@ -7100,9 +7300,12 @@ impl Worker {
 
     /// Starts archive writes that commit together at `close_batch`. Should
     /// the batch not open, each write commits on its own as before.
-    fn open_batch(&self) -> bool {
+    fn open_batch(&mut self) -> bool {
         match self.archive.begin_batch() {
-            Ok(()) => true,
+            Ok(()) => {
+                self.batch_depth += 1;
+                true
+            }
             Err(error) => {
                 log::warn!("archive writes not batched: {error}");
                 false
@@ -7110,10 +7313,11 @@ impl Worker {
         }
     }
 
-    fn close_batch(&self, batched: bool) {
+    fn close_batch(&mut self, batched: bool) {
         if !batched {
             return;
         }
+        self.batch_depth = self.batch_depth.saturating_sub(1);
         let drops = std::mem::take(
             &mut *self
                 .cache_drops_after_commit
@@ -7121,8 +7325,20 @@ impl Worker {
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),
         );
         match self.archive.end_batch() {
-            Ok(()) => self.drop_cached_media(&drops),
+            Ok(()) => {
+                if self.batch_depth == 0 {
+                    self.on_label_batch_committed();
+                    if self.pending_logout_restart
+                        && self.pending_archive_clear
+                        && let Err(error) = self.clear_archive_clear_pending()
+                    {
+                        log::warn!("could not clear archive cleanup marker: {error}");
+                    }
+                }
+                self.drop_cached_media(&drops);
+            }
             Err(error) => {
+                self.on_label_batch_rollback();
                 log::warn!("could not commit a batch of archive writes: {error}");
             }
         }
@@ -8627,6 +8843,7 @@ impl Worker {
                 self.download_folder = folder;
             }
             Command::SetKeepChatsArchived(keep) => self.keep_chats_archived = keep,
+            Command::SetSyncWhatsAppLists(enabled) => self.set_sync_whatsapp_lists(enabled),
             Command::Resumed => self.resumed(),
             Command::SetChatSound { chat, sound } => {
                 let _ = self.archive.set_notification_sound(&chat, sound.as_ref());
@@ -9901,6 +10118,24 @@ impl Worker {
                 at,
                 success,
             } => self.favorites_sent(through, at, success),
+            Command::LabelEditSent {
+                session,
+                remote_id,
+                mutation_id,
+                success,
+            } => self.label_edit_sent(session, remote_id, mutation_id, success),
+            Command::LabelAssociationSent {
+                session,
+                remote_id,
+                chat,
+                mutation_id,
+                success,
+            } => self.label_association_sent(session, remote_id, chat, mutation_id, success),
+            Command::LabelReorderSent {
+                session,
+                mutation_id,
+                success,
+            } => self.label_reorder_sent(session, mutation_id, success),
             Command::SetMuted(chat, until) => {
                 let _ = self.archive.set_muted(&chat, until);
                 self.emit_chat(&chat);
@@ -9929,27 +10164,25 @@ impl Worker {
                     .map_err(|error| error.to_string())
                 });
             }
-            Command::CreateLabel { name, color_hex } => self.create_label(name, color_hex),
+            Command::CreateLabel {
+                name,
+                color_hex,
+                sync,
+            } => self.create_synced_label(name, color_hex, sync),
             Command::UpdateLabel {
                 id,
                 name,
                 color_hex,
-            } => match self.archive.update_label(&id, &name, &color_hex) {
-                Ok(true) => self.emit_labels(),
-                Ok(false) => log::info!("label not updated: gone, empty, or taken"),
-                Err(error) => log::warn!("could not update label: {error}"),
-            },
-            Command::DeleteLabel(id) => match self.archive.delete_label(&id) {
-                Ok(true) => self.emit_labels(),
-                Ok(false) => {}
-                Err(error) => log::warn!("could not delete label: {error}"),
-            },
-            Command::SetChatLabels { chat, labels } => {
-                if let Err(error) = self.archive.set_chat_labels(&chat, &labels) {
-                    log::warn!("could not assign labels: {error}");
-                }
-                self.emit_chat(&chat);
-            }
+            } => self.update_synced_label(id, name, color_hex),
+            Command::ReorderLabel { id, up } => self.reorder_synced_label(id, up),
+            Command::PromoteLabelToWhatsApp(id) => self.promote_label_to_whatsapp(id),
+            Command::DeleteLabel(id) => self.delete_synced_label(id),
+            Command::SetChatLabels { chat, labels } => self.set_synced_chat_labels(chat, labels),
+            Command::ToggleChatLabel {
+                chat,
+                label,
+                assigned,
+            } => self.toggle_synced_chat_label(chat, label, assigned),
             Command::SetLocked(chat, locked) => {
                 let _ = self.archive.set_locked(&chat, locked);
                 self.emit_chat(&chat);
@@ -22774,6 +23007,10 @@ mod receipt_tests {
             download_folder: None,
             cleaned_download_folders: HashSet::new(),
             keep_chats_archived: true,
+            sync_whatsapp_lists: true,
+            batch_depth: 0,
+            pending_archive_clear: false,
+            pending_logout_restart: false,
             phone_unarchive_chats: None,
             phone_unarchive_unread: false,
             link_previews_disabled: false,
@@ -22816,6 +23053,7 @@ mod receipt_tests {
             status_downloads: HashSet::new(),
             read_sync: ReadSync::default(),
             favorite_chats: Default::default(),
+            label_sync: Default::default(),
             poll_decrypting: 0,
             poll_history: Default::default(),
             poll_sending: HashSet::new(),
@@ -29713,7 +29951,7 @@ mod missing_attachment_tests {
 
     #[test]
     fn a_revoke_takes_its_cached_file_once_the_batch_commits() {
-        let (worker, _, _, _) = receipt_tests::worker();
+        let (mut worker, _, _, _) = receipt_tests::worker();
         let cache = worker.dirs.media_cache_dir();
         std::fs::create_dir_all(&cache).unwrap();
         let file = cache.join("revoked.jpg");

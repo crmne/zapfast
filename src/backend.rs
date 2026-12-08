@@ -104,6 +104,7 @@ mod tests {
         let mut backend = super::Backend::spawn(
             dirs.as_account(),
             crate::i18n::Locale::default(),
+            true,
             super::Waker::default(),
         );
         assert!(!dirs.session_db().exists());
@@ -528,6 +529,7 @@ pub enum Command {
     CreateLabel {
         name: String,
         color_hex: String,
+        sync: bool,
     },
     /// Renames and recolours a label.
     UpdateLabel {
@@ -535,12 +537,25 @@ pub enum Command {
         name: String,
         color_hex: String,
     },
+    /// Moves a label up (`up == true`) or down (`up == false`) in display order.
+    ReorderLabel {
+        id: String,
+        up: bool,
+    },
+    /// Promotes a local-only label so it syncs as a WhatsApp List.
+    PromoteLabelToWhatsApp(String),
     /// Deletes a label and takes it off every chat.
     DeleteLabel(String),
     /// Replaces the labels of one chat.
     SetChatLabels {
         chat: ChatId,
         labels: Vec<String>,
+    },
+    /// Adds or removes one label on a chat without touching other labels.
+    ToggleChatLabel {
+        chat: ChatId,
+        label: String,
+        assigned: bool,
     },
     /// Normalizes, encodes, and sends mono 48 kHz push-to-talk audio.
     SendVoice {
@@ -837,6 +852,8 @@ pub enum Command {
     /// Whether archived chats stay archived when a new message arrives or is
     /// sent; when not, a new message unarchives the chat here.
     SetKeepChatsArchived(bool),
+    /// Whether labels sync bidirectionally with WhatsApp Lists on the phone.
+    SetSyncWhatsAppLists(bool),
     /// The machine woke up from sleep: a link open across it can still look
     /// established while nothing arrives, so reconnect it now.
     Resumed,
@@ -1087,6 +1104,27 @@ pub enum Command {
     FavoritesSent {
         through: i64,
         at: i64,
+        success: bool,
+    },
+    /// The phone answered a queued `label_edit` mutation.
+    LabelEditSent {
+        session: u64,
+        remote_id: String,
+        mutation_id: i64,
+        success: bool,
+    },
+    /// The phone answered a queued `label_jid` mutation.
+    LabelAssociationSent {
+        session: u64,
+        remote_id: String,
+        chat: ChatId,
+        mutation_id: i64,
+        success: bool,
+    },
+    /// The phone answered a queued `label_reordering` mutation.
+    LabelReorderSent {
+        session: u64,
+        mutation_id: i64,
         success: bool,
     },
     PairWithPhone(String),
@@ -1952,7 +1990,12 @@ impl Backend {
     /// `locale` is the interface's language from the first moment: the worker
     /// opens the archive and links before it reads its first command, and it
     /// may have to say why that failed.
-    pub fn spawn(dirs: AccountDirs, locale: crate::i18n::Locale, waker: Waker) -> Self {
+    pub fn spawn(
+        dirs: AccountDirs,
+        locale: crate::i18n::Locale,
+        sync_whatsapp_lists: bool,
+        waker: Waker,
+    ) -> Self {
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = std::sync::mpsc::channel();
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -1968,8 +2011,16 @@ impl Backend {
             .spawn(move || {
                 runtime.block_on(async move {
                     if started.await.is_ok() {
-                        worker::run(dirs, locale, event_tx, worker_commands, command_rx, waker)
-                            .await;
+                        worker::run(
+                            dirs,
+                            locale,
+                            sync_whatsapp_lists,
+                            event_tx,
+                            worker_commands,
+                            command_rx,
+                            waker,
+                        )
+                        .await;
                     }
                 });
                 runtime.shutdown_timeout(Duration::from_secs(3));

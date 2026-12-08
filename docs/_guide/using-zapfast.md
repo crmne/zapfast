@@ -1052,11 +1052,18 @@ Leaving the tab, changing the code, or closing the window hides them again.
 
 ## Labels
 
-Labels are yours alone. They stay on this computer, they never reach your phone,
-and nobody else sees them. They are not WhatsApp Business labels, and ZapFast
-does not read or change those. Open **Labels** in any chat's right-click menu
-and choose **Manage labels…** to make one, with a name and one of the offered
-colours. ZapFast keeps up to twenty.
+Labels can sync with your WhatsApp Custom Lists (and WhatsApp Business labels)
+via app-state sync, so lists you create or assign on your phone appear here and
+changes you make in ZapFast sync back to your phone. You can pause or disable
+this sync at any time in **Settings -> Chats -> Sync labels with WhatsApp
+Lists** without deleting existing labels. Channel label assignments remain local
+and do not sync to the phone. Existing local labels are retained and link
+automatically by name when a matching list arrives from your phone (adopting the
+phone list's colour). Open **Labels** in any chat's right-click menu and choose
+**Manage labels…** to create a WhatsApp List or local-only label, see whether
+each item is **WhatsApp** or **Local**, promote a local label to a WhatsApp
+List, or reorder items with the up and down arrows (reordering syncs to WhatsApp
+for synced lists). ZapFast keeps up to twenty.
 
 A chat can wear several labels at once. The **Labels** submenu of a chat's
 right-click menu lists them, with a checkmark beside the ones the chat wears;

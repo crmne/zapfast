@@ -516,6 +516,30 @@ fn sections(app: &App) -> Vec<Section> {
         },
     );
     chats.row(
+        translated(locale, "Sync labels with WhatsApp Lists"),
+        translated(
+            locale,
+            "Sync custom lists and chat labels with your phone. Turning this off keeps existing labels local.",
+        ),
+        move |ui, app| {
+            let mut sync = app.settings.sync_whatsapp_lists;
+            let response = widgets::switch(ui, &mut sync);
+            theme::reveal_focus(&response);
+            let label = crate::i18n::gettext(app.locale, "Sync labels with WhatsApp Lists");
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::CheckBox,
+                    ui.is_enabled(),
+                    sync,
+                    label.as_ref(),
+                )
+            });
+            if response.changed() {
+                app.actions.push(Action::SetSyncWhatsAppLists(sync));
+            }
+        },
+    );
+    chats.row(
         translated(locale, "Locked chats code"),
         translated(
             locale,
