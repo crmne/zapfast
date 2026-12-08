@@ -25187,6 +25187,111 @@ mod tests {
         }
     }
 
+    /// A draft past six lines scrolls, and the line the caret moves to
+    /// keeps its marks and descenders inside the composer's clip: the first
+    /// line at the top of the draft, the last at its end.
+    #[test]
+    fn a_long_arabic_draft_scrolls_without_clipping_its_end_lines() {
+        let draft = [super::ARABIC_DRAFT; 8].join("\n");
+        let rows = |shapes: &[egui::epaint::ClippedShape]| {
+            let mut found = Vec::new();
+            for clipped in shapes {
+                let mut stack = vec![&clipped.shape];
+                while let Some(shape) = stack.pop() {
+                    match shape {
+                        egui::Shape::Vec(shapes) => stack.extend(shapes.iter()),
+                        egui::Shape::Text(text) if text.galley.text() == draft => {
+                            let ink: Vec<(f32, f32)> = text
+                                .galley
+                                .rows
+                                .iter()
+                                .filter_map(|row| {
+                                    row.glyphs
+                                        .iter()
+                                        .filter(|glyph| !glyph.uv_rect.is_nothing())
+                                        .map(|glyph| {
+                                            let top = text.pos.y
+                                                + row.pos.y
+                                                + glyph.pos.y
+                                                + glyph.uv_rect.offset.y;
+                                            (top, top + glyph.uv_rect.size.y)
+                                        })
+                                        .reduce(|(t, b), (top, bottom)| (t.min(top), b.max(bottom)))
+                                })
+                                .collect();
+                            found.push((clipped.clip_rect, ink));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            found
+        };
+        for scale in [1.0_f32, 1.5] {
+            let mut app = app();
+            app.composer = draft.clone();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            let frame = |app: &mut App, events: Vec<egui::Event>| {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1180.0, 780.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .native_pixels_per_point = Some(scale);
+                let mut output = ctx.run_ui(input, |ui| {
+                    let ctx = ui.ctx().clone();
+                    app.background_frame(&ctx);
+                    app.frame_ui(ui);
+                });
+                output.textures_delta.clear();
+                output.shapes
+            };
+            frame(&mut app, vec![]);
+            ctx.memory_mut(|memory| {
+                memory.request_focus(crate::ui::conversation::composer_id());
+            });
+            for (end, last) in [(egui::Key::Home, false), (egui::Key::End, true)] {
+                // Ctrl+Home and Ctrl+End, as a Windows or Linux keyboard
+                // sends them: egui reads `ctrl` for these keys.
+                let ctrl = egui::Modifiers {
+                    ctrl: true,
+                    command: true,
+                    ..Default::default()
+                };
+                frame(&mut app, vec![key(end, ctrl)]);
+                let mut shapes = Vec::new();
+                // Let the scroll to the caret settle.
+                for _ in 0..30 {
+                    shapes = frame(&mut app, vec![]);
+                }
+                let found = rows(&shapes);
+                assert_eq!(found.len(), 1, "the composer shows the draft once");
+                let (clip, ink) = &found[0];
+                assert_eq!(ink.len(), 8, "the draft lays out as eight lines");
+                let (top, bottom) = if last { ink[7] } else { ink[0] };
+                assert!(
+                    clip.top() <= top && bottom <= clip.bottom(),
+                    "at {scale}x the {} line draws from {top} to {bottom}, clipped to {clip:?}",
+                    if last { "last" } else { "first" }
+                );
+                // The draft scrolls: the other end line is out of view.
+                let (top, bottom) = if last { ink[0] } else { ink[7] };
+                assert!(
+                    bottom < clip.top() || clip.bottom() < top,
+                    "at {scale}x a draft of eight lines scrolls"
+                );
+            }
+        }
+    }
+
     /// A call entry draws as WhatsApp's: the glyph's disc centred on the
     /// title and detail together, the detail under the title at its start,
     /// and the time on the detail's line at the bubble's end, on both sides

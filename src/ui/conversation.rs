@@ -1927,9 +1927,9 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                 };
                                 let wrap = ui.available_width();
                                 ui.ctx().data_mut(|data| data.insert_temp(wrap_id, wrap));
-                                let selection_before = egui::TextEdit::load_state(ui.ctx(), id)
-                                    .and_then(|state| state.cursor.char_range())
-                                    .filter(|range| !range.is_empty());
+                                let caret_before = egui::TextEdit::load_state(ui.ctx(), id)
+                                    .and_then(|state| state.cursor.char_range());
+                                let selection_before = caret_before.filter(|range| !range.is_empty());
                                 let mut output = egui::TextEdit::multiline(&mut app.composer)
                                     .id(id)
                                     .frame(Frame::NONE.inner_margin(margin))
@@ -1960,6 +1960,31 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                     })
                                     .layouter(&mut layouter)
                                     .show(ui);
+                                // egui scrolls a moved caret's line box into view,
+                                // which leaves out the margin the line's marks and
+                                // descenders draw into. Scroll to the line with its
+                                // margin instead, as egui would: on an edit or a
+                                // caret move.
+                                let ends = |range: egui::text::CCursorRange| {
+                                    (range.primary.index, range.secondary.index)
+                                };
+                                if output.response.response.has_focus()
+                                    && let Some(range) = output.cursor_range
+                                    && (output.response.response.changed()
+                                        || caret_before.is_some_and(|before| ends(before) != ends(range)))
+                                {
+                                    let caret = output
+                                        .galley
+                                        .pos_from_cursor(range.primary)
+                                        .translate(output.galley_pos.to_vec2());
+                                    ui.scroll_to_rect(
+                                        Rect::from_min_max(
+                                            egui::pos2(caret.left(), caret.top() - f32::from(margin.top)),
+                                            egui::pos2(caret.right(), caret.bottom() + f32::from(margin.bottom)),
+                                        ),
+                                        None,
+                                    );
+                                }
                                 // egui moves the caret on any pointer press, including a
                                 // secondary click. A modal menu also disables the field.
                                 // Keep the selection the menu acts on until it closes.
