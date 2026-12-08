@@ -266,6 +266,8 @@ CREATE TABLE IF NOT EXISTS community_subgroups (
     is_hidden_group INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (community_id, subgroup_id)
 );
+CREATE INDEX IF NOT EXISTS community_subgroups_by_subgroup
+    ON community_subgroups (subgroup_id, community_id);
 ";
 
 const CHAT_COLUMNS: &str =

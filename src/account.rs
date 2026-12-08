@@ -193,6 +193,8 @@ pub struct Account {
     pub communities_search: String,
     /// Subgroups whose join request is currently in flight.
     pub joining_subgroups: HashSet<ChatId>,
+    /// Community subgroup unlinks currently awaiting WhatsApp's reply.
+    pub unlinking_subgroups: HashSet<ChatId>,
     /// Transient modal state for creating/managing communities and listing members.
     pub community_ui: CommunityUiState,
 }
@@ -211,6 +213,12 @@ pub struct CommunityUiState {
     pub unlink_remove_orphans: bool,
     pub edit_name: String,
     pub edit_description: String,
+    /// Snapshot of community name when EditCommunityInfo opened, for patch-only saves.
+    pub edit_orig_name: String,
+    /// Snapshot of community description when EditCommunityInfo opened, for patch-only saves.
+    pub edit_orig_description: String,
+    /// Newly created community ID held across stale snapshots until its first snapshot arrives.
+    pub pending_created_community: Option<ChatId>,
     pub add_members_search: String,
     pub add_members_selected: HashSet<ChatId>,
     pub busy: bool,
@@ -240,6 +248,9 @@ impl Default for CommunityUiState {
             unlink_remove_orphans: false,
             edit_name: String::new(),
             edit_description: String::new(),
+            edit_orig_name: String::new(),
+            edit_orig_description: String::new(),
+            pending_created_community: None,
             add_members_search: String::new(),
             add_members_selected: HashSet::new(),
             busy: false,
@@ -309,6 +320,8 @@ impl CommunityUiState {
         self.unlink_remove_orphans = false;
         self.edit_name.clear();
         self.edit_description.clear();
+        self.edit_orig_name.clear();
+        self.edit_orig_description.clear();
         self.add_members_search.clear();
         self.add_members_selected.clear();
         self.pending_dialog = None;
@@ -321,6 +334,7 @@ impl CommunityUiState {
         self.busy = false;
         self.pending_request = None;
         self.pending_dialog = None;
+        self.pending_created_community = None;
         self.members_chat = None;
         self.members_loading = false;
         self.members_error = None;
@@ -483,6 +497,7 @@ impl Account {
             selected_community: None,
             communities_search: String::new(),
             joining_subgroups: HashSet::new(),
+            unlinking_subgroups: HashSet::new(),
             community_ui: CommunityUiState::default(),
         }
     }

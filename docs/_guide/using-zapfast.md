@@ -1090,16 +1090,19 @@ account's archive; the refresh button in the list's header reads them again.
   description and every group, with **Join** beside the ones you are not in.
 - Communities are sorted with **pinned** communities at the top (in your own
   order) followed by unpinned communities ordered by most recent chat activity.
-  Right-click a community card to **Pin** or **Unpin**, **Move up** / **Move
+  Right-click a community row to **Pin** or **Unpin**, **Move up** / **Move
   down** among pinned communities, or **Collapse** / **Expand** its subgroup
-  list.
+  list (**Move up**, **Move down**, **Collapse**, and **Expand** are hidden
+  while community search is active; clear the search first to use them).
 - Use the **+** button in the Communities header to create a **New community**
   (with optional description and General group). From a community overview, use
-  **Add existing groups** to link standalone groups you administer, **New
-  group** to create a group directly inside the community, **Members** to
-  search and manage community members/admins, or the overflow menu to **Edit
-  community info** or **Deactivate community**. Admins can also right-click a
-  subgroup to **Remove from community**.
+  **Add groups** (opening the **Add existing groups** dialog) to link standalone
+  groups you administer, **New group** to create a group directly inside the
+  community, **Members** to search and manage community members/admins, or the
+  overflow menu to **Edit community info** or **Deactivate community**. Admins
+  can remove a joined subgroup via its right-click **Remove from community**
+  menu item, or remove an unjoined subgroup using the **Remove** button beside
+  **Join** in the overview.
 - In a group or Announcements chat of a community, the **Community** button
   in the chat's header switches between its groups or opens the community,
   and **Group info** (or **Community info**) shows a **Community** card.

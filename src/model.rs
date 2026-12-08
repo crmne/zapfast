@@ -3552,11 +3552,12 @@ pub enum Action {
     },
     /// Deactivates a community while keeping its subgroups as standalone groups.
     DeactivateCommunity(ChatId),
-    /// Updates a community's name and description.
+    /// Updates a community's name and/or description (`None` leaves the field unchanged;
+    /// `Some("")` for `description` clears it).
     UpdateCommunityInfo {
         community: ChatId,
-        name: String,
-        description: String,
+        name: Option<String>,
+        description: Option<String>,
     },
     /// Adds contacts to a community.
     AddCommunityMembers {

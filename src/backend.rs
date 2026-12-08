@@ -1359,12 +1359,13 @@ pub enum Command {
         request: u64,
         community: ChatId,
     },
-    /// Updates a community's name and description.
+    /// Updates a community's name and/or description (`None` leaves the field unchanged;
+    /// `Some("")` for `description` clears it).
     UpdateCommunityInfo {
         request: u64,
         community: ChatId,
-        name: String,
-        description: String,
+        name: Option<String>,
+        description: Option<String>,
     },
     /// Internal result of updating a community's info.
     UpdateCommunityInfoResult {
@@ -1386,6 +1387,7 @@ pub enum Command {
         request: u64,
         community: ChatId,
         added: usize,
+        refused: Vec<(ChatId, Option<ChatId>)>,
         error: Option<String>,
     },
     /// Promotes, demotes, or removes a community member.
@@ -1563,6 +1565,7 @@ pub enum Event {
         community: ChatId,
         subgroup: ChatId,
         error: Option<String>,
+        warning: Option<String>,
     },
     /// Outcome of deactivating a community.
     CommunityDeactivated {
@@ -1587,6 +1590,7 @@ pub enum Event {
         request: u64,
         community: ChatId,
         added: usize,
+        refused: Vec<ChatId>,
         error: Option<String>,
     },
     /// Promoting, demoting, or removing a community member finished.

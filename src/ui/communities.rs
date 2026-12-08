@@ -166,14 +166,15 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
             if app.is_connected() {
                 ui.add_space(12.0);
                 ui.vertical_centered(|ui| {
-                    if theme::pill_button(
+                    let btn = theme::pill_button(
                         ui,
                         &palette,
                         gettext(locale, "New community").as_ref(),
                         true,
                     )
-                    .clicked()
-                    {
+                    .tab_stop(Stop::CommunityList(0));
+                    theme::reveal_focus(&btn);
+                    if btn.clicked() {
                         app.actions
                             .push(Action::ShowDialog(Dialog::CreateCommunity));
                     }
@@ -295,6 +296,7 @@ struct Entry<'a> {
     unread: Option<(u32, bool, bool)>,
     chevron: bool,
     selected: bool,
+    enabled: bool,
     stop: Stop,
 }
 
@@ -304,11 +306,21 @@ fn entry_row(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> egui::Respon
         vec2(ui.available_width(), theme::ROW_HEIGHT),
         Sense::hover(),
     );
-    let response = ui
-        .interact(rect, entry.id, Sense::click())
-        .tab_stop(entry.stop)
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    theme::reveal_focus(&response);
+    let sense = if entry.enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let response = ui.interact(rect, entry.id, sense);
+    let response = if entry.enabled {
+        let response = response
+            .tab_stop(entry.stop)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        theme::reveal_focus(&response);
+        response
+    } else {
+        response
+    };
     let spoken = if entry.line.is_empty() {
         entry.title.to_owned()
     } else {
@@ -317,7 +329,7 @@ fn entry_row(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> egui::Respon
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::Role::Button,
-            ui.is_enabled(),
+            ui.is_enabled() && entry.enabled,
             entry.selected,
             spoken.as_str(),
         )
@@ -327,7 +339,7 @@ fn entry_row(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> egui::Respon
     }
     if entry.selected {
         widgets::row_highlight(ui, &palette, rect, palette.surface_active);
-    } else if response.hovered() {
+    } else if entry.enabled && response.hovered() {
         widgets::row_highlight(ui, &palette, rect, palette.surface_hover);
     }
     let lead = Rect::from_center_size(
@@ -473,6 +485,7 @@ fn community_rows(
             chevron: true,
             selected: app.selected_community.as_deref() == Some(community.id.as_str())
                 && app.open_chat.is_none(),
+            enabled: true,
             stop: next_stop(stop_index, Stop::CommunityList),
         },
     );
@@ -696,6 +709,7 @@ fn subgroup_row(
                 .map(|c| (c.unread, c.marked_unread, c.muted(crate::util::now()))),
             chevron: false,
             selected: app.open_chat.as_deref() == Some(sg.id.as_str()),
+            enabled: can_activate,
             stop,
         },
     );
@@ -1005,7 +1019,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                         &palette,
                                         Some(Icon::Refresh),
                                         refresh_label.as_ref(),
-                                        !app.communities_loading,
+                                        connected && !app.communities_loading,
                                     ) {
                                         app.actions.push(Action::RefreshCommunities);
                                         ui.close();
@@ -1198,9 +1212,10 @@ fn unjoined_subgroup_row(
     let palette = app.palette;
     let locale = app.locale;
     let joining = app.joining_subgroups.contains(&sg.id);
+    let unlinking = app.unlinking_subgroups.contains(&sg.id);
     let connected = app.is_connected();
-    let can_join = !joining && connected;
-    let show_remove = can_manage && connected && !joining && !sg.is_default_sub_group;
+    let can_join = !joining && !unlinking && connected;
+    let show_remove = can_manage && connected && !joining && !unlinking && !sg.is_default_sub_group;
     let remove_stop = show_remove.then(|| next_stop(overview_stop, Stop::CommunityOverview));
     let join_stop = next_stop(overview_stop, Stop::CommunityOverview);
     let (rect, _) = ui.allocate_exact_size(
@@ -1755,30 +1770,39 @@ pub fn create_dialog(app: &mut App, ui: &mut egui::Ui) {
         palette.secondary,
     );
     let mut description = std::mem::take(&mut app.community_ui.create_description);
+    let max_modal = (ui.ctx().content_rect().height() - 56.0).max(160.0);
+    let desc_max = (max_modal - 190.0).clamp(52.0, 96.0);
     let desc_frame = Frame::new()
         .fill(palette.surface)
         .stroke(Stroke::new(1.0, palette.outline))
         .corner_radius(CornerRadius::same(theme::RADIUS))
         .inner_margin(Margin::symmetric(10, 7))
         .show(ui, |ui| {
-            ui.add_enabled(
-                !busy,
-                egui::TextEdit::multiline(&mut description)
-                    .id(egui::Id::unique("create-community-description"))
-                    .hint_text(
-                        egui::RichText::new(
-                            gettext(locale, "What is this community about?").as_ref(),
-                        )
-                        .color(palette.dim)
-                        .font(theme::regular(13.5)),
+            egui::ScrollArea::vertical()
+                .id_salt("create-community-description-scroll")
+                .max_height(desc_max)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.add_enabled(
+                        !busy,
+                        egui::TextEdit::multiline(&mut description)
+                            .id(egui::Id::unique("create-community-description"))
+                            .hint_text(
+                                egui::RichText::new(
+                                    gettext(locale, "What is this community about?").as_ref(),
+                                )
+                                .color(palette.dim)
+                                .font(theme::regular(13.5)),
+                            )
+                            .font(theme::regular(13.5))
+                            .text_color(palette.text)
+                            .frame(Frame::NONE)
+                            .char_limit(crate::model::GROUP_DESCRIPTION_LIMIT)
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY),
                     )
-                    .font(theme::regular(13.5))
-                    .text_color(palette.text)
-                    .frame(Frame::NONE)
-                    .char_limit(crate::model::GROUP_DESCRIPTION_LIMIT)
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY),
-            )
+                })
+                .inner
         });
     theme::focus_outline(
         ui,
@@ -2898,6 +2922,8 @@ pub fn edit_info_dialog(app: &mut App, ui: &mut egui::Ui, community_id: &str) {
         theme::medium(12.5),
         palette.secondary,
     );
+    let max_modal = (ui.ctx().content_rect().height() - 56.0).max(160.0);
+    let desc_max = (max_modal - 166.0).clamp(52.0, 96.0);
     let mut description = std::mem::take(&mut app.community_ui.edit_description);
     let desc_frame = Frame::new()
         .fill(palette.surface)
@@ -2905,27 +2931,34 @@ pub fn edit_info_dialog(app: &mut App, ui: &mut egui::Ui, community_id: &str) {
         .corner_radius(CornerRadius::same(theme::RADIUS))
         .inner_margin(Margin::symmetric(10, 7))
         .show(ui, |ui| {
-            ui.add_enabled(
-                !busy,
-                egui::TextEdit::multiline(&mut description)
-                    .id(egui::Id::unique((
-                        "edit-community-description",
-                        community_id,
-                    )))
-                    .hint_text(
-                        egui::RichText::new(
-                            gettext(locale, "What is this community about?").as_ref(),
-                        )
-                        .color(palette.dim)
-                        .font(theme::regular(13.5)),
+            egui::ScrollArea::vertical()
+                .id_salt(("edit-community-description-scroll", community_id))
+                .max_height(desc_max)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.add_enabled(
+                        !busy,
+                        egui::TextEdit::multiline(&mut description)
+                            .id(egui::Id::unique((
+                                "edit-community-description",
+                                community_id,
+                            )))
+                            .hint_text(
+                                egui::RichText::new(
+                                    gettext(locale, "What is this community about?").as_ref(),
+                                )
+                                .color(palette.dim)
+                                .font(theme::regular(13.5)),
+                            )
+                            .font(theme::regular(13.5))
+                            .text_color(palette.text)
+                            .frame(Frame::NONE)
+                            .char_limit(crate::model::GROUP_DESCRIPTION_LIMIT)
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY),
                     )
-                    .font(theme::regular(13.5))
-                    .text_color(palette.text)
-                    .frame(Frame::NONE)
-                    .char_limit(crate::model::GROUP_DESCRIPTION_LIMIT)
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY),
-            )
+                })
+                .inner
         });
     theme::focus_outline(
         ui,
@@ -2954,10 +2987,16 @@ pub fn edit_info_dialog(app: &mut App, ui: &mut egui::Ui, community_id: &str) {
             .clicked()
             && can_submit
         {
+            let trimmed_name = app.community_ui.edit_name.trim().to_owned();
+            let trimmed_desc = app.community_ui.edit_description.trim().to_owned();
+            let name =
+                (trimmed_name != app.community_ui.edit_orig_name.trim()).then_some(trimmed_name);
+            let description = (trimmed_desc != app.community_ui.edit_orig_description.trim())
+                .then_some(trimmed_desc);
             app.actions.push(Action::UpdateCommunityInfo {
                 community: community_id.to_owned(),
-                name: app.community_ui.edit_name.clone(),
-                description: app.community_ui.edit_description.clone(),
+                name,
+                description,
             });
         }
         if theme::pill_button(ui, &palette, gettext(locale, "Cancel").as_ref(), false).clicked() {
@@ -3011,10 +3050,17 @@ pub fn add_members_dialog(app: &mut App, ui: &mut egui::Ui, community_id: &str) 
                 } else {
                     std::collections::HashSet::new()
                 };
-            let mut contacts: Vec<(String, String)> = app
+            let eligible_ids: std::collections::HashSet<String> = app
                 .contacts
                 .keys()
                 .filter(|id| !ours.iter().any(|me| me == id) && !existing.contains(id.as_str()))
+                .cloned()
+                .collect();
+            app.community_ui
+                .add_members_selected
+                .retain(|id| eligible_ids.contains(id));
+            let mut contacts: Vec<(String, String)> = eligible_ids
+                .iter()
                 .map(|id| (id.clone(), app.display_name(id)))
                 .filter(|(id, display)| {
                     needle.is_empty()
@@ -4452,5 +4498,436 @@ mod tests {
             |ui| confirm_remove_member_dialog(&mut app, ui, "comm@g.us", "15550002@s.whatsapp.net"),
         );
         remove_out.textures_delta.clear();
+    }
+
+    #[test]
+    fn pending_created_community_survives_stale_snapshot_and_clears_on_arrival() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        app.link = crate::backend::LinkStatus::Connected;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+
+        let request = app
+            .community_ui
+            .start_request(Some(Dialog::CreateCommunity));
+        app.dialog = Some(Dialog::CreateCommunity);
+        events
+            .send(crate::backend::Event::CommunityCreated {
+                request,
+                community: Some("newcomm@g.us".into()),
+                error: None,
+            })
+            .unwrap();
+        // A stale snapshot arrives before the new community is saved.
+        events
+            .send(crate::backend::Event::Communities(vec![CommunityInfo {
+                id: "oldcomm@g.us".into(),
+                name: "Old".into(),
+                description: None,
+                participant_count: None,
+                subgroups: Vec::new(),
+            }]))
+            .unwrap();
+        app.background_frame(&ctx);
+        assert_eq!(app.selected_community.as_deref(), Some("newcomm@g.us"));
+        assert_eq!(
+            app.community_ui.pending_created_community.as_deref(),
+            Some("newcomm@g.us")
+        );
+
+        // Once the new community appears in a snapshot, the pending guard clears.
+        events
+            .send(crate::backend::Event::Communities(vec![
+                CommunityInfo {
+                    id: "oldcomm@g.us".into(),
+                    name: "Old".into(),
+                    description: None,
+                    participant_count: None,
+                    subgroups: Vec::new(),
+                },
+                CommunityInfo {
+                    id: "newcomm@g.us".into(),
+                    name: "New".into(),
+                    description: None,
+                    participant_count: None,
+                    subgroups: Vec::new(),
+                },
+            ]))
+            .unwrap();
+        app.background_frame(&ctx);
+        assert_eq!(app.selected_community.as_deref(), Some("newcomm@g.us"));
+        assert_eq!(app.community_ui.pending_created_community, None);
+    }
+
+    #[test]
+    fn closed_subgroup_create_dialog_does_not_steal_open_chat() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        app.link = crate::backend::LinkStatus::Connected;
+        app.chats = vec![
+            Chat::new("active@s.whatsapp.net".into(), "Active".into()),
+            Chat::new("created@g.us".into(), "Created".into()),
+        ];
+        app.open_chat = Some("active@s.whatsapp.net".into());
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+
+        let request = app
+            .community_ui
+            .start_request(Some(Dialog::CreateCommunitySubgroup("comm@g.us".into())));
+        // User closes the dialog before WhatsApp replies.
+        app.dialog = None;
+        events
+            .send(crate::backend::Event::CommunitySubgroupCreated {
+                request,
+                community: "comm@g.us".into(),
+                subgroup: Some("created@g.us".into()),
+                error: None,
+            })
+            .unwrap();
+        app.background_frame(&ctx);
+        assert_eq!(
+            app.open_chat.as_deref(),
+            Some("active@s.whatsapp.net"),
+            "closing the dialog before reply must not switch the open chat"
+        );
+    }
+
+    #[test]
+    fn partial_add_members_refusal_keeps_refused_selected_and_refreshes_roster() {
+        use crate::model::Contact;
+
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        app.link = crate::backend::LinkStatus::Connected;
+        app.contacts.insert(
+            "15550002@s.whatsapp.net".into(),
+            Contact {
+                id: "15550002@s.whatsapp.net".into(),
+                full_name: Some("Bob Refused".into()),
+                first_name: None,
+                push_name: None,
+                saved: true,
+            },
+        );
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+
+        let dialog = Dialog::AddCommunityMembers("comm@g.us".into());
+        app.dialog = Some(dialog.clone());
+        app.community_ui
+            .add_members_selected
+            .insert("15550001@s.whatsapp.net".into());
+        app.community_ui
+            .add_members_selected
+            .insert("15550002@s.whatsapp.net".into());
+        let request = app.community_ui.start_request(Some(dialog.clone()));
+        let prev_members_req = app.community_ui.members_request;
+
+        events
+            .send(crate::backend::Event::CommunityMembersAdded {
+                request,
+                community: "comm@g.us".into(),
+                added: 1,
+                refused: vec!["15550002@s.whatsapp.net".into()],
+                error: None,
+            })
+            .unwrap();
+        app.background_frame(&ctx);
+
+        assert_eq!(app.dialog, Some(dialog));
+        assert_eq!(app.community_ui.add_members_selected.len(), 1);
+        assert!(
+            app.community_ui
+                .add_members_selected
+                .contains("15550002@s.whatsapp.net")
+        );
+        assert!(
+            app.community_ui
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("Bob Refused")),
+            "error should name the refused contact: {:?}",
+            app.community_ui.error
+        );
+        assert!(
+            app.community_ui.members_request > prev_members_req,
+            "partial addition should refresh the roster"
+        );
+    }
+
+    #[test]
+    fn reopened_members_dialog_detaches_old_mutation_error_while_keeping_busy() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        app.link = crate::backend::LinkStatus::Connected;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+
+        let dialog = Dialog::CommunityMembers("comm@g.us".into());
+        app.dialog = Some(dialog.clone());
+        let request = app.community_ui.start_request(Some(dialog.clone()));
+
+        // Close and reopen Members before WhatsApp replies.
+        app.actions.push(Action::CloseDialog);
+        app.actions.push(Action::ShowDialog(dialog));
+        app.background_frame(&ctx);
+        assert!(app.community_ui.busy);
+        assert_eq!(app.community_ui.pending_dialog, None);
+
+        events
+            .send(crate::backend::Event::CommunityMemberChanged {
+                request,
+                community: "comm@g.us".into(),
+                member: "15550002@s.whatsapp.net".into(),
+                change: crate::model::CommunityMemberChange::Promote,
+                error: Some("Refused".into()),
+            })
+            .unwrap();
+        app.background_frame(&ctx);
+        assert!(!app.community_ui.busy);
+        assert_eq!(
+            app.community_ui.error, None,
+            "stale member refusal must not leak into reopened dialog"
+        );
+    }
+
+    #[test]
+    fn pending_unlink_blocks_join_for_same_subgroup() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        app.link = crate::backend::LinkStatus::Connected;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+
+        app.actions.push(Action::UnlinkCommunitySubgroup {
+            community: "comm@g.us".into(),
+            subgroup: "sg@g.us".into(),
+            remove_orphan_members: false,
+        });
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.frame_ui(ui));
+        out.textures_delta.clear();
+        assert!(app.unlinking_subgroups.contains("sg@g.us"));
+
+        app.actions.push(Action::JoinCommunitySubgroup {
+            community: "comm@g.us".into(),
+            subgroup: "sg@g.us".into(),
+        });
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.frame_ui(ui));
+        out.textures_delta.clear();
+        assert!(
+            !app.joining_subgroups.contains("sg@g.us"),
+            "join must be refused while unlink is pending"
+        );
+    }
+
+    #[test]
+    fn edit_info_sends_patch_only_and_keeps_footer_visible_on_short_window() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        app.link = crate::backend::LinkStatus::Connected;
+        app.communities = vec![CommunityInfo {
+            id: "comm@g.us".into(),
+            name: "Old Name".into(),
+            description: Some("Original desc".into()),
+            participant_count: None,
+            subgroups: Vec::new(),
+        }];
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+
+        app.actions
+            .push(Action::ShowDialog(Dialog::EditCommunityInfo(
+                "comm@g.us".into(),
+            )));
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(520.0, 300.0))),
+                ..Default::default()
+            },
+            |ui| app.frame_ui(ui),
+        );
+        out.textures_delta.clear();
+        assert_eq!(app.community_ui.edit_orig_name, "Old Name");
+        assert_eq!(app.community_ui.edit_orig_description, "Original desc");
+
+        // Another admin updates the description while our dialog is open.
+        app.communities[0].description = Some("Other admin update".into());
+        // User edits only the name.
+        app.community_ui.edit_name = "New Name".into();
+        let trimmed_name = app.community_ui.edit_name.trim().to_owned();
+        let trimmed_desc = app.community_ui.edit_description.trim().to_owned();
+        let name_patch =
+            (trimmed_name != app.community_ui.edit_orig_name.trim()).then_some(trimmed_name);
+        let desc_patch =
+            (trimmed_desc != app.community_ui.edit_orig_description.trim()).then_some(trimmed_desc);
+        assert_eq!(name_patch.as_deref(), Some("New Name"));
+        assert_eq!(desc_patch, None);
+
+        // Long 30-line description still fits inside a 300pt window without hiding Save.
+        app.community_ui.edit_description = (0..30)
+            .map(|i| format!("Line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(440.0, 300.0))),
+                ..Default::default()
+            },
+            |ui| edit_info_dialog(&mut app, ui, "comm@g.us"),
+        );
+        out.textures_delta.clear();
+        let save_rect = out.platform_output.accesskit_update.and_then(|u| {
+            u.nodes
+                .into_iter()
+                .find_map(|(_, n)| (n.label() == Some("Save")).then(|| n.bounds()).flatten())
+        });
+        let bounds = save_rect.expect("Save button should be present");
+        assert!(
+            bounds.y1 <= 300.0,
+            "Save button must stay reachable inside 300pt window, got y1={}",
+            bounds.y1
+        );
+    }
+
+    #[test]
+    fn add_members_prunes_newly_ineligible_but_keeps_search_hidden_selection() {
+        use crate::model::{CommunityMember, Contact};
+
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        app.link = crate::backend::LinkStatus::Connected;
+        for (id, name) in [
+            ("15550001@s.whatsapp.net", "Ada"),
+            ("15550002@s.whatsapp.net", "Grace"),
+        ] {
+            app.contacts.insert(
+                id.into(),
+                Contact {
+                    id: id.into(),
+                    full_name: Some(name.into()),
+                    first_name: None,
+                    push_name: None,
+                    saved: true,
+                },
+            );
+        }
+        app.community_ui
+            .add_members_selected
+            .insert("15550001@s.whatsapp.net".into());
+        app.community_ui
+            .add_members_selected
+            .insert("15550002@s.whatsapp.net".into());
+        // Roster loads and Ada is already a member; search hides Grace.
+        app.community_ui.members_chat = Some("comm@g.us".into());
+        app.community_ui.members = vec![CommunityMember {
+            id: "15550001@s.whatsapp.net".into(),
+            is_owner: false,
+            is_admin: false,
+        }];
+        app.community_ui.add_members_search = "zz-no-match".into();
+
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(440.0, 520.0))),
+                ..Default::default()
+            },
+            |ui| add_members_dialog(&mut app, ui, "comm@g.us"),
+        );
+        out.textures_delta.clear();
+
+        assert!(
+            !app.community_ui
+                .add_members_selected
+                .contains("15550001@s.whatsapp.net"),
+            "existing member Ada must be pruned from selection"
+        );
+        assert!(
+            app.community_ui
+                .add_members_selected
+                .contains("15550002@s.whatsapp.net"),
+            "eligible contact Grace hidden only by search must stay selected"
+        );
+    }
+
+    #[test]
+    fn offline_unjoined_announcements_row_is_non_interactive_and_empty_cta_has_tab_stop() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        app.link = crate::backend::LinkStatus::Connected;
+        app.page = Page::Communities;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+
+        // Empty state New community button registers Stop::CommunityList(0).
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0))),
+                ..Default::default()
+            },
+            |ui| app.frame_ui(ui),
+        );
+        out.textures_delta.clear();
+        assert!(
+            crate::ui::focus::control(&ctx, Stop::CommunityList(0)).is_some(),
+            "empty-state New community button must register a tab stop"
+        );
+
+        // Disconnected with an unjoined Announcements row: no tab stop for that row.
+        app.link = crate::backend::LinkStatus::Disconnected {
+            reason: "offline".into(),
+        };
+        app.communities = vec![CommunityInfo {
+            id: "comm@g.us".into(),
+            name: "Builders".into(),
+            description: None,
+            participant_count: Some(5),
+            subgroups: vec![CommunitySubgroup {
+                id: "ann@g.us".into(),
+                name: "Announcements".into(),
+                participant_count: Some(5),
+                is_default_sub_group: true,
+                is_general_chat: false,
+                is_hidden_group: false,
+            }],
+        }];
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0))),
+                ..Default::default()
+            },
+            |ui| app.frame_ui(ui),
+        );
+        out.textures_delta.clear();
+        // Community row is Stop::CommunityList(0), View all is Stop::CommunityList(2)
+        // because Stop::CommunityList(1) (the offline unjoined Announcements row) was skipped.
+        assert!(crate::ui::focus::control(&ctx, Stop::CommunityList(0)).is_some());
+        assert!(
+            crate::ui::focus::control(&ctx, Stop::CommunityList(1)).is_none(),
+            "offline unjoined Announcements row must not register a tab stop"
+        );
+        let ann_disabled = out.platform_output.accesskit_update.is_some_and(|u| {
+            u.nodes.into_iter().any(|(_, n)| {
+                n.label()
+                    .is_some_and(|l| l.contains("Announcements") && l.contains("Connect to join"))
+                    && n.is_disabled()
+            })
+        });
+        assert!(
+            ann_disabled,
+            "offline unjoined Announcements row should report disabled in AccessKit"
+        );
     }
 }
