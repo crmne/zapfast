@@ -1372,7 +1372,8 @@ pub enum Command {
         session: u64,
         request: u64,
         community: ChatId,
-        changed: bool,
+        accepted_name: Option<String>,
+        accepted_description: Option<String>,
         error: Option<String>,
     },
     /// Adds members to a community.
@@ -1583,6 +1584,8 @@ pub enum Event {
     CommunityInfoUpdated {
         request: u64,
         community: ChatId,
+        accepted_name: Option<String>,
+        accepted_description: Option<String>,
         error: Option<String>,
     },
     /// Adding members to a community finished.

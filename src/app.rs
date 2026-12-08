@@ -4469,8 +4469,10 @@ impl App {
             } => {
                 let owns_dialog = self.finish_community_request(request);
                 if let Some(id) = community {
-                    self.selected_community = Some(id.clone());
-                    self.community_ui.pending_created_community = Some(id);
+                    if owns_dialog {
+                        self.selected_community = Some(id.clone());
+                        self.community_ui.pending_created_community = Some(id);
+                    }
                     if live {
                         if owns_dialog {
                             self.dialog = None;
@@ -4666,9 +4668,19 @@ impl App {
             Event::CommunityInfoUpdated {
                 request,
                 community: _,
+                accepted_name,
+                accepted_description,
                 error,
             } => {
                 let owns_dialog = self.finish_community_request(request);
+                if owns_dialog {
+                    if let Some(name) = accepted_name {
+                        self.community_ui.edit_orig_name = name;
+                    }
+                    if let Some(description) = accepted_description {
+                        self.community_ui.edit_orig_description = description;
+                    }
+                }
                 if let Some(error) = error {
                     if owns_dialog {
                         self.community_ui.error = Some(error.clone());

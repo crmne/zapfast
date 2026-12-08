@@ -3220,6 +3220,8 @@ impl Worker {
             self.emit(Event::CommunityInfoUpdated {
                 request,
                 community,
+                accepted_name: None,
+                accepted_description: None,
                 error: Some(
                     crate::i18n::gettext(self.locale, "Enter a community name").into_owned(),
                 ),
@@ -3231,6 +3233,8 @@ impl Worker {
             self.emit(Event::CommunityInfoUpdated {
                 request,
                 community,
+                accepted_name: None,
+                accepted_description: None,
                 error: None,
             });
             return;
@@ -3240,6 +3244,8 @@ impl Worker {
             self.emit(Event::CommunityInfoUpdated {
                 request,
                 community,
+                accepted_name: None,
+                accepted_description: None,
                 error: Some(
                     crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
                 ),
@@ -3250,7 +3256,8 @@ impl Worker {
         let session = self.account_session;
         let locale = self.locale;
         tokio::spawn(async move {
-            let mut changed = false;
+            let mut accepted_name = None;
+            let mut accepted_description = None;
             let outcome: Result<(), String> = async {
                 let subject = name
                     .as_deref()
@@ -3271,7 +3278,7 @@ impl Worker {
                         .set_subject(&community_jid, subject)
                         .await
                         .map_err(|error| error.to_string())?;
-                    changed = true;
+                    accepted_name = name.clone();
                 }
                 if let Some(desc) = desc {
                     client
@@ -3283,7 +3290,7 @@ impl Worker {
                         )
                         .await
                         .map_err(|error| {
-                            if changed {
+                            if accepted_name.is_some() {
                                 crate::i18n::gettext(
                                     locale,
                                     "Name updated, but description could not be saved: {error}",
@@ -3293,7 +3300,7 @@ impl Worker {
                                 error.to_string()
                             }
                         })?;
-                    changed = true;
+                    accepted_description = description.clone();
                 }
                 Ok(())
             }
@@ -3302,7 +3309,8 @@ impl Worker {
                 session,
                 request,
                 community,
-                changed,
+                accepted_name,
+                accepted_description,
                 error: outcome.err(),
             });
         });
@@ -3348,10 +3356,14 @@ impl Worker {
                 .await;
             let (added, refused, error) = match outcome {
                 Ok(responses) => {
-                    let ok = responses.iter().filter(|r| r.is_ok()).count();
+                    // 409: already in the community, which satisfies the request.
+                    let is_satisfied = |r: &whatsapp_rust::ParticipantChangeResponse| {
+                        r.is_ok() || r.error.as_deref() == Some("409")
+                    };
+                    let ok = responses.iter().filter(|r| is_satisfied(r)).count();
                     let refused: Vec<(ChatId, Option<ChatId>)> = responses
                         .iter()
-                        .filter(|r| !r.is_ok())
+                        .filter(|r| !is_satisfied(r))
                         .map(|r| {
                             (
                                 r.jid.to_string(),
@@ -11052,18 +11064,21 @@ impl Worker {
                 session,
                 request,
                 community,
-                changed,
+                accepted_name,
+                accepted_description,
                 error,
             } => {
                 if session != self.account_session {
                     return;
                 }
-                if changed {
+                if accepted_name.is_some() || accepted_description.is_some() {
                     self.refresh_communities();
                 }
                 self.emit(Event::CommunityInfoUpdated {
                     request,
                     community,
+                    accepted_name,
+                    accepted_description,
                     error,
                 });
             }

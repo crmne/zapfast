@@ -2202,7 +2202,11 @@ pub fn create_subgroup_dialog(app: &mut App, ui: &mut egui::Ui, community_id: &s
                         || id.to_ascii_lowercase().contains(&needle)
                 })
                 .collect();
-            contacts.sort_by_key(|a| a.1.to_lowercase());
+            contacts.sort_by(|a, b| {
+                a.1.to_lowercase()
+                    .cmp(&b.1.to_lowercase())
+                    .then_with(|| a.0.cmp(&b.0))
+            });
 
             if !contacts.is_empty() {
                 ui.scope(|ui| {
@@ -3068,7 +3072,11 @@ pub fn add_members_dialog(app: &mut App, ui: &mut egui::Ui, community_id: &str) 
                         || id.to_ascii_lowercase().contains(&needle)
                 })
                 .collect();
-            contacts.sort_by_key(|a| a.1.to_lowercase());
+            contacts.sort_by(|a, b| {
+                a.1.to_lowercase()
+                    .cmp(&b.1.to_lowercase())
+                    .then_with(|| a.0.cmp(&b.0))
+            });
 
             if contacts.is_empty() {
                 widgets::empty_state(
@@ -4559,6 +4567,24 @@ mod tests {
         app.background_frame(&ctx);
         assert_eq!(app.selected_community.as_deref(), Some("newcomm@g.us"));
         assert_eq!(app.community_ui.pending_created_community, None);
+
+        // If the user cancelled Create and opened another community before WhatsApp replied,
+        // creation must not replace the newer selection.
+        let req2 = app
+            .community_ui
+            .start_request(Some(Dialog::CreateCommunity));
+        app.dialog = None;
+        app.selected_community = Some("oldcomm@g.us".into());
+        events
+            .send(crate::backend::Event::CommunityCreated {
+                request: req2,
+                community: Some("latercomm@g.us".into()),
+                error: None,
+            })
+            .unwrap();
+        app.background_frame(&ctx);
+        assert_eq!(app.selected_community.as_deref(), Some("oldcomm@g.us"));
+        assert_eq!(app.community_ui.pending_created_community, None);
     }
 
     #[test]
@@ -4796,6 +4822,33 @@ mod tests {
             "Save button must stay reachable inside 300pt window, got y1={}",
             bounds.y1
         );
+
+        // Partial save (name accepted, description failed) advances only edit_orig_name.
+        let (mut app2, events2) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        app2.link = crate::backend::LinkStatus::Connected;
+        app2.attach(&ctx);
+        let edit_dialog = Dialog::EditCommunityInfo("comm@g.us".into());
+        app2.dialog = Some(edit_dialog.clone());
+        app2.community_ui.edit_orig_name = "Old Name".into();
+        app2.community_ui.edit_orig_description = "Old Desc".into();
+        app2.community_ui.edit_name = "New Name".into();
+        app2.community_ui.edit_description = "New Desc".into();
+        let req = app2.community_ui.start_request(Some(edit_dialog.clone()));
+        events2
+            .send(crate::backend::Event::CommunityInfoUpdated {
+                request: req,
+                community: "comm@g.us".into(),
+                accepted_name: Some("New Name".into()),
+                accepted_description: None,
+                error: Some("Name updated, but description could not be saved: timeout".into()),
+            })
+            .unwrap();
+        app2.background_frame(&ctx);
+        assert_eq!(app2.dialog, Some(edit_dialog));
+        assert_eq!(app2.community_ui.edit_orig_name, "New Name");
+        assert_eq!(app2.community_ui.edit_orig_description, "Old Desc");
+        assert_eq!(app2.community_ui.edit_description, "New Desc");
     }
 
     #[test]
