@@ -5373,14 +5373,17 @@ fn swipe_to_reply(
             message.content,
             Content::Revoked | Content::PhoneOnly { .. } | Content::Call { .. }
         );
-    // A gesture belongs to the row it started on, so the rows it passes over
-    // once the list moves stay put. An owner that is no longer drawn (scrolled
-    // away, chat left) lets go after a pause.
+    // The owner must draw in consecutive frames, even when repaints are far apart.
     let now = ui.input(|input| input.time);
+    let frame = ui.ctx().cumulative_frame_nr();
     let owner_key = egui::Id::unique("message-swipe-owner");
-    let owner: Option<(egui::Id, f64)> = ui.ctx().data(|data| data.get_temp(owner_key));
-    let owner = owner.filter(|(_, seen)| now - seen <= SWIPE_QUIET * 2.0);
+    let owner: Option<(egui::Id, u64)> = ui.ctx().data(|data| data.get_temp(owner_key));
+    let owner = owner.filter(|(_, seen)| frame.saturating_sub(*seen) <= 1);
     let mine = owner.is_some_and(|(owner, _)| owner == key);
+    if !mine && swipe != Swipe::default() {
+        ui.ctx().data_mut(|data| data.remove::<Swipe>(key));
+        swipe = Swipe::default();
+    }
     if !(replyable && (mine || (owner.is_none() && over))) {
         // A row that stops taking the gesture (a selection started, the
         // message was revoked, the swipe went stale off screen) drops its
@@ -5390,7 +5393,7 @@ fn swipe_to_reply(
         }
         if mine {
             ui.ctx()
-                .data_mut(|data| data.remove::<(egui::Id, f64)>(owner_key));
+                .data_mut(|data| data.remove::<(egui::Id, u64)>(owner_key));
         }
         return 0.0;
     }
@@ -5404,8 +5407,9 @@ fn swipe_to_reply(
                         unit: egui::MouseWheelUnit::Point,
                         delta,
                         phase,
+                        source,
                         ..
-                    } => (
+                    } if *source != egui::MouseWheelSource::Momentum => (
                         // A vertical scroll's sideways wobble is not a swipe.
                         dx + if delta.x.abs() > delta.y.abs() {
                             delta.x
@@ -5428,12 +5432,12 @@ fn swipe_to_reply(
     if swipe.offset == 0.0 && !swipe.spent {
         if mine {
             ui.ctx()
-                .data_mut(|data| data.remove::<(egui::Id, f64)>(owner_key));
+                .data_mut(|data| data.remove::<(egui::Id, u64)>(owner_key));
         }
         return 0.0;
     }
     ui.ctx()
-        .data_mut(|data| data.insert_temp(owner_key, (key, now)));
+        .data_mut(|data| data.insert_temp(owner_key, (key, frame)));
     if swipe.offset > 0.0 {
         // The list holds still while a row is swiped. The transcript's
         // scroll area reads this after its rows are drawn.
@@ -13495,6 +13499,41 @@ END:VCARD"
             );
             swipe_frame(&ctx, view, &[("c", true)], vec![], 4.5, &mut actions);
             assert!(matches!(&actions[..], [Action::Reply(id)] if id == "c"));
+        });
+    }
+
+    #[test]
+    fn hidden_rows_and_momentum_do_not_reply() {
+        let ctx = egui::Context::default();
+        with_still_view(|view| {
+            let row = &[("a", true)];
+            let mut actions = Vec::new();
+            let point = egui::MouseWheelUnit::Point;
+            swipe_frame(
+                &ctx,
+                view,
+                row,
+                vec![sideways(point, 80.0)],
+                1.0,
+                &mut actions,
+            );
+            swipe_frame(&ctx, view, &[], vec![], 1.02, &mut actions);
+            swipe_frame(&ctx, view, row, vec![], 1.5, &mut actions);
+            assert!(actions.is_empty());
+
+            let glide = egui::Event::MouseWheel {
+                unit: point,
+                delta: vec2(80.0, 0.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Momentum,
+                modifiers: egui::Modifiers::NONE,
+            };
+            assert_eq!(
+                swipe_frame(&ctx, view, row, vec![glide], 2.0, &mut actions),
+                [0.0]
+            );
+            swipe_frame(&ctx, view, row, vec![], 2.5, &mut actions);
+            assert!(actions.is_empty());
         });
     }
 
