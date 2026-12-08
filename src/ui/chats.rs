@@ -1025,9 +1025,8 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
     }
     // Rows touch: one clickable surface from top to bottom, no gaps or rules.
     ui.spacing_mut().item_spacing.y = 0.0;
-    let (offsets, heights, total_height) =
-        row_layout(app, order.iter().map(|&index| &app.chats[index]));
-    let first_row_height = heights.first().copied().unwrap_or(theme::ROW_HEIGHT);
+    let layout = row_layout(app, order.iter().map(|&index| &app.chats[index]));
+    let first_row_height = layout.first_row_height();
     let mut scroll_area = egui::ScrollArea::vertical()
         .id_salt("chat-list")
         .auto_shrink([false, false]);
@@ -1063,13 +1062,7 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
             .unwrap_or_default()
             .clamped_offset()
             .y;
-        let offset = row_scroll_offset_var(
-            current,
-            ui.available_height(),
-            target_row,
-            &offsets,
-            &heights,
-        );
+        let offset = layout.scroll_offset(current, ui.available_height(), target_row);
         scroll_area = scroll_area.vertical_scroll_offset(offset);
         app.scroll_chat_into_view = None;
     }
@@ -1086,12 +1079,8 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
                 egui::style::ScrollAnimation::none(),
             );
         }
-        let range = visible_row_range(&offsets, &heights, viewport);
-        let top_space = if range.start < offsets.len() {
-            offsets[range.start]
-        } else {
-            total_height
-        };
+        let range = layout.visible_range(viewport);
+        let top_space = layout.offset_at(range.start);
         if top_space > 0.0 {
             ui.allocate_space(vec2(ui.available_width(), top_space));
         }
@@ -1115,10 +1104,9 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
         let drawn_bottom = if range.is_empty() {
             top_space
         } else {
-            let last = range.end - 1;
-            offsets[last] + heights[last]
+            layout.bottom_of(range.end - 1)
         };
-        let bottom_space = (total_height - drawn_bottom).max(0.0);
+        let bottom_space = (layout.total_height() - drawn_bottom).max(0.0);
         if bottom_space > 0.0 {
             ui.allocate_space(vec2(ui.available_width(), bottom_space));
         }
@@ -1224,7 +1212,7 @@ fn locked_list(app: &mut App, ui: &mut egui::Ui) {
     }
     let chats: Vec<Chat> = chats.into_iter().cloned().collect();
     ui.spacing_mut().item_spacing.y = 0.0;
-    let (offsets, heights, total_height) = row_layout(app, chats.iter());
+    let layout = row_layout(app, chats.iter());
     let mut scroll_area = egui::ScrollArea::vertical()
         .id_salt("locked-chats")
         .auto_shrink([false, false]);
@@ -1238,23 +1226,13 @@ fn locked_list(app: &mut App, ui: &mut egui::Ui) {
             .unwrap_or_default()
             .clamped_offset()
             .y;
-        let offset = row_scroll_offset_var(
-            current,
-            ui.available_height(),
-            target_row,
-            &offsets,
-            &heights,
-        );
+        let offset = layout.scroll_offset(current, ui.available_height(), target_row);
         scroll_area = scroll_area.vertical_scroll_offset(offset);
         app.scroll_chat_into_view = None;
     }
     scroll_area.show_viewport(ui, |ui, viewport| {
-        let range = visible_row_range(&offsets, &heights, viewport);
-        let top_space = if range.start < offsets.len() {
-            offsets[range.start]
-        } else {
-            total_height
-        };
+        let range = layout.visible_range(viewport);
+        let top_space = layout.offset_at(range.start);
         if top_space > 0.0 {
             ui.allocate_space(vec2(ui.available_width(), top_space));
         }
@@ -1264,10 +1242,9 @@ fn locked_list(app: &mut App, ui: &mut egui::Ui) {
         let drawn_bottom = if range.is_empty() {
             top_space
         } else {
-            let last = range.end - 1;
-            offsets[last] + heights[last]
+            layout.bottom_of(range.end - 1)
         };
-        let bottom_space = (total_height - drawn_bottom).max(0.0);
+        let bottom_space = (layout.total_height() - drawn_bottom).max(0.0);
         if bottom_space > 0.0 {
             ui.allocate_space(vec2(ui.available_width(), bottom_space));
         }
@@ -1282,37 +1259,140 @@ fn row_height_for(app: &App, chat: &Chat) -> f32 {
     }
 }
 
-fn row_layout<'a>(
-    app: &App,
-    chats: impl ExactSizeIterator<Item = &'a Chat>,
-) -> (Vec<f32>, Vec<f32>, f32) {
-    let mut offsets = Vec::with_capacity(chats.len());
-    let mut heights = Vec::with_capacity(chats.len());
-    let mut cursor = 0.0;
-    for chat in chats {
-        let height = row_height_for(app, chat);
-        offsets.push(cursor);
-        heights.push(height);
-        cursor += height;
-    }
-    (offsets, heights, cursor)
+enum RowLayout {
+    /// Every row shares the standard height; avoids allocating offset vectors.
+    Uniform { len: usize, height: f32 },
+    /// Rows may carry extra height (e.g. community badges).
+    Variable {
+        offsets: Vec<f32>,
+        heights: Vec<f32>,
+        total: f32,
+    },
 }
 
-fn visible_row_range(offsets: &[f32], heights: &[f32], viewport: Rect) -> std::ops::Range<usize> {
-    let len = offsets.len();
-    if len == 0 {
-        return 0..0;
+impl RowLayout {
+    fn first_row_height(&self) -> f32 {
+        match self {
+            Self::Uniform { height, .. } => *height,
+            Self::Variable { heights, .. } => heights.first().copied().unwrap_or(theme::ROW_HEIGHT),
+        }
     }
-    let start = (0..len)
-        .position(|index| offsets[index] + heights[index] > viewport.min.y)
-        .unwrap_or(len);
-    let end = (start..len)
-        .position(|index| offsets[index] >= viewport.max.y)
-        .map_or(len, |rel| start + rel);
-    // Lay out one extra row on either side of the viewport (matching
-    // `ScrollArea::show_rows`), so Tab / Shift+Tab can focus the next
-    // off-screen row and scroll it into view.
-    start.saturating_sub(1)..(end + 1).min(len)
+
+    fn total_height(&self) -> f32 {
+        match self {
+            Self::Uniform { len, height } => *len as f32 * *height,
+            Self::Variable { total, .. } => *total,
+        }
+    }
+
+    fn offset_at(&self, index: usize) -> f32 {
+        match self {
+            Self::Uniform { len, height } => index.min(*len) as f32 * *height,
+            Self::Variable { offsets, total, .. } => offsets.get(index).copied().unwrap_or(*total),
+        }
+    }
+
+    fn bottom_of(&self, index: usize) -> f32 {
+        match self {
+            Self::Uniform { height, .. } => (index + 1) as f32 * *height,
+            Self::Variable {
+                offsets, heights, ..
+            } => offsets[index] + heights[index],
+        }
+    }
+
+    fn visible_range(&self, viewport: Rect) -> std::ops::Range<usize> {
+        match self {
+            Self::Uniform { len, height } => {
+                if *len == 0 || *height <= 0.0 {
+                    return 0..0;
+                }
+                let start = ((viewport.min.y / *height).floor().max(0.0) as usize).min(*len);
+                let end = ((viewport.max.y / *height).ceil().max(0.0) as usize).min(*len);
+                start.saturating_sub(1)..(end + 1).min(*len)
+            }
+            Self::Variable {
+                offsets, heights, ..
+            } => {
+                let len = offsets.len();
+                if len == 0 {
+                    return 0..0;
+                }
+                let mut lo = 0;
+                let mut hi = len;
+                while lo < hi {
+                    let mid = lo + (hi - lo) / 2;
+                    if offsets[mid] + heights[mid] <= viewport.min.y {
+                        lo = mid + 1;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let start = lo;
+                let end =
+                    start + offsets[start..].partition_point(|&offset| offset < viewport.max.y);
+                // Lay out one extra row on either side of the viewport (matching
+                // `ScrollArea::show_rows`), so Tab / Shift+Tab can focus the next
+                // off-screen row and scroll it into view.
+                start.saturating_sub(1)..(end + 1).min(len)
+            }
+        }
+    }
+
+    fn scroll_offset(&self, current: f32, viewport_height: f32, row: usize) -> f32 {
+        let (top, bottom) = match self {
+            Self::Uniform { height, .. } => {
+                let top = row as f32 * *height;
+                (top, top + *height)
+            }
+            Self::Variable {
+                offsets, heights, ..
+            } => (offsets[row], offsets[row] + heights[row]),
+        };
+        if top < current {
+            top
+        } else if bottom > current + viewport_height {
+            (bottom - viewport_height).max(0.0)
+        } else {
+            current
+        }
+    }
+}
+
+fn row_layout<'a>(app: &App, chats: impl ExactSizeIterator<Item = &'a Chat>) -> RowLayout {
+    let len = chats.len();
+    let mut offsets: Option<Vec<f32>> = None;
+    let mut heights: Option<Vec<f32>> = None;
+    let mut cursor = 0.0;
+    for (index, chat) in chats.enumerate() {
+        let height = row_height_for(app, chat);
+        if height != theme::ROW_HEIGHT && offsets.is_none() {
+            let mut off = Vec::with_capacity(len);
+            let mut hts = Vec::with_capacity(len);
+            for i in 0..index {
+                off.push(i as f32 * theme::ROW_HEIGHT);
+                hts.push(theme::ROW_HEIGHT);
+            }
+            offsets = Some(off);
+            heights = Some(hts);
+        }
+        if let (Some(off), Some(hts)) = (&mut offsets, &mut heights) {
+            off.push(cursor);
+            hts.push(height);
+        }
+        cursor += height;
+    }
+    match (offsets, heights) {
+        (Some(offsets), Some(heights)) => RowLayout::Variable {
+            offsets,
+            heights,
+            total: cursor,
+        },
+        _ => RowLayout::Uniform {
+            len,
+            height: theme::ROW_HEIGHT,
+        },
+    }
 }
 
 /// Returns the smallest offset that fully reveals a fixed-height row.
@@ -1325,25 +1405,6 @@ fn row_scroll_offset(
 ) -> f32 {
     let top = row as f32 * (row_height + spacing);
     let bottom = top + row_height;
-    if top < current {
-        top
-    } else if bottom > current + viewport_height {
-        (bottom - viewport_height).max(0.0)
-    } else {
-        current
-    }
-}
-
-/// Returns the smallest offset that fully reveals a variable-height row.
-fn row_scroll_offset_var(
-    current: f32,
-    viewport_height: f32,
-    row: usize,
-    offsets: &[f32],
-    heights: &[f32],
-) -> f32 {
-    let top = offsets[row];
-    let bottom = top + heights[row];
     if top < current {
         top
     } else if bottom > current + viewport_height {

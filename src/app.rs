@@ -3091,6 +3091,28 @@ impl App {
             .count()
     }
 
+    /// Total unread community subgroups across all participating communities without
+    /// allocating per frame.
+    pub fn communities_unread(&self) -> usize {
+        if self.communities.is_empty() {
+            return 0;
+        }
+        self.chats
+            .iter()
+            .filter(|chat| {
+                chat.is_group()
+                    && !chat.archived
+                    && !chat.locked
+                    && !chat.left
+                    && chat.looks_unread()
+                    && self
+                        .communities
+                        .iter()
+                        .any(|c| c.subgroups.iter().any(|sg| sg.id == chat.id))
+            })
+            .count()
+    }
+
     /// Whether a chat wears a label id.
     pub fn chat_wears(&self, chat: &Chat, label: &str) -> bool {
         chat.labels.iter().any(|worn| worn == label)
