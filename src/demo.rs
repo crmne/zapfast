@@ -20983,73 +20983,107 @@ mod tests {
         assert!(!app.scroll_to_bottom, "a wheel releases the pin");
     }
 
+    /// Whether a piece of text was painted where it can be seen, not just
+    /// laid out behind the clip.
+    fn shown(shapes: &[egui::epaint::ClippedShape], needle: &str) -> bool {
+        shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Text(text)
+                if text.galley.text().contains(needle)
+                    && clipped.clip_rect.contains(text.pos + egui::vec2(1.0, 1.0)))
+        })
+    }
+
+    /// Opens a chat of 60 long rows whose newest rows are `unread` incoming
+    /// messages, and settles it.
+    fn opened_with_unread(unread: u32) -> (App, egui::Context, String) {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.typing.clear();
+        let chat = sample_ids()[0].to_owned();
+        let when = crate::util::now();
+        {
+            let conversation = app.conversations.get_mut(&chat).expect("open chat");
+            let template = conversation.messages.last().expect("a message").clone();
+            conversation.messages.clear();
+            for n in 0..60i64 {
+                let mut row = template.clone();
+                row.id = format!("backlog-{n}");
+                row.from_me = n % 2 == 0;
+                row.reactions.clear();
+                row.quoted = None;
+                row.timestamp = when - (60 - n);
+                row.content = Content::text(format!("Backlog line {n} with a few words"));
+                conversation.messages.push(row);
+            }
+            conversation.messages.push(message(
+                &chat,
+                "backlog-last",
+                true,
+                when + 1,
+                Content::text("The newest message"),
+            ));
+        }
+        for row in &mut app.chats {
+            row.unread = if row.id == chat { unread } else { 0 };
+        }
+        app.unread_divider = None;
+        app.open_chat = None;
+        app.actions
+            .push(crate::model::Action::OpenChat(chat.clone()));
+        for _ in 0..5 {
+            let _ = frame_sized(&mut app, &ctx, 780.0, Vec::new());
+        }
+        (app, ctx, chat)
+    }
+
+    /// The chip the divider draws, as the interface spells it.
+    fn unread_label(app: &App, count: u32) -> String {
+        crate::i18n::ngettext(app.locale, "{} unread message", "{} unread messages", count)
+            .replace("{}", &count.to_string())
+    }
+
     /// #1070: a chat opened with more unread messages than the view holds
     /// lands at its end, where the conversation left off, instead of in the
-    /// middle of its history at the unread divider. A short unread run still
-    /// opens on its divider, as #82 asked.
+    /// middle of its history at the unread divider.
     #[test]
     fn a_long_unread_backlog_opens_the_chat_at_its_end() {
-        fn shown(shapes: &[egui::epaint::ClippedShape], needle: &str) -> bool {
-            shapes.iter().any(|clipped| {
-                matches!(&clipped.shape, egui::Shape::Text(text)
-                    if text.galley.text().contains(needle)
-                        && clipped.clip_rect.contains(text.pos + egui::vec2(1.0, 1.0)))
-            })
-        }
-        let mut opened = |unread: u32| {
-            let mut app = app();
-            let ctx = egui::Context::default();
-            app.attach(&ctx);
-            app.typing.clear();
-            let chat = sample_ids()[0].to_owned();
-            let when = crate::util::now();
-            {
-                let conversation = app.conversations.get_mut(&chat).expect("open chat");
-                let template = conversation.messages.last().expect("a message").clone();
-                conversation.messages.clear();
-                for n in 0..60i64 {
-                    let mut row = template.clone();
-                    row.id = format!("backlog-{n}");
-                    row.from_me = n % 2 == 0;
-                    row.reactions.clear();
-                    row.quoted = None;
-                    row.timestamp = when - (60 - n);
-                    row.content = Content::text(format!("Backlog line {n} with a few words"));
-                    conversation.messages.push(row);
-                }
-                conversation.messages.push(message(
-                    &chat,
-                    "backlog-last",
-                    true,
-                    when + 1,
-                    Content::text("The newest message"),
-                ));
-            }
-            for row in &mut app.chats {
-                row.unread = if row.id == chat { unread } else { 0 };
-            }
-            app.unread_divider = None;
-            app.open_chat = None;
-            app.actions.push(crate::model::Action::OpenChat(chat));
-            for _ in 0..5 {
-                let _ = frame_sized(&mut app, &ctx, 780.0, Vec::new());
-            }
-            let shapes = frame_sized(&mut app, &ctx, 780.0, Vec::new());
-            (app, shapes)
-        };
-        // More unread than a screen: open where the conversation left off.
-        let (app, shapes) = opened(30);
+        let (mut app, ctx, _) = opened_with_unread(30);
+        let shapes = frame_sized(&mut app, &ctx, 780.0, Vec::new());
         assert!(app.at_bottom, "opens at the end");
         assert!(
             shown(&shapes, "The newest message"),
             "the newest message is on screen"
         );
-        // A couple of unread messages: the divider still takes the view.
-        let (app, _) = opened(2);
-        assert!(
-            !app.scroll_to_bottom,
-            "a short unread run still lands on its divider"
-        );
+    }
+
+    /// A short unread run still opens on its divider, as #82 asked: a couple
+    /// of unread messages, and the singular one, show their chip.
+    #[test]
+    fn a_short_unread_run_opens_on_its_divider() {
+        for count in [1, 2] {
+            let (mut app, ctx, _) = opened_with_unread(count);
+            let shapes = frame_sized(&mut app, &ctx, 780.0, Vec::new());
+            let label = unread_label(&app, count);
+            assert!(shown(&shapes, &label), "the divider shows {label:?}");
+            assert!(
+                !app.scroll_to_bottom,
+                "the divider took the view from the end"
+            );
+        }
+    }
+
+    /// Reopening the chat already on screen goes back to its end, the divider
+    /// it landed on earlier being settled.
+    #[test]
+    fn reopening_the_same_chat_returns_to_its_end() {
+        let (mut app, ctx, chat) = opened_with_unread(2);
+        assert!(!app.scroll_to_bottom, "the divider took the view");
+        app.actions.push(crate::model::Action::OpenChat(chat));
+        for _ in 0..10 {
+            let _ = frame_sized(&mut app, &ctx, 780.0, Vec::new());
+        }
+        assert!(app.at_bottom, "the reopened chat is at its end");
     }
 
     #[test]
