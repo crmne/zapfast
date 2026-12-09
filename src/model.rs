@@ -3115,6 +3115,11 @@ pub enum Action {
     DismissToast(usize),
     /// Starts a reply to a message in the open chat.
     Reply(String),
+    SwipeReply {
+        account: AccountId,
+        chat: ChatId,
+        message: String,
+    },
     /// Opens the group sender's direct chat with this message quoted.
     ReplyPrivately {
         chat: ChatId,
