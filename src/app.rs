@@ -7868,7 +7868,15 @@ impl App {
         // (a shortcut it took itself, a gesture), it is put back here rather
         // than leaving the window zoomed with the settings saying otherwise
         // until a restart (#1008). A call with the zoom already in place is a
-        // no-op.
+        // no-op. The line is logged only when the two differ, so the next
+        // report of a stray zoom shows what changed it, never once a frame.
+        let zoom = ctx.zoom_factor();
+        if zoom != self.settings.zoom {
+            log::info!(
+                "interface zoom {zoom} differs from the setting {}; applying the setting",
+                self.settings.zoom
+            );
+        }
         ctx.set_zoom_factor(self.settings.zoom);
         // winit reports no system theme on Linux, so "Follow system" falls
         // back to what the desktop portal says, for our palette and egui's
@@ -20858,8 +20866,7 @@ mod tests {
         let mut app = app();
         let ctx = egui::Context::default();
         let frame = |app: &mut App| {
-            let mut output =
-                ctx.run_ui(egui::RawInput::default(), |ui| app.apply_theme(ui.ctx()));
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.apply_theme(ui.ctx()));
             output.textures_delta.clear();
         };
         frame(&mut app);
