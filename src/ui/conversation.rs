@@ -2763,6 +2763,8 @@ struct View<'a> {
     chat: &'a Chat,
     me: Option<&'a str>,
     auto_download: bool,
+    /// Whether the phone is asked for history without the reader asking.
+    history_prefetch: bool,
     connected: bool,
     account_receipts_off: bool,
     poll_voting: &'a HashSet<(ChatId, String)>,
@@ -3240,6 +3242,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         chat,
         me: app.me.as_deref(),
         auto_download: app.account().settings.auto_download,
+        history_prefetch: app.account().settings.history_prefetch,
         connected: app.link.is_connected(),
         account_receipts_off: app.account_receipts_off,
         poll_voting: &app.poll_voting,
@@ -3630,7 +3633,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                     if under > 0.0 {
                         ui.add_space(under);
                     }
-                    top_of_history(ui, view.locale, &palette, &conversation, chat, &mut actions);
+                    top_of_history(ui, &view, &conversation, &mut actions);
                     let mut previous: Option<&Message> = None;
                     let mut day_separator_top = f32::NEG_INFINITY;
                     // The pin notices still to place, in time order. Each one
@@ -4731,12 +4734,12 @@ fn floating_circle(ui: &egui::Ui, palette: &Palette, rect: Rect, hovered: bool) 
 /// Loading state above the oldest visible message.
 fn top_of_history(
     ui: &mut egui::Ui,
-    locale: crate::i18n::Locale,
-    palette: &Palette,
+    view: &View<'_>,
     conversation: &Conversation,
-    _chat: &Chat,
-    _actions: &mut [Action],
+    actions: &mut Vec<Action>,
 ) {
+    let palette = view.palette;
+    let locale = view.locale;
     ui.vertical_centered(|ui| {
         if !conversation.complete {
             if conversation.loading_older {
@@ -4770,11 +4773,48 @@ fn top_of_history(
                     palette,
                     &crate::i18n::gettext(locale, "No messages here yet"),
                 );
+                ui.add_space(6.0);
+                phone_history_link(ui, view, conversation, actions);
             }
         } else {
             ui.add_space(6.0);
+            phone_history_link(ui, view, conversation, actions);
         }
     });
+}
+
+/// Whether the top of the transcript offers the reader a link to ask the
+/// phone: with Fetch older history off nothing asks on its own, and an empty
+/// or short chat has nothing to scroll (#842).
+fn phone_history_link_offered(
+    history_prefetch: bool,
+    connected: bool,
+    conversation: &Conversation,
+) -> bool {
+    !history_prefetch && connected && !conversation.fetching_phone && !conversation.phone_exhausted
+}
+
+/// Without Fetch older history, an empty or short chat does not ask the phone
+/// on its own and cannot be scrolled to the top, so the reader asks here.
+fn phone_history_link(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    conversation: &Conversation,
+    actions: &mut Vec<Action>,
+) {
+    if !phone_history_link_offered(view.history_prefetch, view.connected, conversation) {
+        return;
+    }
+    if theme::link(
+        ui,
+        crate::i18n::gettext(view.locale, "Load older messages from your phone"),
+        theme::regular(12.5),
+        view.palette.accent,
+    )
+    .clicked()
+    {
+        actions.push(Action::FetchOlder(view.chat.id.clone()));
+    }
 }
 
 /// Live chat activity with stacked avatars, typing dots, and a recording icon.
@@ -7684,6 +7724,7 @@ pub(crate) fn list_menu(
         chat,
         me: app.me.as_deref(),
         auto_download: app.settings.auto_download,
+        history_prefetch: app.account().settings.history_prefetch,
         connected: app.link.is_connected(),
         poll_voting: &app.poll_voting,
         interactive_pending: &app.interactive_sending,
@@ -14255,6 +14296,7 @@ END:VCARD"
             chat: &chat,
             me: None,
             auto_download: app.settings.auto_download,
+            history_prefetch: false,
             connected: false,
             poll_voting: &app.poll_voting,
             interactive_pending: &app.interactive_sending,
@@ -14283,6 +14325,36 @@ END:VCARD"
             pin_notices: &[],
         };
         check(&view);
+    }
+
+    /// With Fetch older history off, the top of the transcript offers the
+    /// reader a link to ask the phone, since nothing asks on its own (#842).
+    #[test]
+    fn the_phone_history_link_stands_in_for_the_automatic_request() {
+        let mut conversation = Conversation {
+            complete: true,
+            ..Conversation::default()
+        };
+        assert!(phone_history_link_offered(false, true, &conversation));
+        assert!(
+            !phone_history_link_offered(true, true, &conversation),
+            "the prefetch asks by itself"
+        );
+        assert!(
+            !phone_history_link_offered(false, false, &conversation),
+            "a disconnected phone is not asked"
+        );
+        conversation.fetching_phone = true;
+        assert!(
+            !phone_history_link_offered(false, true, &conversation),
+            "one request at a time"
+        );
+        conversation.fetching_phone = false;
+        conversation.phone_exhausted = true;
+        assert!(
+            !phone_history_link_offered(false, true, &conversation),
+            "the phone has nothing older"
+        );
     }
 
     #[test]
