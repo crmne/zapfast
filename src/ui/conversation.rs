@@ -5422,12 +5422,25 @@ fn begin_swipes(ui: &egui::Ui) {
             .is_some_and(|(horizontal, _)| horizontal)
     });
     let pointer_key = swipe_id().with("pointer");
+    let nr = ui.ctx().cumulative_frame_nr();
     let previous_pos = ui
         .ctx()
-        .data(|data| data.get_temp::<egui::Pos2>(pointer_key));
+        .data(|data| data.get_temp::<(u64, egui::Pos2)>(pointer_key))
+        .filter(|(seen, _)| nr.saturating_sub(*seen) <= 1)
+        .map(|(_, pos)| pos);
     let (mut events, final_pos) = ui.input(|input| {
         let mut events = Vec::new();
-        let mut pos = previous_pos;
+        // The pointer may have moved while a different view occupied the window.
+        let mut pos = if input.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::PointerMoved(_) | egui::Event::PointerGone
+            )
+        }) {
+            previous_pos
+        } else {
+            input.pointer.hover_pos()
+        };
         for event in &input.events {
             match event {
                 egui::Event::PointerMoved(at) => pos = Some(*at),
@@ -5456,9 +5469,9 @@ fn begin_swipes(ui: &egui::Ui) {
     }
     ui.ctx().data_mut(|data| {
         if let Some(pos) = final_pos {
-            data.insert_temp(pointer_key, pos);
+            data.insert_temp(pointer_key, (nr, pos));
         } else {
-            data.remove::<egui::Pos2>(pointer_key);
+            data.remove::<(u64, egui::Pos2)>(pointer_key);
         }
         data.insert_temp(
             swipe_id().with("frame"),
@@ -13990,6 +14003,35 @@ END:VCARD"
             );
             assert!(matches!(&actions[..], [Action::Reply(id)] if id == "a"));
         });
+    }
+
+    #[test]
+    fn a_swipe_uses_the_pointer_position_after_leaving_the_conversation() {
+        let ctx = egui::Context::default();
+        let a = pos2(24.0, 24.0);
+        let b = pos2(24.0, 84.0);
+        for (events, visible) in [
+            (vec![egui::Event::PointerMoved(a)], true),
+            (vec![egui::Event::PointerMoved(b)], false),
+            (vec![wheel_phase(egui::TouchPhase::Start, 0.0, 0.0)], true),
+        ] {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                if visible {
+                    begin_swipes(ui);
+                    let frame = ctx
+                        .data(|d| d.get_temp::<SwipeFrame>(swipe_id().with("frame")))
+                        .unwrap();
+                    if let Some(event) = frame.events.first() {
+                        assert_eq!(event.pos, Some(b));
+                    }
+                }
+            });
+            output.textures_delta.clear();
+        }
     }
 
     #[test]
