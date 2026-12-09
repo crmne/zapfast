@@ -8,7 +8,7 @@ msgstr ""
 "Report-Msgid-Bugs-To: https://github.com/crmne/zapfast/issues/new?template=tra"
 "nslation.yml\n"
 "POT-Creation-Date: 2026-11-01 20:11+0100\n"
-"PO-Revision-Date: 2026-12-08 19:17-0700\n"
+"PO-Revision-Date: 2026-12-08 21:42-0700\n"
 "Last-Translator: techmanwalker <lito.15@proton.me>\n"
 "Language-Team: Spanish <kde-i18n-doc@kde.org>\n"
 "Language: es\n"
@@ -486,7 +486,7 @@ msgstr "Marcar como no leído"
 
 #: src/ui/chats.rs:2109 src/ui/conversation.rs:673
 msgid "Unpin"
-msgstr "No fijar"
+msgstr "Dejar de fijar"
 
 #: src/ui/chats.rs:2111 src/ui/conversation.rs:675
 msgid "Pin to top"
@@ -550,10 +550,7 @@ msgstr "8 horas"
 
 #: src/ui/chats.rs:2317
 msgid "1 week"
-msgstr ""
-"1 semana                                                                      "
-"                                                                              "
-"                                  "
+msgstr "1 semana"
 
 #: src/ui/chats.rs:2320
 msgid "Always"
@@ -971,7 +968,7 @@ msgstr "Guardar todo…"
 
 #: src/ui/conversation.rs:9260 src/ui/conversation.rs:10328
 msgid "Download failed. Click to retry."
-msgstr "No se pudo descargat. Pulsa para reintentar."
+msgstr "No se pudo descargar. Pulsa para reintentar."
 
 #: src/ui/conversation.rs:9403 src/ui/dialogs.rs:225
 msgid "Sending reply…"
@@ -1092,7 +1089,7 @@ msgid ""
 "locks it again."
 msgstr ""
 "Escribe tu código local de ZapFast. Salir de la pestaña Chats restringidos "
-"la vuelve a bloquear."
+"o cerrar la ventana la vuelve a bloquear."
 
 #: src/ui/dialogs.rs:374
 msgid "Local code"
@@ -1138,8 +1135,8 @@ msgstr ""
 "normal de chats, de la búsqueda, de los contadores de no leídos y de las "
 "notificaciones. El estado de restricción también se sincroniza con tu teléfono"
 ". "
-"Abre la pestaña de chats restringidos con un código local e independiente de "
-"ZapFast para leerlo."
+"Abre la pestaña de chats restringidos con un código local de ZapFast "
+"independiente del de tu teléfono para leerlo."
 
 #: src/ui/dialogs.rs:489
 msgid "New chat"
@@ -2601,7 +2598,7 @@ msgid ""
 "Saved {path}. Messages: {messages}; attachments: {files}; unavailable: "
 "{missing}."
 msgstr ""
-"Se guardó {path}. Mensajes: {messages}; adjuntos: {files; no disponibles: "
+"Se guardó {path}. Mensajes: {messages}; adjuntos: {files}; no disponibles: "
 "{missing}."
 
 #: src/app.rs:4499
@@ -2740,8 +2737,8 @@ msgstr "El enlace antiguo ya no funciona. Aquí está uno nuevo."
 #, rust-format
 msgid "{count} person added to the group"
 msgid_plural "{count} people added to the group"
-msgstr[0] "Se añadió {} persona al grupo"
-msgstr[1] "Se añadieron {} personas al grupo"
+msgstr[0] "Se añadió {count} persona al grupo"
+msgstr[1] "Se añadieron {count} personas al grupo"
 
 #: src/app.rs:10276
 msgid "This file is no longer on this computer. Download it again."
@@ -3446,7 +3443,7 @@ msgstr "Designar como admin. del grupo"
 
 #: src/ui/info.rs:1823
 msgid "Dismiss as admin"
-msgstr "Descartar com admin."
+msgstr "Descartar como admin."
 
 #: src/ui/info.rs:1827
 msgid "Remove from group"
@@ -3837,7 +3834,7 @@ msgstr "Enviando voto…"
 
 #: src/ui/polls.rs:325
 msgid "Waiting for your phone · earlier votes may be missing"
-msgstr "Esperando a tu teléfono · los votos anteriores pueden perderse"
+msgstr "Esperando a tu teléfono · puede que falten votos anteriores"
 
 #: src/ui/polls.rs:328
 msgid "Loading earlier votes from your phone…"
@@ -3856,7 +3853,7 @@ msgstr[1] "{} votantes"
 
 #: src/ui/polls.rs:351
 msgid "Voting key unavailable · use your phone"
-msgstr "No está disponible la tecla de votación · usa tu teléfono"
+msgstr "No está disponible la clave de votación · usa tu teléfono"
 
 #: src/ui/polls.rs:358
 msgid "Reconnect to vote"
