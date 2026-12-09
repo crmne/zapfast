@@ -8,7 +8,7 @@ msgstr ""
 "Report-Msgid-Bugs-To: https://github.com/crmne/zapfast/issues/new?template=tra"
 "nslation.yml\n"
 "POT-Creation-Date: 2026-11-01 20:11+0100\n"
-"PO-Revision-Date: 2026-12-08 22:12-0700\n"
+"PO-Revision-Date: 2026-12-09 16:21-0700\n"
 "Last-Translator: techmanwalker <lito.15@proton.me>\n"
 "Language-Team: Spanish <kde-i18n-doc@kde.org>\n"
 "Language: es\n"
@@ -3228,7 +3228,7 @@ msgstr "Demasiadas contraseñas incorrectas. Inténtalo de nuevo en {seconds} s.
 
 #: src/ui/lock.rs:97
 msgid "Unlock"
-msgstr "No restringir"
+msgstr "Desbloquear"
 
 #: src/ui/lock.rs:108
 msgid "Forgot password? Unlink this computer"
