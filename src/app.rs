@@ -4594,7 +4594,23 @@ impl App {
                         .collect();
                 }
             }
-            Event::Incoming { chat, message } => self.maybe_notify(&chat, &message),
+            Event::Incoming { chat, message } => {
+                // A message ends its sender's typing state. WhatsApp stops the
+                // indicator when one is sent, but that pause can be lost, and
+                // the dots would otherwise stay up until `TYPING_TIMEOUT`. In a
+                // one-to-one chat the only possible typer is the contact,
+                // whose id may arrive in another form (a privacy id) than the
+                // message's. In a group, only the sender's state ends.
+                let group = self.chat(&chat).is_some_and(Chat::is_group);
+                if let Some(typers) = self.typing.get_mut(&chat) {
+                    if group {
+                        typers.retain(|(who, _, _)| who != &message.sender);
+                    } else {
+                        typers.clear();
+                    }
+                }
+                self.maybe_notify(&chat, &message);
+            }
             Event::Picked {
                 chat,
                 paths,
@@ -13953,6 +13969,68 @@ mod tests {
         app.tick(&egui::Context::default());
         assert!(!app.composing);
         assert_eq!(app.typing_expiry(Instant::now()), None);
+    }
+
+    /// A message ends its sender's typing state, so a lost pause does not
+    /// leave the dots up until `TYPING_TIMEOUT`.
+    #[test]
+    fn a_message_ends_its_senders_typing_state() {
+        let mut app = app();
+        let (backend, events) = Backend::detached();
+        app.backend = backend;
+        let chat = "1@s.whatsapp.net";
+        app.chats.push(Chat::new(chat.into(), "Ada".into()));
+        app.typing.insert(
+            chat.into(),
+            vec![(
+                chat.into(),
+                crate::model::ChatActivity::Typing,
+                Instant::now(),
+            )],
+        );
+        events
+            .send(Event::Incoming {
+                chat: chat.into(),
+                message: Box::new(message(chat, "m1", 1)),
+            })
+            .unwrap();
+        app.handle_events();
+        assert!(
+            app.typing_in(chat).is_empty(),
+            "the contact's message ended their typing state"
+        );
+    }
+
+    /// In a group, one member's message ends only that member's typing.
+    #[test]
+    fn a_group_message_ends_only_its_senders_typing_state() {
+        let mut app = app();
+        let (backend, events) = Backend::detached();
+        app.backend = backend;
+        let group = "123-456@g.us";
+        let (ada, grace) = ("1@s.whatsapp.net", "2@s.whatsapp.net");
+        app.chats.push(Chat::new(group.into(), "Club".into()));
+        let typer = |id: &str| {
+            (
+                id.to_owned(),
+                crate::model::ChatActivity::Typing,
+                Instant::now(),
+            )
+        };
+        app.typing
+            .insert(group.into(), vec![typer(ada), typer(grace)]);
+        let mut sent = message(group, "m2", 2);
+        sent.sender = ada.into();
+        events
+            .send(Event::Incoming {
+                chat: group.into(),
+                message: Box::new(sent),
+            })
+            .unwrap();
+        app.handle_events();
+        let typers = app.typing_in(group);
+        assert_eq!(typers.len(), 1);
+        assert_eq!(typers[0].0, grace);
     }
 
     #[test]
