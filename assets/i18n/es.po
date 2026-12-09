@@ -8,7 +8,7 @@ msgstr ""
 "Report-Msgid-Bugs-To: https://github.com/crmne/zapfast/issues/new?template=tra"
 "nslation.yml\n"
 "POT-Creation-Date: 2026-11-01 20:11+0100\n"
-"PO-Revision-Date: 2026-12-09 16:21-0700\n"
+"PO-Revision-Date: 2026-12-09 16:49-0700\n"
 "Last-Translator: techmanwalker <lito.15@proton.me>\n"
 "Language-Team: Spanish <kde-i18n-doc@kde.org>\n"
 "Language: es\n"
@@ -39,7 +39,7 @@ msgstr "Elige al menos una persona para el grupo."
 
 #: src/new_group.rs:198
 msgid "Connect to WhatsApp to create a group."
-msgstr "Conéctate a WhatsApp para crear un grupo."
+msgstr " Conéctate a WhatsApp para crear un grupo."
 
 #: src/new_group.rs:201
 msgid ""
@@ -640,7 +640,7 @@ msgstr "Negrita"
 
 #: src/ui/conversation.rs:1936
 msgid "Italic"
-msgstr "Itálica"
+msgstr "Cursiva"
 
 #: src/ui/conversation.rs:1937
 msgid "Strikethrough"
@@ -1369,7 +1369,7 @@ msgid ""
 "again: nothing is lost that way."
 msgstr ""
 "Si en cambio puedes restaurar el llavero original, elige Cancelar y luego "
-"«Try again»: así no se pierde nada."
+"«Reintentar»: así no se pierde nada."
 
 #: src/ui/dialogs.rs:1453
 msgid "Start over"
@@ -1389,7 +1389,7 @@ msgid ""
 "Everyone in this chat will see \"This message was deleted\" instead. It "
 "cannot be undone."
 msgstr ""
-"Todos en este chat verán \"Este mensaje fue eliminado\" en su lugar. No se "
+"Todos en este chat verán «Se eliminó este mensaje» en su lugar. No se "
 "puede deshacer."
 
 #: src/ui/dialogs.rs:1463
@@ -1410,10 +1410,10 @@ msgid_plural ""
 "Everyone in this chat will see \"This message was deleted\" in place of the "
 "selected messages. This cannot be undone."
 msgstr[0] ""
-"Todos en este chat verán \"Este mensaje fue eliminado\" en lugar del mensaje "
+"Todos en este chat verán «Se eliminó este mensaje» en lugar del mensaje "
 "seleccionado. No se puede deshacer."
 msgstr[1] ""
-"Todos en este chat verán \"Este mensaje fue eliminado\" en lugar de los "
+"Todos en este chat verán «Se eliminó este mensaje» en lugar de los "
 "mensajes seleccionados. No se puede deshacer."
 
 #: src/ui/dialogs.rs:1492
@@ -1468,7 +1468,7 @@ msgid ""
 "this computer. Messages stay, and attachments download again when you open "
 "them, while WhatsApp still has them."
 msgstr ""
-"Se eliminarán las fotos, los vídeos, los stickers y los archivos que "
+"Se eliminarán las fotos, los videos, los stickers y los archivos que "
 "{account} descargó en este ordenador. Los mensajes se conservan y los "
 "adjuntos se vuelven a descargar al abrirlos, mientras WhatsApp los tenga."
 
@@ -1739,7 +1739,7 @@ msgstr "Pausar otros medios al grabar o reproducir"
 
 #: src/ui/settings.rs:454
 msgid "Music and videos in other apps resume afterwards."
-msgstr "La música y los vídeos de otras apps se reanudan después."
+msgstr "La música y los videos de otras apps se reanudan después."
 
 #: src/ui/settings.rs:459 src/ui/settings.rs:468
 msgid "Keep chats archived"
@@ -1833,7 +1833,7 @@ msgstr "Contactos bloqueados"
 
 #: src/ui/settings.rs:599
 msgid "Manage"
-msgstr "Cambiar"
+msgstr "Gestionar"
 
 #: src/ui/settings.rs:615
 msgid ""
@@ -1988,7 +1988,7 @@ msgstr "Imágenes"
 
 #: src/ui/settings.rs:858 src/ui/settings.rs:1530
 msgid "Videos and GIFs"
-msgstr "Vídeos y GIF"
+msgstr "Videos y GIF"
 
 #: src/ui/settings.rs:859 src/ui/settings.rs:1536 src/ui/picker.rs:142
 msgid "Stickers"
@@ -2012,7 +2012,7 @@ msgstr "Abrir"
 
 #: src/ui/settings.rs:914 src/ui/settings.rs:941
 msgid "App lock"
-msgstr "Bloqueo de la app"
+msgstr "Bloqueo de aplicación"
 
 #: src/ui/settings.rs:917
 msgid ""
@@ -2050,15 +2050,15 @@ msgstr ""
 
 #: src/ui/settings.rs:994
 msgid "Set an app lock password"
-msgstr "Establecer la contraseña de bloqueo de aplicación"
+msgstr "Establecer contraseña de bloqueo de aplicación"
 
 #: src/ui/settings.rs:995
 msgid "Change the app lock password"
-msgstr "Cambiar la contraseña de bloqueo"
+msgstr "Cambiar la contraseña de bloqueo de aplicación"
 
 #: src/ui/settings.rs:996
 msgid "Turn off the app lock"
-msgstr "Desactivar el bloqueo de la app"
+msgstr "Desactivar el bloqueo de aplicación"
 
 #: src/ui/settings.rs:1006
 msgid "Current password"
@@ -2138,7 +2138,7 @@ msgid ""
 "Clearing them keeps your messages; attachments download again when you open "
 "them."
 msgstr ""
-"Fotos, vídeos, stickers y archivos que {account} descargó en este ordenador. "
+"Fotos, videos, stickers y archivos que {account} descargó en este ordenador. "
 "Al vaciarlos se conservan tus mensajes; los adjuntos se vuelven a descargar "
 "al abrirlos."
 
@@ -2642,7 +2642,7 @@ msgstr "No se pudieron cambiar los mensajes temporales."
 
 #: src/app.rs:4924
 msgid "Only admins can change disappearing messages."
-msgstr "Solo los administradores pueden cambiar los mensajes temporales"
+msgstr "Solo los administradores pueden cambiar los mensajes temporales."
 
 #: src/app.rs:4961
 msgid "Connect to WhatsApp to archive this chat"
@@ -2747,15 +2747,15 @@ msgstr "Este archivo ya no existe en este equipo. Descárgalo de nuevo."
 
 #: src/app.rs:10652
 msgid "App lock password saved"
-msgstr "Contraseña de restricción guardada"
+msgstr "Contraseña de bloqueo de aplicación guardada"
 
 #: src/app.rs:10660
 msgid "App lock turned off"
-msgstr "Bloqueo de la app desactivado"
+msgstr "Bloqueo de aplicación desactivado"
 
 #: src/app.rs:10794
 msgid "This video opens in your system player"
-msgstr "Este vídeo se abre en el reproductor del sistema"
+msgstr "Este video se abre en el reproductor del sistema"
 
 #: src/app.rs:11146 src/app.rs:11206
 msgid "Replied message not found"
@@ -2893,7 +2893,7 @@ msgstr "Buscar emoji"
 
 #: src/ui/picker.rs:1053
 msgid "Search GIFs via GIPHY"
-msgstr "Buscar GIFs en GIPHY"
+msgstr "Buscar GIF en GIPHY"
 
 #: src/ui/picker.rs:1070
 msgid "Searching…"
@@ -2901,7 +2901,7 @@ msgstr "Buscando…"
 
 #: src/ui/picker.rs:1157 src/ui/mod.rs:656
 msgid "Retry"
-msgstr "Volver a intentar"
+msgstr "Reintentar"
 
 #: src/ui/picker.rs:1159
 msgid "Load more"
@@ -3039,13 +3039,13 @@ msgstr "No se encontraron mensajes"
 
 #: src/ui/pane.rs:319
 msgid "Try another word or pick a different day."
-msgstr "Probá con otra palabra o elegí otro día."
+msgstr "Prueba con otra palabra o elige otro día."
 
 #: src/ui/pane.rs:346
 #, rust-format
 msgid "Only the newest {} matches are listed. Narrow the search or pick a day."
 msgstr ""
-"Solo se listan las {} coincidencias más recientes. Acotá la búsqueda o elegí "
+"Solo se listan las {} coincidencias más recientes. Acota la búsqueda o elige "
 "un día."
 
 #: src/ui/pane.rs:435
@@ -3203,7 +3203,7 @@ msgstr "Abrir fuera de ZapFast"
 
 #: src/ui/image_preview.rs:903
 msgid "Play or pause the video"
-msgstr "Reproducir o pausar el vídeo"
+msgstr "Reproducir o pausar el video"
 
 #: src/ui/lock.rs:17
 msgid "ZapFast is locked"
@@ -3242,7 +3242,7 @@ msgid ""
 msgstr ""
 "Sin la contraseña, la única forma de volver a entrar es desvincular. Esto "
 "quita el dispositivo de WhatsApp, elimina los chats guardados aquí y "
-"desactiva el bloqueo de la app. Puedes volver a vincularlo con un código "
+"desactiva el bloqueo de aplicación. Puedes volver a vincularlo con un código "
 "nuevo."
 
 #. Translators: the body of a notification that hides who wrote and
@@ -3546,8 +3546,8 @@ msgstr "Toca Menú o Ajustes, y luego Dispositivos vinculados"
 #: src/ui/login.rs:227
 msgid "Tap Link a device and point the phone at this code"
 msgstr ""
-"Toca Vincula un dispositivo y apunta la cámara del teléfono a "
-"este código"
+"Toca Vincular un dispositivo y apunta la cámara del "
+"teléfono a este código"
 
 #: src/ui/login.rs:244
 msgid "Link with phone number instead"
@@ -3762,7 +3762,7 @@ msgstr ""
 #: src/group_admin.rs:297
 #, rust-format
 msgid "The group is full. {names} could not be added."
-msgstr "Este grupo está lleno. No se pudo añadir a {names}"
+msgstr "El grupo está lleno. No se pudo añadir a {names}."
 
 #: src/group_admin.rs:298
 #, rust-format
@@ -3777,7 +3777,7 @@ msgstr "{name} es el nuevo admin. del grupo."
 #: src/group_admin.rs:309
 #, rust-format
 msgid "{name} is no longer a group admin."
-msgstr "{name} ya no es el admin. del grupo."
+msgstr "{name} ya no es admin. del grupo."
 
 #: src/group_admin.rs:310
 #, rust-format
@@ -3923,8 +3923,8 @@ msgid ""
 "Finish any unsent messages or recordings before restarting. ZapFast will "
 "briefly disconnect, then reconnect automatically."
 msgstr ""
-"Termina cualquier mensaje o grabación sin enviar antes de reinicar. ZapFast "
-"se desconectará brevemente, y se volverá a conectar."
+"Termina cualquier mensaje o grabación sin enviar antes de reiniciar. ZapFast "
+"se desconectará brevemente y se volverá a conectar."
 
 #: src/ui/update.rs:121
 msgid "Restart to update"
