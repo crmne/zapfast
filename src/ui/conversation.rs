@@ -3303,7 +3303,11 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
             unread_divider_message(&conversation.messages, divider.count)
                 .map(|message| (message.id.clone(), divider.count, divider.placed))
         });
-    let mut divider_placed = false;
+    // Where the divider would scroll the view to, decided once the rows below
+    // it are laid out; and whether it was left alone because it is far from
+    // the end.
+    let mut divider_target: Option<egui::Rect> = None;
+    let mut divider_skipped = false;
     let selection: Option<Vec<String>> = app
         .selection
         .as_ref()
@@ -3325,8 +3329,9 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     // below, or the first one when it is above them all.
     let mut swept_to: Option<&str> = None;
     let mut first_row: Option<&str> = None;
-    let scroll_to_bottom =
-        app.scroll_to_bottom && divider.as_ref().is_none_or(|(.., placed)| *placed);
+    // A divider within the view still takes it below, once the rows are
+    // laid out; a long unread backlog leaves the chat at its end instead.
+    let scroll_to_bottom = app.scroll_to_bottom;
     // The message a quote or search result jumped to flashes once in view.
     let jump = app
         .jump_highlight
@@ -3812,11 +3817,9 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                         .inner;
                                     if !placed && view.anchor.is_none() {
                                         // Clear of the header that may lie over the top.
-                                        ui.scroll_to_rect(
+                                        divider_target = Some(
                                             response.rect.with_min_y(response.rect.top() - under),
-                                            Some(Align::Min),
                                         );
-                                        divider_placed = true;
                                     }
                                     ui.add_space(4.0);
                                 }
@@ -4363,12 +4366,26 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                         typing_bubble(ui, &view, &typing);
                     }
                     ui.add_space(4.0);
+                    // The divider is worth landing on only while what it marks
+                    // fits the view. With more unread than a screen, scrolling
+                    // there would open the chat in the middle of its history,
+                    // away from where the conversation left off (#1070), so
+                    // the chat opens at its end instead.
+                    if let Some(target) = divider_target {
+                        if ui.cursor().min.y - target.top() <= viewport.height() {
+                            ui.scroll_to_rect(target, Some(Align::Min));
+                            divider_placed = true;
+                        } else {
+                            divider_skipped = true;
+                        }
+                    }
                     // An explicit jump (Ctrl+End, or the return-to-bottom
                     // button) wins over a message bubble's retained keyboard
                     // focus; other triggers still defer to it, so an
                     // automatic pin does not pull the view away from what a
                     // keyboard-navigating reader is looking at.
                     if scroll_to_bottom
+                        && !divider_placed
                         && (scroll_forced || hold_bottom || !keyboard_navigation.get())
                         && view.reaction.is_none()
                     {
@@ -4576,7 +4593,9 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     {
         app.scroll_to_bottom = false;
     }
-    if divider_placed {
+    // Either way the divider is settled: landed on, or left above the view
+    // while the chat opened at its end. It is not tried again.
+    if divider_placed || divider_skipped {
         if let Some(divider) = app
             .unread_divider
             .as_mut()
@@ -4584,6 +4603,8 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         {
             divider.placed = true;
         }
+    }
+    if divider_placed {
         app.scroll_to_bottom = false;
     }
     if let Some(jump) = &mut app.jump_highlight
