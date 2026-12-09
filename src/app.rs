@@ -677,6 +677,7 @@ pub struct App {
     pub(crate) pending_view_once: bool,
     /// The next identity to give a staged attachment.
     next_pending_id: AttachmentId,
+    compression: Option<Compression>,
     /// Whether the composer plus menu is open or closing.
     pub composer_tools_open: bool,
     /// In-chat audio player.
@@ -1136,26 +1137,45 @@ pub enum Pending {
 /// in when the work started.
 pub type AttachmentId = u64;
 
+/// A ZIP copy in flight. The source is kept so clearing the media cache can
+/// put the original back if it is still there.
+struct Compression {
+    target: AttachmentId,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    source: std::path::PathBuf,
+    document: bool,
+}
+
+/// The file a ZIP copy replaced, kept with the staged attachment so a parked
+/// draft carries the same recovery information.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ZipOriginal {
+    path: std::path::PathBuf,
+    document: bool,
+}
+
 /// One attachment in the strip, with the identity it keeps while it is staged.
 pub struct Staged {
     pub id: AttachmentId,
     pub item: Pending,
     /// Bounded pixels retained so a replacement window can upload them again.
     pub preview: Option<std::sync::Arc<egui::ColorImage>>,
+    zip_original: Option<ZipOriginal>,
 }
 
 impl App {
     /// Stages an attachment and answers with the identity the backend names
     /// when it is done with it.
     pub fn stage(&mut self, item: Pending) -> AttachmentId {
-        let staged = self.prepare_staged(item);
+        let staged = self.prepare_staged(item, None);
         let id = staged.id;
         self.pending.push(staged);
         id
     }
 
     /// Give a new attachment its identity and queue any expensive preview work.
-    fn prepare_staged(&mut self, item: Pending) -> Staged {
+    /// A refused ZIP copy comes back with the path and kind it replaced.
+    fn prepare_staged(&mut self, item: Pending, zip_original: Option<ZipOriginal>) -> Staged {
         let id = self.next_attachment_id();
         if let Pending::Picture {
             width,
@@ -1177,6 +1197,7 @@ impl App {
             id,
             item,
             preview: None,
+            zip_original,
         }
     }
 
@@ -1232,6 +1253,113 @@ impl App {
         }
         self.picture_origins.retain(|id, _| live.contains(id));
         self.picture_applying.retain(|id, _| live.contains(id));
+        if self
+            .compression
+            .as_ref()
+            .is_some_and(|compression| self.staged_at(compression.target).is_none())
+        {
+            self.cancel_compression();
+        }
+    }
+
+    pub(crate) fn compressing(&self, target: AttachmentId) -> bool {
+        self.compression
+            .as_ref()
+            .is_some_and(|compression| compression.target == target)
+    }
+
+    pub(crate) fn compression_in_progress(&self) -> bool {
+        self.compression.is_some()
+    }
+
+    fn cancel_compression(&mut self) {
+        if let Some(compression) = self.compression.take() {
+            compression
+                .cancelled
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// Clearing an account's media cache can delete a staged ZIP copy. Put
+    /// the file it came from back when that file survived, and drop the staged
+    /// attachment when it did not. The visible composer and its in-flight copy
+    /// are reconciled only for a live event; every event still reconciles that
+    /// account's parked drafts, without touching another account's composer.
+    fn reconcile_zip_copies_after_cache_clear(&mut self, live: bool) -> (usize, usize) {
+        if live {
+            self.cancel_compression();
+        }
+
+        fn restore(staged: &mut Staged) -> Option<bool> {
+            staged.zip_original.as_ref()?;
+            // A failed clear can leave the ZIP copy in place. Keep that staged
+            // attachment as it is, even when its original is gone.
+            let copy = match &staged.item {
+                Pending::File(path) | Pending::Document(path) => path,
+                Pending::Picture { .. } => return None,
+            };
+            if copy.is_file() {
+                return None;
+            }
+            let original = staged.zip_original.take()?;
+            if !original.path.is_file() {
+                return Some(false);
+            }
+            staged.item = if original.document {
+                Pending::Document(original.path)
+            } else {
+                Pending::File(original.path)
+            };
+            staged.preview = None;
+            Some(true)
+        }
+
+        let mut restored = 0;
+        let mut dropped = 0;
+        if live {
+            let mut index = 0;
+            while index < self.pending.len() {
+                match restore(&mut self.pending[index]) {
+                    Some(true) => {
+                        restored += 1;
+                        index += 1;
+                    }
+                    Some(false) => {
+                        self.pending.remove(index);
+                        dropped += 1;
+                    }
+                    None => index += 1,
+                }
+            }
+            self.pending_view_once &= !self.pending.is_empty();
+        }
+
+        let mut empty = Vec::new();
+        for (chat, draft) in &mut self.attachment_drafts {
+            let mut index = 0;
+            while index < draft.pending.len() {
+                match restore(&mut draft.pending[index]) {
+                    Some(true) => {
+                        restored += 1;
+                        index += 1;
+                    }
+                    Some(false) => {
+                        draft.pending.remove(index);
+                        dropped += 1;
+                    }
+                    None => index += 1,
+                }
+            }
+            draft.view_once &= !draft.pending.is_empty();
+            if draft.pending.is_empty() && draft.quoting.is_none() {
+                empty.push(chat.clone());
+            }
+        }
+        for chat in empty {
+            self.attachment_drafts.remove(&chat);
+        }
+        self.forget_unstaged_pictures();
+        (restored, dropped)
     }
 }
 
@@ -1243,6 +1371,32 @@ pub struct ComposerMention {
 }
 
 impl Pending {
+    pub(crate) fn zip_source(&self) -> Option<&std::path::Path> {
+        self.zip_copy_source().map(|(path, _)| path)
+    }
+
+    /// The path to compress and whether it was staged as a document. The flag
+    /// lets a cache clear restore the same kind of staged attachment.
+    fn zip_copy_source(&self) -> Option<(&std::path::Path, bool)> {
+        match self {
+            Self::File(path)
+                if !path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) =>
+            {
+                Some((path, false))
+            }
+            Self::Document(path)
+                if !path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) =>
+            {
+                Some((path, true))
+            }
+            _ => None,
+        }
+    }
+
     /// Whether the composer can preview the file as an image.
     pub fn is_picture_file(path: &std::path::Path) -> bool {
         mime_guess2::from_path(path)
@@ -1737,6 +1891,7 @@ impl App {
             pending: Vec::new(),
             pending_view_once: false,
             next_pending_id: 0,
+            compression: None,
             composer_tools_open: false,
             player: Player::new(waker.clone()),
             video: crate::video::Player::new(waker.clone()),
@@ -2233,6 +2388,9 @@ impl App {
         let Some(index) = self.accounts.iter().position(|account| account.id == id) else {
             return;
         };
+        if index == self.active {
+            self.cancel_compression();
+        }
         if self.accounts.len() <= 1 {
             self.accounts[index].backend.send(Command::Unlink);
             return;
@@ -4113,10 +4271,56 @@ impl App {
 
     fn apply_backend_event(&mut self, event: Event, live: bool) {
         match event {
+            Event::AttachmentCompressed {
+                chat,
+                target,
+                cancelled,
+                result,
+            } => {
+                if live
+                    && self.open_chat.as_deref() == Some(chat.as_str())
+                    && self.compression.as_ref().is_some_and(|compression| {
+                        compression.target == target
+                            && std::sync::Arc::ptr_eq(&compression.cancelled, &cancelled)
+                    })
+                    && let Some(at) = self.staged_at(target)
+                {
+                    let compression = self
+                        .compression
+                        .take()
+                        .expect("the checked copy is still in flight");
+                    match result {
+                        Ok(Some(copy)) => {
+                            let _ = copy.dir.keep();
+                            self.pending[at].zip_original = Some(ZipOriginal {
+                                path: compression.source,
+                                document: compression.document,
+                            });
+                            self.pending[at].item = Pending::Document(copy.path);
+                            self.pending[at].preview = None;
+                            self.picture_origins.remove(&target);
+                            let text =
+                                crate::i18n::gettext(self.locale, "ZIP copy: {before} to {after}")
+                                    .replace("{before}", &crate::util::bytes(copy.before))
+                                    .replace("{after}", &crate::util::bytes(copy.after));
+                            self.toast(text);
+                        }
+                        Ok(None) => self.toast(crate::i18n::gettext(
+                            self.locale,
+                            "ZIP would not make this file smaller. Kept the original.",
+                        )),
+                        Err(()) => self.toast_error(crate::i18n::gettext(
+                            self.locale,
+                            "Could not create a ZIP copy. Kept the original.",
+                        )),
+                    }
+                }
+            }
             Event::StorageStats {
                 stats,
                 token,
                 cleared,
+                clear_token,
             } => {
                 if cleared {
                     // The files are gone whichever measurement this answers:
@@ -4128,15 +4332,34 @@ impl App {
                             message.content.forget_files_in(&dir);
                         }
                     }
+                    let (restored, dropped) = self.reconcile_zip_copies_after_cache_clear(live);
                     if live {
                         let done = crate::i18n::gettext(self.locale, "Media cache cleared");
                         self.toast(done.into_owned());
+                        if restored > 0 {
+                            self.toast(
+                                crate::i18n::gettext(
+                                    self.locale,
+                                    "A ZIP copy was removed with the cache. The original file is staged again.",
+                                )
+                                .into_owned(),
+                            );
+                        }
+                        if dropped > 0 {
+                            self.toast_error(
+                                crate::i18n::gettext(
+                                    self.locale,
+                                    "A ZIP copy and its original were removed with the cache, so the attachment was dropped.",
+                                )
+                                .into_owned(),
+                            );
+                        }
                     }
                 }
+                if clear_token.is_some_and(|token| token == self.storage_clear_token) {
+                    self.storage_clearing = false;
+                }
                 if token == self.storage_token {
-                    if cleared {
-                        self.storage_clearing = false;
-                    }
                     // A failed measurement leaves the last numbers in place.
                     if stats.is_some() {
                         self.storage_stats = stats;
@@ -4428,6 +4651,7 @@ impl App {
                     if self.chat(&open).is_none_or(|chat| chat.locked) {
                         if live {
                             self.invalidate_composer_undo();
+                            self.cancel_compression();
                         }
                         self.open_chat = None;
                     } else if self
@@ -5726,6 +5950,7 @@ impl App {
                 self.status_posting = None;
                 self.status_pick_token += 1;
                 if live {
+                    self.cancel_compression();
                     self.pending.clear();
                     self.pending_view_once = false;
                     self.reply_to = None;
@@ -6357,6 +6582,7 @@ impl App {
             }
             Unsent::Files {
                 paths,
+                zip_originals,
                 documents,
                 view_once,
                 caption,
@@ -6366,7 +6592,15 @@ impl App {
                 } else {
                     Pending::File
                 };
-                self.restore_attachments(&chat, paths.into_iter().map(pending), quoting, view_once);
+                let mut originals = zip_originals.into_iter();
+                self.restore_attachments(
+                    &chat,
+                    paths
+                        .into_iter()
+                        .map(|path| (pending(path), originals.next().flatten())),
+                    quoting,
+                    view_once,
+                );
                 self.restore_text(&chat, caption.unwrap_or_default());
             }
             Unsent::Image {
@@ -6378,12 +6612,15 @@ impl App {
             } => {
                 self.restore_attachments(
                     &chat,
-                    [Pending::Picture {
-                        width: width as usize,
-                        height: height as usize,
-                        rgba: std::sync::Arc::new(rgba),
-                        texture: None,
-                    }],
+                    [(
+                        Pending::Picture {
+                            width: width as usize,
+                            height: height as usize,
+                            rgba: std::sync::Arc::new(rgba),
+                            texture: None,
+                        },
+                        None,
+                    )],
                     quoting,
                     view_once,
                 );
@@ -6415,14 +6652,15 @@ impl App {
     fn restore_attachments(
         &mut self,
         chat: &str,
-        pending: impl IntoIterator<Item = Pending>,
+        pending: impl IntoIterator<Item = (Pending, Option<ZipOriginal>)>,
         quoting: Option<crate::model::ReplyTarget>,
         view_once: bool,
     ) {
         if !self.events_hidden && self.open_chat.as_deref() == Some(chat) {
             let preserve_view_once = self.pending_view_once || view_once;
-            for item in pending {
-                self.stage(item);
+            for (item, original) in pending {
+                let staged = self.prepare_staged(item, original);
+                self.pending.push(staged);
             }
             // Recovery can merge with a newer draft. Keep the privacy choice;
             // send_pending refuses an unsupported combination until the user
@@ -6433,7 +6671,7 @@ impl App {
             // the attachment rather than handing out a new one later.
             let staged: Vec<Staged> = pending
                 .into_iter()
-                .map(|item| self.prepare_staged(item))
+                .map(|(item, original)| self.prepare_staged(item, original))
                 .collect();
             let draft = self.attachment_drafts.entry(chat.to_owned()).or_default();
             draft.pending.extend(staged);
@@ -7390,6 +7628,7 @@ impl App {
     /// except a private reply: its quote comes from a group and cannot be
     /// picked again in this chat.
     fn save_attachment_draft(&mut self, chat: &str) {
+        self.cancel_compression();
         let private = self
             .reply_to
             .as_ref()
@@ -7441,6 +7680,7 @@ impl App {
         let Some(target) = self.accounts.iter_mut().find(|known| known.id == account) else {
             return;
         };
+        let clearing = target.storage_clearing;
         if account != active || target.open_chat.as_deref() != Some(chat.as_str()) {
             if target
                 .attachment_drafts
@@ -7462,6 +7702,14 @@ impl App {
             return;
         }
         if self.pending.is_empty() {
+            return;
+        }
+        // The clear deletes files under the cache while staged ZIP copies live
+        // there. Keep the attachment staged until it has finished, so Send
+        // cannot hand the worker a path that is about to disappear.
+        if clearing || self.compression_in_progress() {
+            self.composer = caption;
+            self.composer_mentions = selected;
             return;
         }
         if self.pending_view_once && !self.pending_supports_view_once() {
@@ -7505,6 +7753,7 @@ impl App {
             Files {
                 documents: bool,
                 paths: Vec<PathBuf>,
+                zip_originals: Vec<Option<ZipOriginal>>,
             },
         }
         let mut sends: Vec<Send> = Vec::new();
@@ -7526,14 +7775,20 @@ impl App {
                 Pending::File(path) => (false, path),
                 Pending::Document(path) => (true, path),
             };
+            let original = staged.zip_original;
             match sends.last_mut() {
                 Some(Send::Files {
                     documents: kind,
                     paths,
-                }) if *kind == documents => paths.push(path),
+                    zip_originals,
+                }) if *kind == documents => {
+                    paths.push(path);
+                    zip_originals.push(original);
+                }
                 _ => sends.push(Send::Files {
                     documents,
                     paths: vec![path],
+                    zip_originals: vec![original],
                 }),
             }
         }
@@ -7557,9 +7812,14 @@ impl App {
                     mentions,
                     quoting,
                 },
-                Send::Files { documents, paths } => Command::SendFiles {
+                Send::Files {
+                    documents,
+                    paths,
+                    zip_originals,
+                } => Command::SendFiles {
                     chat,
                     paths,
+                    zip_originals,
                     documents,
                     view_once,
                     caption,
@@ -7594,6 +7854,7 @@ impl App {
         );
         self.backend.send(Command::SendFiles {
             chat,
+            zip_originals: vec![None; paths.len()],
             paths,
             documents: false,
             view_once: false,
@@ -9295,10 +9556,49 @@ impl App {
                     self.forget_unstaged_pictures();
                 }
             }
+            Action::CompressAttachment(target) => {
+                if self.compression.is_none()
+                    && !self.storage_clearing
+                    && !self.pending_view_once
+                    && !self.picture_applying.contains_key(&target)
+                    && self.picture_inspecting != Some(target)
+                    && self
+                        .picture_edit
+                        .as_ref()
+                        .is_none_or(|edit| edit.target != target)
+                    && let Some(chat) = self.open_chat.clone()
+                    && let Some((path, document)) = self.staged_at(target).and_then(|at| {
+                        self.pending[at]
+                            .item
+                            .zip_copy_source()
+                            .map(|(path, document)| (path.to_owned(), document))
+                    })
+                {
+                    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    self.compression = Some(Compression {
+                        target,
+                        cancelled: cancelled.clone(),
+                        source: path.clone(),
+                        document,
+                    });
+                    self.backend.send(Command::CompressAttachment {
+                        chat,
+                        target,
+                        path,
+                        cancelled,
+                    });
+                }
+            }
             Action::SetPendingViewOnce(view_once) => {
+                if view_once {
+                    self.cancel_compression();
+                }
                 self.set_pending_view_once(view_once);
             }
             Action::EditPicture(target) => {
+                if self.compressing(target) {
+                    self.cancel_compression();
+                }
                 // Whatever was being waited for is not what is wanted now.
                 self.picture_inspecting = None;
                 self.picture_edit_followed = Some(crate::ui::overlay::followed(ctx));
@@ -10986,11 +11286,18 @@ impl App {
             }
             Action::RemoveAccount(id) => self.remove_account(id),
             Action::ClearMediaCache(id) => {
+                if self.account().id == id {
+                    self.cancel_compression();
+                }
                 if let Some(account) = self.accounts.iter_mut().find(|known| known.id == id) {
                     account.storage_token += 1;
+                    account.storage_clear_token += 1;
                     account.storage_clearing = true;
                     let token = account.storage_token;
-                    account.backend.send(Command::ClearMediaCache { token });
+                    let clear_token = account.storage_clear_token;
+                    account
+                        .backend
+                        .send(Command::ClearMediaCache { token, clear_token });
                 }
             }
             Action::SetAccountNotifications(id, on) => {
@@ -11553,6 +11860,7 @@ impl App {
             return;
         }
         self.app_lock.lock();
+        self.cancel_compression();
         // Nothing private stays readable in the tree behind the lock screen.
         self.announcer.forget_private();
         self.window_focused = false;
@@ -12913,6 +13221,7 @@ impl App {
     }
 
     pub fn shutdown(&mut self) {
+        self.cancel_compression();
         self.call_tones.set(None);
         self.save_state();
         self.flush_open_draft();
@@ -14813,6 +15122,7 @@ mod tests {
                 texture: None,
             },
             preview: None,
+            zip_original: None,
         }];
         assert_eq!(app.draft_preview(chat).as_deref(), Some("Image"));
         app.open_chat(chat.into());
@@ -14862,6 +15172,7 @@ mod tests {
             } else {
                 Unsent::Files {
                     paths: vec!["Hidden account.pdf".into()],
+                    zip_originals: vec![None],
                     documents: false,
                     view_once: false,
                     caption: Some(caption.into()),
@@ -20137,6 +20448,522 @@ mod tests {
         );
     }
 
+    #[test]
+    fn zip_completion_is_bound_to_the_staged_file_and_still_needs_send() {
+        let ctx = egui::Context::default();
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("notes.txt");
+        let chat = "test-chat".to_owned();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        app.backend.record_demo_commands();
+        app.open_chat = Some(chat.clone());
+        let target = app.stage(Pending::Document(source.clone()));
+        app.apply(Action::CompressAttachment(target), &ctx);
+        let cancelled = app.compression.as_ref().unwrap().cancelled.clone();
+        let dir = tempfile::tempdir_in(root.path()).unwrap();
+        let zipped = dir.path().join("notes.txt.zip");
+        let copy = crate::backend::ZipCopy {
+            dir,
+            path: zipped.clone(),
+            before: 2048,
+            after: 256,
+        };
+        app.apply_backend_event(
+            Event::AttachmentCompressed {
+                chat: chat.clone(),
+                target,
+                cancelled: cancelled.clone(),
+                result: Ok(Some(copy)),
+            },
+            false,
+        );
+        assert!(matches!(&app.pending[0].item, Pending::Document(path) if path == &source));
+        app.apply(Action::RemovePending(0), &ctx);
+        assert!(cancelled.load(std::sync::atomic::Ordering::Relaxed));
+
+        let target = app.stage(Pending::Document(source.clone()));
+        app.apply(Action::CompressAttachment(target), &ctx);
+        let cancelled = app.compression.as_ref().unwrap().cancelled.clone();
+        let dir = tempfile::tempdir_in(root.path()).unwrap();
+        let zipped = dir.path().join("notes.txt.zip");
+        let copy = crate::backend::ZipCopy {
+            dir,
+            path: zipped.clone(),
+            before: 2048,
+            after: 256,
+        };
+        app.apply_backend_event(
+            Event::AttachmentCompressed {
+                chat: chat.clone(),
+                target,
+                cancelled,
+                result: Ok(Some(copy)),
+            },
+            true,
+        );
+        assert!(matches!(&app.pending[0].item, Pending::Document(path) if path == &zipped));
+        assert!(
+            !app.backend
+                .take_demo_commands()
+                .iter()
+                .any(|cmd| matches!(cmd, Command::SendFiles { .. }))
+        );
+        app.send_pending(
+            app.account().id.clone(),
+            chat.clone(),
+            String::new(),
+            vec![],
+        );
+        let command = app
+            .backend
+            .take_demo_commands()
+            .into_iter()
+            .find_map(|command| match command {
+                Command::SendFiles {
+                    paths,
+                    zip_originals,
+                    ..
+                } if paths == std::slice::from_ref(&zipped) => Some((paths, zip_originals)),
+                _ => None,
+            })
+            .expect("the ZIP copy is sent with its recovery path");
+        let original = ZipOriginal {
+            path: source.clone(),
+            document: true,
+        };
+        assert_eq!(command.1, vec![Some(original.clone())]);
+        // WhatsApp can refuse the send. The copy then returns as an ordinary
+        // document, still knowing which original the ZIP replaced.
+        let (paths, zip_originals) = command;
+        app.send_refused(
+            chat,
+            None,
+            Unsent::Files {
+                paths,
+                zip_originals,
+                documents: true,
+                view_once: false,
+                caption: None,
+            },
+            Refusal::Offline,
+        );
+        assert!(matches!(&app.pending[0].item, Pending::Document(path) if path == &zipped));
+        assert_eq!(app.pending[0].zip_original, Some(original));
+    }
+
+    /// A picture being sized or cropped cannot be turned into a ZIP copy from
+    /// under the editor, while its neighbours stay compressible.
+    #[test]
+    fn a_zip_copy_waits_while_its_file_is_being_inspected_or_cropped() {
+        let ctx = egui::Context::default();
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        app.backend.record_demo_commands();
+        app.open_chat = Some("test-chat".to_owned());
+        let inspecting = app.stage(Pending::Document(root.path().join("one.txt")));
+        let other = app.stage(Pending::Document(root.path().join("two.txt")));
+
+        app.picture_inspecting = Some(inspecting);
+        app.apply(Action::CompressAttachment(inspecting), &ctx);
+        assert!(app.compression.is_none(), "the sized file is left alone");
+        app.apply(Action::CompressAttachment(other), &ctx);
+        assert!(
+            app.compression.is_some(),
+            "its neighbour can still be zipped"
+        );
+
+        app.compression = None;
+        app.picture_inspecting = None;
+        app.picture_edit = Some(crate::model::PictureEdit::new(
+            other,
+            crate::model::PictureSource::File(root.path().join("two.txt")),
+            8,
+            6,
+        ));
+        app.apply(Action::CompressAttachment(other), &ctx);
+        assert!(app.compression.is_none(), "the cropped file is left alone");
+        app.apply(Action::CompressAttachment(inspecting), &ctx);
+        assert!(
+            app.compression.is_some(),
+            "the other file can still be zipped"
+        );
+    }
+
+    /// A chat snapshot that drops the open chat also frees the ZIP copy, so
+    /// the next chat can stage and compress a file.
+    #[test]
+    fn a_chat_snapshot_that_drops_the_open_chat_cancels_compression() {
+        let ctx = egui::Context::default();
+        let root = tempfile::tempdir().unwrap();
+        let chat = "test-chat".to_owned();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        app.open_chat = Some(chat.clone());
+        let target = app.stage(Pending::Document(root.path().join("notes.txt")));
+        app.apply(Action::CompressAttachment(target), &ctx);
+        let token = app.compression.as_ref().unwrap().cancelled.clone();
+
+        app.apply_backend_event(Event::Chats(Vec::new()), true);
+        assert_eq!(app.open_chat, None);
+        assert!(app.compression.is_none());
+        assert!(token.load(std::sync::atomic::Ordering::Relaxed));
+
+        app.open_chat = Some("other-chat".to_owned());
+        let next = app.stage(Pending::Document(root.path().join("more.txt")));
+        app.apply(Action::CompressAttachment(next), &ctx);
+        assert!(app.compression.is_some(), "the new chat can make a copy");
+    }
+
+    /// A hidden account's snapshot cannot cancel the visible account's ZIP copy.
+    #[test]
+    fn a_hidden_chat_snapshot_keeps_the_visible_zip_copy() {
+        let ctx = egui::Context::default();
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _commands) = two_accounts(directory.path());
+        let chat = "test-chat".to_owned();
+        app.open_chat = Some(chat.clone());
+        let target = app.stage(Pending::Document(directory.path().join("notes.txt")));
+        app.apply(Action::CompressAttachment(target), &ctx);
+        let token = app.compression.as_ref().unwrap().cancelled.clone();
+
+        let (backend, events) = Backend::detached();
+        app.accounts[1].backend = backend;
+        app.accounts[1].open_chat = Some(chat.clone());
+        events.send(Event::Chats(Vec::new())).unwrap();
+        app.handle_events();
+
+        assert!(
+            app.compression.is_some(),
+            "the visible copy is still running"
+        );
+        assert!(
+            !token.load(std::sync::atomic::Ordering::Relaxed),
+            "a hidden account did not cancel it"
+        );
+    }
+
+    /// Sending a staged ZIP copy waits for the cache clear that can delete it.
+    #[test]
+    fn sending_a_staged_zip_copy_waits_for_the_cache_clear() {
+        let ctx = egui::Context::default();
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        app.backend.record_demo_commands();
+        app.open_chat = Some("test-chat".to_owned());
+        let source = root.path().join("notes.txt");
+        let target = app.stage(Pending::Document(source.clone()));
+        let at = app.staged_at(target).unwrap();
+        app.pending[at].item = Pending::Document(root.path().join("notes.zip"));
+        app.pending[at].zip_original = Some(ZipOriginal {
+            path: source,
+            document: true,
+        });
+        let id = app.account().id.clone();
+        app.apply(Action::ClearMediaCache(id.clone()), &ctx);
+        assert!(app.storage_clearing);
+
+        app.send_pending(id, "test-chat".to_owned(), "notes".to_owned(), vec![]);
+        assert_eq!(app.composer, "notes", "the caption waits with the copy");
+        assert_eq!(app.pending.len(), 1, "the staged ZIP is kept");
+        assert!(
+            !app.backend
+                .take_demo_commands()
+                .iter()
+                .any(|command| matches!(command, Command::SendFiles { .. })),
+            "no path is sent while the clear can delete it"
+        );
+    }
+
+    /// Clearing the media cache puts the source back for a staged ZIP copy
+    /// whose file survived, and drops one whose source went with the cache.
+    /// Drafts in other chats of the same account are reconciled too.
+    #[test]
+    fn clearing_the_media_cache_reconciles_staged_zip_copies() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = App::headless(AppDirs::under(root.path()), Settings::default()).0;
+        let (backend, mut commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        app.apply(Action::Open(Page::Settings), &ctx);
+        let asked = std::iter::from_fn(|| commands.try_recv().ok())
+            .find_map(|command| match command {
+                Command::LoadStorageStats { token } => Some(token),
+                _ => None,
+            })
+            .expect("opening Settings measures the cache");
+
+        let source = root.path().join("notes.txt");
+        std::fs::write(&source, b"notes").unwrap();
+        let live = app.stage(Pending::Document(source.clone()));
+        let live_at = app.staged_at(live).unwrap();
+        app.pending[live_at].zip_original = Some(ZipOriginal {
+            path: source.clone(),
+            document: true,
+        });
+        let gone = root.path().join("gone.txt");
+        let missing = app.stage(Pending::File(gone.clone()));
+        let missing_at = app.staged_at(missing).unwrap();
+        app.pending[missing_at].zip_original = Some(ZipOriginal {
+            path: gone,
+            document: false,
+        });
+        // A clear that failed to delete one copy leaves a usable staged
+        // attachment, even though its original went with the cache.
+        let survived = root.path().join("survived.zip");
+        std::fs::write(&survived, b"zip").unwrap();
+        let survived_id = app.stage(Pending::Document(survived.clone()));
+        let survived_at = app.staged_at(survived_id).unwrap();
+        app.pending[survived_at].zip_original = Some(ZipOriginal {
+            path: root.path().join("survived-original.txt"),
+            document: true,
+        });
+        let draft_chat = "draft-chat".to_owned();
+        let draft_id = app.next_attachment_id();
+        app.attachment_drafts.insert(
+            draft_chat.clone(),
+            AttachmentDraft {
+                pending: vec![Staged {
+                    id: draft_id,
+                    item: Pending::Document(root.path().join("draft.zip")),
+                    preview: None,
+                    zip_original: Some(ZipOriginal {
+                        path: source.clone(),
+                        document: false,
+                    }),
+                }],
+                view_once: false,
+                quoting: None,
+            },
+        );
+        let photo = root.path().join("photo.png");
+        std::fs::write(&photo, b"png").unwrap();
+        let view_once_chat = "view-once-chat".to_owned();
+        let view_once_id = app.next_attachment_id();
+        app.attachment_drafts.insert(
+            view_once_chat.clone(),
+            AttachmentDraft {
+                pending: vec![Staged {
+                    id: view_once_id,
+                    item: Pending::Document(root.path().join("photo.zip")),
+                    preview: None,
+                    zip_original: Some(ZipOriginal {
+                        path: photo.clone(),
+                        document: false,
+                    }),
+                }],
+                view_once: true,
+                quoting: None,
+            },
+        );
+
+        let id = app.account().id.clone();
+        app.apply(Action::ClearMediaCache(id), &ctx);
+        let (token, clear_token) = match commands.try_recv() {
+            Ok(Command::ClearMediaCache { token, clear_token }) => (token, clear_token),
+            other => panic!("the account's backend empties its cache: {other:?}"),
+        };
+        assert!(token > asked);
+        events
+            .send(Event::StorageStats {
+                stats: Some(crate::model::StorageStats {
+                    images: 0,
+                    image_bytes: 0,
+                    ..Default::default()
+                }),
+                token,
+                cleared: true,
+                clear_token: Some(clear_token),
+            })
+            .unwrap();
+        app.handle_events();
+
+        assert_eq!(
+            app.pending.len(),
+            2,
+            "the missing original's copy is dropped, the surviving copy kept"
+        );
+        assert!(matches!(&app.pending[0].item, Pending::Document(path) if path == &source));
+        assert!(
+            matches!(&app.pending[1].item, Pending::Document(path) if path == &survived),
+            "a surviving ZIP copy stays staged"
+        );
+        assert!(
+            app.pending[1].zip_original.is_some(),
+            "and keeps its recovery path"
+        );
+        let draft = &app.attachment_drafts[&draft_chat];
+        assert!(matches!(&draft.pending[0].item, Pending::File(path) if path == &source));
+        assert!(!draft.view_once, "an ordinary draft stays ordinary");
+        let view_once_draft = &app.attachment_drafts[&view_once_chat];
+        assert!(
+            matches!(&view_once_draft.pending[0].item, Pending::File(path) if path == &photo),
+            "the original photo is staged again"
+        );
+        assert!(
+            view_once_draft.view_once,
+            "a restored attachment keeps the draft's view-once choice"
+        );
+        assert!(
+            app.toasts
+                .iter()
+                .any(|toast| toast.message.contains("The original file is staged again")),
+            "the restore is explained"
+        );
+        assert!(
+            app.toasts
+                .iter()
+                .any(|toast| toast.message.contains("the attachment was dropped")),
+            "the loss is explained"
+        );
+    }
+
+    /// A hidden account's cache clear reconciles that account's parked drafts
+    /// without cancelling the ZIP copy in the visible composer.
+    #[test]
+    fn a_hidden_cache_clear_leaves_the_visible_zip_copy_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = two_accounts(root.path());
+        let (hidden_backend, mut hidden_commands, hidden_events) = Backend::recording_with_events();
+        app.accounts[1].backend = hidden_backend;
+        let ctx = egui::Context::default();
+
+        app.open_chat = Some("visible-chat".to_owned());
+        let visible_source = root.path().join("visible.txt");
+        std::fs::write(&visible_source, b"visible").unwrap();
+        let visible_target = app.stage(Pending::Document(visible_source.clone()));
+        app.apply(Action::CompressAttachment(visible_target), &ctx);
+        let cancelled = app.compression.as_ref().unwrap().cancelled.clone();
+        let visible_at = app.staged_at(visible_target).unwrap();
+        app.pending[visible_at].zip_original = Some(ZipOriginal {
+            path: visible_source,
+            document: true,
+        });
+        let zipped = root.path().join("visible.zip");
+        app.pending[visible_at].item = Pending::Document(zipped.clone());
+
+        let hidden_source = root.path().join("hidden.txt");
+        std::fs::write(&hidden_source, b"hidden").unwrap();
+        let hidden_chat = "hidden-chat".to_owned();
+        let hidden_id = app.next_attachment_id();
+        app.accounts[1].attachment_drafts.insert(
+            hidden_chat.clone(),
+            AttachmentDraft {
+                pending: vec![Staged {
+                    id: hidden_id,
+                    item: Pending::Document(root.path().join("hidden.zip")),
+                    preview: None,
+                    zip_original: Some(ZipOriginal {
+                        path: hidden_source.clone(),
+                        document: false,
+                    }),
+                }],
+                view_once: false,
+                quoting: None,
+            },
+        );
+
+        let gone = root.path().join("hidden-gone.txt");
+        let gone_chat = "hidden-gone-chat".to_owned();
+        let gone_id = app.next_attachment_id();
+        app.accounts[1].attachment_drafts.insert(
+            gone_chat.clone(),
+            AttachmentDraft {
+                pending: vec![Staged {
+                    id: gone_id,
+                    item: Pending::Document(root.path().join("hidden-gone.zip")),
+                    preview: None,
+                    zip_original: Some(ZipOriginal {
+                        path: gone,
+                        document: false,
+                    }),
+                }],
+                view_once: false,
+                quoting: None,
+            },
+        );
+
+        let id = app.accounts[1].id.clone();
+        app.apply(Action::ClearMediaCache(id), &ctx);
+        let (token, clear_token) = match hidden_commands.try_recv() {
+            Ok(Command::ClearMediaCache { token, clear_token }) => (token, clear_token),
+            other => panic!("the hidden account's backend empties its cache: {other:?}"),
+        };
+        hidden_events
+            .send(Event::StorageStats {
+                stats: None,
+                token,
+                cleared: true,
+                clear_token: Some(clear_token),
+            })
+            .unwrap();
+        app.handle_events();
+
+        assert!(app.compression.is_some(), "the visible copy still runs");
+        assert!(
+            !cancelled.load(std::sync::atomic::Ordering::Relaxed),
+            "a hidden cache clear did not cancel it"
+        );
+        assert!(
+            matches!(&app.pending[visible_at].item, Pending::Document(path) if path == &zipped)
+        );
+        assert!(app.pending[visible_at].zip_original.is_some());
+        let draft = &app.accounts[1].attachment_drafts[&hidden_chat];
+        assert!(matches!(&draft.pending[0].item, Pending::File(path) if path == &hidden_source));
+        assert!(draft.pending[0].zip_original.is_none());
+        assert!(
+            !app.accounts[1].attachment_drafts.contains_key(&gone_chat),
+            "a hidden draft with a missing original is dropped"
+        );
+        assert!(app.toasts.is_empty(), "a hidden clear says nothing here");
+    }
+
+    /// A view-once photo recovered while a ZIP copy runs keeps its privacy
+    /// choice when the copy's late answer arrives.
+    #[test]
+    fn a_zip_completion_keeps_a_view_once_photo_recovered_meanwhile() {
+        let ctx = egui::Context::default();
+        let root = tempfile::tempdir().unwrap();
+        let chat = "test-chat".to_owned();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        app.open_chat = Some(chat.clone());
+        let target = app.stage(Pending::Document(root.path().join("notes.txt")));
+        app.apply(Action::CompressAttachment(target), &ctx);
+        let token = app.compression.as_ref().unwrap().cancelled.clone();
+        app.restore_attachments(
+            &chat,
+            [(
+                Pending::Picture {
+                    width: 1,
+                    height: 1,
+                    rgba: std::sync::Arc::new(vec![255; 4]),
+                    texture: None,
+                },
+                None,
+            )],
+            None,
+            true,
+        );
+        assert!(app.pending_view_once, "the recovered photo chose view once");
+
+        let dir = tempfile::tempdir_in(root.path()).unwrap();
+        let copy = crate::backend::ZipCopy {
+            dir,
+            path: root.path().join("notes.txt.zip"),
+            before: 2048,
+            after: 256,
+        };
+        app.apply_backend_event(
+            Event::AttachmentCompressed {
+                chat,
+                target,
+                cancelled: token,
+                result: Ok(Some(copy)),
+            },
+            true,
+        );
+        assert!(app.pending_view_once, "the copy's answer kept the choice");
+        assert!(matches!(&app.pending[0].item, Pending::Document(_)));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn switching_transparency_reopens_the_window_without_losing_the_chat() {
@@ -22567,8 +23394,8 @@ mod tests {
         let id = app.account().id.clone();
         app.apply(Action::ClearMediaCache(id), &ctx);
         assert!(app.storage_clearing);
-        let token = match commands.try_recv() {
-            Ok(Command::ClearMediaCache { token }) => token,
+        let (token, clear_token) = match commands.try_recv() {
+            Ok(Command::ClearMediaCache { token, clear_token }) => (token, clear_token),
             other => panic!("the account's backend empties its cache: {other:?}"),
         };
         assert!(token > asked);
@@ -22578,12 +23405,16 @@ mod tests {
             image_bytes: images,
             ..Default::default()
         };
-        for (stats, token, cleared) in [(stats(5), asked, false), (stats(0), token, true)] {
+        for (stats, token, cleared, clear_token) in [
+            (stats(5), asked, false, None),
+            (stats(0), token, true, Some(clear_token)),
+        ] {
             events
                 .send(Event::StorageStats {
                     stats: Some(stats),
                     token,
                     cleared,
+                    clear_token,
                 })
                 .unwrap();
         }
@@ -22592,6 +23423,70 @@ mod tests {
         assert!(!app.storage_clearing);
         let shown = &app.conversations[chat].messages[0];
         assert_eq!(shown.content.media().unwrap().path, None);
+    }
+
+    /// Reopening Settings while the cache is being cleared gives the next
+    /// measurement a new token, but this clear still finishes.
+    #[test]
+    fn a_settings_reopen_does_not_hide_a_cache_clear_completion() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let (backend, mut commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let stats = |images| crate::model::StorageStats {
+            images,
+            image_bytes: images,
+            ..Default::default()
+        };
+        app.apply(Action::Open(Page::Settings), &ctx);
+        let asked = std::iter::from_fn(|| commands.try_recv().ok())
+            .find_map(|command| match command {
+                Command::LoadStorageStats { token } => Some(token),
+                _ => None,
+            })
+            .expect("opening Settings measures the cache");
+        events
+            .send(Event::StorageStats {
+                stats: Some(stats(9)),
+                token: asked,
+                cleared: false,
+                clear_token: None,
+            })
+            .unwrap();
+        app.handle_events();
+        assert_eq!(app.storage_stats, Some(stats(9)));
+
+        let id = app.account().id.clone();
+        app.apply(Action::ClearMediaCache(id), &ctx);
+        assert!(app.storage_clearing);
+        let (token, clear_token) = match commands.try_recv() {
+            Ok(Command::ClearMediaCache { token, clear_token }) => (token, clear_token),
+            other => panic!("the account's backend empties its cache: {other:?}"),
+        };
+        app.apply(Action::Open(Page::Chats), &ctx);
+        app.apply(Action::Open(Page::Settings), &ctx);
+        assert!(
+            app.storage_token > token,
+            "the new measurement has a new token"
+        );
+        assert!(app.storage_clearing);
+
+        events
+            .send(Event::StorageStats {
+                stats: Some(stats(0)),
+                token,
+                cleared: true,
+                clear_token: Some(clear_token),
+            })
+            .unwrap();
+        app.handle_events();
+        assert!(!app.storage_clearing);
+        assert_eq!(
+            app.storage_stats,
+            Some(stats(9)),
+            "the newer measurement is still the one to show"
+        );
     }
 
     /// Home moves to the oldest loaded message first; Home again there asks
@@ -23726,6 +24621,7 @@ mod tests {
             id: 1,
             item: Pending::File("a.png".into()),
             preview: None,
+            zip_original: None,
         });
         rest_on(&mut app, "hi https://ex.com/a", 0.0);
         assert!(preview_fetches(&mut commands).is_empty());
@@ -23747,6 +24643,7 @@ mod tests {
             id: 1,
             item: Pending::File("a.png".into()),
             preview: None,
+            zip_original: None,
         });
         app.watch_link_preview(1.0);
         app.watch_link_preview(1.6);
@@ -24035,6 +24932,7 @@ mod tests {
             },
             Unsent::Files {
                 paths: vec!["/fixture/a.pdf".into()],
+                zip_originals: vec![None],
                 documents: false,
                 view_once: false,
                 caption: None,
@@ -24144,6 +25042,7 @@ mod tests {
                 Some("original".into()),
                 Unsent::Files {
                     paths: vec!["photo.png".into()],
+                    zip_originals: vec![None],
                     documents: false,
                     view_once: true,
                     caption: Some("Caption fixture".into()),
@@ -24183,6 +25082,7 @@ mod tests {
                 None,
                 Unsent::Files {
                     paths: vec!["photo.png".into()],
+                    zip_originals: vec![None],
                     documents: false,
                     view_once: true,
                     caption: Some("Caption fixture".into()),
@@ -24380,6 +25280,7 @@ mod tests {
                 None,
                 Unsent::Files {
                     paths: vec!["/fixture/b.png".into()],
+                    zip_originals: vec![None],
                     documents: true,
                     view_once: false,
                     caption: None,

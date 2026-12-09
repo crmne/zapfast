@@ -39,6 +39,7 @@ use whatsapp_rust::waproto::protobuf::Message as _;
 use whatsapp_rust::{MediaRetryResult, MediaReuploadRequest};
 
 mod archive_chats;
+pub(crate) mod attachment_compression;
 mod blocking;
 mod bot_names;
 mod bot_replies;
@@ -816,7 +817,13 @@ fn walk_media(
         };
         for entry in entries {
             let entry = entry?;
-            let metadata = entry.metadata()?;
+            let metadata = match entry.metadata() {
+                Ok(metadata) => metadata,
+                // A download finishing or an item leaving the cache while it
+                // is scanned is not a failed measurement or clear.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
             let path = entry.path();
             if metadata.is_dir() {
                 folders.push(path);
@@ -856,6 +863,28 @@ fn discard_attachment_staging(dir: &Path) {
             && let Err(_) = std::fs::remove_file(entry.path())
         {
             log::warn!("could not remove incomplete attachment");
+        }
+    }
+}
+
+/// Removes ZIP copy folders left by an interrupted process. A copy lives only
+/// as long as its attachment is staged, so none survives a restart.
+fn discard_zip_copies(dir: &Path) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(_) => {
+            log::warn!("could not list ZIP copy folders");
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with("zip-") || !entry.path().is_dir() {
+            continue;
+        }
+        if std::fs::remove_dir_all(entry.path()).is_err() {
+            log::warn!("could not remove an abandoned ZIP copy");
         }
     }
 }
@@ -1402,6 +1431,7 @@ pub async fn run(
     worker.adopt_broadcast_lists();
     worker.relocate_media();
     discard_attachment_staging(&worker.dirs.media_cache_dir());
+    discard_zip_copies(&worker.dirs.media_cache_dir());
     discard_attachment_staging(&worker.dirs.sticker_cache_dir());
     // Saved stickers are user data, but an interrupted download's staging
     // file never is: a favourite fetched when the process died would
@@ -1772,10 +1802,13 @@ struct EditGenerations {
     applied: u64,
 }
 
-#[derive(Clone, Copy)]
 struct FileSendOptions {
+    zip_originals: Vec<Option<crate::app::ZipOriginal>>,
     documents: bool,
     view_once: bool,
+    caption: Option<String>,
+    mentions: Vec<String>,
+    quoting: Option<crate::model::ReplyTarget>,
 }
 
 /// What a server ack settles.
@@ -3152,7 +3185,7 @@ impl Worker {
 
     /// Measures the media cache off the runtime, emptying it first when
     /// `clear`, and hands the result back as `Command::StorageMeasured`.
-    fn measure_storage(&mut self, token: u64, clear: bool) {
+    fn measure_storage(&mut self, token: u64, clear: bool, clear_token: Option<u64>) {
         let dir = self.dirs.media_cache_dir();
         let commands = self.commands.clone();
         tokio::task::spawn_blocking(move || {
@@ -3170,6 +3203,7 @@ impl Worker {
                 stats,
                 token,
                 cleared: clear,
+                clear_token,
             });
         });
     }
@@ -8462,12 +8496,32 @@ impl Worker {
                     });
                 });
             }
-            Command::LoadStorageStats { token } => self.measure_storage(token, false),
-            Command::ClearMediaCache { token } => self.measure_storage(token, true),
+            Command::LoadStorageStats { token } => self.measure_storage(token, false, None),
+            Command::CompressAttachment {
+                chat,
+                target,
+                path,
+                cancelled,
+            } => {
+                let cache = self.dirs.media_cache_dir();
+                let events = self.events.clone();
+                let waker = self.waker.clone();
+                let task = tokio::task::spawn_blocking({
+                    let cancelled = cancelled.clone();
+                    move || attachment_compression::compress(&cache, &path, &cancelled)
+                });
+                tokio::spawn(finish_compression(
+                    task, events, waker, chat, target, cancelled,
+                ));
+            }
+            Command::ClearMediaCache { token, clear_token } => {
+                self.measure_storage(token, true, Some(clear_token))
+            }
             Command::StorageMeasured {
                 stats,
                 token,
                 cleared,
+                clear_token,
             } => {
                 if cleared {
                     // The archive forgets the files that are gone, so they
@@ -8478,6 +8532,7 @@ impl Worker {
                     stats,
                     token,
                     cleared,
+                    clear_token,
                 });
             }
             Command::Picked {
@@ -8492,6 +8547,7 @@ impl Worker {
             Command::SendFiles {
                 chat,
                 paths,
+                zip_originals,
                 documents,
                 view_once,
                 caption,
@@ -8502,12 +8558,13 @@ impl Worker {
                     chat,
                     paths,
                     FileSendOptions {
+                        zip_originals,
                         documents,
                         view_once,
+                        caption,
+                        mentions,
+                        quoting,
                     },
-                    caption,
-                    mentions,
-                    quoting,
                 );
             }
             Command::SendImage {
@@ -12846,21 +12903,18 @@ impl Worker {
     }
 
     /// Dispatches selected files with the first attachment carrying the caption and quote.
-    fn send_files(
-        &mut self,
-        chat: ChatId,
-        paths: Vec<PathBuf>,
-        options: FileSendOptions,
-        caption: Option<String>,
-        mentions: Vec<String>,
-        quoting: Option<crate::model::ReplyTarget>,
-    ) {
+    fn send_files(&mut self, chat: ChatId, paths: Vec<PathBuf>, options: FileSendOptions) {
         let FileSendOptions {
+            zip_originals,
             documents,
             view_once,
+            caption,
+            mentions,
+            quoting,
         } = options;
         let unsent = |paths, caption| Unsent::Files {
             paths,
+            zip_originals: zip_originals.clone(),
             documents,
             view_once,
             caption,
@@ -16414,10 +16468,86 @@ fn clear_boundary(read: crate::archive::Result<Vec<Message>>) -> Option<i64> {
     })
 }
 
+/// A panicking compression task never returns a result to the UI on its own,
+/// which would leave the composer waiting for an event that cannot arrive.
+async fn finish_compression(
+    task: tokio::task::JoinHandle<Result<Option<attachment_compression::ZipCopy>, ()>>,
+    events: std::sync::mpsc::Sender<Event>,
+    waker: Waker,
+    chat: ChatId,
+    target: crate::app::AttachmentId,
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
+) {
+    let result = match task.await {
+        Ok(result) => result,
+        Err(error) => {
+            log::warn!("attachment compression task failed: {error}");
+            Err(())
+        }
+    };
+    if !cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+        let _ = events.send(Event::AttachmentCompressed {
+            chat,
+            target,
+            cancelled,
+            result,
+        });
+        waker.wake();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[tokio::test]
+    async fn a_panicking_compression_task_reports_failure_unless_cancelled() {
+        let (events, received) = std::sync::mpsc::channel();
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let chat: ChatId = "test-chat".into();
+        let target = 7;
+        let task = tokio::task::spawn_blocking(
+            || -> Result<Option<attachment_compression::ZipCopy>, ()> {
+                panic!("compression failed");
+            },
+        );
+        finish_compression(
+            task,
+            events.clone(),
+            Waker::default(),
+            chat.clone(),
+            target,
+            cancelled.clone(),
+        )
+        .await;
+        match received.try_recv().unwrap() {
+            Event::AttachmentCompressed {
+                chat: reported_chat,
+                target: reported_target,
+                cancelled: reported_cancelled,
+                result,
+            } => {
+                assert_eq!(reported_chat, chat);
+                assert_eq!(reported_target, target);
+                assert!(Arc::ptr_eq(&reported_cancelled, &cancelled));
+                assert!(matches!(result, Err(())));
+            }
+            _ => panic!("a panicking task did not report a failed compression"),
+        }
+
+        cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+        let task = tokio::task::spawn_blocking(
+            || -> Result<Option<attachment_compression::ZipCopy>, ()> {
+                panic!("compression failed");
+            },
+        );
+        finish_compression(task, events, Waker::default(), chat, target, cancelled).await;
+        assert!(
+            received.try_recv().is_err(),
+            "cancellation still suppresses a panic result"
+        );
+    }
 
     #[test]
     fn only_chat_history_chunks_say_history_is_loading() {
@@ -17466,6 +17596,23 @@ mod tests {
         assert!(!attachment_is_too_large(None));
         assert!(!attachment_is_too_large(Some(ATTACHMENT_DOWNLOAD_LIMIT)));
         assert!(attachment_is_too_large(Some(ATTACHMENT_DOWNLOAD_LIMIT + 1)));
+    }
+
+    #[test]
+    fn abandoned_zip_copy_folders_are_removed() {
+        let directory =
+            std::env::temp_dir().join(format!("zapfast-zip-copies-{}", rand::random::<u64>()));
+        let abandoned = directory.join("zip-abandoned");
+        std::fs::create_dir_all(&abandoned).expect("creates the abandoned copy");
+        std::fs::write(abandoned.join(".compression.part"), b"half a copy")
+            .expect("writes the interrupted copy");
+        let kept = directory.join("kept");
+        std::fs::create_dir_all(&kept).expect("creates a folder to keep");
+        std::fs::write(kept.join("file"), b"not a ZIP copy").expect("writes a kept file");
+        discard_zip_copies(&directory);
+        assert!(!abandoned.exists());
+        assert!(kept.join("file").exists());
+        std::fs::remove_dir_all(&directory).expect("removes the test directory");
     }
 
     #[test]
@@ -25191,6 +25338,40 @@ mod receipt_tests {
         assert!(dir.join("cards").is_dir(), "the folders stay");
     }
 
+    /// A cache entry that goes away while the folder is walked is left out,
+    /// rather than failing the whole measurement or clear.
+    #[test]
+    fn a_media_cache_entry_removed_during_the_walk_is_skipped() {
+        let root = tempfile::tempdir().expect("temp");
+        let dir = root.path().join("media");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let files: Vec<_> = (0..16)
+            .map(|index| dir.join(format!("{index}.jpg")))
+            .collect();
+        for path in &files {
+            std::fs::write(path, vec![0u8; 8]).expect("write");
+        }
+        let mut first = true;
+        let mut seen = 0;
+        walk_media(&dir, &mut |path, _| {
+            seen += 1;
+            if first {
+                first = false;
+                for gone in &files {
+                    if gone.as_path() != path {
+                        let _ = std::fs::remove_file(gone);
+                    }
+                }
+            }
+            Ok(())
+        })
+        .expect("a file going away mid-walk is not an error");
+        assert!(
+            seen > 0,
+            "the files present when the walk began were visited"
+        );
+    }
+
     /// After the cache is emptied, the archive forgets the files that went,
     /// so they download again, and keeps a file in a chosen download folder.
     #[tokio::test]
@@ -25231,6 +25412,7 @@ mod receipt_tests {
                 stats: Some(measure_media(&cache).expect("measured")),
                 token: 7,
                 cleared: true,
+                clear_token: Some(3),
             })
             .await;
         let path = |id: &str| {
@@ -25252,7 +25434,7 @@ mod receipt_tests {
         assert!(kept.exists());
         assert!(events.try_iter().any(|event| matches!(
             event,
-            Event::StorageStats { token: 7, cleared: true, stats: Some(stats) }
+            Event::StorageStats { token: 7, cleared: true, clear_token: Some(3), stats: Some(stats) }
                 if stats.files_total() == 0
         )));
     }
@@ -26825,6 +27007,7 @@ mod receipt_tests {
                 .handle_command(Command::SendFiles {
                     chat: PEER.into(),
                     paths: paths.clone(),
+                    zip_originals: vec![None; paths.len()],
                     documents,
                     view_once: true,
                     caption: caption.clone(),
@@ -26836,8 +27019,10 @@ mod receipt_tests {
                 .try_iter()
                 .filter(|event| matches!(event, Event::SendRefused { .. }))
                 .collect();
+            let zip_originals = vec![None; paths.len()];
             let expected = Unsent::Files {
                 paths,
+                zip_originals,
                 documents,
                 view_once: true,
                 caption,
@@ -26899,6 +27084,7 @@ mod receipt_tests {
                 Command::SendFiles {
                     chat: PEER.into(),
                     paths: vec!["/fixture/a.pdf".into(), "/fixture/b.png".into()],
+                    zip_originals: vec![None, None],
                     documents: false,
                     view_once: false,
                     caption: Some("Caption fixture".into()),
@@ -26907,6 +27093,7 @@ mod receipt_tests {
                 },
                 Unsent::Files {
                     paths: vec!["/fixture/a.pdf".into(), "/fixture/b.png".into()],
+                    zip_originals: vec![None, None],
                     documents: false,
                     view_once: false,
                     caption: Some("Caption fixture".into()),
@@ -26916,6 +27103,7 @@ mod receipt_tests {
                 Command::SendFiles {
                     chat: PEER.into(),
                     paths: vec!["/fixture/c.png".into()],
+                    zip_originals: vec![None],
                     documents: true,
                     view_once: false,
                     caption: None,
@@ -26924,6 +27112,7 @@ mod receipt_tests {
                 },
                 Unsent::Files {
                     paths: vec!["/fixture/c.png".into()],
+                    zip_originals: vec![None],
                     documents: true,
                     view_once: false,
                     caption: None,

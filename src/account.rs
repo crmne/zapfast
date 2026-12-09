@@ -57,6 +57,9 @@ pub struct Account {
     pub storage_stats: Option<crate::model::StorageStats>,
     /// The measurement being waited for; an older answer is dropped.
     pub storage_token: u64,
+    /// The clear being waited for. Reopening Settings changes the measurement
+    /// token, but it must not make this clear's answer look stale.
+    pub storage_clear_token: u64,
     /// Whether the media cache is being emptied.
     pub storage_clearing: bool,
     pub chat_export: Option<(u64, crate::archive::chat_export::Counts)>,
@@ -261,6 +264,7 @@ impl Account {
             open_draft_priority: false,
             storage_stats: None,
             storage_token: 0,
+            storage_clear_token: 0,
             storage_clearing: false,
             chat_export: None,
             chat_export_sequence: 0,
