@@ -55,6 +55,7 @@ mod early_events;
 use early_events::WaitingReaction;
 mod favorite_chats;
 mod group_admin;
+mod group_invites;
 mod interactive;
 mod link_preview;
 mod link_preview_setting;
@@ -1390,6 +1391,7 @@ pub async fn run(
     };
     worker.load_state();
     worker.backfill();
+    worker.backfill_group_invites();
     worker.backfill_lottie_stickers();
     worker.backfill_extended_polls();
     worker.backfill_media_albums();
@@ -9390,10 +9392,20 @@ impl Worker {
             Command::SetOnline(online) => self.set_online(online),
             // Only meaningful while the archive cannot be opened.
             Command::StartOverArchive => {}
-            Command::PreviewInvite(code) => {
+            Command::PreviewInvite(target) => {
+                let code = match &target {
+                    crate::model::InviteTarget::Link(code) => code.clone(),
+                    crate::model::InviteTarget::Message { chat, id } => {
+                        let result = self
+                            .message_invitation(chat, id)
+                            .map(|invite| invite.info(self.locale));
+                        self.emit(Event::InvitePreview { target, result });
+                        return;
+                    }
+                };
                 let Some(client) = self.client.clone() else {
                     self.emit(Event::InvitePreview {
-                        code,
+                        target,
                         result: Err(crate::i18n::gettext(
                             self.locale,
                             "ZapFast is not connected to WhatsApp",
@@ -9414,20 +9426,22 @@ impl Worker {
                             id: group.id.to_string(),
                             subject: group.subject.unwrap_or_default(),
                             description: group.description.filter(|text| !text.trim().is_empty()),
-                            members: group
-                                .participant_count
-                                .map_or(group.participants.len(), |size| size as usize),
+                            members: Some(
+                                group
+                                    .participant_count
+                                    .map_or(group.participants.len(), |size| size as usize),
+                            ),
                             approval: group.membership_approval,
                         })
                         .map_err(|error| invite_error(locale, &error.to_string()));
-                    let _ = events.send(Event::InvitePreview { code, result });
+                    let _ = events.send(Event::InvitePreview { target, result });
                     waker.wake();
                 });
             }
-            Command::JoinInvite(code) => {
+            Command::JoinInvite(target) => {
                 let Some(client) = self.client.clone() else {
                     self.emit(Event::InviteJoined {
-                        code,
+                        target,
                         result: Err(crate::i18n::gettext(
                             self.locale,
                             "ZapFast is not connected to WhatsApp",
@@ -9436,19 +9450,52 @@ impl Worker {
                     });
                     return;
                 };
+                let request = match &target {
+                    crate::model::InviteTarget::Link(code) => {
+                        group_invites::Join::Link(code.clone())
+                    }
+                    crate::model::InviteTarget::Message { chat, id } => {
+                        match self.message_invitation(chat, id) {
+                            Ok(invite) => group_invites::Join::Private(invite),
+                            Err(error) => {
+                                self.emit(Event::InviteJoined {
+                                    target,
+                                    result: Err(error),
+                                });
+                                return;
+                            }
+                        }
+                    }
+                };
                 let commands = self.commands.clone();
                 let locale = self.locale;
                 tokio::spawn(async move {
                     use whatsapp_rust::JoinGroupResult;
-                    let result = match client.groups().join_with_invite_code(&code).await {
+                    let groups = client.groups();
+                    let joined = match request {
+                        group_invites::Join::Link(code) => {
+                            groups.join_with_invite_code(&code).await
+                        }
+                        group_invites::Join::Private(invite) => {
+                            groups
+                                .join_with_invite_v4(
+                                    invite.group,
+                                    &invite.code,
+                                    invite.expiration,
+                                    invite.admin,
+                                )
+                                .await
+                        }
+                    };
+                    let result = match joined {
                         Ok(JoinGroupResult::Joined(jid)) => Ok((jid.to_string(), false)),
                         Ok(JoinGroupResult::PendingApproval(jid)) => Ok((jid.to_string(), true)),
                         Err(error) => Err(invite_error(locale, &error.to_string())),
                     };
-                    let _ = commands.send(Command::InviteJoined { code, result });
+                    let _ = commands.send(Command::InviteJoined { target, result });
                 });
             }
-            Command::InviteJoined { code, result } => {
+            Command::InviteJoined { target, result } => {
                 let result = result.map(|(id, pending)| {
                     if !pending {
                         self.ensure_chat(&id, None);
@@ -9457,7 +9504,7 @@ impl Worker {
                     }
                     (id, pending)
                 });
-                self.emit(Event::InviteJoined { code, result });
+                self.emit(Event::InviteJoined { target, result });
             }
             Command::InspectUpdate => {
                 let events = self.events.clone();
@@ -11181,6 +11228,7 @@ impl Worker {
             source.content,
             Content::Revoked
                 | Content::Unsupported { .. }
+                | Content::GroupInvitation { .. }
                 | Content::PhoneOnly { .. }
                 | Content::Poll { .. }
                 | Content::Interactive { .. }
@@ -14156,6 +14204,9 @@ fn context_of(base: &wa::Message) -> Option<&wa::ContextInfo> {
     if let Some(location) = base.live_location_message.as_option() {
         return location.context_info.as_option();
     }
+    if let Some(invite) = base.group_invite_message.as_option() {
+        return invite.context_info.as_option();
+    }
     if let Some(contact) = base.contact_message.as_option() {
         return contact.context_info.as_option();
     }
@@ -14216,6 +14267,8 @@ fn thumbnail_of(base: &wa::Message) -> Option<Vec<u8>> {
         location.jpeg_thumbnail.clone()
     } else if let Some(live) = base.live_location_message.as_option() {
         live.jpeg_thumbnail.clone()
+    } else if let Some(invite) = base.group_invite_message.as_option() {
+        invite.jpeg_thumbnail.clone()
     } else if let Some(text) = base.extended_text_message.as_option() {
         text.jpeg_thumbnail.clone()
     } else {
@@ -14599,8 +14652,8 @@ fn classify_base(base: &wa::Message) -> Option<Content> {
     {
         return None;
     }
-    if base.group_invite_message.is_set() {
-        return unsupported("group invite");
+    if let Some(invite) = base.group_invite_message.as_option() {
+        return Some(group_invites::content(invite));
     }
     if base.event_message.is_set() {
         return unsupported("event");

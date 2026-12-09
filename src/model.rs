@@ -943,6 +943,16 @@ pub enum Content {
         /// The new duration in seconds; `0` means the timer was turned off.
         seconds: u32,
     },
+    /// A private membership invitation. Its token stays in the archived protobuf.
+    #[serde(rename = "group_invitation")]
+    GroupInvitation {
+        name: Option<String>,
+        caption: Option<String>,
+        /// WhatsApp can retain the deadline after dropping the join credentials.
+        expires: Option<i64>,
+        #[serde(default)]
+        missing_join_fields: bool,
+    },
     /// Unsupported content with a user-facing description.
     Unsupported {
         what: String,
@@ -1411,6 +1421,9 @@ impl Content {
             Self::StickerPack { name, caption, .. } => std::iter::once(name.as_str())
                 .chain(caption.as_deref())
                 .collect(),
+            Self::GroupInvitation { name, caption, .. } => {
+                name.iter().chain(caption).map(String::as_str).collect()
+            }
             Self::Poll { question, .. } => vec![question],
             Self::Contact { display_name, .. } => vec![display_name],
             Self::Location { name, .. } => name.as_deref().into_iter().collect(),
@@ -1477,7 +1490,12 @@ impl Content {
     /// Whether [`Self::summary`] starts with a content label such as "Photo"
     /// rather than the message's own text.
     pub fn labelled(&self) -> bool {
-        !matches!(self, Self::Text { .. } | Self::Interactive { .. })
+        !matches!(
+            self,
+            Self::Text { .. }
+                | Self::Interactive { .. }
+                | Self::GroupInvitation { name: Some(_), .. }
+        )
     }
 
     /// [`Self::summary`] with its content label in `locale`.
@@ -1553,6 +1571,11 @@ impl Content {
                     "Live location".to_owned()
                 }
             }
+            Self::GroupInvitation { name, .. } => name
+                .as_deref()
+                .and_then(|name| name.lines().next())
+                .unwrap_or("Invited")
+                .to_owned(),
             Self::Contact { display_name, .. } => format!("Contact: {display_name}"),
             Self::Poll { question, .. } => format!("Poll: {question}"),
             Self::DisappearingTimer { seconds } => {
@@ -1819,7 +1842,7 @@ fn video_label(gif: bool, note: bool) -> &'static str {
 /// The labels a summary of content other than text starts with. Summaries
 /// are made in English where the archive and the worker build them, and
 /// [`localized_summary`] translates the label when one is shown.
-const SUMMARY_LABELS: [&str; 26] = [
+const SUMMARY_LABELS: [&str; 27] = [
     "Photo",
     "Video",
     "GIF",
@@ -1829,6 +1852,7 @@ const SUMMARY_LABELS: [&str; 26] = [
     "Document",
     "Sticker",
     "Sticker pack",
+    "Invited",
     "Location",
     "Live location",
     "Live location ended",
@@ -1864,6 +1888,7 @@ fn summary_label(
         "Document" => gettext(locale, "Document"),
         "Sticker" => gettext(locale, "Sticker"),
         "Sticker pack" => gettext(locale, "Sticker pack"),
+        "Invited" => gettext(locale, "Invited"),
         "Location" => gettext(locale, "Location"),
         "Live location" => gettext(locale, "Live location"),
         "Live location ended" => gettext(locale, "Live location ended"),
@@ -2858,10 +2883,17 @@ impl MessageReceipts {
     }
 }
 
-/// A group invite link being previewed or joined.
+/// Public links and invitations addressed to one recipient use different WhatsApp operations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InviteTarget {
+    Link(String),
+    Message { chat: ChatId, id: String },
+}
+
+/// A group invitation being previewed or joined.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroupInvite {
-    pub code: String,
+    pub target: InviteTarget,
     pub state: InviteState,
 }
 
@@ -2879,7 +2911,7 @@ pub struct InviteInfo {
     pub id: ChatId,
     pub subject: String,
     pub description: Option<String>,
-    pub members: usize,
+    pub members: Option<usize>,
     /// Admins approve new members before they join.
     pub approval: bool,
 }
@@ -3519,6 +3551,11 @@ pub enum Action {
     },
     /// Mutes (`true`) or unmutes every followed channel.
     MuteAllChannels(bool),
+    /// Opens a private invitation from the conversation without joining.
+    ViewGroupInvitation {
+        chat: ChatId,
+        id: String,
+    },
     /// Joins the group of the invite being previewed.
     JoinGroup,
     /// Gives the New chat dialog's contacts check boxes, to make a group.

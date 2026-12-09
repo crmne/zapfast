@@ -1312,12 +1312,12 @@ pub enum Command {
     /// could not be read.
     ChannelPictures(Option<Vec<(ChatId, ChannelPicture)>>),
     /// Looks up the group behind an invite code without joining.
-    PreviewInvite(String),
+    PreviewInvite(crate::model::InviteTarget),
     /// Joins the group behind an invite code.
-    JoinInvite(String),
+    JoinInvite(crate::model::InviteTarget),
     /// Internal result of joining through an invite.
     InviteJoined {
-        code: String,
+        target: crate::model::InviteTarget,
         result: Result<(ChatId, bool), String>,
     },
     /// Ask GitHub whether a newer release exists.
@@ -1664,13 +1664,13 @@ pub enum Event {
     },
     /// The group behind an invite link.
     InvitePreview {
-        code: String,
+        target: crate::model::InviteTarget,
         result: Result<crate::model::InviteInfo, String>,
     },
     /// Joining through an invite finished; `pending` means admins must
     /// approve first.
     InviteJoined {
-        code: String,
+        target: crate::model::InviteTarget,
         result: Result<(ChatId, bool), String>,
     },
     /// A picture picked for a group being created, staged as a JPEG.

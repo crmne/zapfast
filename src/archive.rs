@@ -2444,12 +2444,21 @@ impl Archive {
 
     /// Messages filed as unsupported without a named kind, with their raw protobuf.
     pub fn unsupported_with_raw(&self) -> Result<Vec<(String, String, Vec<u8>)>> {
+        self.unsupported_kind_with_raw("message")
+    }
+
+    /// Messages filed under a particular unsupported kind, with their raw protobuf.
+    pub(crate) fn unsupported_kind_with_raw(
+        &self,
+        kind: &str,
+    ) -> Result<Vec<(String, String, Vec<u8>)>> {
         let mut statement = self.connection.prepare(
             "SELECT chat, id, raw FROM messages WHERE raw IS NOT NULL AND json_valid(content)
              AND json_extract(content, '$.kind') = 'unsupported'
-             AND json_extract(content, '$.what') = 'message'",
+             AND json_extract(content, '$.what') = ?1",
         )?;
-        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        let rows =
+            statement.query_map([kind], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         rows.collect()
     }
 
