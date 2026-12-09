@@ -11772,6 +11772,7 @@ impl App {
             self.dropping = false;
         } else {
             self.scrolling.apply(ctx);
+            crate::ui::conversation::remember_swipe_axis(ctx);
             self.route_scroll(ctx);
             // A menu paste joins the frame's input as the keyboard's own
             // would, so files and pictures still go through the same path.

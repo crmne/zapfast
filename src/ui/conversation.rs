@@ -55,9 +55,9 @@ const MESSAGES_BUBBLE_MARGIN: Margin = Margin {
 const SELECT_BOX: f32 = 18.0;
 const SELECT_GUTTER: f32 = SELECT_BOX + 14.0;
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
-    update_cancelled_swipe(ui);
+    begin_swipes(ui);
     draw_conversation(app, ui);
-    expire_swipe_owner(ui, 0);
+    finish_swipes(ui, &mut app.actions);
 }
 
 fn draw_conversation(app: &mut App, ui: &mut egui::Ui) {
@@ -2719,6 +2719,8 @@ struct View<'a> {
     interactive_pending: &'a HashSet<(ChatId, String)>,
     /// Whether this chat is selecting whole messages.
     selecting: bool,
+    blocked: bool,
+    swipe_account: &'a crate::model::AccountId,
     anchor: Option<&'a str>,
     /// Open this message's context menu (`App::open_message_menu`).
     open_menu: Option<&'a str>,
@@ -3188,6 +3190,8 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         palette,
         locale: app.locale,
         chat,
+        swipe_account: &app.account().id,
+        blocked: app.blocklist.contains(&chat.id),
         me: app.me.as_deref(),
         auto_download: app.account().settings.auto_download,
         connected: app.link.is_connected(),
@@ -5181,10 +5185,12 @@ fn bubble(
         reply_on_double_click(&strip, message, actions);
     }
     // A carousel scrolls sideways itself, so it keeps the swipe.
-    let swipe = previous.filter(|_| !carousel).map_or(0.0, |rect| {
+    let (swipe, armed) = previous.filter(|_| !carousel).map_or((0.0, false), |rect| {
         let strip = Rect::from_x_y_ranges(ui.max_rect().x_range(), rect.y_range());
-        let over = ui.rect_contains_pointer(strip);
-        swipe_to_reply(ui, view, id, over, message, album, actions)
+        let bounds = strip.intersect(ui.clip_rect());
+        swipe_row(ui, view, id, message, album, |pos| {
+            pos.is_some_and(|pos| bounds.contains(pos))
+        })
     });
     let first_shape = ui.painter().add(egui::Shape::Noop);
     let mut response = None;
@@ -5306,13 +5312,16 @@ fn bubble(
         let end_shape = ui.painter().add(egui::Shape::Noop);
         let layer = ui.layer_id();
         ui.ctx().graphics_mut(|graphics| {
-            graphics.entry(layer).transform_range(
-                first_shape,
-                end_shape,
-                egui::emath::TSTransform::from_translation(vec2(swipe, 0.0)),
-            );
+            let list = graphics.entry(layer);
+            let shift = vec2(swipe, 0.0);
+            for index in first_shape.0..end_shape.0 {
+                list.mutate_shape(egui::layers::ShapeIdx(index), |item| {
+                    item.shape.translate(shift);
+                    item.clip_rect = item.clip_rect.translate(shift).intersect(ui.clip_rect());
+                });
+            }
         });
-        paint_swipe_reply(ui, view, row.response.rect, swipe);
+        paint_swipe_reply(ui, view, row.response.rect, swipe, armed);
     }
     response
 }
@@ -5325,247 +5334,264 @@ const SWIPE_MAX: f32 = 96.0;
 /// report no end phase.
 const SWIPE_QUIET: f64 = 0.15;
 
-/// One message's horizontal swipe, kept between frames.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default)]
 struct Swipe {
-    target: Option<String>,
+    owner: Option<(egui::Id, String)>,
     offset: f32,
     last: f64,
-    /// Let go already: the rest of this gesture (a glide included) is ignored.
-    spent: bool,
+    phased: bool,
+    cancelled: bool,
+    frame: u64,
 }
 
-impl Swipe {
-    /// Feeds one frame's horizontal travel; true when it lets go far enough
-    /// to reply.
-    fn step(&mut self, dx: f32, ended: bool, now: f64) -> bool {
-        if dx != 0.0 {
-            self.last = now;
-            if !self.spent {
-                self.offset = (self.offset + dx).clamp(0.0, SWIPE_MAX);
-            }
-        }
-        let quiet = now - self.last > SWIPE_QUIET;
-        let mut reply = false;
-        if (ended || quiet) && !self.spent && (self.offset > 0.0 || self.target.is_some()) {
-            reply = self.offset > SWIPE_REPLY;
-            self.offset = 0.0;
-            self.spent = true;
-        }
-        if quiet {
-            self.spent = false;
-        }
-        reply
-    }
+#[derive(Clone)]
+struct SwipeEvent {
+    phase: egui::TouchPhase,
+    dx: f32,
+    pos: Option<egui::Pos2>,
+    layer: Option<egui::LayerId>,
+    target: Option<(egui::Id, String)>,
 }
 
-fn swipe_travel(ui: &egui::Ui) -> (f32, bool) {
-    ui.input(|input| {
-        input
+#[derive(Clone, Default)]
+struct SwipeFrame {
+    events: Vec<SwipeEvent>,
+    owner_visible: bool,
+}
+
+fn swipe_id() -> egui::Id {
+    egui::Id::unique("message-swipe")
+}
+
+// End clears egui's smoothed delta even when Move preceded it in the same frame.
+pub(crate) fn remember_swipe_axis(ctx: &egui::Context) {
+    let key = swipe_id().with("axis");
+    let (smooth, raw, now) = ctx.input(|input| {
+        let raw = input
             .events
             .iter()
-            .fold((0.0, false), |(dx, ended), event| match event {
-                egui::Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
-                    delta,
-                    phase,
-                    source,
-                    ..
-                } if *source != egui::MouseWheelSource::Momentum => (
-                    // A vertical scroll's sideways wobble is not a swipe.
-                    dx + if delta.x.abs() > delta.y.abs() {
-                        delta.x
-                    } else {
-                        0.0
-                    },
-                    ended || matches!(phase, egui::TouchPhase::End | egui::TouchPhase::Cancel),
-                ),
-                _ => (dx, ended),
-            })
-    })
-}
-
-// A row can disappear during a frame, or while the conversation is hidden.
-fn expire_swipe_owner(ui: &egui::Ui, allowed_gap: u64) {
-    let owner = egui::Id::unique("message-swipe-owner");
-    let frame = ui.ctx().cumulative_frame_nr();
-    let Some((row, seen)) = ui
-        .ctx()
-        .data(|data| data.get_temp::<(egui::Id, u64)>(owner))
-    else {
-        return;
-    };
-    if frame.saturating_sub(seen) <= allowed_gap {
+            .fold(Vec2::ZERO, |sum, event| match event {
+                egui::Event::MouseWheel { delta, .. } => sum + *delta,
+                _ => sum,
+            });
+        (input.smooth_scroll_delta, raw, input.time)
+    });
+    if raw == Vec2::ZERO {
         return;
     }
-    let now = ui.input(|input| input.time);
-    let (dx, ended) = swipe_travel(ui);
-    ui.ctx().data_mut(|data| {
-        if let Some(swipe) = data.get_temp::<Swipe>(row)
-            && (swipe.target.is_some() || swipe.spent)
-            && now <= swipe.last + SWIPE_QUIET
-        {
-            let until = if ended {
-                f64::NEG_INFINITY
-            } else if dx != 0.0 {
-                now + SWIPE_QUIET
-            } else {
-                swipe.last + SWIPE_QUIET
-            };
-            data.insert_temp(owner.with("cancelled"), (until, frame));
-        }
-        data.remove::<Swipe>(row);
-        data.remove::<(egui::Id, u64)>(owner);
+    ctx.data_mut(|data| {
+        let horizontal = if smooth != Vec2::ZERO {
+            smooth.x != 0.0
+        } else {
+            data.get_temp::<(bool, f64)>(key)
+                .filter(|(_, at)| now - at < SWIPE_QUIET)
+                .map_or(raw.x.abs() > raw.y.abs() * 1.2, |(axis, _)| axis)
+        };
+        data.insert_temp(key, (horizontal, now));
     });
 }
 
-// A release outside all message rows must still end cancellation.
-fn update_cancelled_swipe(ui: &egui::Ui) {
-    expire_swipe_owner(ui, 1);
-    let key = egui::Id::unique("message-swipe-owner").with("cancelled");
-    let Some((until, last_frame)) = ui.ctx().data(|data| data.get_temp::<(f64, u64)>(key)) else {
-        return;
-    };
-    let frame = ui.ctx().cumulative_frame_nr();
-    if frame == last_frame {
-        return;
+fn begin_swipes(ui: &egui::Ui) {
+    let horizontal = ui.ctx().data(|data| {
+        data.get_temp::<(bool, f64)>(swipe_id().with("axis"))
+            .is_some_and(|(horizontal, _)| horizontal)
+    });
+    let pointer_key = swipe_id().with("pointer");
+    let previous_pos = ui
+        .ctx()
+        .data(|data| data.get_temp::<egui::Pos2>(pointer_key));
+    let (mut events, final_pos) = ui.input(|input| {
+        let mut events = Vec::new();
+        let mut pos = previous_pos;
+        for event in &input.events {
+            match event {
+                egui::Event::PointerMoved(at) => pos = Some(*at),
+                egui::Event::PointerGone => pos = None,
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    source: egui::MouseWheelSource::Trackpad | egui::MouseWheelSource::Unknown,
+                    phase,
+                    delta,
+                    ..
+                } => events.push(SwipeEvent {
+                    phase: *phase,
+                    // fastframe-scroll has already locked the gesture to an axis.
+                    dx: if horizontal { delta.x } else { 0.0 },
+                    pos,
+                    layer: None,
+                    target: None,
+                }),
+                _ => {}
+            }
+        }
+        (events, input.pointer.hover_pos())
+    });
+    for event in &mut events {
+        event.layer = event.pos.and_then(|pos| ui.ctx().layer_id_at(pos));
     }
-    let now = ui.input(|input| input.time);
-    if now > until {
-        ui.ctx().data_mut(|data| data.remove::<(f64, u64)>(key));
-        return;
-    }
-    let (dx, ended) = swipe_travel(ui);
-    let until = if ended {
-        f64::NEG_INFINITY
-    } else if dx != 0.0 {
-        now + SWIPE_QUIET
-    } else {
-        until
-    };
-    ui.ctx()
-        .data_mut(|data| data.insert_temp(key, (until, frame)));
+    ui.ctx().data_mut(|data| {
+        if let Some(pos) = final_pos {
+            data.insert_temp(pointer_key, pos);
+        } else {
+            data.remove::<egui::Pos2>(pointer_key);
+        }
+        data.insert_temp(
+            swipe_id().with("frame"),
+            SwipeFrame {
+                events,
+                owner_visible: false,
+            },
+        )
+    });
 }
 
-/// Follows a rightward touchpad swipe over the message's row, as the phone's
-/// swipe to reply does, and returns how far to draw the row moved. Only
-/// trackpad travel (points) counts; a mouse wheel never swipes.
-fn swipe_to_reply(
+fn can_swipe_message(message: &Message) -> bool {
+    !matches!(
+        message.content,
+        Content::Revoked | Content::PhoneOnly { .. } | Content::Call { .. }
+    )
+}
+
+fn swipe_row(
     ui: &egui::Ui,
     view: &View<'_>,
     id: egui::Id,
-    over: bool,
     message: &Message,
     album: Option<&[Message]>,
-    actions: &mut Vec<Action>,
-) -> f32 {
-    let key = id.with("swipe");
-    let mut swipe: Swipe = ui.ctx().data(|data| data.get_temp(key)).unwrap_or_default();
-    // While selecting, the selection bar stands in for the composer, so a
-    // reply would wait unseen until the selection ends.
-    let replyable = view.chat.can_send()
-        && !view.selecting
-        && !matches!(
-            message.content,
-            Content::Revoked | Content::PhoneOnly { .. } | Content::Call { .. }
-        );
-    // The owner must draw in consecutive frames, even when repaints are far apart.
+    over: impl Fn(Option<egui::Pos2>) -> bool,
+) -> (f32, bool) {
+    if view.blocked || view.selecting || !view.chat.can_send() || !can_swipe_message(message) {
+        return (0.0, false);
+    }
+    let tiles_key = album_tiles_id(id);
+    let id = id.with(view.swipe_account);
     let now = ui.input(|input| input.time);
-    let frame = ui.ctx().cumulative_frame_nr();
-    let owner_key = egui::Id::unique("message-swipe-owner");
-    let owner: Option<(egui::Id, u64)> = ui.ctx().data(|data| data.get_temp(owner_key));
-    let mine = owner.is_some_and(|(owner, _)| owner == key);
-    if !mine && swipe != Swipe::default() {
-        ui.ctx().data_mut(|data| data.remove::<Swipe>(key));
-        swipe = Swipe::default();
-    }
-    if !mine && (owner.is_some() || !over) {
-        return 0.0;
-    }
-    let (dx, ended) = swipe_travel(ui);
-    let cancelled_key = owner_key.with("cancelled");
-    if mine && !replyable {
-        let until = if ended {
-            f64::NEG_INFINITY
-        } else {
-            now + SWIPE_QUIET
+    let layer = ui.layer_id();
+    let (shown, armed, animating) = ui.ctx().data_mut(|data| {
+        let gesture = data.get_temp::<Swipe>(swipe_id()).unwrap_or_default();
+        let returning = data.get_temp::<(f32, f64)>(id.with("swipe-return"));
+        let tiles: Option<Vec<(Rect, String)>> = album.and_then(|_| data.get_temp(tiles_key));
+        let frame = data.get_temp_mut_or_default::<SwipeFrame>(swipe_id().with("frame"));
+        let member = |target: &str| {
+            album.is_some_and(|members| {
+                members
+                    .iter()
+                    .any(|m| m.id == target && can_swipe_message(m))
+            })
         };
-        ui.ctx().data_mut(|data| {
-            data.insert_temp(cancelled_key, (until, frame));
-            data.remove::<Swipe>(key);
-            data.remove::<(egui::Id, u64)>(owner_key);
-        });
-        return 0.0;
-    }
-    if ui
-        .ctx()
-        .data(|data| data.get_temp::<(f64, u64)>(cancelled_key))
-        .is_some()
-    {
-        return 0.0;
-    }
-    if !replyable {
-        return 0.0;
-    }
-    if swipe.target.is_none() && !swipe.spent && dx > 0.0 {
-        let tile = ui.input(|input| input.pointer.hover_pos()).and_then(|pos| {
-            let tiles: Vec<(Rect, String)> =
-                ui.ctx().data(|data| data.get_temp(album_tiles_id(id)))?;
-            tiles
-                .into_iter()
-                .find(|(rect, _)| rect.contains(pos))
-                .map(|(_, id)| id)
-        });
-        swipe.target = Some(tile.unwrap_or_else(|| message.id.clone()));
-    }
-    let reply = swipe.step(dx, ended, now);
-    if (ended || now - swipe.last > SWIPE_QUIET)
-        && let Some(target) = swipe.target.take()
-        && reply
-        && (target == message.id
-            || album.is_some_and(|members| {
-                members.iter().any(|member| {
-                    member.id == target
-                        && !matches!(
-                            member.content,
-                            Content::Revoked | Content::PhoneOnly { .. } | Content::Call { .. }
-                        )
-                })
-            }))
-    {
-        actions.push(Action::Reply(target));
-    }
-    if !mine && swipe.target.is_none() && !swipe.spent {
-        return 0.0;
-    }
-    let shown = ui
-        .ctx()
-        .animate_value_with_time(key.with("shown"), swipe.offset, 0.08);
-    if swipe.target.is_none() && !swipe.spent && shown <= 0.5 {
-        ui.ctx().data_mut(|data| data.remove::<Swipe>(key));
-        if mine {
-            ui.ctx()
-                .data_mut(|data| data.remove::<(egui::Id, u64)>(owner_key));
+        for event in &mut frame.events {
+            if over(event.pos) && event.layer.is_none_or(|hit| hit == layer) {
+                let tile = tiles.as_ref().and_then(|tiles| {
+                    tiles.iter().find(|(rect, key)| {
+                        event.pos.is_some_and(|pos| rect.contains(pos)) && member(key)
+                    })
+                });
+                let target = tile.map_or(&message.id, |(_, key)| key);
+                event.target = Some((id, target.clone()));
+            }
         }
-        return 0.0;
+        if let Some((owner, target)) = &gesture.owner
+            && *owner == id
+        {
+            frame.owner_visible = target == &message.id || member(target);
+            if frame.owner_visible {
+                return (gesture.offset, gesture.offset > SWIPE_REPLY, false);
+            }
+        }
+        let shown = returning.map_or(0.0, |(offset, at)| {
+            offset * (1.0 - ((now - at) / 0.08) as f32).clamp(0.0, 1.0)
+        });
+        if shown <= 0.5 && returning.is_some() {
+            data.remove::<(f32, f64)>(id.with("swipe-return"));
+        }
+        (shown, false, shown > 0.5)
+    });
+    if animating {
+        ui.ctx().request_repaint();
     }
-    ui.ctx()
-        .data_mut(|data| data.insert_temp(owner_key, (key, frame)));
-    if swipe.offset > 0.0 {
-        // The list holds still while a row is swiped. The transcript's
-        // scroll area reads this after its rows are drawn.
+    (shown, armed)
+}
+
+fn finish_swipes(ui: &egui::Ui, actions: &mut Vec<Action>) {
+    let now = ui.input(|input| input.time);
+    let nr = ui.ctx().cumulative_frame_nr();
+    let (redraw, armed_changed, timeout) = ui.ctx().data_mut(|data| {
+        let frame = data
+            .remove_temp::<SwipeFrame>(swipe_id().with("frame"))
+            .unwrap_or_default();
+        let mut swipe = data.remove_temp::<Swipe>(swipe_id()).unwrap_or_default();
+        let previous = (swipe.owner.clone(), swipe.offset);
+        if swipe.owner.is_some() && (!frame.owner_visible || nr.saturating_sub(swipe.frame) > 1) {
+            swipe.owner = None;
+            swipe.offset = 0.0;
+            swipe.cancelled = true;
+        }
+        swipe.frame = nr;
+        let mut release = |swipe: &mut Swipe, reply: bool| {
+            if let Some((row, target)) = swipe.owner.take() {
+                if reply && swipe.offset > SWIPE_REPLY {
+                    actions.push(Action::Reply(target));
+                }
+                data.insert_temp(row.with("swipe-return"), (swipe.offset, now));
+            }
+            swipe.offset = 0.0;
+            swipe.phased = false;
+            swipe.cancelled = false;
+        };
+        if !swipe.phased && now - swipe.last > SWIPE_QUIET {
+            release(&mut swipe, true);
+        }
+        for event in frame.events {
+            use egui::TouchPhase;
+            if event.phase == TouchPhase::Start {
+                release(&mut swipe, false);
+                swipe.phased = true;
+                swipe.cancelled = event.target.is_none();
+                swipe.owner = event.target.clone();
+            }
+            if !swipe.cancelled {
+                if swipe.owner.is_none() && event.dx > 0.0 {
+                    swipe.owner = event.target;
+                    swipe.cancelled = swipe.owner.is_none();
+                }
+                if swipe.owner.is_some() {
+                    swipe.offset = (swipe.offset + event.dx).clamp(0.0, SWIPE_MAX);
+                }
+            }
+            if event.dx != 0.0 || event.phase == TouchPhase::Start {
+                swipe.last = now;
+            }
+            if matches!(event.phase, TouchPhase::End | TouchPhase::Cancel) {
+                let had_owner = swipe.owner.is_some();
+                release(&mut swipe, event.phase == TouchPhase::End);
+                if had_owner {
+                    // Unlabelled wheel events after lift can be inertial travel.
+                    swipe.cancelled = true;
+                    swipe.last = now;
+                }
+            }
+        }
+        let redraw = previous.0 != swipe.owner || previous.1 != swipe.offset;
+        let timeout = !swipe.phased && (swipe.owner.is_some() || swipe.cancelled);
+        let armed_changed = (previous.1 > SWIPE_REPLY) != (swipe.offset > SWIPE_REPLY);
+        data.insert_temp(swipe_id(), swipe);
+        (redraw, armed_changed, timeout)
+    });
+    if armed_changed {
         ui.ctx()
-            .input_mut(|input| input.smooth_scroll_delta.y = 0.0);
+            .request_discard("show the current swipe reply threshold");
+    } else if redraw {
+        ui.ctx().request_repaint();
     }
-    ui.ctx()
-        .request_repaint_after(std::time::Duration::from_secs_f64(SWIPE_QUIET));
-    ui.ctx().data_mut(|data| data.insert_temp(key, swipe));
-    shown
+    if timeout {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(SWIPE_QUIET));
+    }
 }
 
 /// The reply arrow in the gap a swiped row leaves, filling in as the swipe
 /// nears the distance that replies.
-fn paint_swipe_reply(ui: &egui::Ui, view: &View<'_>, row: Rect, swipe: f32) {
+fn paint_swipe_reply(ui: &egui::Ui, view: &View<'_>, row: Rect, swipe: f32, armed: bool) {
     let size = REACTION_AFFORDANCE_SIZE;
     if swipe < size {
         return;
@@ -5575,7 +5601,7 @@ fn paint_swipe_reply(ui: &egui::Ui, view: &View<'_>, row: Rect, swipe: f32) {
         pos2(row.left() + swipe / 2.0, row.center().y),
         Vec2::splat(size),
     );
-    floating_circle(ui, &view.palette, rect, swipe > SWIPE_REPLY);
+    floating_circle(ui, &view.palette, rect, armed);
     theme::paint_icon(
         ui,
         Icon::Reply,
@@ -7921,6 +7947,8 @@ pub(crate) fn list_menu(
         palette: app.palette,
         locale: app.locale,
         chat,
+        swipe_account: &app.account().id,
+        blocked: app.blocklist.contains(&chat.id),
         me: app.me.as_deref(),
         auto_download: app.settings.auto_download,
         connected: app.link.is_connected(),
@@ -13509,7 +13537,7 @@ END:VCARD"
         }
     }
 
-    /// Runs one frame of `swipe_to_reply` for each `(row, pointer over it)`,
+    /// Runs one frame of the swipe interaction for each `(row, pointer over it)`,
     /// returning each row's drawn offset.
     fn swipe_frame(
         ctx: &egui::Context,
@@ -13540,7 +13568,11 @@ END:VCARD"
                 ..Default::default()
             },
             |ui| {
-                update_cancelled_swipe(ui);
+                offsets.clear();
+                let mut scrolling = fastframe_scroll::Scrolling::default();
+                scrolling.apply(ui.ctx());
+                remember_swipe_axis(ui.ctx());
+                begin_swipes(ui);
                 for (row, over) in rows {
                     let item = Message {
                         id: (*row).into(),
@@ -13549,17 +13581,11 @@ END:VCARD"
                             preview: None,
                         })
                     };
-                    offsets.push(swipe_to_reply(
-                        ui,
-                        view,
-                        egui::Id::unique(row),
-                        *over,
-                        &item,
-                        album,
-                        actions,
-                    ));
+                    offsets.push(
+                        swipe_row(ui, view, egui::Id::unique(row), &item, album, |_| *over).0,
+                    );
                 }
-                expire_swipe_owner(ui, 0);
+                finish_swipes(ui, actions);
             },
         );
         output.textures_delta.clear();
@@ -13749,6 +13775,120 @@ END:VCARD"
         });
     }
 
+    fn wheel_phase(phase: egui::TouchPhase, x: f32, y: f32) -> egui::Event {
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(x, y),
+            phase,
+            source: egui::MouseWheelSource::Trackpad,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn swipe_release_and_next_start_keep_their_order() {
+        use egui::TouchPhase::{End, Move, Start};
+        let ctx = egui::Context::default();
+        with_still_view(|view| {
+            let mut actions = Vec::new();
+            let a = &[("a", true)];
+            swipe_frame(
+                &ctx,
+                view,
+                a,
+                vec![wheel_phase(Start, 64.0, 0.0)],
+                1.0,
+                &mut actions,
+            );
+            let rows = &[("b", true), ("a", false)];
+            swipe_frame(
+                &ctx,
+                view,
+                rows,
+                vec![
+                    wheel_phase(End, 0.0, 0.0),
+                    wheel_phase(Start, 0.0, 0.0),
+                    wheel_phase(Move, 80.0, 0.0),
+                ],
+                1.02,
+                &mut actions,
+            );
+            swipe_frame(&ctx, view, rows, vec![], 1.5, &mut actions);
+            assert!(
+                actions.is_empty(),
+                "exactly 64 points and resting fingers never reply"
+            );
+            swipe_frame(
+                &ctx,
+                view,
+                rows,
+                vec![wheel_phase(End, 0.0, 0.0)],
+                1.6,
+                &mut actions,
+            );
+            assert!(matches!(&actions[..], [Action::Reply(id)] if id == "b"));
+        });
+    }
+
+    #[test]
+    fn swipe_respects_the_scroll_axis_blocklist_and_current_album() {
+        use egui::TouchPhase::{End, Move};
+        let ctx = egui::Context::default();
+        with_still_view(|view| {
+            let mut actions = Vec::new();
+            let row = &[("a", true)];
+            swipe_frame(
+                &ctx,
+                view,
+                row,
+                vec![wheel_phase(Move, 80.0, 75.0), wheel_phase(End, 0.0, 0.0)],
+                1.0,
+                &mut actions,
+            );
+            swipe_frame(
+                &ctx,
+                view,
+                row,
+                vec![wheel_phase(Move, 80.0, 0.0)],
+                2.0,
+                &mut actions,
+            );
+            let blocked = View {
+                blocked: true,
+                ..*view
+            };
+            swipe_frame(
+                &ctx,
+                &blocked,
+                row,
+                vec![wheel_phase(End, 0.0, 0.0)],
+                2.02,
+                &mut actions,
+            );
+            assert!(actions.is_empty());
+            let tile = Rect::from_min_size(pos2(20.0, 20.0), vec2(30.0, 30.0));
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    album_tiles_id(egui::Id::unique("a")),
+                    vec![(tile, String::from("removed"))],
+                )
+            });
+            swipe_frame(
+                &ctx,
+                view,
+                row,
+                vec![
+                    egui::Event::PointerMoved(tile.center()),
+                    wheel_phase(Move, 80.0, 0.0),
+                    wheel_phase(End, 0.0, 0.0),
+                ],
+                3.0,
+                &mut actions,
+            );
+            assert!(matches!(&actions[..], [Action::Reply(id)] if id == "a"));
+        });
+    }
+
     #[test]
     fn hidden_rows_and_momentum_do_not_reply() {
         let ctx = egui::Context::default();
@@ -13903,34 +14043,6 @@ END:VCARD"
             Action::OpenReactionPicker { chat, message, beside_menu: false, from_list: false }
                 if chat == "chat@example" && message == "message-42"
         ));
-    }
-
-    #[test]
-    fn swipe_replies_only_past_the_distance_and_once_per_gesture() {
-        let mut swipe = Swipe::default();
-        // A short swipe springs back without replying.
-        assert!(!swipe.step(30.0, false, 1.0));
-        assert!(!swipe.step(0.0, true, 1.01));
-        assert_eq!(swipe.offset, 0.0);
-        let mut boundary = Swipe::default();
-        assert!(!boundary.step(SWIPE_REPLY, false, 1.5));
-        assert!(!boundary.step(0.0, true, 1.51));
-        // A long one replies when the fingers lift, and its glide is ignored.
-        let mut swipe = Swipe::default();
-        assert!(!swipe.step(40.0, false, 2.0));
-        assert!(!swipe.step(40.0, false, 2.02));
-        assert_eq!(swipe.offset, 80.0);
-        assert!(swipe.step(0.0, true, 2.03));
-        assert!(!swipe.step(90.0, false, 2.05));
-        assert_eq!(swipe.offset, 0.0);
-        // Without an end phase, a pause counts as letting go.
-        let mut swipe = Swipe::default();
-        assert!(!swipe.step(70.0, false, 3.0));
-        assert!(swipe.step(0.0, false, 3.0 + SWIPE_QUIET + 0.01));
-        // Leftward travel never moves the bubble.
-        let mut swipe = Swipe::default();
-        assert!(!swipe.step(-50.0, false, 4.0));
-        assert_eq!(swipe.offset, 0.0);
     }
 
     #[test]
@@ -14804,6 +14916,8 @@ END:VCARD"
             palette: Palette::dark(),
             locale: app.locale,
             chat: &chat,
+            blocked: false,
+            swipe_account: &app.account().id,
             me: None,
             auto_download: app.settings.auto_download,
             connected: false,
