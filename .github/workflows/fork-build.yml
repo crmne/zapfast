@@ -105,3 +105,4 @@ jobs:
           name: macos-universal
           path: dist/*.dmg
           if-no-files-found: error
+
