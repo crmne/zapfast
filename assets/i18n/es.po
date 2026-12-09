@@ -8,7 +8,7 @@ msgstr ""
 "Report-Msgid-Bugs-To: https://github.com/crmne/zapfast/issues/new?template=tra"
 "nslation.yml\n"
 "POT-Creation-Date: 2026-11-01 20:11+0100\n"
-"PO-Revision-Date: 2026-12-08 21:42-0700\n"
+"PO-Revision-Date: 2026-12-08 22:12-0700\n"
 "Last-Translator: techmanwalker <lito.15@proton.me>\n"
 "Language-Team: Spanish <kde-i18n-doc@kde.org>\n"
 "Language: es\n"
@@ -506,11 +506,11 @@ msgstr "Activar sonido"
 
 #: src/ui/chats.rs:2175
 msgid "Unlock chat"
-msgstr "Desbloquear chat"
+msgstr "No restringir este chat"
 
 #: src/ui/chats.rs:2177 src/ui/dialogs.rs:458
 msgid "Lock chat"
-msgstr "Bloquear chat"
+msgstr "Restringir chat"
 
 #: src/ui/chats.rs:2201 src/ui/conversation.rs:684 src/ui/conversation.rs:9777
 msgid "Copy number"
@@ -1072,7 +1072,7 @@ msgstr "Esta lista ya no puede recibir respuestas."
 
 #: src/ui/dialogs.rs:350
 msgid "Set up locked chats"
-msgstr "Configurar chats bloqueados"
+msgstr "Configurar chats restringidos"
 
 #: src/ui/dialogs.rs:358
 msgid ""
@@ -1752,14 +1752,15 @@ msgstr ""
 
 #: src/ui/settings.rs:483
 msgid "Locked chats code"
-msgstr "Código de chats bloqueados"
+msgstr "Código de chats restringidos"
 
 #: src/ui/settings.rs:486
 msgid ""
 "Opens the Locked tab on this computer. It hides chats, it does not encrypt "
 "them."
 msgstr ""
-"Abre la pestaña Bloqueados en este ordenador. Oculta chats, no los cifra."
+"Abre la pestaña Chats restringidos en este ordenador. Oculta chats, "
+"no los cifra."
 
 #: src/ui/settings.rs:498
 msgid "Secret code"
@@ -2049,7 +2050,7 @@ msgstr ""
 
 #: src/ui/settings.rs:994
 msgid "Set an app lock password"
-msgstr "Establecer la contraseña de bloqueo"
+msgstr "Establecer la contraseña de bloqueo de aplicación"
 
 #: src/ui/settings.rs:995
 msgid "Change the app lock password"
@@ -2449,7 +2450,7 @@ msgstr ""
 
 #: src/app/calls.rs:116 src/app.rs:10953
 msgid "Locked chat"
-msgstr "Chat bloqueado"
+msgstr "Chat restringido"
 
 #: src/app/calls.rs:377
 msgid "Unblock this contact to call them."
@@ -2746,7 +2747,7 @@ msgstr "Este archivo ya no existe en este equipo. Descárgalo de nuevo."
 
 #: src/app.rs:10652
 msgid "App lock password saved"
-msgstr "Contraseña de bloqueo guardada"
+msgstr "Contraseña de restricción guardada"
 
 #: src/app.rs:10660
 msgid "App lock turned off"
@@ -3227,7 +3228,7 @@ msgstr "Demasiadas contraseñas incorrectas. Inténtalo de nuevo en {seconds} s.
 
 #: src/ui/lock.rs:97
 msgid "Unlock"
-msgstr "Desbloquear"
+msgstr "No restringir"
 
 #: src/ui/lock.rs:108
 msgid "Forgot password? Unlink this computer"
@@ -3580,7 +3581,7 @@ msgstr "Archivados"
 
 #: src/ui/rail.rs:323
 msgid "Locked"
-msgstr "Bloqueados"
+msgstr "Restringidos"
 
 #: src/ui/mod.rs:545
 #, rust-format
