@@ -9,6 +9,8 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
+use crate::pdf_preview::PageGeometry;
+
 /// Chat JID string: `<phone>@s.whatsapp.net`, `<id>@g.us`, or `<id>@lid`.
 pub type ChatId = String;
 
@@ -3206,6 +3208,57 @@ pub enum Action {
     ZoomImageOut,
     FitImage,
     CloseImagePreview,
+    /// Opens a downloaded PDF in the native document viewer.
+    PreviewPdf(PathBuf),
+    /// Moves the PDF viewer one page backward or forward.
+    PdfPage(i8),
+    /// Records the PDF page and position reached by scrolling after drawing.
+    /// The viewport and page-relative fraction let a later frame restore the
+    /// reading edge after reflow.
+    PdfScrolled {
+        page: usize,
+        /// Fraction of the drawn page height below its top edge.
+        fraction: f32,
+        /// Horizontal viewport centre relative to the drawn page width.
+        horizontal: f32,
+        /// Whether any part of the active text selection intersects the viewport.
+        selection_visible: bool,
+        viewport: (f32, f32),
+    },
+    /// Acknowledges the page or match jump the PDF view used in this frame.
+    /// A newer navigation queued in the same batch has a different generation.
+    PdfJumpApplied(u64),
+    /// Requests rasters for the PDF pages the view drew in this frame.
+    PdfRequestVisible {
+        viewport: (f32, f32),
+        pixels_per_point: f32,
+        max_texture_side: usize,
+        visible: (usize, usize),
+    },
+    /// Selects PDF text from a pointer position after drawing.
+    PdfSelectText {
+        pointer: (f32, f32),
+        geometry: Vec<PageGeometry>,
+        extend: bool,
+    },
+    /// Clears the PDF text selection after drawing.
+    PdfClearSelection,
+    /// Multiplies the PDF viewer's zoom by this factor.
+    ZoomPdfBy(f32),
+    /// Fits the current PDF page to the viewer.
+    FitPdf,
+    /// Opens and focuses the PDF viewer's text search field.
+    PdfFind,
+    /// Applies text edited in the PDF search field after the frame.
+    SetPdfQuery(String),
+    /// Closes the PDF viewer's text search bar and clears matches.
+    ClosePdfSearch,
+    /// Moves to the next or previous text match, wrapping around.
+    PdfMatch(i8),
+    /// Copies the selected PDF text, if any.
+    PdfCopySelection,
+    /// Closes the PDF viewer.
+    ClosePdfPreview,
     /// Shows a downloaded sticker large, with a favorite toggle.
     PreviewSticker(PathBuf),
     CloseStickerPreview,
