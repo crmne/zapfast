@@ -1187,6 +1187,16 @@ impl Archive {
         Ok(())
     }
 
+    pub fn set_removed_muted_at(&self, id: &str, until: Option<i64>, timestamp: i64) -> Result<()> {
+        self.connection.execute(
+            "UPDATE chat_removals SET muted_until = ?2, mute_updated_at = ?3 WHERE chat = ?1
+                AND NOT EXISTS(SELECT 1 FROM chats WHERE id = ?1)
+                AND (mute_updated_at IS NULL OR mute_updated_at <= ?3)",
+            params![id, until, timestamp],
+        )?;
+        Ok(())
+    }
+
     pub fn set_locked(&self, id: &str, locked: bool) -> Result<()> {
         self.set_locked_at(id, locked, jiff::Timestamp::now().as_millisecond())
     }

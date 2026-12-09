@@ -1069,6 +1069,9 @@ impl Worker {
             }
         }
         let link = entry.chat == crate::model::CALL_LINK_CHAT;
+        if !link && self.predates_removal(&entry.chat, entry.timestamp) {
+            return;
+        }
         if !link {
             self.ensure_chat(&entry.chat, None);
         }
