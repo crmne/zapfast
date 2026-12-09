@@ -259,6 +259,14 @@ name or description, in the interface language or in English.
   honors `NO_PROXY`. A call's signaling goes through the proxy, but its audio
   and video do not: they travel over UDP straight to WhatsApp's call relays,
   which see this computer's address.
+- **Company certificate authorities**: ZapFast trusts the certificate roots built
+  into it, not the system's. Behind a proxy that re-signs TLS with its own
+  authority, the connection fails with "TLS failure". Start ZapFast with
+  `ZAPFAST_CA_BUNDLE` set to a PEM file, such as
+  `/etc/ssl/certs/ca-certificates.crt` on Debian and Ubuntu, and its
+  certificates replace the built-in roots for the WhatsApp connection and for
+  downloads that use the proxy. Signal sticker imports keep their pinned
+  authority.
 - **GIPHY API key**: for GIF search, unless the build includes one. Set
   `ZAPFAST_GIPHY_KEY` at compile time to include a default key. The earlier
   `FASTSAPP_GIPHY_KEY` remains a fallback for existing builds.
