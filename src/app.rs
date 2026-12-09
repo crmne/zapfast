@@ -324,6 +324,14 @@ impl Conversation {
     pub fn message(&self, id: &str) -> Option<&Message> {
         self.messages.iter().find(|message| message.id == id)
     }
+
+    /// Whether the phone answered too recently to be asked again: each
+    /// unanswered or empty request backs off, doubling its misses.
+    pub fn phone_waiting(&self) -> bool {
+        let cooldown = (PHONE_COOLDOWN * 2u32.pow(self.phone_misses)).min(Duration::from_secs(600));
+        self.phone_answered
+            .is_some_and(|answered| answered.elapsed() < cooldown)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -6730,12 +6738,7 @@ impl App {
         if !matches!(account.link, LinkStatus::Connected) {
             return;
         }
-        let cooldown =
-            (PHONE_COOLDOWN * 2u32.pow(conversation.phone_misses)).min(Duration::from_secs(600));
-        if conversation
-            .phone_answered
-            .is_some_and(|answered| answered.elapsed() < cooldown)
-        {
+        if conversation.phone_waiting() {
             return;
         }
         conversation.fetching_phone = true;

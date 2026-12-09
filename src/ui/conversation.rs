@@ -4791,7 +4791,11 @@ fn phone_history_link_offered(
     connected: bool,
     conversation: &Conversation,
 ) -> bool {
-    !history_prefetch && connected && !conversation.fetching_phone && !conversation.phone_exhausted
+    !history_prefetch
+        && connected
+        && !conversation.fetching_phone
+        && !conversation.phone_exhausted
+        && !conversation.phone_waiting()
 }
 
 /// Without Fetch older history, an empty or short chat does not ask the phone
@@ -14350,6 +14354,12 @@ END:VCARD"
             "one request at a time"
         );
         conversation.fetching_phone = false;
+        conversation.phone_answered = Some(std::time::Instant::now());
+        assert!(
+            !phone_history_link_offered(false, true, &conversation),
+            "a click would be dropped during the phone's cooldown"
+        );
+        conversation.phone_answered = None;
         conversation.phone_exhausted = true;
         assert!(
             !phone_history_link_offered(false, true, &conversation),

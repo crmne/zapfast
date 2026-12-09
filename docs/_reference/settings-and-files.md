@@ -180,10 +180,13 @@ name or description, in the interface language or in English.
   A matched background reply resets that chat's timeout count, even if late.
   Requests that cannot be sent still back off the whole account. Pages fetched
   this way go into the archive without moving the view. A chat the phone says
-  has nothing older is not asked again. When off, ZapFast asks the phone only
-  when you scroll to the top of a chat or click **Load older messages from
-  your phone** above an empty or short one, so opening a chat does not wake it
-  (an iPhone shows a "Finished syncing" notification for each request).
+  has nothing older is not asked again. When off, ZapFast does not ask the
+  phone for older messages on its own: opening a chat stays quiet (an iPhone
+  shows a "Finished syncing" notification for each request). It still asks
+  when you scroll to the top of a chat, click **Load older messages from your
+  phone** above an empty or short one, or choose **Reload earlier messages**.
+  Recovering the votes of a poll you can see may also ask for history, even
+  with this off.
 - **Keep chats archived**: on by default. When off, a new message, received or
   sent, brings an archived chat back to the list. Applies to all accounts here
   whose phone has not sent its own **Keep chats archived**; once a phone has,
