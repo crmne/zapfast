@@ -101,8 +101,14 @@ impl Requests {
     }
 
     pub fn reconnect(&mut self, now: Instant) {
-        for (_, due) in &mut self.queue {
-            *due = now;
+        // An untried request can go out as soon as the socket returns. A
+        // failed request keeps its exponential backoff across reconnects;
+        // otherwise a flapping network resets the delay on every short-lived
+        // connection and hammers history recovery (#1331).
+        for (key, due) in &mut self.queue {
+            if self.tried.get(key).copied().unwrap_or(0) == 0 {
+                *due = now;
+            }
         }
     }
 }
@@ -110,6 +116,25 @@ impl Requests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reconnect_does_not_reset_failed_poll_history_backoff() {
+        let mut requests = Requests::default();
+        let now = Instant::now();
+        requests.request("chat", "poll", now);
+        assert_eq!(requests.next(now), Some(("chat".into(), "poll".into())));
+        requests.fail("chat", "poll", now, now + Duration::from_secs(1));
+
+        // Repeated short-lived connections must not make the failed request
+        // immediately eligible again.
+        requests.reconnect(now + Duration::from_secs(2));
+        requests.reconnect(now + Duration::from_secs(10));
+        assert!(requests.next(now + Duration::from_secs(29)).is_none());
+        assert_eq!(
+            requests.next(now + Duration::from_secs(31)),
+            Some(("chat".into(), "poll".into()))
+        );
+    }
+
     #[test]
     fn poll_history_retries_automatically_without_spinning_or_parallel_requests() {
         let mut requests = Requests::default();

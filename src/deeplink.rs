@@ -67,7 +67,7 @@ pub fn register_os_handlers() -> Result<String, String> {
     }
     #[cfg(target_os = "linux")]
     {
-        let out = std::process::Command::new("xdg-mime")
+        let out = crate::process::command("xdg-mime")
             .args([
                 "default",
                 "zapfast.desktop",
@@ -94,7 +94,7 @@ pub fn register_os_handlers() -> Result<String, String> {
 
 #[cfg(windows)]
 fn run_reg(args: &[&str]) -> Result<(), String> {
-    let out = std::process::Command::new("reg")
+    let out = crate::process::command("reg")
         .args(args)
         .output()
         .map_err(|e| format!("failed to run reg.exe: {e}"))?;

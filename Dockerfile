@@ -12,11 +12,11 @@ FROM rust:1.98.0-slim-bookworm
 # DejaVu Sans covers Hebrew and Arabic for the right-to-left layout tests.
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        ca-certificates git build-essential pkg-config cmake perl \
-        clang libclang-dev \
-        libxkbcommon-dev libwayland-dev libgl1-mesa-dev \
-        libasound2-dev libpipewire-0.3-dev \
-        fonts-dejavu-core \
+    ca-certificates git build-essential pkg-config cmake perl \
+    clang libclang-dev \
+    libxkbcommon-dev libwayland-dev libgl1-mesa-dev \
+    libasound2-dev libpipewire-0.3-dev \
+    fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 
 RUN rustup component add rustfmt clippy

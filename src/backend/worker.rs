@@ -335,6 +335,15 @@ fn archive_failure(locale: crate::i18n::Locale, error: &anyhow::Error) -> String
 /// on their way to the window: by the worker for a failure it files itself,
 /// and by a send's task before it wraps the reason in its own sentence. What
 /// WhatsApp or the system wrote stays as it came.
+/// Whether a send was refused because the peer's stored Signal identity no
+/// longer matches the primary identity WhatsApp reports. The library words a
+/// send-path refusal "peer identity changed after proof validation" and an
+/// ADV/bootstrap refusal "primary identity changed during ..."; both mean
+/// the stored identity is stale and only a reset clears it.
+fn is_identity_change(error: &str) -> bool {
+    error.contains("identity changed")
+}
+
 fn failure_text(locale: crate::i18n::Locale, failure: &str) -> String {
     match failure {
         "Download timed out" => crate::i18n::gettext(locale, "Download timed out"),
@@ -1405,6 +1414,11 @@ pub async fn run(
     worker.start_bot().await;
     let mut wa_events = wa_events;
     let mut tick = tokio::time::interval(link_watch::CHECK_INTERVAL);
+    // A slow network operation can hold this loop past several deadlines.
+    // Tokio's default Burst behavior replays every missed tick immediately,
+    // turning a brief outage/recovery into a tight CPU loop. One maintenance
+    // pass is enough; schedule the next check from now instead.
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     'commands: loop {
         let deadline = worker.sync_deadline;
         // Cloned before the select so its branches never borrow the worker: a live call is the only
@@ -9398,6 +9412,10 @@ impl Worker {
                     ));
                 }
             }
+            Command::ResetSecurity(chat) => self.reset_security(chat),
+            Command::SecurityResetFinished { chat, ok } => {
+                self.emit(Event::SecurityReset { chat, ok });
+            }
             Command::ClearChat(chat) => {
                 // The phone clears first, for the same reason it deletes
                 // first: clearing here while offline would leave the messages
@@ -9768,10 +9786,14 @@ impl Worker {
                 self.emit_chat(&chat);
                 self.advance_serial_forward(&id);
                 if let Some(error) = error {
-                    self.emit(Event::Error(
-                        crate::i18n::gettext(self.locale, "Message not sent: {error}")
-                            .replace("{error}", &failure_text(self.locale, &error)),
-                    ));
+                    if is_identity_change(&error) {
+                        self.emit(Event::SecurityKeyChanged(chat.clone()));
+                    } else {
+                        self.emit(Event::Error(
+                            crate::i18n::gettext(self.locale, "Message not sent: {error}")
+                                .replace("{error}", &failure_text(self.locale, &error)),
+                        ));
+                    }
                 }
             }
             Command::Downloaded {
@@ -10878,6 +10900,37 @@ impl Worker {
         let _ = self.archive.queue_read_sync(&chat);
         self.pump_read_sync();
         self.send_read_receipts(chat, ids);
+    }
+
+    /// Forget the stored Signal sessions for a direct contact under both
+    /// their phone-number and privacy identities. The next send then starts
+    /// with the identity WhatsApp currently reports; groups are never reset.
+    fn reset_security(&self, chat: ChatId) {
+        let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(&chat)) else {
+            let _ = self
+                .commands
+                .send(Command::SecurityResetFinished { chat, ok: false });
+            return;
+        };
+        if jid.is_group() {
+            let _ = self
+                .commands
+                .send(Command::SecurityResetFinished { chat, ok: false });
+            return;
+        }
+        let mut jids = vec![jid.clone()];
+        jids.extend(self.alt_jid(&jid));
+        let commands = self.commands.clone();
+        tokio::spawn(async move {
+            let result = client.signal().delete_sessions(&jids).await;
+            if let Err(error) = &result {
+                log::warn!("security key not reset: {error}");
+            }
+            let _ = commands.send(Command::SecurityResetFinished {
+                chat,
+                ok: result.is_ok(),
+            });
+        });
     }
 
     fn pump_read_sync(&mut self) {
@@ -15988,6 +16041,24 @@ fn clear_boundary(read: crate::archive::Result<Vec<Message>>) -> Option<i64> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn only_a_changed_security_identity_offers_a_reset() {
+        // The exact wording whatsapp-rust's send path returns when the
+        // stored peer identity no longer matches the proven one.
+        assert!(is_identity_change(
+            "peer identity changed after proof validation"
+        ));
+        assert!(is_identity_change(
+            "primary identity changed during companion bootstrap"
+        ));
+        assert!(is_identity_change(
+            "primary identity changed during ADV recovery"
+        ));
+        assert!(!is_identity_change("Not connected to WhatsApp"));
+        assert!(!is_identity_change("timed out"));
+        assert!(!is_identity_change("peer identity unchanged"));
+    }
 
     #[test]
     fn only_chat_history_chunks_say_history_is_loading() {

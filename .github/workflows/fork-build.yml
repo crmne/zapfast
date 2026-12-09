@@ -1,0 +1,107 @@
+name: Fork build (exe + dmg)
+
+# Manual build for this fork: produces the Windows .exe/.msi and the macOS
+# .dmg as workflow artifacts. The upstream release.yml only runs on v* tags
+# pointing at crmne/main and publishes to crmne/zapfast, so it cannot build
+# this fork. No signing credentials are used: the .exe is unsigned and the
+# DMG is unsigned/unnotarized (Gatekeeper will warn on macOS).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows exe + msi
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - run: rustup target add x86_64-pc-windows-msvc
+      - name: Build release exe
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc
+      - name: Package (portable zip)
+        shell: bash
+        run: |
+          name="zapfast-fork-windows-x86_64"
+          mkdir -p "dist/$name"
+          cp "target/x86_64-pc-windows-msvc/release/zapfast.exe" "dist/$name/"
+          cp README.md LICENSE THIRD-PARTY-NOTICES.md packaging/zapfast-portable.txt "dist/$name/"
+          (cd dist && 7z a "$name.zip" "$name")
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '4.0'
+      - name: Package as MSI
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add --global WixToolset.Util.wixext/5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "$env:USERPROFILE\.dotnet\tools" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          gem install native-packages --version 0.14.1 --no-document
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $payload = "dist\windows-input-x86_64-pc-windows-msvc"
+          New-Item -ItemType Directory -Force $payload | Out-Null
+          Copy-Item "target\x86_64-pc-windows-msvc\release\zapfast.exe", README.md, LICENSE, THIRD-PARTY-NOTICES.md, packaging\windows\zapfast-installer.txt $payload
+          native-packages build --version 0.0.1 --target windows-amd64 --defer-recipes --output "$env:RUNNER_TEMP\windows-packages"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "$env:RUNNER_TEMP\windows-packages\packages\windows-amd64\msi\*.msi" dist\
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x86_64
+          path: |
+            dist/*.zip
+            dist/*.msi
+          if-no-files-found: error
+
+  macos:
+    name: macOS universal dmg
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build both architectures
+        run: |
+          cargo build --locked --release --target aarch64-apple-darwin
+          cargo build --locked --release --target x86_64-apple-darwin
+      - name: Universal binary
+        run: |
+          mkdir -p universal
+          lipo -create \
+            target/aarch64-apple-darwin/release/zapfast \
+            target/x86_64-apple-darwin/release/zapfast \
+            -output universal/zapfast
+          rm -rf target
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '4.0'
+      - name: Install native packaging
+        run: gem install native-packages --version 0.14.1 --no-document
+      - name: App bundle
+        run: |
+          mkdir -p dist/macos-input
+          bash packaging/macos/bundle.sh universal/zapfast dist/macos-input/ZapFast.app "0.0.1"
+          cp README.md LICENSE THIRD-PARTY-NOTICES.md dist/macos-input/
+      - name: Package DMG (unsigned, no notarization on this fork)
+        run: |
+          native-packages build --version "0.0.1" --target macos-universal --defer-recipes --output "$RUNNER_TEMP/macos-packages"
+          cp "$RUNNER_TEMP/macos-packages/packages/macos-universal/dmg/"*.dmg dist/
+          ls -lh dist/*.dmg
+          hdiutil verify dist/*.dmg
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-universal
+          path: dist/*.dmg
+          if-no-files-found: error

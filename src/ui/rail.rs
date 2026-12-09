@@ -209,6 +209,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
         } else {
             ui.add_space(GAP);
         }
+        // macOS's rail uses the same 44-point rhythm above and below. Other
+        // platforms keep the existing 48-point top cells, which align with
+        // their list header.
+        let cell_height = if theme::macos_chrome(ui.ctx()) {
+            PLATE + GAP
+        } else {
+            CELL
+        };
         let bottom: Vec<Destination> = [
             Destination::Starred,
             Destination::Archived,
@@ -219,10 +227,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
         .filter(|destination| destination.offered(app))
         .collect();
         let foot = bottom.len() as f32 * (PLATE + GAP) + GAP + AVATAR + GAP;
-        let minimum = 2.0 * CELL
+        let minimum = 2.0 * cell_height
             + foot
             + if hidden {
-                CELL + GAP + MIN_AVATARS
+                cell_height + GAP + MIN_AVATARS
             } else {
                 0.0
             };
@@ -246,12 +254,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
                 .filter(|d| d.offered(app))
                 .collect();
                 for destination in top {
-                    destination_button(app, ui, &palette, destination, CELL);
+                    destination_button(app, ui, &palette, destination, cell_height);
                 }
                 if hidden {
                     // A cell of its own under Calls: nothing above it moves
                     // when the list comes and goes.
-                    show_list_button(app, ui, &palette);
+                    show_list_button(app, ui, &palette, cell_height);
                     ui.add_space(GAP / 2.0);
                     let line = Rect::from_center_size(
                         ui.cursor().min + vec2(width / 2.0, 0.0),
@@ -291,9 +299,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
 }
 
 /// The button that brings the hidden chat list back.
-fn show_list_button(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
+fn show_list_button(app: &mut App, ui: &mut egui::Ui, palette: &Palette, height: f32) {
     ui.allocate_ui_with_layout(
-        vec2(ui.available_width(), CELL),
+        vec2(ui.available_width(), height),
         egui::Layout::centered_and_justified(egui::Direction::TopDown),
         |ui| {
             if theme::icon_button(
@@ -418,14 +426,7 @@ fn destination_button(
         };
         theme::paint_icon(ui, icon, plate, ICON * scale, tint);
         if badge > 0 {
-            widgets::unread_indicator(
-                ui,
-                palette,
-                plate.right_top() + vec2(-3.0, 5.0),
-                badge,
-                false,
-                false,
-            );
+            rail_badge(ui, palette, plate, badge);
         }
     }
     let response = response.on_hover_text(label).tab_stop(stop);
@@ -433,6 +434,29 @@ fn destination_button(
         let actions = destination.actions(app);
         app.actions.extend(actions);
     }
+}
+
+/// A compact count marker for the narrow navigation rail. The regular chat
+/// badge is deliberately larger; here even `99+` must remain inside 52 points
+/// without covering the whole archive icon.
+fn rail_badge(ui: &egui::Ui, palette: &Palette, plate: Rect, count: u32) {
+    let label = if count > 99 {
+        "99+".to_owned()
+    } else {
+        count.to_string()
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label, theme::semibold(9.0), palette.on_accent);
+    let width = (galley.size().x + 7.0).clamp(16.0, 23.0);
+    let center = egui::pos2(WIDTH - width / 2.0 - 2.0, plate.top() + 5.0);
+    let rect = Rect::from_center_size(center, vec2(width, 16.0));
+    ui.painter().rect_filled(rect, 8.0, palette.accent);
+    ui.painter().galley(
+        rect.center() - galley.size() / 2.0,
+        galley,
+        palette.on_accent,
+    );
 }
 
 #[cfg(test)]

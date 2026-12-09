@@ -996,6 +996,13 @@ pub enum Command {
     /// Clears a chat's messages on the phone, then here once the phone
     /// agreed. The chat itself stays.
     ClearChat(ChatId),
+    /// Forget a contact's stored Signal sessions after WhatsApp reports a changed identity.
+    ResetSecurity(ChatId),
+    /// Result of resetting a contact's stored security identity.
+    SecurityResetFinished {
+        chat: ChatId,
+        ok: bool,
+    },
     /// Whether the phone cleared a chat requested through `ClearChat`.
     ChatCleared {
         chat: ChatId,
@@ -1662,6 +1669,13 @@ pub enum Event {
         failure: ArchiveFailure,
     },
     Error(String),
+    /// A message send was refused because the contact's stored security key changed.
+    SecurityKeyChanged(ChatId),
+    /// Result of resetting the stored security key for a contact.
+    SecurityReset {
+        chat: ChatId,
+        ok: bool,
+    },
     /// A change to a group's name or photo went to WhatsApp (`saving`), or
     /// WhatsApp answered it.
     GroupSaving {

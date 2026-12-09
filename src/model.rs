@@ -2616,6 +2616,8 @@ pub enum Dialog {
     ConfirmDeleteChat(ChatId),
     /// Confirms clearing a chat's messages, which cannot be undone.
     ConfirmClearChat(ChatId),
+    /// Offers to reset a contact's security key after WhatsApp rejects a send.
+    ConfirmResetSecurity(ChatId),
     ExportChat {
         chat: ChatId,
         include_media: bool,
@@ -3329,6 +3331,8 @@ pub enum Action {
     DeleteChat(ChatId),
     /// Clears a chat's messages here and on the phone, keeping the chat.
     ClearChat(ChatId),
+    /// Resets the stored security identity for a direct contact.
+    ResetSecurity(ChatId),
     SetPinned(ChatId, bool),
     /// Pins or unpins one message for everyone in the chat.
     SetMessagePinned {

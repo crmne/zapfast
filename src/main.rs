@@ -189,6 +189,11 @@ impl Drop for RemoveOnDrop {
 }
 
 fn main() -> eframe::Result<()> {
+    // Before the window, before the log: a debug build is a console program,
+    // so Explorer, a shortcut or a taskbar pin opens a black console beside
+    // ZapFast that stays for the whole session.
+    #[cfg(all(windows, debug_assertions))]
+    hide_debug_console();
     let result = run();
     // A Windows release has no console, so an error that ends the start
     // would otherwise leave the reader nothing to see (#349). `run` has
@@ -526,6 +531,34 @@ fn run() -> eframe::Result<()> {
         })?;
     drop(instance);
     Ok(())
+}
+
+/// Hides the console window a debug build gets on Windows.
+///
+/// `windows_subsystem` makes a release a GUI program, but a debug build stays
+/// a console program so its output and panics reach the terminal. Started from
+/// a terminal, that console is the terminal's and its output is wanted.
+/// Started from Explorer, a shortcut or a pin, Windows makes a console for this
+/// process alone and nobody asked for it: that one is hidden. The count of
+/// processes on the console tells the two apart.
+#[cfg(all(windows, debug_assertions))]
+fn hide_debug_console() {
+    use windows::Win32::System::Console::{GetConsoleProcessList, GetConsoleWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+    // Two entries are enough to tell "ours alone" from "a shell's too".
+    let mut attached = [0u32; 2];
+    // SAFETY: the slice is the buffer the call fills, and it outlives the call.
+    if unsafe { GetConsoleProcessList(&mut attached) } != 1 {
+        return;
+    }
+    // SAFETY: no arguments, and the handle is only used by the call below.
+    let window = unsafe { GetConsoleWindow() };
+    if !window.is_invalid() {
+        // SAFETY: the handle came from GetConsoleWindow and is not kept.
+        unsafe {
+            let _ = ShowWindow(window, SW_HIDE);
+        }
+    }
 }
 
 /// Whether eframe stopped because the graphics driver gave it no usable

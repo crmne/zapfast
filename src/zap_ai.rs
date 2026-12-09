@@ -8,6 +8,7 @@ use std::sync::mpsc;
 use serde::{Deserialize, Serialize};
 
 use crate::backend::Waker;
+use crate::process::command;
 use crate::settings::{ZapAiProvider, ZapAiSettings};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -613,7 +614,7 @@ fn probe_ollama_models(settings: &ZapAiSettings, clis: &[DetectedCli]) -> Vec<(S
     }
     if found.is_empty()
         && let Some(ollama_cli) = clis.iter().find(|c| c.id == "ollama")
-        && let Ok(out) = Command::new(&ollama_cli.path).arg("list").output()
+        && let Ok(out) = command(&ollama_cli.path).arg("list").output()
         && out.status.success()
     {
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -654,7 +655,7 @@ fn probe_openai_models(settings: &ZapAiSettings) -> Vec<(String, String)> {
 fn probe_opencode_models(clis: &[DetectedCli]) -> Vec<(String, String)> {
     let mut found = Vec::new();
     if let Some(opencode_cli) = clis.iter().find(|c| c.id == "opencode")
-        && let Ok(out) = Command::new(&opencode_cli.path).arg("models").output()
+        && let Ok(out) = command(&opencode_cli.path).arg("models").output()
         && out.status.success()
     {
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -703,9 +704,7 @@ pub fn normalize_openai_models_endpoint(endpoint: &str) -> String {
 
 fn try_install_opencode() -> Option<String> {
     if let Some(bun) = find_executable(&["bun"], &[]) {
-        let out = Command::new(bun)
-            .args(["install", "-g", "opencode-ai"])
-            .output();
+        let out = command(bun).args(["install", "-g", "opencode-ai"]).output();
         if let Ok(out) = out
             && out.status.success()
         {
@@ -713,9 +712,7 @@ fn try_install_opencode() -> Option<String> {
         }
     }
     if let Some(npm) = find_executable(&["npm"], &[]) {
-        let out = Command::new(npm)
-            .args(["install", "-g", "opencode-ai"])
-            .output();
+        let out = command(npm).args(["install", "-g", "opencode-ai"]).output();
         if let Ok(out) = out
             && out.status.success()
         {
@@ -724,7 +721,7 @@ fn try_install_opencode() -> Option<String> {
     }
     #[cfg(not(windows))]
     if let Some(curl) = find_executable(&["curl"], &[]) {
-        let out = Command::new("sh")
+        let out = command("sh")
             .args(["-c", "curl -fsSL https://opencode.ai/install | bash"])
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .output();
@@ -922,7 +919,7 @@ fn run_detected_cli(cli: &DetectedCli, model: &str, prompt: &str) -> Result<Stri
         "opencode" => run_opencode(&cli.path, model, prompt),
         "antigravity" => run_antigravity(&cli.path, prompt),
         "claude" => {
-            let mut cmd = Command::new(&cli.path);
+            let mut cmd = command(&cli.path);
             cmd.arg("-p");
             if !model.trim().is_empty() {
                 cmd.arg("--model").arg(model.trim());
@@ -931,7 +928,7 @@ fn run_detected_cli(cli: &DetectedCli, model: &str, prompt: &str) -> Result<Stri
             collect_cli_output(cmd, &cli.name)
         }
         "codex" => {
-            let mut cmd = Command::new(&cli.path);
+            let mut cmd = command(&cli.path);
             cmd.arg("exec");
             if !model.trim().is_empty() {
                 cmd.arg("--model").arg(model.trim());
@@ -940,7 +937,7 @@ fn run_detected_cli(cli: &DetectedCli, model: &str, prompt: &str) -> Result<Stri
             collect_cli_output(cmd, &cli.name)
         }
         "gemini" | "qwen" => {
-            let mut cmd = Command::new(&cli.path);
+            let mut cmd = command(&cli.path);
             if !model.trim().is_empty() {
                 cmd.arg("-m").arg(model.trim());
             }
@@ -948,7 +945,7 @@ fn run_detected_cli(cli: &DetectedCli, model: &str, prompt: &str) -> Result<Stri
             collect_cli_output(cmd, &cli.name)
         }
         "aider" => {
-            let mut cmd = Command::new(&cli.path);
+            let mut cmd = command(&cli.path);
             cmd.args(["--no-auto-commits", "--yes", "--message", prompt]);
             if !model.trim().is_empty() {
                 cmd.arg("--model").arg(model.trim());
@@ -956,12 +953,12 @@ fn run_detected_cli(cli: &DetectedCli, model: &str, prompt: &str) -> Result<Stri
             collect_cli_output(cmd, &cli.name)
         }
         "goose" => {
-            let mut cmd = Command::new(&cli.path);
+            let mut cmd = command(&cli.path);
             cmd.args(["run", "-t", prompt]);
             collect_cli_output(cmd, &cli.name)
         }
         "amp" => {
-            let mut cmd = Command::new(&cli.path);
+            let mut cmd = command(&cli.path);
             cmd.args(["-x", prompt]);
             collect_cli_output(cmd, &cli.name)
         }
@@ -971,12 +968,12 @@ fn run_detected_cli(cli: &DetectedCli, model: &str, prompt: &str) -> Result<Stri
             } else {
                 model.trim()
             };
-            let mut cmd = Command::new(&cli.path);
+            let mut cmd = command(&cli.path);
             cmd.args(["run", target_model, prompt]);
             collect_cli_output(cmd, &cli.name)
         }
         _ => {
-            let mut cmd = Command::new(&cli.path);
+            let mut cmd = command(&cli.path);
             cmd.arg(prompt);
             collect_cli_output(cmd, &cli.name)
         }
@@ -1003,7 +1000,7 @@ fn collect_cli_output(mut cmd: Command, name: &str) -> Result<String, String> {
 }
 
 fn run_opencode(path: &Path, model: &str, prompt: &str) -> Result<String, String> {
-    let mut cmd = Command::new(path);
+    let mut cmd = command(path);
     cmd.arg("run");
     if !model.trim().is_empty() {
         cmd.arg("--model").arg(model.trim());
@@ -1024,7 +1021,7 @@ fn run_opencode(path: &Path, model: &str, prompt: &str) -> Result<String, String
 }
 
 fn run_antigravity(path: &Path, prompt: &str) -> Result<String, String> {
-    let output = Command::new(path)
+    let output = command(path)
         .args(["chat", "--prompt", prompt])
         .output()
         .map_err(|error| format!("failed to launch Antigravity CLI: {error}"))?;

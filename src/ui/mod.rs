@@ -881,14 +881,15 @@ pub fn appkit_bar_height(bar: f32, zoom: f32) -> f32 {
     (2.0 * room + BUTTON) / zoom
 }
 
-/// The strip over the rail alone: the rail's surface, with the hairline the
-/// headers end on under it beside the rail. It drags the window.
+/// The strip over the rail alone: the same surface as the list and
+/// conversation headers, with the hairline the headers end on beside it.
+/// It drags the window.
 fn title_strip(app: &App, ui: &mut egui::Ui) {
     let palette = app.palette;
     egui::Panel::top("macos-title-strip")
         .exact_size(title_strip_height(ui.ctx()))
         .show_separator_line(false)
-        .frame(Frame::new().fill(palette.rail()))
+        .frame(Frame::new().fill(palette.panel))
         .show(ui, |ui| {
             let rect = ui.max_rect();
             titlebar_drag(ui, rect);

@@ -35,6 +35,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::About => 380.0,
                 Dialog::ConfirmUnlink => 380.0,
                 Dialog::ConfirmRemoveAccount(_) => 380.0,
+                Dialog::ConfirmResetSecurity(_) => 380.0,
                 Dialog::ConfirmClearMediaCache(_) => 380.0,
                 Dialog::ConfirmLeaveGroup(_) => 380.0,
                 Dialog::PairWithPhone => 380.0,
@@ -107,6 +108,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::ConfirmLockChat(id) => confirm_lock_chat(app, ui, &id),
                 Dialog::ConfirmDeleteChat(id) => confirm_delete_chat(app, ui, &id),
                 Dialog::ConfirmClearChat(id) => confirm_clear_chat(app, ui, &id),
+                Dialog::ConfirmResetSecurity(id) => confirm_reset_security(app, ui, &id),
                 Dialog::ExportChat {
                     chat,
                     include_media,
@@ -1197,6 +1199,50 @@ fn confirm_clear_chat(app: &mut App, ui: &mut egui::Ui, id: &str) {
         &crate::i18n::gettext(locale, "Clear chat"),
         [Action::ClearChat(id.to_owned())],
     );
+}
+
+fn confirm_reset_security(app: &mut App, ui: &mut egui::Ui, id: &str) {
+    let palette = app.palette;
+    let locale = app.locale;
+    let name = app.chat(id).map_or_else(
+        || crate::i18n::gettext(locale, "this contact").into_owned(),
+        |chat| chat.name.clone(),
+    );
+    title(
+        ui,
+        app,
+        &crate::i18n::gettext(locale, "Security key changed"),
+    );
+    let body = crate::i18n::gettext(
+        locale,
+        "The security key of {name} changed, usually because they reinstalled WhatsApp or changed phone, so the message could not be sent. Reset it to send again. Your messages stay as they are.",
+    )
+    .replace("{name}", &name);
+    theme::paragraph(ui, body, theme::regular(13.0), palette.secondary);
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        let connected = app.is_connected();
+        if ui
+            .add_enabled_ui(connected, |ui| {
+                theme::pill_button(
+                    ui,
+                    &palette,
+                    &crate::i18n::gettext(locale, "Reset security key"),
+                    true,
+                )
+            })
+            .inner
+            .clicked()
+        {
+            app.actions.push(Action::ResetSecurity(id.to_owned()));
+            app.actions.push(Action::CloseDialog);
+        }
+        if theme::pill_button(ui, &palette, &crate::i18n::gettext(locale, "Cancel"), false)
+            .clicked()
+        {
+            app.actions.push(Action::CloseDialog);
+        }
+    });
 }
 
 fn join_group(app: &mut App, ui: &mut egui::Ui) {

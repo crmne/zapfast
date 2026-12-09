@@ -1538,17 +1538,11 @@ impl App {
         if let Some(cached) = crate::zap_ai::load_cache(&zap_ai_cache_path) {
             app.zap_ai_cli = cached;
         }
+        // Avoid spawning CLI installers or probing external CLIs on startup unless
+        // the user explicitly triggers discovery/bootstrap or uses Zap AI.
         if app.settings.zap_ai.auto_bootstrap_clis {
             app.zap_ai_cli.bootstrapping = true;
             crate::zap_ai::spawn_bootstrap(
-                app.settings.zap_ai.clone(),
-                Some(zap_ai_cache_path),
-                waker.clone(),
-                app.zap_ai_tx.clone(),
-            );
-        } else {
-            app.zap_ai_cli.bootstrapping = true;
-            crate::zap_ai::spawn_discover(
                 app.settings.zap_ai.clone(),
                 Some(zap_ai_cache_path),
                 waker.clone(),
@@ -5328,6 +5322,31 @@ impl App {
                     self.timer_saving.insert(chat);
                 } else {
                     self.timer_saving.remove(&chat);
+                }
+            }
+            Event::SecurityKeyChanged(chat) => {
+                // The failed message remains in the chat; the reader decides
+                // whether to forget the stale session and fetch the new key.
+                self.dialog = Some(Dialog::ConfirmResetSecurity(chat));
+            }
+            Event::SecurityReset { chat, ok } => {
+                let name = self.chat(&chat).map_or_else(
+                    || crate::i18n::gettext(self.locale, "this contact").into_owned(),
+                    |known| known.name.clone(),
+                );
+                if ok {
+                    self.toast(
+                        crate::i18n::gettext(
+                            self.locale,
+                            "Security key of {name} updated. Send your message again.",
+                        )
+                        .replace("{name}", &name),
+                    );
+                } else {
+                    self.toast_error(crate::i18n::gettext(
+                        self.locale,
+                        "Could not reset the security key. Check your connection and try again.",
+                    ).into_owned());
                 }
             }
             Event::Error(message) => {
@@ -9524,6 +9543,7 @@ impl App {
             // The messages go once the phone confirmed, through
             // `Event::ChatCleared`; the chat stays either way.
             Action::ClearChat(chat) => self.backend.send(Command::ClearChat(chat)),
+            Action::ResetSecurity(chat) => self.backend.send(Command::ResetSecurity(chat)),
             Action::SetPinned(chat, pinned) => {
                 if pinned && self.pinned_count() >= self.pin_limit {
                     self.toast(format!("You can only pin {} chats", self.pin_limit));
@@ -11241,12 +11261,21 @@ impl App {
     /// ready" notice instead (#466), and Hyprland focuses the window when
     /// `misc:focus_on_activate` is on (#530).
     fn request_attention_on(&mut self, ctx: &egui::Context, skip: bool) {
+        let viewport_focused = ctx.input(|input| input.viewport().focused) == Some(true);
+        // X11 window managers keep the urgency hint until the client clears
+        // it. Clear it as soon as the surface receives focus, otherwise some
+        // WMs repeatedly activate the window and steal keyboard focus (#1333).
+        if cfg!(target_os = "linux") && viewport_focused {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Reset,
+            ));
+        }
         if std::mem::take(&mut self.wants_attention)
             && cfg!(target_os = "linux")
             && !skip
             && !self.window_hidden
             && !self.window_focused
-            && ctx.input(|input| input.viewport().focused) != Some(true)
+            && !viewport_focused
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
                 egui::UserAttentionType::Informational,
@@ -28196,10 +28225,14 @@ mod app_lock_tests {
 
     fn attention_requested(ctx: &egui::Context) -> bool {
         ctx.viewport(|viewport| {
-            viewport
-                .commands
-                .iter()
-                .any(|command| matches!(command, egui::ViewportCommand::RequestUserAttention(_)))
+            viewport.commands.iter().any(|command| {
+                matches!(
+                    command,
+                    egui::ViewportCommand::RequestUserAttention(
+                        egui::UserAttentionType::Critical | egui::UserAttentionType::Informational
+                    )
+                )
+            })
         })
     }
 
@@ -28257,6 +28290,37 @@ mod app_lock_tests {
         assert!(!hyprland(true, Some("KDE")));
         assert!(!hyprland(true, None));
         assert!(!hyprland(false, Some("Hyprland")));
+    }
+
+    /// X11 keeps the urgency hint until the client clears it. A focused
+    /// window must explicitly remove the old request, not merely stop asking.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn focusing_the_window_clears_its_attention_request() {
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input.viewports.insert(
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                focused: Some(true),
+                ..Default::default()
+            },
+        );
+        ctx.run_ui(input, |_| {}).textures_delta.clear();
+        let mut app = unlocked_app();
+
+        app.request_attention_on(&ctx, false);
+
+        let cleared = ctx.viewport(|viewport| {
+            viewport.commands.iter().any(|command| {
+                matches!(
+                    command,
+                    egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Reset)
+                )
+            })
+        });
+        assert!(cleared, "focus must clear the X11 urgency hint");
+        assert!(!attention_requested(&ctx));
     }
 
     /// Behind the app lock `window_focused` stays false, but a lock screen

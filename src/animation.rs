@@ -8,11 +8,13 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui::{ColorImage, TextureHandle, TextureOptions};
+
+use crate::process::command;
 
 /// Maximum frame width uploaded to the GPU.
 const MAX_WIDTH: u32 = 320;
@@ -425,7 +427,7 @@ pub fn can_play_video() -> bool {
 fn ffmpeg_present() -> bool {
     static KNOWN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *KNOWN.get_or_init(|| {
-        Command::new("ffmpeg")
+        command("ffmpeg")
             .arg("-version")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -861,7 +863,7 @@ fn decode_with_ffmpeg(path: &Path, limit: usize) -> Option<Decoded> {
     if !ffmpeg_present() {
         return None;
     }
-    let probe = Command::new("ffprobe")
+    let probe = command("ffprobe")
         .args([
             "-v",
             "error",
@@ -886,7 +888,7 @@ fn decode_with_ffmpeg(path: &Path, limit: usize) -> Option<Decoded> {
     // Use even dimensions and preserve aspect ratio.
     let out_height = ((height as u64 * out_width as u64 / width as u64) as u32).max(2) & !1;
     let fps = 15u32;
-    let mut child = Command::new("ffmpeg")
+    let mut child = command("ffmpeg")
         .args(["-v", "error", "-i"])
         .arg(path)
         .args([
@@ -1242,7 +1244,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("zapfast-mp4-vfr-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("variable.mp4");
-        let made = Command::new("ffmpeg")
+        let made = command("ffmpeg")
             .args([
                 "-v",
                 "error",
@@ -1271,17 +1273,29 @@ mod tests {
             .map(|(_, delay)| delay.as_millis())
             .collect();
         // The frames are 100, 200, and 300 ms apart in display order.
-        // Decode order would put the durations in a different order.
+        // Decode order would put the durations in a different order. The
+        // final packet has no following timestamp, so FFmpeg muxers may give
+        // it either the requested 100 ms tail or repeat the preceding 300 ms
+        // delta. That terminal duration is a container choice, not B-frame
+        // reordering; all preceding display-order durations must be exact.
         assert_eq!(
-            delays,
-            [
-                100, 200, 300, 100, 200, 300, 100, 200, 300, 100, 200, 300, 100, 200, 100
+            &delays[..14],
+            &[
+                100, 200, 300, 100, 200, 300, 100, 200, 300, 100, 200, 300, 100, 200
             ]
+        );
+        assert!(
+            matches!(delays[14], 100 | 300),
+            "unexpected final duration: {}",
+            delays[14]
         );
         assert_eq!(decoded.frames.len(), 15);
         assert_eq!(decoded.frames[0].0.size, [64, 48]);
         let total: Duration = decoded.frames.iter().map(|(_, delay)| *delay).sum();
-        assert_eq!(total, Duration::from_millis(2800), "the whole loop plays");
+        assert!(
+            total == Duration::from_millis(2800) || total == Duration::from_millis(3000),
+            "unexpected total duration: {total:?}"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

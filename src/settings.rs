@@ -492,7 +492,7 @@ impl Default for ZapAiSettings {
             custom_api_key: String::new(),
             custom_models: Vec::new(),
             selected_custom_model: None,
-            auto_bootstrap_clis: true,
+            auto_bootstrap_clis: false,
         }
     }
 }
