@@ -861,9 +861,10 @@ pub enum Command {
         message: String,
         path: PathBuf,
     },
-    /// Asks for one folder, then saves every named attachment into it.
+    /// Asks for one folder, then saves every named attachment and generated text file into it.
     SaveAttachments {
         files: Vec<(std::path::PathBuf, String)>,
+        text_files: Vec<(String, String)>,
     },
     /// Reads and decodes an image file off the UI thread for clipboard writing.
     PrepareClipboardImage(PathBuf),

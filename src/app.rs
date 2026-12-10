@@ -8789,8 +8789,12 @@ impl App {
                 self.backend
                     .send(Command::SaveAttachmentAs { source: path, name });
             }
-            Action::SaveAttachments { files } => {
-                self.backend.send(Command::SaveAttachments { files });
+            Action::SaveAttachments { files, text_files } => {
+                if !self.app_lock.is_locked() {
+                    self.sync_chat_export_permission();
+                    self.backend
+                        .send(Command::SaveAttachments { files, text_files });
+                }
             }
             Action::ShowFileInFolder {
                 chat,
