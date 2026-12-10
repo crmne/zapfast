@@ -4831,11 +4831,22 @@ fn phone_history_link(
         view.palette.accent,
     );
     theme::reveal_focus(&response);
-    let keyboard = response.has_focus()
-        && ui.input(|input| {
-            input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space)
-        });
-    if response.clicked() || keyboard {
+    if response.has_focus()
+        && ui.ctx().data(|data| {
+            data.get_temp::<bool>(theme::keyboard_focus_id())
+                .unwrap_or(false)
+        })
+    {
+        // Tab reached the link: let the view move to it instead of staying
+        // pinned to the newest message, as for a focused bubble.
+        view.keyboard_navigation.set(true);
+    }
+    let activated = response.clicked()
+        || (response.has_focus()
+            && ui.input(|input| {
+                input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space)
+            }));
+    if activated {
         actions.push(Action::FetchOlder(view.chat.id.clone()));
     }
     response.tab_stop(Stop::HistoryLink);
@@ -14413,11 +14424,16 @@ END:VCARD"
                 output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
             };
             draw(&ctx, &conversation);
+            let link = focus::stops(&ctx)
+                .into_iter()
+                .find_map(|(stop, id)| (stop == Stop::HistoryLink).then_some(id))
+                .expect("the link is reachable with Tab");
+            ctx.memory_mut(|memory| memory.request_focus(link));
+            ctx.data_mut(|data| data.insert_temp(theme::keyboard_focus_id(), true));
+            draw(&ctx, &conversation);
             assert!(
-                focus::stops(&ctx)
-                    .iter()
-                    .any(|(stop, _)| *stop == Stop::HistoryLink),
-                "the link is reachable with Tab"
+                view.keyboard_navigation.get(),
+                "a link focused with Tab unpins the view from the newest message"
             );
 
             conversation.phone_answered = Some(std::time::Instant::now());

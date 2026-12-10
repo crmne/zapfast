@@ -5104,9 +5104,9 @@ impl App {
                 }
                 conversation.phone_delivered = false;
                 // Page the archive again after phone history arrives. An
-                // empty chat has nothing to page, and keeping it complete
+                // empty chat has nothing to page from, and staying complete
                 // keeps its chip and the link that retries the phone (#842).
-                conversation.complete = !conversation.messages.is_empty();
+                conversation.complete = conversation.messages.is_empty();
             }
             Event::ReceiptsPrivacy { disabled } => self.account_receipts_off = disabled,
             Event::AccountPrivacy { values, failed } => {
