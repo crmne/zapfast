@@ -4650,8 +4650,15 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     let fits = output.content_size.y <= output.inner_rect.height() + 1.0;
     let near_top = output.state.clamped_offset().y < 80.0;
     // Only a transcript the reader scrolled up through is their ask; a short
-    // chat, or one still on its way to the end, is not.
-    let explicit = near_top && !fits && !scroll_to_bottom;
+    // chat, or one still on its way to the end, is not. A link focused with
+    // Tab reveals itself at the top, and that is not an ask either (#842).
+    let explicit = asks_phone_at_top(
+        near_top,
+        fits,
+        scroll_to_bottom,
+        focus::focused(ui.ctx(), Stop::HistoryLink),
+        reader_scrolled,
+    );
     // A reader reaching the top while an automatic request waits claims it.
     let claim = fetching && explicit && !fetching_explicit;
     if !held_place
@@ -4781,6 +4788,19 @@ fn top_of_history(
             phone_history_link(ui, view, conversation, actions);
         }
     });
+}
+
+/// Whether reaching the top of the transcript asks the phone for older
+/// history. A scroll there is the reader's ask; the reveal of a link focused
+/// with Tab is not, and only activating that link is (#842).
+fn asks_phone_at_top(
+    near_top: bool,
+    fits: bool,
+    scroll_to_bottom: bool,
+    link_focused: bool,
+    reader_scrolled: bool,
+) -> bool {
+    near_top && !fits && !scroll_to_bottom && !(link_focused && !reader_scrolled)
 }
 
 /// Whether the top of the transcript may offer the reader a link to ask the
@@ -14415,34 +14435,87 @@ END:VCARD"
                 complete: true,
                 ..Conversation::default()
             };
-            let draw = |ctx: &egui::Context, conversation: &Conversation| {
-                let mut actions = Vec::new();
-                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                    top_of_history(ui, view, conversation, &mut actions);
-                });
-                output.textures_delta.clear();
-                output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
-            };
-            draw(&ctx, &conversation);
+            let draw =
+                |ctx: &egui::Context, conversation: &Conversation, events: Vec<egui::Event>| {
+                    let mut actions = Vec::new();
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            top_of_history(ui, view, conversation, &mut actions);
+                        },
+                    );
+                    output.textures_delta.clear();
+                    (
+                        output.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
+                        actions,
+                    )
+                };
+            draw(&ctx, &conversation, Vec::new());
             let link = focus::stops(&ctx)
                 .into_iter()
                 .find_map(|(stop, id)| (stop == Stop::HistoryLink).then_some(id))
                 .expect("the link is reachable with Tab");
             ctx.memory_mut(|memory| memory.request_focus(link));
             ctx.data_mut(|data| data.insert_temp(theme::keyboard_focus_id(), true));
-            draw(&ctx, &conversation);
+            let (_, actions) = draw(&ctx, &conversation, Vec::new());
+            assert!(
+                focus::focused(&ctx, Stop::HistoryLink),
+                "the link keeps the focus Tab gave it"
+            );
+            assert!(actions.is_empty(), "focus alone does not ask the phone");
             assert!(
                 view.keyboard_navigation.get(),
                 "a link focused with Tab unpins the view from the newest message"
             );
 
+            let enter = egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let (_, actions) = draw(&ctx, &conversation, vec![enter]);
+            assert!(
+                matches!(actions.as_slice(), [Action::FetchOlder(chat)] if chat == &view.chat.id),
+                "Enter on the focused link asks"
+            );
+
             conversation.phone_answered = Some(std::time::Instant::now());
-            let delay = draw(&ctx, &conversation);
+            let (delay, _) = draw(&ctx, &conversation, Vec::new());
             assert!(
                 delay <= Duration::from_secs(6),
                 "the frame wakes no later than the cooldown's end: {delay:?}"
             );
         });
+    }
+
+    /// A link focused with Tab reveals itself at the top of the transcript,
+    /// but that reveal is not the reader scrolling: only activating the link
+    /// asks the phone, while a real scroll there still does (#842).
+    #[test]
+    fn a_focused_link_is_not_a_reader_scroll() {
+        assert!(asks_phone_at_top(true, false, false, false, false));
+        assert!(
+            !asks_phone_at_top(true, false, false, true, false),
+            "the Tab reveal is not an ask"
+        );
+        assert!(
+            asks_phone_at_top(true, false, false, true, true),
+            "a scroll while the link is focused still is"
+        );
+        assert!(!asks_phone_at_top(false, false, false, false, true));
+        assert!(
+            !asks_phone_at_top(true, true, false, false, true),
+            "a short chat does not scroll"
+        );
+        assert!(
+            !asks_phone_at_top(true, false, true, false, true),
+            "the view is pinned to the end"
+        );
     }
 
     #[test]
