@@ -140,6 +140,10 @@ protocol. These notes are for coding agents and new contributors.
   carries `motion`; the badge downloads the clip on a click
   (`Command::DownloadMotion`, cache only, same limit) and plays it muted through
   `animation::frame`; the image preview plays it through `Action::ExpandVideo`. Other wrapped children are not handled.
+  An audio sticker (`audioStickerMessage`) reuses the same plumbing:
+  `Content::Sticker` carries `audio`, `DownloadMotion` fetches the sticker's
+  `AudioMessage` from the raw message into the cache, and the sound plays
+  through the voice player at 1x, with no played receipt and no voice run.
 - Individual **Delete for me** uses `Command::DeleteLocal` to send through
   `chat_actions().delete_message_for_me`, removing the local copy only after
   WhatsApp accepts it. `DeleteMessageForMeUpdate` applies deletions from other

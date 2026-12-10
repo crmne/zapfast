@@ -1537,17 +1537,22 @@ impl Archive {
         let Some(mut message) = self.message(chat, id)? else {
             return Ok(false);
         };
-        if let Content::Image { motion, .. } = &mut message.content {
-            motion.get_or_insert_default().path = path.map(Path::to_path_buf);
-            return self.set_content(chat, id, &message.content, message.edited);
-        }
-        Ok(false)
+        let clip = match &mut message.content {
+            Content::Image { motion, .. } => motion.get_or_insert_default(),
+            Content::Sticker {
+                audio: Some(audio), ..
+            } => audio,
+            _ => return Ok(false),
+        };
+        clip.path = path.map(Path::to_path_buf);
+        self.set_content(chat, id, &message.content, message.edited)
     }
 
     /// Returns all recorded motion clip paths.
     pub fn motion_paths(&self) -> Result<Vec<(String, String, PathBuf)>> {
         let mut statement = self.connection.prepare(
-            "SELECT chat, id, json_extract(content, '$.motion.path') AS path
+            "SELECT chat, id, coalesce(json_extract(content, '$.motion.path'),
+                json_extract(content, '$.audio.path')) AS path
              FROM messages WHERE path IS NOT NULL",
         )?;
         let rows = statement.query_map([], |row| {
@@ -2900,7 +2905,8 @@ impl Archive {
     }
 
     /// Whether a message other than `id` in the JSON list `chats` points at
-    /// `file`, as an attachment, a card or carousel picture, or a motion clip.
+    /// `file`, as an attachment, a card or carousel picture, a motion clip or
+    /// a sticker's sound.
     fn file_used_outside(&self, chats: &str, id: &str, file: &Path) -> Result<bool> {
         self.connection
             .prepare_cached(
@@ -2909,6 +2915,7 @@ impl Archive {
                        AND (json_extract(content, '$.media.path') = ?3
                             OR json_extract(content, '$.card.image.path') = ?3
                             OR json_extract(content, '$.motion.path') = ?3
+                            OR json_extract(content, '$.audio.path') = ?3
                             OR EXISTS (SELECT 1 FROM json_each(content, '$.card.carousel') c
                                        WHERE json_extract(c.value, '$.image.path') = ?3)))",
             )?
@@ -2925,6 +2932,8 @@ impl Archive {
                  SELECT json_extract(m.content, '$.card.image.path') FROM messages m WHERE {filter}
                  UNION ALL
                  SELECT json_extract(m.content, '$.motion.path') FROM messages m WHERE {filter}
+                 UNION ALL
+                 SELECT json_extract(m.content, '$.audio.path') FROM messages m WHERE {filter}
                  UNION ALL
                  SELECT json_extract(c.value, '$.image.path')
                  FROM messages m, json_each(m.content, '$.card.carousel') c WHERE {filter}
@@ -5683,6 +5692,17 @@ pub(crate) mod tests {
         assert!(archive.files_only_in(&here, "original").unwrap().is_empty());
         assert!(archive.file_in_use(Path::new("shared.jpg")).unwrap());
         assert!(!archive.file_in_use(Path::new("own.jpg")).unwrap());
+        // So does an audio sticker's sound.
+        archive
+            .connection
+            .execute(
+                "UPDATE messages SET content = json_set(content, '$.audio',
+                     json('{\"path\": \"sound.ogg\"}'))
+                 WHERE chat = ?1 AND id = 'carousel'",
+                params![chat],
+            )
+            .expect("sticker sound");
+        assert!(archive.file_in_use(Path::new("sound.ogg")).unwrap());
     }
 
     /// Every table keyed by chat besides `chats` itself.
@@ -7624,6 +7644,7 @@ mod sticker_tests {
                     state: MediaState::Idle,
                 },
                 animated: false,
+                audio: None,
             },
             status: Delivery::None,
             delivered_at: None,
@@ -8078,6 +8099,7 @@ mod media_path_tests {
                 Content::Sticker {
                     media: media(),
                     animated: false,
+                    audio: None,
                 },
             ),
             (
