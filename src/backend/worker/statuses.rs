@@ -26,6 +26,17 @@ pub(super) enum StatusMedia {
     Video(wa::message::VideoMessage),
 }
 
+/// The key a reaction to a status names: the post, its author as the
+/// participant, in the status broadcast chat.
+fn status_reaction_key(id: &str, author: &Jid) -> wa::MessageKey {
+    let mut key = wa::MessageKey::default();
+    key.remote_jid = Some(Jid::status_broadcast().to_string());
+    key.id = Some(id.to_owned());
+    key.from_me = Some(false);
+    key.participant = Some(author.to_string());
+    key
+}
+
 fn status_media(base: &wa::Message) -> Option<StatusMedia> {
     if let Some(image) = base.image_message.as_option() {
         return Some(StatusMedia::Image(image.clone()));
@@ -820,6 +831,30 @@ impl Worker {
         self.emit_statuses();
     }
 
+    /// Reacts to a status, as liking it does, or takes the reaction back
+    /// when `emoji` is empty. WhatsApp fans the reaction out to the author's
+    /// devices.
+    pub(super) fn react_status(&mut self, id: String, sender: String, emoji: String) {
+        let Some(client) = self.client.clone() else {
+            self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+            ));
+            return;
+        };
+        let Ok(author) = sender.parse::<Jid>() else {
+            return;
+        };
+        let key = status_reaction_key(&id, &author);
+        tokio::spawn(async move {
+            if let Err(error) = client
+                .send_reaction_raw(Jid::status_broadcast(), key, &emoji)
+                .await
+            {
+                log::debug!("status reaction not sent: {error}");
+            }
+        });
+    }
+
     /// Picks a picture for a status post with the desktop picker.
     pub(super) fn pick_status_image(&self, token: u64) {
         let events = self.events.clone();
@@ -1042,6 +1077,21 @@ mod tests {
         assert!(body.video_message.is_set());
         assert!(matches!(status_media(body), Some(StatusMedia::Video(_))));
         assert!(matches!(classify(body), Some(Content::Video { .. })));
+    }
+
+    /// A reaction to a status names the post, its author as the
+    /// participant, and the status broadcast chat.
+    #[test]
+    fn a_status_reaction_names_the_post_and_its_author() {
+        let author = jid("15550000001@s.whatsapp.net");
+        let key = status_reaction_key("status-1", &author);
+        assert_eq!(key.remote_jid.as_deref(), Some("status@broadcast"));
+        assert_eq!(key.id.as_deref(), Some("status-1"));
+        assert_eq!(key.from_me, Some(false));
+        assert_eq!(
+            key.participant.as_deref(),
+            Some("15550000001@s.whatsapp.net")
+        );
     }
 
     /// The shape of an unknown post is logged as field numbers alone.

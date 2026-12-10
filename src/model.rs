@@ -3021,6 +3021,11 @@ pub enum Action {
         id: String,
         path: PathBuf,
     },
+    /// Likes a status, or takes the like back.
+    LikeStatus {
+        id: String,
+        sender: ChatId,
+    },
     /// Opens the status privacy page over the composer, or closes it.
     ShowStatusPrivacy(bool),
     /// Picks who sees our status updates on the privacy page.

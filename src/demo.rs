@@ -3033,6 +3033,15 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     "updates-viewer" => {
                         app.status_viewer = Some(SAMPLES[0].id.to_owned());
                         app.status_index = 1;
+                        // The post shown is liked, so the heart's filled
+                        // state is part of the sample.
+                        let shown = crate::ui::updates::grouped(&app.statuses)
+                            .into_iter()
+                            .find(|group| group.sender == SAMPLES[0].id)
+                            .and_then(|group| group.statuses.get(1).cloned());
+                        if let Some(shown) = shown {
+                            app.status_liked.insert(shown.id);
+                        }
                     }
                     "updates-picture" => app.status_viewer = Some(SAMPLES[2].id.to_owned()),
                     "updates-retry" => app.status_viewer = Some(SAMPLES[3].id.to_owned()),

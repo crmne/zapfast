@@ -344,16 +344,19 @@ pub(crate) fn header_rect_id() -> egui::Id {
 
 /// The pane's header, as tall as the chat header and laid out as it is: a
 /// picture when the pane shows a person's posts, the title with a line
-/// under it, and Close at the right. Returns whether Close was clicked.
+/// under it, and, at the right, a heart for `like` (whether it is liked)
+/// and Close. Returns whether Close and the heart were clicked.
 fn header(
     app: &mut App,
     ui: &mut egui::Ui,
     person: Option<(&str, &str)>,
     title: &str,
     subtitle: Option<&str>,
-) -> bool {
+    like: Option<bool>,
+) -> (bool, bool) {
     let palette = app.palette;
     let mut close = false;
+    let mut liked = false;
     let rect = Frame::new()
         .fill(palette.panel)
         .inner_margin(Margin::symmetric(14, 8))
@@ -373,6 +376,27 @@ fn header(
                         gettext(app.locale, "Close").as_ref(),
                     )
                     .clicked();
+                    if let Some(is_liked) = like {
+                        ui.add_space(4.0);
+                        let color = if is_liked {
+                            palette.danger
+                        } else {
+                            palette.secondary
+                        };
+                        liked = theme::icon_button(
+                            ui,
+                            Icon::Heart,
+                            18.0,
+                            color,
+                            if is_liked {
+                                palette.danger
+                            } else {
+                                palette.text
+                            },
+                            gettext(app.locale, if is_liked { "Unlike" } else { "Like" }).as_ref(),
+                        )
+                        .clicked();
+                    }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         if let Some((name, id)) = person {
                             let picture = app.avatar(id);
@@ -432,7 +456,7 @@ fn header(
             palette.outline,
         );
     }
-    close
+    (close, liked)
 }
 
 /// The pane's body under its header, with [`PAD`] on every side.
@@ -481,14 +505,24 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
     }
     let stamp = crate::util::chat_stamp(locale, status.timestamp);
     let title = group.title(locale);
-    if header(
+    // Our own posts cannot be liked, and the heart shows what was sent.
+    let is_liked = !status.from_me && app.status_liked.contains(&status.id);
+    let (close, like) = header(
         app,
         ui,
         Some((&group.name, &group.sender)),
         &title,
         Some(&stamp),
-    ) {
+        (!status.from_me).then_some(is_liked),
+    );
+    if close {
         app.actions.push(Action::CloseStatusViewer);
+    }
+    if like {
+        app.actions.push(Action::LikeStatus {
+            id: status.id.clone(),
+            sender: group.sender.clone(),
+        });
     }
     let mut actions = Vec::new();
     body(&palette, ui, |ui| {
@@ -928,7 +962,16 @@ fn progress(ui: &mut egui::Ui, palette: &Palette, count: usize, index: usize) {
 fn composer(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let locale = app.locale;
-    if header(app, ui, None, gettext(locale, "New status").as_ref(), None) {
+    if header(
+        app,
+        ui,
+        None,
+        gettext(locale, "New status").as_ref(),
+        None,
+        None,
+    )
+    .0
+    {
         app.actions.push(Action::ComposeStatus);
     }
     let posting = app.status_posting.is_some();
@@ -1113,7 +1156,10 @@ fn privacy(app: &mut App, ui: &mut egui::Ui) {
         None,
         gettext(locale, "Status privacy").as_ref(),
         None,
-    ) {
+        None,
+    )
+    .0
+    {
         app.actions.push(Action::ShowStatusPrivacy(false));
     }
     let mut actions = Vec::new();

@@ -618,6 +618,13 @@ pub enum Command {
     RetryStatusImage {
         id: String,
     },
+    /// Reacts to a status with `emoji`, or takes the reaction back when it
+    /// is empty.
+    ReactStatus {
+        id: String,
+        sender: String,
+        emoji: String,
+    },
     /// Reads who sees our status updates, for the privacy page.
     LoadStatusAudience,
     /// Tells WhatsApp who sees our status updates.

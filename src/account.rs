@@ -192,6 +192,8 @@ pub struct Account {
     pub status_audience_saving: bool,
     /// What the privacy page's search field holds.
     pub status_audience_search: String,
+    /// The statuses liked here, so the heart shows what was sent.
+    pub status_liked: HashSet<String>,
     /// Participating WhatsApp Communities and their linked subgroups.
     pub communities: Vec<crate::model::CommunityInfo>,
     /// Whether a community refresh is currently in flight.
@@ -356,6 +358,7 @@ impl Account {
             status_audience_draft: None,
             status_audience_saving: false,
             status_audience_search: String::new(),
+            status_liked: HashSet::new(),
             status_pick_token: 0,
             communities: Vec::new(),
             communities_loading: false,

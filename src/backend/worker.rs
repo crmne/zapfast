@@ -8129,6 +8129,7 @@ impl Worker {
                 receipts,
             } => self.mark_status_viewed(id, sender, receipts),
             Command::RetryStatusImage { id } => self.retry_status_image(id),
+            Command::ReactStatus { id, sender, emoji } => self.react_status(id, sender, emoji),
             Command::StatusPosted {
                 session,
                 attempt,

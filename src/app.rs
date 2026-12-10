@@ -5749,6 +5749,7 @@ impl App {
                 self.status_audience = None;
                 self.status_audience_draft = None;
                 self.status_audience_search.clear();
+                self.status_liked.clear();
                 if live {
                     self.pending.clear();
                     self.pending_view_once = false;
@@ -8278,6 +8279,16 @@ impl App {
             }
             Action::RetryStatusImage { id } => {
                 self.backend.send(Command::RetryStatusImage { id });
+            }
+            Action::LikeStatus { id, sender } => {
+                let emoji = if self.status_liked.remove(&id) {
+                    String::new()
+                } else {
+                    self.status_liked.insert(id.clone());
+                    "\u{2764}".to_owned()
+                };
+                self.backend
+                    .send(Command::ReactStatus { id, sender, emoji });
             }
             Action::PlayStatusVideo { id, path } => {
                 // One sound at a time; the player stops once Updates is left.
@@ -28540,6 +28551,35 @@ mod name_tests {
         assert!(!app.status_audience_saving);
         assert!(!app.status_privacy_open);
         assert!(app.status_composing, "back to the composer");
+    }
+
+    /// Liking a status sends a heart once and takes it back on the next
+    /// click, and logout forgets what was liked.
+    #[test]
+    fn liking_a_status_toggles_its_reaction() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let like = Action::LikeStatus {
+            id: "status-1".into(),
+            sender: "1@s.whatsapp.net".into(),
+        };
+        app.apply(like.clone(), &ctx);
+        assert!(app.status_liked.contains("status-1"));
+        let Command::ReactStatus { id, sender, emoji } = commands.try_recv().expect("sent") else {
+            panic!("not a status reaction");
+        };
+        assert_eq!(
+            (id.as_str(), sender.as_str(), emoji.as_str()),
+            ("status-1", "1@s.whatsapp.net", "\u{2764}")
+        );
+        app.apply(like, &ctx);
+        assert!(!app.status_liked.contains("status-1"));
+        let Command::ReactStatus { emoji, .. } = commands.try_recv().expect("sent") else {
+            panic!("not a status reaction");
+        };
+        assert!(emoji.is_empty(), "an empty reaction takes it back");
     }
 
     /// A privacy save in flight when the account unlinks cannot leave the
