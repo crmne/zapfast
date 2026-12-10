@@ -8708,6 +8708,24 @@ fn shared_contact_number(contact: &SharedContact) -> String {
         .map_or_else(|| contact.number.clone(), crate::util::phone)
 }
 
+fn split_vcards(vcard: &str) -> Vec<String> {
+    let mut cards: Vec<String> = Vec::new();
+    for line in vcard.lines() {
+        let begins = line.trim().eq_ignore_ascii_case("BEGIN:VCARD");
+        if cards.is_empty() || (begins && cards.last().is_some_and(|card| !card.is_empty())) {
+            cards.push(String::new());
+        }
+        if let Some(card) = cards.last_mut() {
+            card.push_str(line);
+            card.push('\n');
+        }
+    }
+    if cards.is_empty() {
+        cards.push(String::new());
+    }
+    cards
+}
+
 fn shared_contact_details(vcard: &str, fallback_name: &str) -> Option<SharedContact> {
     let mut name = None;
     let mut first_name = None;
@@ -9064,65 +9082,68 @@ fn content(
             let icon = |ui: &mut egui::Ui| {
                 theme::icon(ui, Icon::Contact, 18.0, palette.accent);
             };
-            let details = shared_contact_details(vcard, display_name);
+            let cards = split_vcards(vcard);
             mirrored_row(ui, own, icon, |ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 5.0;
-                    let name = details
-                        .as_ref()
-                        .map_or(display_name.as_str(), |contact| contact.name.as_str());
-                    widgets::rich_text(ui, name, theme::medium(14.0), palette.text);
-                    if let Some(contact) = details.as_ref() {
-                        theme::text(
-                            ui,
-                            shared_contact_number(contact),
-                            theme::regular(12.5),
-                            palette.secondary,
-                        );
-                    }
-                    if let Some(SharedContact {
-                        account: Some(account),
-                        first_name,
-                        ..
-                    }) = details.as_ref()
-                    {
-                        let id = format!("{account}@s.whatsapp.net");
-                        ui.horizontal(|ui| {
-                            if theme::pill_button(
+                    for card in &cards {
+                        let details = shared_contact_details(card, display_name);
+                        let name = details
+                            .as_ref()
+                            .map_or(display_name.as_str(), |contact| contact.name.as_str());
+                        widgets::rich_text(ui, name, theme::medium(14.0), palette.text);
+                        if let Some(contact) = details.as_ref() {
+                            theme::text(
                                 ui,
-                                &palette,
-                                crate::i18n::gettext(view.locale, "Chat").as_ref(),
-                                true,
-                            )
-                            .clicked()
-                            {
-                                actions.push(Action::StartChat {
-                                    id: id.clone(),
-                                    name: name.to_owned(),
-                                    dismiss_dialog: true,
-                                });
-                            }
-                            if !view.contacts.contains_key(&id)
-                                && theme::pill_button(
+                                shared_contact_number(contact),
+                                theme::regular(12.5),
+                                palette.secondary,
+                            );
+                        }
+                        if let Some(SharedContact {
+                            account: Some(account),
+                            first_name,
+                            ..
+                        }) = details.as_ref()
+                        {
+                            let id = format!("{account}@s.whatsapp.net");
+                            ui.horizontal(|ui| {
+                                if theme::pill_button(
                                     ui,
                                     &palette,
-                                    crate::i18n::gettext(view.locale, "Add").as_ref(),
-                                    false,
+                                    crate::i18n::gettext(view.locale, "Chat").as_ref(),
+                                    true,
                                 )
                                 .clicked()
-                            {
-                                // Split where the card's first name ends, so a
-                                // first name of several words stays whole.
-                                let (first, last) =
-                                    crate::util::editor_names(name, first_name.as_deref());
-                                actions.push(Action::NewContact {
-                                    phone: format!("+{account}"),
-                                    first,
-                                    last,
-                                    to_phone: None,
-                                });
-                            }
-                        });
+                                {
+                                    actions.push(Action::StartChat {
+                                        id: id.clone(),
+                                        name: name.to_owned(),
+                                        dismiss_dialog: true,
+                                    });
+                                }
+                                if !view.contacts.contains_key(&id)
+                                    && theme::pill_button(
+                                        ui,
+                                        &palette,
+                                        crate::i18n::gettext(view.locale, "Add").as_ref(),
+                                        false,
+                                    )
+                                    .clicked()
+                                {
+                                    // Split where the card's first name ends, so a
+                                    // first name of several words stays whole.
+                                    let (first, last) =
+                                        crate::util::editor_names(name, first_name.as_deref());
+                                    actions.push(Action::NewContact {
+                                        phone: format!("+{account}"),
+                                        first,
+                                        last,
+                                        to_phone: None,
+                                    });
+                                }
+                            });
+                        }
                     }
                 });
             });
