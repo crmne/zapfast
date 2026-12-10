@@ -9,7 +9,9 @@ use egui::{Align, Color32, Frame, Key, Layout, Margin, Rect, RichText, Sense, Ve
 
 use crate::app::App;
 use crate::i18n::{Locale, gettext};
-use crate::model::{Action, ChatId, Content, STATUS_LIFE_SECS, StatusUpdate};
+use crate::model::{
+    Action, ChatId, Content, STATUS_LIFE_SECS, StatusAudience, StatusAudienceMode, StatusUpdate,
+};
 use crate::theme::{self, Icon, Palette};
 use crate::ui::widgets;
 
@@ -313,7 +315,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     schedule_expiry(ui.ctx(), &app.statuses);
     // The header and the body meet with no gap: the body keeps its own room.
     ui.spacing_mut().item_spacing.y = 0.0;
-    if app.status_composing {
+    if app.status_composing && app.status_privacy_open {
+        privacy(app, ui);
+    } else if app.status_composing {
         composer(app, ui);
     } else if let Some(sender) = app.status_viewer.clone() {
         viewer(app, ui, &sender);
@@ -340,16 +344,19 @@ pub(crate) fn header_rect_id() -> egui::Id {
 
 /// The pane's header, as tall as the chat header and laid out as it is: a
 /// picture when the pane shows a person's posts, the title with a line
-/// under it, and Close at the right. Returns whether Close was clicked.
+/// under it, and, at the right, a heart for `like` (whether it is liked)
+/// and Close. Returns whether Close and the heart were clicked.
 fn header(
     app: &mut App,
     ui: &mut egui::Ui,
     person: Option<(&str, &str)>,
     title: &str,
     subtitle: Option<&str>,
-) -> bool {
+    like: Option<bool>,
+) -> (bool, bool) {
     let palette = app.palette;
     let mut close = false;
+    let mut liked = false;
     let rect = Frame::new()
         .fill(palette.panel)
         .inner_margin(Margin::symmetric(14, 8))
@@ -369,6 +376,27 @@ fn header(
                         gettext(app.locale, "Close").as_ref(),
                     )
                     .clicked();
+                    if let Some(is_liked) = like {
+                        ui.add_space(4.0);
+                        let color = if is_liked {
+                            palette.danger
+                        } else {
+                            palette.secondary
+                        };
+                        liked = theme::icon_button(
+                            ui,
+                            Icon::Heart,
+                            18.0,
+                            color,
+                            if is_liked {
+                                palette.danger
+                            } else {
+                                palette.text
+                            },
+                            gettext(app.locale, if is_liked { "Unlike" } else { "Like" }).as_ref(),
+                        )
+                        .clicked();
+                    }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         if let Some((name, id)) = person {
                             let picture = app.avatar(id);
@@ -428,7 +456,7 @@ fn header(
             palette.outline,
         );
     }
-    close
+    (close, liked)
 }
 
 /// The pane's body under its header, with [`PAD`] on every side.
@@ -477,14 +505,24 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
     }
     let stamp = crate::util::chat_stamp(locale, status.timestamp);
     let title = group.title(locale);
-    if header(
+    // Our own posts cannot be liked, and the heart shows what was sent.
+    let is_liked = !status.from_me && app.status_liked.contains(&status.id);
+    let (close, like) = header(
         app,
         ui,
         Some((&group.name, &group.sender)),
         &title,
         Some(&stamp),
-    ) {
+        (!status.from_me).then_some(is_liked),
+    );
+    if close {
         app.actions.push(Action::CloseStatusViewer);
+    }
+    if like {
+        app.actions.push(Action::LikeStatus {
+            id: status.id.clone(),
+            sender: group.sender.clone(),
+        });
     }
     let mut actions = Vec::new();
     body(&palette, ui, |ui| {
@@ -579,12 +617,15 @@ fn post(
                 radius,
                 background_color(status.background.unwrap_or(BACKGROUNDS[0])),
             );
-            let font = theme::semibold(22.0);
-            let height = ui
-                .painter()
-                .layout(text.clone(), font.clone(), Color32::WHITE, inner.width())
-                .size()
-                .y;
+            let style = crate::markup::Style {
+                size: 22.0,
+                color: Color32::WHITE,
+                secondary: Color32::from_white_alpha(200),
+                link: Color32::from_rgb(170, 215, 255),
+                mention: Color32::WHITE,
+            };
+            let laid = crate::markup::layout(ui, text, &[], &style, inner.width());
+            let height = laid.galley.size().y;
             // Long statuses scroll inside the card instead of leaving it.
             egui::ScrollArea::vertical()
                 .id_salt(("status-text", &status.id))
@@ -593,11 +634,7 @@ fn post(
                 .show(ui, |ui| {
                     ui.vertical_centered(|ui| {
                         ui.add_space(((inner.height() - height) / 2.0).max(0.0));
-                        ui.add(
-                            egui::Label::new(RichText::new(text).font(font).color(Color32::WHITE))
-                                .wrap()
-                                .selectable(false),
-                        );
+                        linked_text(ui, &laid, actions);
                     });
                 });
         }
@@ -678,22 +715,158 @@ fn post(
                 }
             }
             if let Some(caption) = caption {
-                let mut below = ui.new_child(
+                caption_under(
+                    ui,
+                    &palette,
+                    caption,
+                    inner,
+                    picture_area.bottom() + GAP,
+                    &status.id,
+                    actions,
+                );
+            }
+        }
+        Content::Video { caption, media, .. } => {
+            ui.painter().rect_filled(card, radius, palette.surface);
+            // A caption takes at most half the card, so the video keeps a
+            // usable picture and click target; a longer one scrolls.
+            let caption_height = caption.as_ref().map_or(0.0, |caption| {
+                (GAP + ui
+                    .painter()
+                    .layout(
+                        caption.clone(),
+                        theme::regular(14.0),
+                        palette.text,
+                        inner.width(),
+                    )
+                    .size()
+                    .y)
+                    .min(inner.height() / 2.0)
+            });
+            // The video and its caption share the card, the video keeping
+            // its shape in what is left.
+            let room = vec2(inner.width(), (inner.height() - caption_height).max(0.0));
+            let path = media.path.as_deref().filter(|path| path.is_file());
+            let Some(path) = path else {
+                let failed = media.path.is_some() || status.download_failed;
+                let message = if failed {
+                    gettext(locale, "Could not download the video")
+                } else {
+                    gettext(locale, "Downloading the video…")
+                };
+                let mut middle = ui.new_child(
                     egui::UiBuilder::new()
-                        .max_rect(Rect::from_min_max(
-                            pos2(inner.left(), picture_area.bottom() + GAP),
-                            inner.max,
-                        ))
+                        .max_rect(Rect::from_min_size(inner.min, room))
                         .layout(Layout::top_down(Align::Center)),
                 );
-                below.add(
-                    egui::Label::new(
-                        RichText::new(caption)
-                            .font(theme::regular(14.0))
-                            .color(palette.text),
+                let height = if failed { 64.0 } else { 20.0 };
+                middle.add_space(((room.y - height) / 2.0).max(0.0));
+                theme::text(
+                    &mut middle,
+                    message.as_ref(),
+                    theme::regular(14.0),
+                    palette.secondary,
+                );
+                if failed
+                    && theme::icon_button(
+                        &mut middle,
+                        Icon::Refresh,
+                        18.0,
+                        palette.secondary,
+                        palette.text,
+                        gettext(locale, "Try again").as_ref(),
                     )
-                    .wrap()
-                    .selectable(false),
+                    .clicked()
+                {
+                    actions.push(Action::RetryStatusImage {
+                        id: status.id.clone(),
+                    });
+                }
+                if let Some(caption) = caption {
+                    caption_under(
+                        ui,
+                        &palette,
+                        caption,
+                        inner,
+                        inner.top() + room.y + GAP,
+                        &status.id,
+                        actions,
+                    );
+                }
+                return;
+            };
+            let play = || Action::PlayStatusVideo {
+                id: status.id.clone(),
+                path: path.to_owned(),
+            };
+            // A video plays as soon as its post shows, as on the phone, but
+            // once: one the decoder refused keeps its fallback instead of
+            // being started again on every frame.
+            let attempted = app.video.auto_started(&status.id);
+            if !attempted && app.video.message() != Some(status.id.as_str()) {
+                actions.push(play());
+            }
+            app.video.mark_auto_started(&status.id);
+            app.video.saw(&status.id);
+            let playing = app.video.status(&status.id);
+            let frame = playing.as_ref().and_then(|playing| playing.frame.clone());
+            let size = frame
+                .as_ref()
+                .map(|frame| frame.resolution_vec2())
+                .filter(|size| size.x > 0.0 && size.y > 0.0)
+                .unwrap_or(vec2(9.0, 16.0));
+            let scale = (room.x / size.x).min(room.y / size.y);
+            let area = Rect::from_center_size(
+                pos2(inner.center().x, inner.top() + room.y / 2.0),
+                size * scale,
+            );
+            if let Some(frame) = frame {
+                ui.painter().image(
+                    frame.id(),
+                    area,
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+            let paused = playing
+                .as_ref()
+                .is_some_and(|playing| playing.state == crate::video::State::Paused);
+            // A paused, finished or refused video shows the button that
+            // starts it again; a click is the retry.
+            if paused || (attempted && playing.is_none()) {
+                ui.painter()
+                    .circle_filled(area.center(), 28.0, Color32::from_black_alpha(140));
+                theme::paint_icon(
+                    ui,
+                    Icon::Play,
+                    Rect::from_center_size(area.center(), Vec2::splat(24.0)),
+                    24.0,
+                    Color32::WHITE,
+                );
+            }
+            let label = gettext(locale, "Play or pause the video");
+            let response = ui
+                .interact(
+                    area,
+                    egui::Id::unique(("status-video", &status.id)),
+                    Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, label.as_ref())
+            });
+            if response.clicked() {
+                actions.push(play());
+            }
+            if let Some(caption) = caption {
+                caption_under(
+                    ui,
+                    &palette,
+                    caption,
+                    inner,
+                    inner.top() + room.y + GAP,
+                    &status.id,
+                    actions,
                 );
             }
         }
@@ -707,6 +880,62 @@ fn post(
                 palette.secondary,
             );
         }
+    }
+}
+
+/// Draws a post's caption under `top`, wrapped to `area`'s width.
+fn caption_under(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    caption: &str,
+    area: Rect,
+    top: f32,
+    id: &str,
+    actions: &mut Vec<Action>,
+) {
+    let top = top.min(area.bottom());
+    let mut below = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(Rect::from_min_max(pos2(area.left(), top), area.max))
+            .layout(Layout::top_down(Align::Center)),
+    );
+    let style = crate::markup::Style {
+        size: 14.0,
+        color: palette.text,
+        secondary: palette.secondary,
+        link: palette.link,
+        mention: palette.accent,
+    };
+    // A caption longer than its room scrolls instead of leaving the card.
+    egui::ScrollArea::vertical()
+        .id_salt(("status-caption", id))
+        .auto_shrink([false, true])
+        .show(&mut below, |ui| {
+            ui.vertical_centered(|ui| {
+                let laid = crate::markup::layout(ui, caption, &[], &style, area.width());
+                linked_text(ui, &laid, actions);
+            });
+        });
+}
+
+/// Draws laid-out status text; a click on a link in it opens the link, as
+/// in a message.
+fn linked_text(ui: &mut egui::Ui, laid: &crate::markup::Text, actions: &mut Vec<Action>) {
+    let (rect, response) = ui.allocate_exact_size(laid.galley.size(), Sense::click());
+    // Painted text is invisible to screen readers unless its response
+    // carries the plain text.
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), laid.accessible_text())
+    });
+    crate::markup::paint(ui, laid, rect.min, Color32::WHITE);
+    let link = |pos| super::conversation::link_at_pos(laid, rect.min, pos);
+    if response.hover_pos().and_then(link).is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if response.clicked()
+        && let Some(url) = response.interact_pointer_pos().and_then(link)
+    {
+        actions.push(Action::OpenUrl(url.to_owned()));
     }
 }
 
@@ -733,7 +962,16 @@ fn progress(ui: &mut egui::Ui, palette: &Palette, count: usize, index: usize) {
 fn composer(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let locale = app.locale;
-    if header(app, ui, None, gettext(locale, "New status").as_ref(), None) {
+    if header(
+        app,
+        ui,
+        None,
+        gettext(locale, "New status").as_ref(),
+        None,
+        None,
+    )
+    .0
+    {
         app.actions.push(Action::ComposeStatus);
     }
     let posting = app.status_posting.is_some();
@@ -749,7 +987,25 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
         if let Some(path) = app.status_image.clone() {
             ui.painter().rect_filled(card, radius, palette.surface);
             let area = card.shrink(PAD);
-            ui.put(area, widgets::file_image(ui, &path).max_size(area.size()));
+            if crate::model::is_status_video(&path) {
+                // A video shows as its name: decoding a frame here would
+                // stall the window.
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let mut middle = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(area)
+                        .layout(Layout::top_down(Align::Center)),
+                );
+                middle.add_space(((area.height() - 60.0) / 2.0).max(0.0));
+                theme::icon(&mut middle, Icon::Video, 32.0, palette.secondary);
+                middle.add_space(8.0);
+                theme::text(&mut middle, name, theme::regular(14.0), palette.text);
+            } else {
+                ui.put(area, widgets::file_image(ui, &path).max_size(area.size()));
+            }
             ui.allocate_ui_with_layout(
                 vec2(ui.available_width(), CONTROLS),
                 Layout::left_to_right(Align::Center),
@@ -761,12 +1017,13 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
                         18.0,
                         palette.secondary,
                         palette.text,
-                        gettext(locale, "Remove the picture").as_ref(),
+                        gettext(locale, "Remove").as_ref(),
                     )
                     .clicked()
                     {
                         app.status_image = None;
                     }
+                    privacy_button(app, ui, &mut actions);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = GAP;
                         let post = ui.add_enabled_ui(!posting, |ui| {
@@ -846,17 +1103,289 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
                         18.0,
                         palette.secondary,
                         palette.text,
-                        gettext(locale, "Add a picture").as_ref(),
+                        gettext(locale, "Add a picture or video").as_ref(),
                     )
                     .clicked()
                     {
                         actions.push(Action::PickStatusImage);
                     }
+                    privacy_button(app, ui, &mut actions);
                 });
             },
         );
     });
     app.actions.extend(actions);
+}
+
+/// Opens the status privacy page.
+fn privacy_button(app: &App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    let palette = app.palette;
+    if theme::icon_button(
+        ui,
+        Icon::Eye,
+        18.0,
+        palette.secondary,
+        palette.text,
+        gettext(app.locale, "Status privacy").as_ref(),
+    )
+    .clicked()
+    {
+        actions.push(Action::ShowStatusPrivacy(true));
+    }
+}
+
+/// Whether a privacy choice can be saved: "Only share with" needs someone.
+pub fn audience_ready(audience: &StatusAudience) -> bool {
+    match audience.mode {
+        Some(StatusAudienceMode::Only) => !audience.people.is_empty(),
+        Some(_) => true,
+        None => false,
+    }
+}
+
+const PERSON_ROW: f32 = 52.0;
+
+/// Who sees our status updates: the phone's setting, read and saved through
+/// WhatsApp, with the people for "except" and "only".
+fn privacy(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let locale = app.locale;
+    if header(
+        app,
+        ui,
+        None,
+        gettext(locale, "Status privacy").as_ref(),
+        None,
+        None,
+    )
+    .0
+    {
+        app.actions.push(Action::ShowStatusPrivacy(false));
+    }
+    let mut actions = Vec::new();
+    body(&palette, ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        let draft = match &app.status_audience {
+            None => {
+                theme::spinner(ui, 20.0, palette.accent);
+                return;
+            }
+            Some(None) => {
+                theme::text(
+                    ui,
+                    gettext(
+                        locale,
+                        "Your status privacy has not reached this device yet. Open WhatsApp on your phone to sync it.",
+                    ),
+                    theme::regular(14.0),
+                    palette.secondary,
+                );
+                return;
+            }
+            Some(Some(_)) => app.status_audience_draft.clone(),
+        };
+        let Some(draft) = draft else {
+            return;
+        };
+        theme::text(
+            ui,
+            gettext(locale, "Who can see my status updates"),
+            theme::semibold(14.0),
+            palette.text,
+        );
+        if draft.mode.is_none() {
+            theme::text(
+                ui,
+                gettext(
+                    locale,
+                    "Your phone shares your status with a list made there. Choosing here replaces it.",
+                ),
+                theme::regular(13.0),
+                palette.secondary,
+            );
+        }
+        for (mode, label) in [
+            (StatusAudienceMode::Contacts, gettext(locale, "My contacts")),
+            (
+                StatusAudienceMode::Except,
+                gettext(locale, "My contacts except…"),
+            ),
+            (
+                StatusAudienceMode::Only,
+                gettext(locale, "Only share with…"),
+            ),
+        ] {
+            if mode_row(ui, &palette, label.as_ref(), draft.mode == Some(mode)) {
+                actions.push(Action::SetStatusAudienceMode(mode));
+            }
+        }
+        let saving = app.status_audience_saving;
+        let changed = app
+            .status_audience
+            .as_ref()
+            .and_then(Option::as_ref)
+            .is_none_or(|saved| *saved != draft);
+        let ready = audience_ready(&draft) && changed && !saving;
+        let listing = matches!(
+            draft.mode,
+            Some(StatusAudienceMode::Except | StatusAudienceMode::Only)
+        );
+        if listing {
+            ui.add_space(6.0);
+            let width = ui.available_width();
+            super::widgets::search_field(
+                ui,
+                locale,
+                &palette,
+                egui::Id::unique("status-audience-search"),
+                &mut app.status_audience_search,
+                gettext(locale, "Search contacts").as_ref(),
+                width,
+            );
+            let needle = crate::util::search_key(app.status_audience_search.trim());
+            // Statuses go to saved contacts only, so only they are offered.
+            let people: Vec<ChatId> = super::dialogs::contact_choices(app, &needle)
+                .into_iter()
+                .filter(|contact| contact.saved || draft.people.contains(&contact.id))
+                .map(|contact| contact.id)
+                .collect();
+            let height = (ui.available_height() - CONTROLS - GAP).max(PERSON_ROW);
+            egui::ScrollArea::vertical()
+                .id_salt("status-audience-people")
+                .max_height(height)
+                .auto_shrink([false, true])
+                .show_rows(ui, PERSON_ROW, people.len(), |ui, range| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for id in &people[range] {
+                        if person_row(app, ui, id, draft.people.contains(id)) {
+                            actions.push(Action::ToggleStatusAudiencePerson(id.clone()));
+                        }
+                    }
+                });
+        }
+        ui.add_space(GAP);
+        ui.horizontal(|ui| {
+            if saving {
+                theme::spinner(ui, 16.0, palette.accent);
+            }
+            if listing {
+                let count = draft.people.len();
+                theme::text(
+                    ui,
+                    crate::i18n::ngettext(
+                        locale,
+                        "{count} selected",
+                        "{count} selected",
+                        count as u32,
+                    )
+                    .replace("{count}", &count.to_string()),
+                    theme::regular(13.5),
+                    palette.secondary,
+                );
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let save = gettext(locale, "Save");
+                let clicked = ui
+                    .add_enabled_ui(ready, |ui| theme::pill_button(ui, &palette, &save, true))
+                    .inner
+                    .clicked();
+                if clicked && ready {
+                    actions.push(Action::SaveStatusAudience);
+                }
+            });
+        });
+    });
+    app.actions.extend(actions);
+}
+
+/// One of the three privacy choices. Returns whether it was clicked.
+fn mode_row(ui: &mut egui::Ui, palette: &Palette, label: &str, selected: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+    theme::reveal_focus(&response);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, label)
+    });
+    if ui.is_rect_visible(rect) {
+        if response.hovered() {
+            super::widgets::dialog_row_highlight(ui, rect, palette.surface_hover);
+        }
+        let dot = pos2(rect.left() + 18.0, rect.center().y);
+        ui.painter().circle_stroke(
+            dot,
+            8.0,
+            (
+                2.0,
+                if selected {
+                    palette.accent
+                } else {
+                    palette.secondary
+                },
+            ),
+        );
+        if selected {
+            ui.painter().circle_filled(dot, 4.5, palette.accent);
+        }
+        let line = widgets::line(
+            ui,
+            label,
+            theme::regular(14.5),
+            palette.text,
+            rect.width() - 44.0,
+            1,
+        );
+        line.paint(
+            ui,
+            pos2(rect.left() + 36.0, rect.center().y - line.size().y / 2.0),
+            palette.text,
+        );
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+/// One contact with its check box. Returns whether it was toggled.
+fn person_row(app: &mut App, ui: &mut egui::Ui, id: &str, picked: bool) -> bool {
+    let palette = app.palette;
+    let name = app.display_name(id);
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), PERSON_ROW), Sense::click());
+    theme::reveal_focus(&response);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), picked, &name)
+    });
+    let mut toggled = false;
+    if ui.is_rect_visible(rect) {
+        if response.hovered() {
+            super::widgets::dialog_row_highlight(ui, rect, palette.surface_hover);
+        }
+        let check = Rect::from_center_size(
+            pos2(rect.right() - 18.0, rect.center().y),
+            Vec2::splat(20.0),
+        );
+        toggled = widgets::round_check(ui, &palette, check, id, picked, true, &name);
+        let avatar =
+            Rect::from_center_size(pos2(rect.left() + 23.0, rect.center().y), Vec2::splat(38.0));
+        let picture = app.avatar(id);
+        widgets::paint_avatar(ui, &palette, avatar, &name, id, picture.as_deref());
+        let line = widgets::line(
+            ui,
+            &name,
+            theme::medium(14.5),
+            palette.text,
+            rect.width() - 90.0,
+            1,
+        );
+        line.paint(
+            ui,
+            pos2(rect.left() + 50.0, rect.center().y - line.size().y / 2.0),
+            palette.text,
+        );
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+        || toggled
 }
 
 /// One background to pick for a text status.

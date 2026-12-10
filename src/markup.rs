@@ -48,6 +48,12 @@ impl Text {
         &self.placements
     }
 
+    /// The text as a screen reader reads it, without markup or emoji
+    /// placeholders.
+    pub fn accessible_text(&self) -> &str {
+        &self.accessible_text
+    }
+
     /// Returns the link at a character index.
     pub fn link_at(&self, character: usize) -> Option<&str> {
         self.links

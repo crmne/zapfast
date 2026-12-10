@@ -2193,6 +2193,35 @@ pub enum Page {
     Wallpaper,
 }
 
+/// Whether a file picked for a status post is a video: WhatsApp plays MP4.
+pub fn is_status_video(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("mp4"))
+}
+
+/// Who sees our status updates: the phone's status privacy, as WhatsApp
+/// syncs it, in the three choices the Updates page offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusAudienceMode {
+    /// Every saved contact.
+    Contacts,
+    /// Every saved contact except `people`.
+    Except,
+    /// Only `people`.
+    Only,
+}
+
+/// The status audience as the phone keeps it. `mode` is `None` for a list
+/// made on the phone (close friends, a custom list) that the Updates page
+/// can replace but not edit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusAudience {
+    pub mode: Option<StatusAudienceMode>,
+    /// The people the mode names, by chat id.
+    pub people: Vec<ChatId>,
+}
+
 /// One status update in the account's status feed. Statuses live for 24
 /// hours after they are posted; the worker prunes the ones past that.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2987,6 +3016,24 @@ pub enum Action {
     RetryStatusImage {
         id: String,
     },
+    /// Plays or pauses a status's downloaded video in the viewer.
+    PlayStatusVideo {
+        id: String,
+        path: PathBuf,
+    },
+    /// Likes a status, or takes the like back.
+    LikeStatus {
+        id: String,
+        sender: ChatId,
+    },
+    /// Opens the status privacy page over the composer, or closes it.
+    ShowStatusPrivacy(bool),
+    /// Picks who sees our status updates on the privacy page.
+    SetStatusAudienceMode(StatusAudienceMode),
+    /// Adds someone to the privacy page's list, or takes them off it.
+    ToggleStatusAudiencePerson(ChatId),
+    /// Saves the privacy page's choice to WhatsApp.
+    SaveStatusAudience,
     /// Answers the ringing incoming call.
     AnswerCall,
     /// Declines the ringing incoming call.

@@ -3027,12 +3027,21 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             // post, a picture and a picture that failed to download, and the
             // composer for a new status.
             "updates" | "updates-viewer" | "updates-picture" | "updates-retry"
-            | "updates-composer" => {
+            | "updates-composer" | "updates-privacy" => {
                 statuses_sample(app);
                 match part {
                     "updates-viewer" => {
                         app.status_viewer = Some(SAMPLES[0].id.to_owned());
                         app.status_index = 1;
+                        // The post shown is liked, so the heart's filled
+                        // state is part of the sample.
+                        let shown = crate::ui::updates::grouped(&app.statuses)
+                            .into_iter()
+                            .find(|group| group.sender == SAMPLES[0].id)
+                            .and_then(|group| group.statuses.get(1).cloned());
+                        if let Some(shown) = shown {
+                            app.status_liked.insert(shown.id);
+                        }
                     }
                     "updates-picture" => app.status_viewer = Some(SAMPLES[2].id.to_owned()),
                     "updates-retry" => app.status_viewer = Some(SAMPLES[3].id.to_owned()),
@@ -3040,6 +3049,36 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                         app.status_composing = true;
                         app.status_text = "Off to the launch, back on Monday 🚀".into();
                         app.status_background = crate::ui::updates::BACKGROUNDS[1];
+                    }
+                    "updates-privacy" => {
+                        // The people in the sample are saved contacts, whom
+                        // a status can go to.
+                        for sample in SAMPLES {
+                            if crate::model::phone_of(sample.id).is_some() {
+                                app.contacts.insert(
+                                    sample.id.to_owned(),
+                                    Contact {
+                                        id: sample.id.to_owned(),
+                                        full_name: Some(sample.name.to_owned()),
+                                        first_name: None,
+                                        push_name: None,
+                                        saved: true,
+                                    },
+                                );
+                            }
+                        }
+                        app.status_composing = true;
+                        app.status_privacy_open = true;
+                        let audience = crate::model::StatusAudience {
+                            mode: Some(crate::model::StatusAudienceMode::Except),
+                            people: SAMPLES
+                                .iter()
+                                .filter(|sample| sample.name == "Grace Hopper")
+                                .map(|sample| sample.id.to_owned())
+                                .collect(),
+                        };
+                        app.status_audience = Some(Some(audience.clone()));
+                        app.status_audience_draft = Some(audience);
                     }
                     _ => {}
                 }
@@ -10535,6 +10574,7 @@ mod tests {
             "updates-picture",
             "updates-retry",
             "updates-composer",
+            "updates-privacy",
             "pinned",
         ] {
             let mut app = self::app();
