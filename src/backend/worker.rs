@@ -1234,6 +1234,11 @@ pub async fn run(
             }
             recorded
         });
+    if archive.chats().is_ok_and(|chats| chats.is_empty())
+        && let Err(error) = archive.set_meta(stickers::SAVED_STICKERS_ADOPTED, "complete")
+    {
+        log::warn!("could not record the saved stickers as sent: {error}");
+    }
     // The phone's own setting, read before the archive moves into the worker.
     let (phone_unarchive_chats, phone_unarchive_unread) = match archive.unarchive_chats() {
         Ok(setting) => (setting, false),
@@ -5392,6 +5397,12 @@ impl Worker {
         self.stop_bot().await;
         if let Err(error) = self.archive.clear() {
             log::warn!("could not clear the archive: {error}");
+        }
+        if let Err(error) = self
+            .archive
+            .set_meta(stickers::SAVED_STICKERS_ADOPTED, "complete")
+        {
+            log::warn!("could not record the saved stickers as sent: {error}");
         }
         self.lid_to_pn.clear();
         self.contacts.clear();

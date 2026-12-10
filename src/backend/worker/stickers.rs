@@ -165,6 +165,8 @@ pub(super) const FAVORITES_RECOVERED: &str = "favorite_stickers_recovered_v1";
 /// from before ZapFast followed it consumed it, so it needs the same replay.
 pub(super) const UNARCHIVE_SETTING_RECOVERED: &str = "unarchive_setting_recovered_v1";
 
+pub(super) const SAVED_STICKERS_ADOPTED: &str = "saved_stickers_adopted_v1";
+
 /// A favorite sticker the phone told us about, fetched by its references.
 /// The filehash is the plaintext SHA-256, which an unencrypted sticker (one
 /// the phone has no media key for) needs to be fetched at all.
@@ -521,8 +523,19 @@ impl Worker {
             return;
         }
         let dir = self.dirs.saved_sticker_dir();
+        let adopt = self
+            .archive
+            .meta(SAVED_STICKERS_ADOPTED)
+            .ok()
+            .flatten()
+            .is_none();
+        let unsynced = if adopt {
+            super::super::sticker_store::saved(&dir)
+        } else {
+            Vec::new()
+        };
         // Saved files the sync table has never seen are favorites to send.
-        for path in super::super::sticker_store::saved(&dir) {
+        for path in unsynced {
             let Some(hash) = path
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
@@ -541,6 +554,9 @@ impl Worker {
                     .archive
                     .set_favorite_sticker(&hash, true, when, None, false);
             }
+        }
+        if adopt && let Err(error) = self.archive.set_meta(SAVED_STICKERS_ADOPTED, "complete") {
+            log::warn!("could not record the saved stickers as sent: {error}");
         }
         let waiting = match self.archive.unpushed_favorite_stickers() {
             Ok(waiting) => waiting,
