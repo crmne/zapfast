@@ -848,9 +848,13 @@ fn international_format(digits: &str) -> Option<String> {
 /// Brazilian mobiles gained a leading 9 in 2012-2016, but WhatsApp still
 /// knows many older accounts by the eight-digit number, which libphonenumber
 /// rejects. Shows them as Brazil writes numbers, area code apart:
-/// `+55 41 9876-5432`, not `+55 419 876 5432`.
+/// `+55 41 9876-5432`, not `+55 419 876 5432`. Only behind an area code
+/// that could exist (11 to 99, no zero in it), so a number that is no
+/// Brazilian number at all is not dressed as one.
 fn brazilian_eight_digit(digits: &str) -> Option<String> {
-    let national = digits.strip_prefix("55").filter(|n| n.len() == 10)?;
+    let national = digits
+        .strip_prefix("55")
+        .filter(|n| n.len() == 10 && n.bytes().take(2).all(|d| d != b'0'))?;
     let (area, subscriber) = national.split_at(2);
     let (first, last) = subscriber.split_at(4);
     Some(format!("+55 {area} {first}-{last}"))
@@ -1402,6 +1406,9 @@ mod tests {
         assert_eq!(phone("+55 (11) 99999-9999"), "+55 11 99999-9999");
         assert_eq!(phone("551199999999"), "+55 11 9999-9999");
         assert_eq!(phone("554198765432"), "+55 41 9876-5432");
+        // No Brazilian area code has a zero in it.
+        assert_eq!(phone("550198765432"), "+55 019 876 5432");
+        assert_eq!(phone("551098765432"), "+55 109 876 5432");
         assert_eq!(phone("15551234567"), "+1 555 123 4567");
         assert_eq!(phone("97150123456"), "+971 501 234 56");
         assert_eq!(phone("3361234567"), "+33 612 345 67");
