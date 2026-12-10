@@ -6,7 +6,8 @@ use zapfast::{app, backend, paths, settings, single_instance};
 
 use clap::Parser;
 
-#[cfg(windows)]
+// Its Windows-only part needs Win32; the event rewrite is tested everywhere.
+#[cfg(any(windows, test))]
 mod windows_input;
 
 /// A fast, native WhatsApp client.

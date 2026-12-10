@@ -1,11 +1,13 @@
 //! Restore the Windows layout's text for Ctrl+Alt+Q.
 
 use egui::{Event, Key, RawInput};
+#[cfg(windows)]
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, MAPVK_VSC_TO_VK_EX, MapVirtualKeyExW, ToUnicodeEx, VK_CONTROL, VK_LCONTROL,
     VK_LMENU, VK_MENU,
 };
 
+#[cfg(windows)]
 pub(super) fn restore_at(input: &mut RawInput) {
     restore_at_if(input, layout_types_at);
 }
@@ -29,6 +31,7 @@ fn restore_at_if(input: &mut RawInput, layout_types_at: impl Fn() -> bool) {
     }
 }
 
+#[cfg(windows)]
 fn layout_types_at() -> bool {
     const PHYSICAL_Q: u32 = 0x10;
     // Ask Windows about the same physical key and the event's modifiers without
