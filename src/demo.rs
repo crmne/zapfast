@@ -1682,8 +1682,8 @@ fn message_info_sample(app: &mut App, recorded: bool) {
 }
 
 /// The Updates page's sample: our own post, a person with one post seen
-/// and one new, a new picture, a picture that could not be downloaded, and
-/// a person whose only post was seen.
+/// and one new, a new picture, a picture that could not be downloaded, a
+/// new video, and a person whose only post was seen.
 fn statuses_sample(app: &mut App) {
     use crate::model::StatusUpdate;
     use crate::ui::updates::BACKGROUNDS;
@@ -1725,6 +1725,16 @@ fn statuses_sample(app: &mut App) {
     };
     let mut failed = status("status-katherine", 3, 95, picture(None, None), false);
     failed.download_failed = true;
+    let clip = stock::save(&dir, "demo-video.mp4", stock::VIDEO);
+    let mut clip_media = media("video/mp4", stock::VIDEO.len() as u64, Some(640), Some(360));
+    clip_media.path = Some(clip);
+    let video = Content::Video {
+        caption: Some("Liftoff, seen from the causeway".into()),
+        media: clip_media,
+        seconds: Some(stock::CLIP_SECONDS),
+        gif: false,
+        note: false,
+    };
     app.statuses = vec![
         status(
             "status-mine",
@@ -1755,6 +1765,7 @@ fn statuses_sample(app: &mut App) {
             false,
         ),
         failed,
+        status("status-yael", 7, 40, video, false),
         status("status-margaret", 5, 600, Content::text("Launch day"), true),
     ];
     app.statuses_loaded = true;
@@ -3024,10 +3035,10 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.call_log_loaded = true;
             }
             // The Updates page: the list of posters, the viewer on a text
-            // post, a picture and a picture that failed to download, and the
-            // composer for a new status.
+            // post, a picture, a picture that failed to download and a video,
+            // and the composer for a new status.
             "updates" | "updates-viewer" | "updates-picture" | "updates-retry"
-            | "updates-composer" => {
+            | "updates-video" | "updates-composer" => {
                 statuses_sample(app);
                 match part {
                     "updates-viewer" => {
@@ -3036,6 +3047,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     }
                     "updates-picture" => app.status_viewer = Some(SAMPLES[2].id.to_owned()),
                     "updates-retry" => app.status_viewer = Some(SAMPLES[3].id.to_owned()),
+                    "updates-video" => app.status_viewer = Some(SAMPLES[7].id.to_owned()),
                     "updates-composer" => {
                         app.status_composing = true;
                         app.status_text = "Off to the launch, back on Monday 🚀".into();
@@ -10534,6 +10546,7 @@ mod tests {
             "updates-viewer",
             "updates-picture",
             "updates-retry",
+            "updates-video",
             "updates-composer",
             "pinned",
         ] {
@@ -12149,6 +12162,7 @@ mod tests {
             "updates-viewer",
             "updates-picture",
             "updates-retry",
+            "updates-video",
             "updates-composer",
             "updates-viewer,light",
         ] {
@@ -12173,6 +12187,19 @@ mod tests {
                 assert_eq!(below, left, "{page}");
             }
         }
+    }
+
+    /// A downloaded video status starts playing in its card as soon as the
+    /// viewer reaches it.
+    #[test]
+    fn a_video_status_plays_in_the_viewer() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("updates-video"));
+        render(&mut app, &ctx);
+        assert_eq!(app.video.message(), Some("status-yael"));
+        assert_eq!(app.video_status.as_deref(), Some("status-yael"));
     }
 
     /// A poster's row in Updates puts its picture, name and the line under

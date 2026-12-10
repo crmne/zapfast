@@ -2983,8 +2983,13 @@ pub enum Action {
         id: String,
         sender: ChatId,
     },
-    /// Downloads a status picture again from the post's stored protobuf.
-    RetryStatusImage {
+    /// Downloads a status picture or video again, after a failure.
+    RetryStatusMedia {
+        id: String,
+    },
+    /// The viewer shows a video status that has not downloaded yet: it is
+    /// asked for once.
+    FetchStatusVideo {
         id: String,
     },
     /// Answers the ringing incoming call.

@@ -8105,7 +8105,7 @@ impl Worker {
                 sender,
                 receipts,
             } => self.mark_status_viewed(id, sender, receipts),
-            Command::RetryStatusImage { id } => self.retry_status_image(id),
+            Command::FetchStatusMedia { id } => self.fetch_status_media(id),
             Command::StatusPosted {
                 session,
                 attempt,

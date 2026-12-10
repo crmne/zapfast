@@ -685,6 +685,10 @@ pub struct App {
     pub video: crate::video::Player,
     /// Chat of the loaded video; leaving it stops the video.
     video_chat: Option<ChatId>,
+    /// The status post whose video the Updates viewer last started, while
+    /// the viewer stays on it: leaving the post stops its video, and a post
+    /// starts on its own only once per visit, not again when it ends.
+    pub(crate) video_status: Option<String>,
     /// Video to play once its download finishes.
     video_wanted: Option<(ChatId, String)>,
     /// The replied message the keys asked to go to while it was not loaded:
@@ -1741,6 +1745,7 @@ impl App {
             player: Player::new(waker.clone()),
             video: crate::video::Player::new(waker.clone()),
             video_chat: None,
+            video_status: None,
             video_wanted: None,
             pending_follow: None,
             voice_chat: None,
@@ -3105,6 +3110,15 @@ impl App {
         let run = self.shown_run()?;
         let index = self.status_index.min(run.len() - 1);
         run.get(index).map(|status| status.id.clone())
+    }
+
+    /// Whether the Updates viewer is on the post `id`, in front of the
+    /// composer. Unlike [`Self::status_viewer_seen`], a window that lost
+    /// focus still shows it.
+    fn showing_status(&self, id: &str) -> bool {
+        self.page == Page::Updates
+            && !self.status_composing
+            && self.shown_status_id().as_deref() == Some(id)
     }
 
     /// Whether the person sees the Updates viewer now: the account is on
@@ -5719,6 +5733,7 @@ impl App {
                 self.statuses_loaded = false;
                 self.status_viewer = None;
                 self.status_index = 0;
+                self.status_videos_asked.clear();
                 self.status_composing = false;
                 self.status_text.clear();
                 self.status_image = None;
@@ -8251,8 +8266,14 @@ impl App {
                     caption,
                 });
             }
-            Action::RetryStatusImage { id } => {
-                self.backend.send(Command::RetryStatusImage { id });
+            Action::RetryStatusMedia { id } => {
+                self.status_videos_asked.insert(id.clone());
+                self.backend.send(Command::FetchStatusMedia { id });
+            }
+            Action::FetchStatusVideo { id } => {
+                if self.status_videos_asked.insert(id.clone()) {
+                    self.backend.send(Command::FetchStatusMedia { id });
+                }
             }
             Action::MarkStatusViewed { id, sender } => {
                 // Only a post the person sees counts as seen: not one in a
@@ -11780,7 +11801,19 @@ impl App {
     /// Shows the playing video's frames, stops it once its chat is left, and
     /// hands a video it cannot decode to the system player.
     fn tick_video(&mut self, ctx: &egui::Context) {
-        if self.video.message().is_some() && self.video_chat != self.open_chat {
+        // A status's video plays while the viewer shows its post; leaving the
+        // post, the viewer or the page stops it.
+        if let Some(id) = self.video_status.clone()
+            && !self.showing_status(&id)
+        {
+            self.video_status = None;
+            if self.video.message() == Some(id.as_str()) {
+                self.video.stop();
+            }
+        }
+        let status_video =
+            self.video_status.is_some() && self.video.message() == self.video_status.as_deref();
+        if self.video.message().is_some() && !status_video && self.video_chat != self.open_chat {
             self.video.stop();
         }
         // The viewer shows the open chat's media, and leaves with it. A
@@ -11808,6 +11841,16 @@ impl App {
     /// Plays or pauses a video in its message. A video message, the round
     /// kind, sends its played receipt like a voice message.
     fn play_video(&mut self, message: String, path: PathBuf) {
+        // A status's video plays in the Updates viewer, which no chat owns.
+        if self.showing_status(&message) {
+            self.player.stop();
+            self.voice_chat = None;
+            self.voice_wanted = None;
+            self.video.toggle(&message, &path);
+            self.video_status = Some(message);
+            self.video_chat = None;
+            return;
+        }
         let Some(chat) = self.open_chat.clone() else {
             return;
         };
@@ -11818,6 +11861,7 @@ impl App {
         let starting = self.video.message() != Some(message.as_str());
         self.video.toggle(&message, &path);
         self.video_chat = Some(chat.clone());
+        self.video_status = None;
         let note = self
             .conversations
             .get(&chat)
@@ -28470,6 +28514,100 @@ mod name_tests {
         // Once is enough.
         app.apply(shown(), &ctx);
         assert!(commands.try_recv().is_err());
+    }
+
+    /// A video status with its post on screen.
+    fn video_status(id: &str, path: Option<&str>) -> crate::model::StatusUpdate {
+        crate::model::StatusUpdate {
+            id: id.into(),
+            sender: "1@s.whatsapp.net".into(),
+            sender_name: Some("Ada".into()),
+            timestamp: crate::util::now() - 60,
+            from_me: false,
+            content: Content::Video {
+                caption: None,
+                media: crate::model::Media {
+                    mime: "video/mp4".into(),
+                    size: 10,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path: path.map(Into::into),
+                    state: Default::default(),
+                },
+                seconds: Some(3),
+                gif: false,
+                note: false,
+            },
+            background: None,
+            viewed: true,
+            download_failed: false,
+        }
+    }
+
+    /// A video status is asked for once when the viewer reaches it, however
+    /// many frames draw it, and Try again asks again.
+    #[test]
+    fn a_video_status_downloads_once_when_shown() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let fetch = || Action::FetchStatusVideo {
+            id: "status-1".into(),
+        };
+        app.apply(fetch(), &ctx);
+        app.apply(fetch(), &ctx);
+        assert!(matches!(
+            commands.try_recv().expect("asked"),
+            Command::FetchStatusMedia { id } if id == "status-1"
+        ));
+        assert!(commands.try_recv().is_err(), "asked once");
+        app.apply(
+            Action::RetryStatusMedia {
+                id: "status-1".into(),
+            },
+            &ctx,
+        );
+        assert!(matches!(
+            commands.try_recv().expect("asked again"),
+            Command::FetchStatusMedia { .. }
+        ));
+    }
+
+    /// A status's video plays in the Updates viewer even though no chat
+    /// owns it, and stops once the viewer leaves its post.
+    #[test]
+    fn a_status_video_plays_until_the_viewer_leaves_its_post() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let sample = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/video/sample.mp4"
+        );
+        app.page = Page::Updates;
+        // A chat open behind the page does not own the status's video.
+        app.open_chat = Some("2@s.whatsapp.net".into());
+        let mut later = video_status("status-2", Some(sample));
+        later.timestamp += 1;
+        app.statuses = vec![later, video_status("status-1", Some(sample))];
+        app.apply(Action::OpenStatusSender("1@s.whatsapp.net".into()), &ctx);
+        app.apply(
+            Action::PlayVideo {
+                message: "status-1".into(),
+                path: sample.into(),
+            },
+            &ctx,
+        );
+        assert_eq!(app.video_status.as_deref(), Some("status-1"));
+        assert_eq!(app.video.message(), Some("status-1"));
+        app.tick_video(&ctx);
+        assert_eq!(app.video.message(), Some("status-1"), "the viewer keeps it");
+
+        app.apply(Action::NextStatus, &ctx);
+        app.tick_video(&ctx);
+        assert_eq!(app.video.message(), None, "the next post stops it");
+        assert_eq!(app.video_status, None, "and may start its own");
     }
 
     #[test]

@@ -553,7 +553,8 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
 const ARROW: f32 = 36.0;
 
 /// One post on its card filling `card`: text on its background, a picture
-/// with its caption, or what WhatsApp sent that this page does not play.
+/// or video with its caption, or what WhatsApp sent that this page does not
+/// show.
 fn post(
     app: &App,
     ui: &mut egui::Ui,
@@ -603,18 +604,9 @@ fn post(
         }
         Content::Image { caption, media, .. } => {
             ui.painter().rect_filled(card, radius, palette.surface);
-            let caption_height = caption.as_ref().map_or(0.0, |caption| {
-                GAP + ui
-                    .painter()
-                    .layout(
-                        caption.clone(),
-                        theme::regular(14.0),
-                        palette.text,
-                        inner.width(),
-                    )
-                    .size()
-                    .y
-            });
+            let caption_height = caption
+                .as_ref()
+                .map_or(0.0, |caption| caption_height(ui, &palette, inner, caption));
             let path = media.path.as_deref().filter(|path| path.is_file());
             let room = vec2(inner.width(), (inner.height() - caption_height).max(0.0));
             // A picture and its caption sit together in the card's middle;
@@ -637,64 +629,78 @@ fn post(
                         widgets::file_image(ui, path).fit_to_exact_size(picture_area.size()),
                     );
                 }
+                None => missing(
+                    ui,
+                    &palette,
+                    picture_area,
+                    MissingMedia {
+                        failed: media.path.is_some() || status.download_failed,
+                        downloading: gettext(locale, "Downloading the picture…"),
+                        could_not: gettext(locale, "Could not download the picture"),
+                        try_again: gettext(locale, "Try again"),
+                    },
+                    &status.id,
+                    actions,
+                ),
+            }
+            if let Some(caption) = caption {
+                caption_below(ui, &palette, inner, picture_area, caption);
+            }
+        }
+        Content::Video { caption, media, .. } => {
+            ui.painter().rect_filled(card, radius, palette.surface);
+            let caption_height = caption
+                .as_ref()
+                .map_or(0.0, |caption| caption_height(ui, &palette, inner, caption));
+            let path = media.path.as_deref().filter(|path| path.is_file());
+            let room = vec2(inner.width(), (inner.height() - caption_height).max(0.0));
+            let playing = path.and_then(|_| app.video.status(&status.id));
+            // The decoded frame knows the clip's shape; until then the size
+            // WhatsApp sent, and a clip of unknown size fills the room.
+            let shape = playing
+                .as_ref()
+                .and_then(|playing| playing.frame.as_ref())
+                .map(|frame| frame.resolution_vec2())
+                .or_else(|| match (media.width, media.height) {
+                    (Some(width), Some(height)) if width > 0 && height > 0 => {
+                        Some(vec2(width as f32, height as f32))
+                    }
+                    _ => None,
+                })
+                .filter(|shape| shape.x > 0.0 && shape.y > 0.0);
+            let picture = shape.map_or(room, |shape| {
+                shape * (room.x / shape.x).min(room.y / shape.y)
+            });
+            let top = inner.top() + ((inner.height() - picture.y - caption_height) / 2.0).max(0.0);
+            let picture_area =
+                Rect::from_center_size(pos2(inner.center().x, top + picture.y / 2.0), picture);
+            match path {
+                Some(path) => clip(app, ui, picture_area, status, path, playing, actions),
                 None => {
                     let failed = media.path.is_some() || status.download_failed;
-                    let message = if failed {
-                        gettext(locale, "Could not download the picture")
-                    } else {
-                        gettext(locale, "Downloading the picture…")
-                    };
-                    let mut middle = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(picture_area)
-                            .layout(Layout::top_down(Align::Center)),
-                    );
-                    let height = if failed { 64.0 } else { 20.0 };
-                    middle.add_space(((picture_area.height() - height) / 2.0).max(0.0));
-                    theme::text(
-                        &mut middle,
-                        message.as_ref(),
-                        theme::regular(14.0),
-                        palette.secondary,
-                    );
-                    if failed {
-                        middle.add_space(8.0);
-                    }
-                    if failed
-                        && theme::icon_button(
-                            &mut middle,
-                            Icon::Refresh,
-                            18.0,
-                            palette.secondary,
-                            palette.text,
-                            gettext(locale, "Try again").as_ref(),
-                        )
-                        .clicked()
-                    {
-                        actions.push(Action::RetryStatusImage {
+                    // A clip downloads once its post is on screen.
+                    if !failed {
+                        actions.push(Action::FetchStatusVideo {
                             id: status.id.clone(),
                         });
                     }
+                    missing(
+                        ui,
+                        &palette,
+                        picture_area,
+                        MissingMedia {
+                            failed,
+                            downloading: gettext(locale, "Downloading the video…"),
+                            could_not: gettext(locale, "Could not download the video"),
+                            try_again: gettext(locale, "Try again"),
+                        },
+                        &status.id,
+                        actions,
+                    );
                 }
             }
             if let Some(caption) = caption {
-                let mut below = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(Rect::from_min_max(
-                            pos2(inner.left(), picture_area.bottom() + GAP),
-                            inner.max,
-                        ))
-                        .layout(Layout::top_down(Align::Center)),
-                );
-                below.add(
-                    egui::Label::new(
-                        RichText::new(caption)
-                            .font(theme::regular(14.0))
-                            .color(palette.text),
-                    )
-                    .wrap()
-                    .selectable(false),
-                );
+                caption_below(ui, &palette, inner, picture_area, caption);
             }
         }
         other => {
@@ -706,6 +712,178 @@ fn post(
                 theme::regular(14.0),
                 palette.secondary,
             );
+        }
+    }
+}
+
+/// The room a caption takes under a post's picture or video.
+fn caption_height(ui: &egui::Ui, palette: &Palette, inner: Rect, caption: &str) -> f32 {
+    GAP + ui
+        .painter()
+        .layout(
+            caption.to_owned(),
+            theme::regular(14.0),
+            palette.text,
+            inner.width(),
+        )
+        .size()
+        .y
+}
+
+/// A caption under the picture or video it describes.
+fn caption_below(ui: &mut egui::Ui, palette: &Palette, inner: Rect, above: Rect, caption: &str) {
+    let mut below = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(Rect::from_min_max(
+                pos2(inner.left(), above.bottom() + GAP),
+                inner.max,
+            ))
+            .layout(Layout::top_down(Align::Center)),
+    );
+    below.add(
+        egui::Label::new(
+            RichText::new(caption)
+                .font(theme::regular(14.0))
+                .color(palette.text),
+        )
+        .wrap()
+        .selectable(false),
+    );
+}
+
+/// What a post says while its picture or video is not here.
+struct MissingMedia<'a> {
+    failed: bool,
+    downloading: std::borrow::Cow<'a, str>,
+    could_not: std::borrow::Cow<'a, str>,
+    try_again: std::borrow::Cow<'a, str>,
+}
+
+/// A picture or video still downloading, or one that could not, with Try
+/// again while the post is live.
+fn missing(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    area: Rect,
+    texts: MissingMedia<'_>,
+    id: &str,
+    actions: &mut Vec<Action>,
+) {
+    let message = if texts.failed {
+        texts.could_not
+    } else {
+        texts.downloading
+    };
+    let mut middle = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(area)
+            .layout(Layout::top_down(Align::Center)),
+    );
+    let height = if texts.failed { 64.0 } else { 20.0 };
+    middle.add_space(((area.height() - height) / 2.0).max(0.0));
+    theme::text(
+        &mut middle,
+        message.as_ref(),
+        theme::regular(14.0),
+        palette.secondary,
+    );
+    if texts.failed {
+        middle.add_space(8.0);
+    }
+    if texts.failed
+        && theme::icon_button(
+            &mut middle,
+            Icon::Refresh,
+            18.0,
+            palette.secondary,
+            palette.text,
+            texts.try_again.as_ref(),
+        )
+        .clicked()
+    {
+        actions.push(Action::RetryStatusMedia { id: id.to_owned() });
+    }
+}
+
+/// A downloaded video status, played by the chats' video player: it starts
+/// on its own when its post is reached, a click on it pauses or plays it,
+/// and the chats' controls run along its bottom.
+fn clip(
+    app: &App,
+    ui: &mut egui::Ui,
+    area: Rect,
+    status: &StatusUpdate,
+    path: &std::path::Path,
+    playing: Option<crate::video::Status>,
+    actions: &mut Vec<Action>,
+) {
+    let palette = app.palette;
+    let play = || Action::PlayVideo {
+        message: status.id.clone(),
+        path: path.to_owned(),
+    };
+    // Once per visit: a clip that ended, or that the system player took,
+    // waits for a click instead of starting over.
+    if app.video_status.as_deref() != Some(status.id.as_str()) {
+        actions.push(play());
+    }
+    // The player pauses a clip it is not told is on screen.
+    app.video.saw(&status.id);
+    let frame = playing.as_ref().and_then(|playing| playing.frame.clone());
+    match &frame {
+        Some(frame) => {
+            ui.painter().image(
+                frame.id(),
+                area,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        None => {
+            ui.painter().rect_filled(area, 8.0, palette.shadow);
+        }
+    }
+    let response = ui
+        .interact(
+            area,
+            ui.scope_id().with(("status-video", &status.id)),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let label = gettext(app.locale, "Play or pause the video");
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label.as_ref())
+    });
+    theme::reveal_focus(&response);
+    if response.clicked() {
+        actions.push(play());
+    }
+    let disc = Rect::from_center_size(area.center(), Vec2::splat(64.0));
+    match playing {
+        Some(playing) => {
+            if frame.is_none() {
+                theme::paint_spinner(ui, disc, 28.0, palette.text);
+            }
+            crate::ui::conversation::video_controls(
+                ui,
+                &crate::ui::conversation::VideoControls {
+                    player: &app.video,
+                    locale: app.locale,
+                    accent: palette.accent,
+                    expanded: false,
+                    window: false,
+                },
+                &status.id,
+                path,
+                area,
+                &playing,
+                actions,
+            );
+        }
+        None => {
+            ui.painter()
+                .circle_filled(disc.center(), 32.0, palette.shadow);
+            theme::paint_icon(ui, Icon::Play, disc, 28.0, palette.text);
         }
     }
 }

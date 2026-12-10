@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::model::{
-    Chat, ChatKind, Contact, Content, Delivery, GroupSettings, LastMessage, MediaItem, Message,
-    StatusUpdate,
+    Chat, ChatKind, Contact, Content, Delivery, GroupSettings, LastMessage, Media, MediaItem,
+    Message, StatusUpdate,
 };
 
 mod broadcast_lists;
@@ -3416,17 +3416,13 @@ impl Archive {
 
     /// Stores one status update, keeping its seen state when it is already
     /// there, taking a better poster name when the row offers one, and never
-    /// dropping a picture that already downloaded.
+    /// dropping a picture or video that already downloaded.
     pub fn put_status(&self, status: &StatusUpdate) -> Result<()> {
         let mut status = status.clone();
         if let Ok(Some(existing)) = self.status(&status.id)
-            && let (
-                Content::Image { media, .. },
-                Content::Image {
-                    media: downloaded, ..
-                },
-            ) = (&mut status.content, &existing.content)
+            && let Some(media) = status_media_mut(&mut status.content)
             && media.path.is_none()
+            && let Some(downloaded) = status_media(&existing.content)
         {
             media.path = downloaded.path.clone();
         }
@@ -3500,12 +3496,12 @@ impl Archive {
         Ok(())
     }
 
-    /// Stores a downloaded picture's path on a status.
+    /// Stores a downloaded picture's or video's path on a status.
     pub fn set_status_media_path(&self, id: &str, path: &Path) -> Result<()> {
         let Some(mut status) = self.status(id)? else {
             return Ok(());
         };
-        let Content::Image { media, .. } = &mut status.content else {
+        let Some(media) = status_media_mut(&mut status.content) else {
             return Ok(());
         };
         media.path = Some(path.to_owned());
@@ -3650,6 +3646,21 @@ fn saved_name(name: Option<String>) -> Option<String> {
 }
 
 /// Reads one `statuses` row.
+/// The file a status post downloads: its picture or its video.
+fn status_media(content: &Content) -> Option<&Media> {
+    match content {
+        Content::Image { media, .. } | Content::Video { media, .. } => Some(media),
+        _ => None,
+    }
+}
+
+fn status_media_mut(content: &mut Content) -> Option<&mut Media> {
+    match content {
+        Content::Image { media, .. } | Content::Video { media, .. } => Some(media),
+        _ => None,
+    }
+}
+
 fn status_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StatusUpdate> {
     let content: String = row.get(5)?;
     Ok(StatusUpdate {
@@ -7491,6 +7502,55 @@ pub(crate) mod tests {
             .prune_statuses(stored.timestamp + 1)
             .expect("pruned");
         assert!(archive.status("status-1").expect("read").is_none());
+    }
+
+    /// A video status keeps its downloaded clip the way a picture keeps its
+    /// file: storing the path files it, and a redelivery keeps it.
+    #[test]
+    fn a_video_status_keeps_its_downloaded_clip() {
+        let archive = super::Archive::in_memory().expect("opens");
+        let status = StatusUpdate {
+            id: "status-video".into(),
+            sender: "1@s.whatsapp.net".into(),
+            sender_name: None,
+            timestamp: 1_700_000_000,
+            from_me: false,
+            content: Content::Video {
+                caption: Some("cheers".into()),
+                media: crate::model::Media {
+                    mime: "video/mp4".into(),
+                    size: 10,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path: None,
+                    state: Default::default(),
+                },
+                seconds: Some(12),
+                gif: false,
+                note: false,
+            },
+            background: None,
+            viewed: false,
+            download_failed: false,
+        };
+        archive.put_status(&status).expect("stored");
+        let clip = std::path::Path::new("/cache/status-video.mp4");
+        archive
+            .set_status_media_path("status-video", clip)
+            .expect("filed");
+        archive.put_status(&status).expect("redelivered");
+        let stored = archive
+            .status("status-video")
+            .expect("read")
+            .expect("there");
+        assert_eq!(
+            stored
+                .content
+                .media()
+                .and_then(|media| media.path.as_deref()),
+            Some(clip)
+        );
     }
 
     /// Unlinking clears statuses with the rest of the archive, so the next
