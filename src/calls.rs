@@ -1957,6 +1957,18 @@ pub fn offer_is_group(incoming: &IncomingCall) -> bool {
     GroupRoster::of_offer(incoming).is_some()
 }
 
+pub fn offer_finds_us_on_call(incoming: &IncomingCall, own: &[Jid]) -> bool {
+    incoming.group.as_deref().is_some_and(|update| {
+        update.participants.iter().any(|person| {
+            person.is_connected()
+                && own.iter().any(|own| {
+                    person.jid.user == own.user
+                        || person.pn.as_ref().is_some_and(|pn| pn.user == own.user)
+                })
+        })
+    })
+}
+
 impl Call {
     /// Places an outgoing 1:1 call. `video` offers video from the first frame, which is what makes
     /// the peer's phone ring as a video call. `generation` is the one the window drew the call
@@ -1997,6 +2009,15 @@ impl Call {
         if cancel.load(Ordering::Relaxed) {
             // The camera, if one started, is released as the pipeline drops.
             return Err(Cancelled.into());
+        }
+        if peer.is_pn()
+            && matches!(client.get_lid_pn_entry(&peer).await, Ok(None))
+            && let Err(error) = client
+                .contacts()
+                .is_on_whatsapp(std::slice::from_ref(&peer))
+                .await
+        {
+            log::warn!("[CALL] the callee's privacy id could not be looked up: {error}");
         }
         let far_end = crate::call_audio::FarEnd::new();
         let (mic, mic_rx) = AudioInput::spawn(microphone.clone(), &far_end);

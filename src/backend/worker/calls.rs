@@ -782,6 +782,24 @@ impl Worker {
         if !calls::is_offer(action) {
             return;
         }
+        let own: Vec<Jid> = self
+            .client
+            .as_ref()
+            .map(|client| {
+                [client.lid(), client.pn()]
+                    .into_iter()
+                    .flatten()
+                    .map(|jid| jid.to_non_ad())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if calls::offer_finds_us_on_call(incoming, &own) {
+            log::info!(
+                "[CALL] ignored an offer for a call this account is already on call_id={}",
+                action.call_id()
+            );
+            return;
+        }
         // A group call this device cannot join yet rings on the phone alone. Nothing goes back to
         // WhatsApp, not even while another call is up here, since a refusal could stop the phone
         // ringing; the window only says who is calling and to answer there.
