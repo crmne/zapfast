@@ -685,6 +685,9 @@ pub struct App {
     pub video: crate::video::Player,
     /// Chat of the loaded video; leaving it stops the video.
     video_chat: Option<ChatId>,
+    /// The status whose video is loaded, in the Updates viewer; stepping
+    /// away from it stops the video.
+    video_status: Option<String>,
     /// Video to play once its download finishes.
     video_wanted: Option<(ChatId, String)>,
     /// The replied message the keys asked to go to while it was not loaded:
@@ -1741,6 +1744,7 @@ impl App {
             player: Player::new(waker.clone()),
             video: crate::video::Player::new(waker.clone()),
             video_chat: None,
+            video_status: None,
             video_wanted: None,
             pending_follow: None,
             voice_chat: None,
@@ -2142,6 +2146,7 @@ impl App {
         self.player.stop();
         self.video.stop();
         self.video_chat = None;
+        self.video_status = None;
         self.video_wanted = None;
         self.motion_playing = None;
         self.voice_chat = None;
@@ -8251,8 +8256,8 @@ impl App {
                     caption,
                 });
             }
-            Action::RetryStatusImage { id } => {
-                self.backend.send(Command::RetryStatusImage { id });
+            Action::RetryStatusMedia { id } => {
+                self.backend.send(Command::RetryStatusMedia { id });
             }
             Action::MarkStatusViewed { id, sender } => {
                 // Only a post the person sees counts as seen: not one in a
@@ -9385,7 +9390,13 @@ impl App {
                 self.forget_unstaged_pictures();
             }
             Action::PlayVoice { message, path } => self.play_voice(message, path),
-            Action::PlayVideo { message, path } => self.play_video(message, path),
+            Action::PlayVideo { message, path } => {
+                if self.status_video_shown(&message) {
+                    self.play_status_video(message, path);
+                } else {
+                    self.play_video(message, path);
+                }
+            }
             Action::PlayVideoWhenDownloaded(message) => {
                 self.voice_chat = None;
                 self.voice_wanted = None;
@@ -11780,8 +11791,15 @@ impl App {
     /// Shows the playing video's frames, stops it once its chat is left, and
     /// hands a video it cannot decode to the system player.
     fn tick_video(&mut self, ctx: &egui::Context) {
-        if self.video.message().is_some() && self.video_chat != self.open_chat {
-            self.video.stop();
+        let left = match &self.video_status {
+            Some(status) => !self.status_video_shown(status),
+            None => self.video_chat != self.open_chat,
+        };
+        if left {
+            if self.video.message().is_some() {
+                self.video.stop();
+            }
+            self.video_status = None;
         }
         // The viewer shows the open chat's media, and leaves with it. A
         // profile picture belongs to no chat and stays until closed (#1299).
@@ -11793,9 +11811,11 @@ impl App {
             self.viewer_media_chat = None;
             self.viewer_media_state.clear();
         }
-        // Larger frames while the viewer shows the clip, the bubble's size
-        // otherwise. Only a clip on the viewer plays while it is open.
-        self.video.set_expanded(self.image_preview.is_some());
+        // Larger frames while the viewer or a status card shows the clip,
+        // the bubble's size otherwise. Only a clip on the viewer plays while
+        // it is open.
+        self.video
+            .set_expanded(self.image_preview.is_some() || self.video_status.is_some());
         if let Some(crate::video::Notice::Unsupported(path)) = self.video.poll(ctx) {
             self.toast(crate::i18n::gettext(
                 self.locale,
@@ -11818,6 +11838,7 @@ impl App {
         let starting = self.video.message() != Some(message.as_str());
         self.video.toggle(&message, &path);
         self.video_chat = Some(chat.clone());
+        self.video_status = None;
         let note = self
             .conversations
             .get(&chat)
@@ -11826,6 +11847,33 @@ impl App {
         if starting && note {
             self.tell_played(message);
         }
+    }
+
+    /// Whether the Updates viewer shows the status `id` now, so its video
+    /// may play.
+    fn status_video_shown(&self, id: &str) -> bool {
+        self.page == Page::Updates
+            && !self.status_composing
+            && self.shown_status_id().as_deref() == Some(id)
+    }
+
+    /// Whether the status `id`'s video has started in the viewer since it
+    /// was shown, playing or not: one that ended, or went to the system
+    /// player, does not start again by itself.
+    pub fn status_video_started(&self, id: &str) -> bool {
+        self.video_status.as_deref() == Some(id)
+    }
+
+    /// Plays or pauses a status's video in the Updates viewer's card.
+    fn play_status_video(&mut self, id: String, path: PathBuf) {
+        // One sound at a time.
+        self.player.stop();
+        self.voice_chat = None;
+        self.voice_wanted = None;
+        self.video_wanted = None;
+        self.video.toggle(&id, &path);
+        self.video_chat = None;
+        self.video_status = Some(id);
     }
 
     /// Opens the full-window viewer on `preview`, and asks for the album
@@ -28470,6 +28518,83 @@ mod name_tests {
         // Once is enough.
         app.apply(shown(), &ctx);
         assert!(commands.try_recv().is_err());
+    }
+
+    /// A status's video plays in the Updates viewer, at the larger size,
+    /// and stops once the viewer steps to another post.
+    #[test]
+    fn a_status_video_plays_in_the_viewer_and_stops_when_left() {
+        let mut app = app();
+        app.video.silence();
+        let ctx = egui::Context::default();
+        let path = PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/video/sample.mp4"
+        ));
+        let status = |id: &str, content: Content| crate::model::StatusUpdate {
+            id: id.into(),
+            sender: "1@s.whatsapp.net".into(),
+            sender_name: Some("Ada".into()),
+            timestamp: crate::util::now() - 60,
+            from_me: false,
+            content,
+            background: None,
+            viewed: false,
+            download_failed: false,
+        };
+        app.page = Page::Updates;
+        app.statuses = vec![
+            status(
+                "status-video",
+                Content::Video {
+                    caption: None,
+                    media: Media {
+                        album: None,
+                        mime: "video/mp4".into(),
+                        size: 1,
+                        width: None,
+                        height: None,
+                        path: Some(path.clone()),
+                        state: MediaState::Idle,
+                    },
+                    seconds: None,
+                    gif: false,
+                    note: false,
+                },
+            ),
+            status("status-text", Content::text("later")),
+        ];
+        app.statuses[1].timestamp += 1;
+        app.apply(Action::OpenStatusSender("1@s.whatsapp.net".into()), &ctx);
+        assert!(!app.status_video_started("status-video"));
+        app.apply(
+            Action::PlayVideo {
+                message: "status-video".into(),
+                path: path.clone(),
+            },
+            &ctx,
+        );
+        assert_eq!(app.video.message(), Some("status-video"));
+        assert!(app.status_video_started("status-video"));
+        app.tick_video(&ctx);
+        assert_eq!(app.video.message(), Some("status-video"), "no chat needed");
+        assert_eq!(app.video.side(), 1920, "decoded at the card's size");
+
+        app.apply(Action::NextStatus, &ctx);
+        app.tick_video(&ctx);
+        assert_eq!(app.video.message(), None, "stepping away stops it");
+        assert!(!app.status_video_started("status-video"));
+
+        // A video for a post the viewer does not show is a chat's, and
+        // without an open chat nothing plays.
+        app.apply(
+            Action::PlayVideo {
+                message: "status-video".into(),
+                path,
+            },
+            &ctx,
+        );
+        assert_eq!(app.video.message(), None);
     }
 
     #[test]

@@ -1,14 +1,57 @@
 //! The worker side of the account status ("story") updates.
 //!
 //! Incoming posts are filed in the archive `statuses` table, with their own
-//! protobuf so pictures can be downloaded again, and their pictures download
-//! into the media cache, like any attachment. Outgoing posts go through the
+//! protobuf so pictures and videos can be downloaded again, and their
+//! pictures and videos download into the media cache, like any attachment. Outgoing posts go through the
 //! protocol library status API, to the audience the phone's privacy setting
 //! names, and never to a wider one.
 
 use super::*;
 
 use crate::model::{STATUS_LIFE_SECS, StatusUpdate};
+
+/// The attachment a status carries that downloads into the cache: a
+/// picture or a video.
+#[derive(Clone, Debug)]
+pub(super) enum StatusMedia {
+    Image(wa::message::ImageMessage),
+    Video(wa::message::VideoMessage),
+}
+
+impl StatusMedia {
+    /// The picture or video `message` carries, if any.
+    fn of(message: &wa::Message) -> Option<Self> {
+        let base = message.get_base_message();
+        if let Some(image) = base.image_message.as_option() {
+            return Some(Self::Image(image.clone()));
+        }
+        base.video_message
+            .as_option()
+            .map(|video| Self::Video(video.clone()))
+    }
+
+    fn mime(&self) -> String {
+        match self {
+            Self::Image(image) => image.mimetype.clone(),
+            Self::Video(video) => video.mimetype.clone(),
+        }
+        .unwrap_or_default()
+    }
+
+    fn file_length(&self) -> Option<u64> {
+        match self {
+            Self::Image(image) => image.file_length,
+            Self::Video(video) => video.file_length,
+        }
+    }
+
+    fn downloadable(&self) -> &dyn Downloadable {
+        match self {
+            Self::Image(image) => image,
+            Self::Video(video) => video,
+        }
+    }
+}
 
 /// Why a status has nobody to go to.
 #[derive(Debug, PartialEq, Eq)]
@@ -143,21 +186,17 @@ impl Worker {
         {
             log::warn!("could not store a status update's raw message: {error}");
         }
-        // A status picture downloads like any attachment, into the cache.
-        if !already_downloaded && let Some(image) = base.image_message.as_option() {
-            self.download_status_image(&status.id, &sender, image.clone());
+        // A status picture or video downloads like any attachment, into the
+        // cache.
+        if !already_downloaded && let Some(media) = StatusMedia::of(message) {
+            self.download_status_media(&status.id, &sender, media);
         }
         self.emit_statuses();
     }
 
-    /// Downloads a status picture into the media cache, once at a time per
-    /// status.
-    pub(super) fn download_status_image(
-        &mut self,
-        id: &str,
-        sender: &str,
-        image: wa::message::ImageMessage,
-    ) {
+    /// Downloads a status picture or video into the media cache, once at a
+    /// time per status.
+    pub(super) fn download_status_media(&mut self, id: &str, sender: &str, media: StatusMedia) {
         if !self.status_downloads.insert(id.to_owned()) {
             return;
         }
@@ -173,11 +212,16 @@ impl Worker {
         let sender = sender.to_owned();
         let session = self.account_session;
         tokio::spawn(async move {
-            let mime = image.mimetype.clone().unwrap_or_default();
-            let path = media_path(&dir, &sender, &id, &mime, None);
+            let path = media_path(&dir, &sender, &id, &media.mime(), None);
             let result = with_attachment_deadline(
-                attachment_deadline(image.file_length),
-                download_attachment(&client, &image, &dir, &path, ATTACHMENT_DOWNLOAD_LIMIT),
+                attachment_deadline(media.file_length()),
+                download_attachment(
+                    &client,
+                    media.downloadable(),
+                    &dir,
+                    &path,
+                    ATTACHMENT_DOWNLOAD_LIMIT,
+                ),
             )
             .await;
             let _ = commands.send(Command::StatusDownloaded {
@@ -188,33 +232,27 @@ impl Worker {
         });
     }
 
-    /// Downloads a status picture again from the post's stored protobuf, for
-    /// a failed download or one the media cache has lost.
-    pub(super) fn retry_status_image(&mut self, id: String) {
+    /// Downloads a status picture or video again from the post's stored
+    /// protobuf, for a failed download or one the media cache has lost.
+    pub(super) fn retry_status_media(&mut self, id: String) {
         let Some(status) = self.archive.status(&id).ok().flatten() else {
             return;
         };
-        let image = self
+        let media = self
             .archive
             .status_raw(&id)
             .ok()
             .flatten()
             .and_then(|raw| wa::Message::decode_from_slice(&raw).ok())
-            .and_then(|message| {
-                message
-                    .get_base_message()
-                    .image_message
-                    .as_option()
-                    .cloned()
-            });
-        let Some(image) = image else {
+            .and_then(|message| StatusMedia::of(&message));
+        let Some(media) = media else {
             return;
         };
         let sender = status.sender.clone();
-        self.download_status_image(&id, &sender, image);
+        self.download_status_media(&id, &sender, media);
     }
 
-    /// Files a downloaded status picture, or records that it failed.
+    /// Files a downloaded status picture or video, or records that it failed.
     pub(super) fn status_downloaded(&mut self, id: String, result: Result<PathBuf, String>) {
         self.status_downloads.remove(&id);
         match result {
@@ -223,7 +261,7 @@ impl Worker {
                 let _ = self.archive.set_status_download_failed(&id, false);
             }
             Err(error) => {
-                log::debug!("status picture not downloaded: {error}");
+                log::debug!("status media not downloaded: {error}");
                 let _ = self.archive.set_status_download_failed(&id, true);
             }
         }

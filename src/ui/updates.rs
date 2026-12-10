@@ -601,7 +601,14 @@ fn post(
                     });
                 });
         }
-        Content::Image { caption, media, .. } => {
+        Content::Image { caption, media, .. }
+        | Content::Video {
+            caption,
+            media,
+            gif: false,
+            ..
+        } => {
+            let video = matches!(status.content, Content::Video { .. });
             ui.painter().rect_filled(card, radius, palette.surface);
             let caption_height = caption.as_ref().map_or(0.0, |caption| {
                 GAP + ui
@@ -631,6 +638,9 @@ fn post(
             let picture_area =
                 Rect::from_center_size(pos2(inner.center().x, top + picture.y / 2.0), picture);
             match path {
+                Some(path) if video => {
+                    video_card(app, ui, picture_area, &status.id, path, actions);
+                }
                 Some(path) => {
                     ui.put(
                         picture_area,
@@ -639,10 +649,11 @@ fn post(
                 }
                 None => {
                     let failed = media.path.is_some() || status.download_failed;
-                    let message = if failed {
-                        gettext(locale, "Could not download the picture")
-                    } else {
-                        gettext(locale, "Downloading the picture…")
+                    let message = match (failed, video) {
+                        (true, false) => gettext(locale, "Could not download the picture"),
+                        (false, false) => gettext(locale, "Downloading the picture…"),
+                        (true, true) => gettext(locale, "Could not download the video"),
+                        (false, true) => gettext(locale, "Downloading the video…"),
                     };
                     let mut middle = ui.new_child(
                         egui::UiBuilder::new()
@@ -671,7 +682,7 @@ fn post(
                         )
                         .clicked()
                     {
-                        actions.push(Action::RetryStatusImage {
+                        actions.push(Action::RetryStatusMedia {
                             id: status.id.clone(),
                         });
                     }
@@ -707,6 +718,98 @@ fn post(
                 palette.secondary,
             );
         }
+    }
+}
+
+/// A status's downloaded video in `area`: it starts playing when the post
+/// shows, as on the phone, and a click pauses or plays it.
+fn video_card(
+    app: &App,
+    ui: &mut egui::Ui,
+    area: Rect,
+    id: &str,
+    path: &std::path::Path,
+    actions: &mut Vec<Action>,
+) {
+    use crate::ui::conversation::{VideoControls, fit_within, paint_texture, video_controls};
+    use crate::video::State;
+    let play = || Action::PlayVideo {
+        message: id.to_owned(),
+        path: path.to_owned(),
+    };
+    let status = app.video.status(id);
+    if status.is_some() {
+        app.video.saw(id);
+    } else if !app.status_video_started(id) {
+        actions.push(play());
+    }
+    let response = ui
+        .interact(
+            area,
+            ui.scope_id().with(("status-video", id)),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    ui.painter().rect_filled(area, 6.0, Color32::BLACK);
+    let whole = Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0));
+    // The playing frame, else the file's first one while the decoder starts.
+    match status.as_ref().and_then(|status| status.frame.as_ref()) {
+        Some(frame) => paint_texture(
+            ui,
+            fit_within(frame.resolution_vec2(), area),
+            frame.id(),
+            whole,
+            6.0,
+        ),
+        None => {
+            if let crate::animation::Frame::Ready(texture) =
+                crate::animation::frame(ui, path, area, false)
+            {
+                paint_texture(
+                    ui,
+                    fit_within(texture.resolution_vec2(), area),
+                    texture.id(),
+                    whole,
+                    6.0,
+                );
+            }
+        }
+    }
+    let state = status.as_ref().map(|status| status.state);
+    if state != Some(State::Playing) {
+        let disc = Rect::from_center_size(area.center(), Vec2::splat(56.0));
+        ui.painter()
+            .circle_filled(disc.center(), 28.0, Color32::from_black_alpha(140));
+        // Loading, or about to: a spinner. Paused or ended: Play.
+        if state == Some(State::Loading) || !app.status_video_started(id) {
+            theme::paint_spinner(ui, disc, 26.0, Color32::WHITE);
+        } else {
+            theme::paint_icon(ui, Icon::Play, disc, 24.0, Color32::WHITE);
+        }
+    }
+    if response.clicked() {
+        actions.push(play());
+    }
+    // Controls show while paused and while the pointer is over the video.
+    if let Some(status) = &status
+        && (status.state == State::Paused
+            || (status.state == State::Playing && ui.rect_contains_pointer(area)))
+    {
+        video_controls(
+            ui,
+            &VideoControls {
+                player: &app.video,
+                locale: app.locale,
+                accent: app.palette.accent,
+                expanded: false,
+                window_switch: false,
+            },
+            id,
+            path,
+            area,
+            status,
+            actions,
+        );
     }
 }
 

@@ -2983,8 +2983,9 @@ pub enum Action {
         id: String,
         sender: ChatId,
     },
-    /// Downloads a status picture again from the post's stored protobuf.
-    RetryStatusImage {
+    /// Downloads a status picture or video again from the post's stored
+    /// protobuf.
+    RetryStatusMedia {
         id: String,
     },
     /// Answers the ringing incoming call.
