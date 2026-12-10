@@ -174,7 +174,12 @@ const MAX_ERROR_TOASTS: usize = 3;
 const TYPING_TIMEOUT: Duration = Duration::from_secs(12);
 /// How fresh a message must be for its whole second to be trusted as newer
 /// than a typing state received before it, in seconds of arrival delay.
-const PROMPT: f64 = 2.0;
+/// The message's second is the server's and the delay is read on our clock,
+/// which can run a few seconds fast: a tighter bound would then leave the
+/// dots of a message that just arrived up until `TYPING_TIMEOUT`. A message
+/// held back longer (delivered from the offline queue) still keeps a typing
+/// state that may be newer.
+const PROMPT: f64 = 10.0;
 /// How long the chat list's search waits after the last keystroke before it
 /// scans the archive, which takes seconds on a long history.
 const SEARCH_DELAY: Duration = Duration::from_millis(250);
@@ -14219,11 +14224,14 @@ mod tests {
         // Typing at 100.2, message sent at 100.8, handled at 101.1: prompt,
         // so the dots end even though both timestamps read 100.
         assert!(App::message_ends_typing(0.9, 101.1, 100));
-        // The same state, but the message is six seconds old: it may have
+        // The same message on a clock running five seconds fast still reads
+        // as prompt: the dots end.
+        assert!(App::message_ends_typing(0.9, 106.1, 100));
+        // The same state, but the message is thirty seconds old: it may have
         // been sent before the typing, so the dots stay.
-        assert!(!App::message_ends_typing(0.6, 106.0, 100));
+        assert!(!App::message_ends_typing(0.6, 130.0, 100));
         // A state from an earlier second is surely older, prompt or not.
-        assert!(App::message_ends_typing(7.0, 106.0, 100));
+        assert!(App::message_ends_typing(31.0, 130.0, 100));
     }
 
     #[test]
