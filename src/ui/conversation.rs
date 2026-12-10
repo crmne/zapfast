@@ -2763,6 +2763,8 @@ struct View<'a> {
     chat: &'a Chat,
     me: Option<&'a str>,
     auto_download: bool,
+    /// Whether the phone is asked for history without the reader asking.
+    history_prefetch: bool,
     connected: bool,
     account_receipts_off: bool,
     poll_voting: &'a HashSet<(ChatId, String)>,
@@ -3240,6 +3242,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         chat,
         me: app.me.as_deref(),
         auto_download: app.account().settings.auto_download,
+        history_prefetch: app.account().settings.history_prefetch,
         connected: app.link.is_connected(),
         account_receipts_off: app.account_receipts_off,
         poll_voting: &app.poll_voting,
@@ -3630,7 +3633,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                     if under > 0.0 {
                         ui.add_space(under);
                     }
-                    top_of_history(ui, view.locale, &palette, &conversation, chat, &mut actions);
+                    top_of_history(ui, &view, &conversation, &mut actions);
                     let mut previous: Option<&Message> = None;
                     let mut day_separator_top = f32::NEG_INFINITY;
                     // The pin notices still to place, in time order. Each one
@@ -4647,8 +4650,18 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     let fits = output.content_size.y <= output.inner_rect.height() + 1.0;
     let near_top = output.state.clamped_offset().y < 80.0;
     // Only a transcript the reader scrolled up through is their ask; a short
-    // chat, or one still on its way to the end, is not.
-    let explicit = near_top && !fits && !scroll_to_bottom;
+    // chat, or one still on its way to the end, is not. A link focused with
+    // Tab reveals itself at the top, and that is not an ask either (#842).
+    let explicit = asks_phone_at_top(
+        near_top,
+        fits,
+        scroll_to_bottom,
+        focus::focused(ui.ctx(), Stop::HistoryLink),
+        reader_scrolled,
+        // Home, End and the page keys ease the list through `KeyScroll`;
+        // they are the reader moving, even while the link holds the focus.
+        key_scroll.is_some() || pending_scroll.is_some(),
+    );
     // A reader reaching the top while an automatic request waits claims it.
     let claim = fetching && explicit && !fetching_explicit;
     if !held_place
@@ -4731,12 +4744,12 @@ fn floating_circle(ui: &egui::Ui, palette: &Palette, rect: Rect, hovered: bool) 
 /// Loading state above the oldest visible message.
 fn top_of_history(
     ui: &mut egui::Ui,
-    locale: crate::i18n::Locale,
-    palette: &Palette,
+    view: &View<'_>,
     conversation: &Conversation,
-    _chat: &Chat,
-    _actions: &mut [Action],
+    actions: &mut Vec<Action>,
 ) {
+    let palette = &view.palette;
+    let locale = view.locale;
     ui.vertical_centered(|ui| {
         if !conversation.complete {
             if conversation.loading_older {
@@ -4770,11 +4783,100 @@ fn top_of_history(
                     palette,
                     &crate::i18n::gettext(locale, "No messages here yet"),
                 );
+                ui.add_space(6.0);
+                phone_history_link(ui, view, conversation, actions);
             }
         } else {
             ui.add_space(6.0);
+            phone_history_link(ui, view, conversation, actions);
         }
     });
+}
+
+/// Whether reaching the top of the transcript asks the phone for older
+/// history. A scroll there is the reader's ask; the reveal of a link focused
+/// with Tab is not, and only activating that link is (#842).
+fn asks_phone_at_top(
+    near_top: bool,
+    fits: bool,
+    scroll_to_bottom: bool,
+    link_focused: bool,
+    reader_scrolled: bool,
+    keyboard_scrolled: bool,
+) -> bool {
+    near_top
+        && !fits
+        && !scroll_to_bottom
+        && !(link_focused && !reader_scrolled && !keyboard_scrolled)
+}
+
+/// Whether the top of the transcript may offer the reader a link to ask the
+/// phone: with Fetch older history off nothing asks on its own, and an empty
+/// or short chat has nothing to scroll (#842).
+fn phone_history_link_wanted(
+    history_prefetch: bool,
+    connected: bool,
+    conversation: &Conversation,
+) -> bool {
+    !history_prefetch && connected && !conversation.fetching_phone && !conversation.phone_exhausted
+}
+
+/// Whether the link is drawn this frame: wanted, and not waiting out the
+/// phone's cooldown, which would drop the click.
+fn phone_history_link_offered(
+    history_prefetch: bool,
+    connected: bool,
+    conversation: &Conversation,
+) -> bool {
+    phone_history_link_wanted(history_prefetch, connected, conversation)
+        && !conversation.phone_waiting()
+}
+
+/// Without Fetch older history, an empty or short chat does not ask the phone
+/// on its own and cannot be scrolled to the top, so the reader asks here.
+fn phone_history_link(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    conversation: &Conversation,
+    actions: &mut Vec<Action>,
+) {
+    if !phone_history_link_wanted(view.history_prefetch, view.connected, conversation) {
+        return;
+    }
+    if !phone_history_link_offered(view.history_prefetch, view.connected, conversation) {
+        // Only the cooldown can be left: it ends by itself, so repaint then,
+        // or the link stays hidden until another event wakes the window.
+        if let Some(left) = conversation.phone_cooldown_left() {
+            ui.ctx().request_repaint_after(left);
+        }
+        return;
+    }
+    let response = theme::link(
+        ui,
+        crate::i18n::gettext(view.locale, "Load older messages from your phone"),
+        theme::regular(12.5),
+        view.palette.accent,
+    );
+    theme::reveal_focus(&response);
+    if response.has_focus()
+        && ui.ctx().data(|data| {
+            data.get_temp::<bool>(theme::keyboard_focus_id())
+                .unwrap_or(false)
+        })
+    {
+        // Tab reached the link: let the view move to it instead of staying
+        // pinned to the newest message, as for a focused bubble.
+        view.keyboard_navigation.set(true);
+    }
+    let activated = response.clicked()
+        || (response.has_focus()
+            && ui.input(|input| {
+                input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space)
+            }));
+    if activated {
+        actions.push(Action::FetchOlder(view.chat.id.clone()));
+    }
+    response.tab_stop(Stop::HistoryLink);
 }
 
 /// Live chat activity with stacked avatars, typing dots, and a recording icon.
@@ -7684,6 +7786,7 @@ pub(crate) fn list_menu(
         chat,
         me: app.me.as_deref(),
         auto_download: app.settings.auto_download,
+        history_prefetch: app.account().settings.history_prefetch,
         connected: app.link.is_connected(),
         poll_voting: &app.poll_voting,
         interactive_pending: &app.interactive_sending,
@@ -14239,6 +14342,11 @@ END:VCARD"
     /// Runs `check` with a still view of one plain chat, as a footer test
     /// needs one to paint into.
     fn with_still_view(check: impl FnOnce(&View<'_>)) {
+        with_connected_view(false, check);
+    }
+
+    /// The same still view, with the phone connected or not.
+    fn with_connected_view(connected: bool, check: impl FnOnce(&View<'_>)) {
         let directory = tempfile::tempdir().unwrap();
         let (app, _events) = App::headless(
             crate::paths::AppDirs::under(directory.path()),
@@ -14255,7 +14363,8 @@ END:VCARD"
             chat: &chat,
             me: None,
             auto_download: app.settings.auto_download,
-            connected: false,
+            history_prefetch: false,
+            connected,
             poll_voting: &app.poll_voting,
             interactive_pending: &app.interactive_sending,
             anchor: None,
@@ -14283,6 +14392,141 @@ END:VCARD"
             pin_notices: &[],
         };
         check(&view);
+    }
+
+    /// With Fetch older history off, the top of the transcript offers the
+    /// reader a link to ask the phone, since nothing asks on its own (#842).
+    #[test]
+    fn the_phone_history_link_stands_in_for_the_automatic_request() {
+        let mut conversation = Conversation {
+            complete: true,
+            ..Conversation::default()
+        };
+        assert!(phone_history_link_offered(false, true, &conversation));
+        assert!(
+            !phone_history_link_offered(true, true, &conversation),
+            "the prefetch asks by itself"
+        );
+        assert!(
+            !phone_history_link_offered(false, false, &conversation),
+            "a disconnected phone is not asked"
+        );
+        conversation.fetching_phone = true;
+        assert!(
+            !phone_history_link_offered(false, true, &conversation),
+            "one request at a time"
+        );
+        conversation.fetching_phone = false;
+        conversation.phone_answered = Some(std::time::Instant::now());
+        assert!(
+            !phone_history_link_offered(false, true, &conversation),
+            "a click would be dropped during the phone's cooldown"
+        );
+        conversation.phone_answered = None;
+        conversation.phone_exhausted = true;
+        assert!(
+            !phone_history_link_offered(false, true, &conversation),
+            "the phone has nothing older"
+        );
+    }
+
+    /// The link stands in for automatic history requests, so it joins the Tab
+    /// cycle, and while the phone's cooldown hides it the frame asks to be
+    /// repainted when the cooldown ends (#842).
+    #[test]
+    fn the_phone_history_link_is_reachable_and_repaints_after_the_cooldown() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        with_connected_view(true, |view| {
+            let mut conversation = Conversation {
+                complete: true,
+                ..Conversation::default()
+            };
+            let draw =
+                |ctx: &egui::Context, conversation: &Conversation, events: Vec<egui::Event>| {
+                    let mut actions = Vec::new();
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            top_of_history(ui, view, conversation, &mut actions);
+                        },
+                    );
+                    output.textures_delta.clear();
+                    (
+                        output.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
+                        actions,
+                    )
+                };
+            draw(&ctx, &conversation, Vec::new());
+            let link = focus::stops(&ctx)
+                .into_iter()
+                .find_map(|(stop, id)| (stop == Stop::HistoryLink).then_some(id))
+                .expect("the link is reachable with Tab");
+            ctx.memory_mut(|memory| memory.request_focus(link));
+            ctx.data_mut(|data| data.insert_temp(theme::keyboard_focus_id(), true));
+            let (_, actions) = draw(&ctx, &conversation, Vec::new());
+            assert!(
+                focus::focused(&ctx, Stop::HistoryLink),
+                "the link keeps the focus Tab gave it"
+            );
+            assert!(actions.is_empty(), "focus alone does not ask the phone");
+            assert!(
+                view.keyboard_navigation.get(),
+                "a link focused with Tab unpins the view from the newest message"
+            );
+
+            let enter = egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let (_, actions) = draw(&ctx, &conversation, vec![enter]);
+            assert!(
+                matches!(actions.as_slice(), [Action::FetchOlder(chat)] if chat == &view.chat.id),
+                "Enter on the focused link asks"
+            );
+
+            conversation.phone_answered = Some(std::time::Instant::now());
+            let (delay, _) = draw(&ctx, &conversation, Vec::new());
+            assert!(
+                delay <= Duration::from_secs(6),
+                "the frame wakes no later than the cooldown's end: {delay:?}"
+            );
+        });
+    }
+
+    /// A link focused with Tab reveals itself at the top of the transcript,
+    /// but that reveal is not the reader scrolling: only activating the link
+    /// asks the phone, while a real scroll there still does (#842).
+    #[test]
+    fn a_focused_link_is_not_a_reader_scroll() {
+        assert!(asks_phone_at_top(true, false, false, false, false, false));
+        assert!(
+            !asks_phone_at_top(true, false, false, true, false, false),
+            "the Tab reveal is not an ask"
+        );
+        assert!(
+            asks_phone_at_top(true, false, false, true, false, true),
+            "Home while the link is focused still is"
+        );
+        assert!(
+            asks_phone_at_top(true, false, false, true, true, false),
+            "a wheel scroll while the link is focused still is"
+        );
+        assert!(!asks_phone_at_top(false, false, false, false, true, true));
+        assert!(
+            !asks_phone_at_top(true, true, false, false, true, true),
+            "a short chat does not scroll"
+        );
+        assert!(
+            !asks_phone_at_top(true, false, true, false, true, true),
+            "the view is pinned to the end"
+        );
     }
 
     #[test]
