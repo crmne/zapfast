@@ -2767,6 +2767,7 @@ mod tests {
                     full_name: Some(name),
                     first_name: None,
                     push_name: None,
+                    saved: true,
                 },
             );
             group.participants.push(jid);
