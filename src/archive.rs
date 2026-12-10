@@ -3416,16 +3416,12 @@ impl Archive {
 
     /// Stores one status update, keeping its seen state when it is already
     /// there, taking a better poster name when the row offers one, and never
-    /// dropping a picture that already downloaded.
+    /// dropping an attachment that already downloaded.
     pub fn put_status(&self, status: &StatusUpdate) -> Result<()> {
         let mut status = status.clone();
         if let Ok(Some(existing)) = self.status(&status.id)
-            && let (
-                Content::Image { media, .. },
-                Content::Image {
-                    media: downloaded, ..
-                },
-            ) = (&mut status.content, &existing.content)
+            && let (Some(media), Some(downloaded)) =
+                (status.content.media_mut(), existing.content.media())
             && media.path.is_none()
         {
             media.path = downloaded.path.clone();
@@ -3500,12 +3496,12 @@ impl Archive {
         Ok(())
     }
 
-    /// Stores a downloaded picture's path on a status.
+    /// Stores a downloaded attachment's path on a status.
     pub fn set_status_media_path(&self, id: &str, path: &Path) -> Result<()> {
         let Some(mut status) = self.status(id)? else {
             return Ok(());
         };
-        let Content::Image { media, .. } = &mut status.content else {
+        let Some(media) = status.content.media_mut() else {
             return Ok(());
         };
         media.path = Some(path.to_owned());
@@ -7491,6 +7487,61 @@ pub(crate) mod tests {
             .prune_statuses(stored.timestamp + 1)
             .expect("pruned");
         assert!(archive.status("status-1").expect("read").is_none());
+    }
+
+    /// A video status keeps the file it downloaded when the same post is
+    /// filed again without one, and a completed download stores it.
+    #[test]
+    fn statuses_keep_their_downloaded_video() {
+        let archive = super::Archive::in_memory().expect("opens");
+        let path = std::path::Path::new("/cache/status-1.mp4");
+        let post = || StatusUpdate {
+            id: "status-1".into(),
+            sender: "1@s.whatsapp.net".into(),
+            sender_name: None,
+            timestamp: 1_700_000_000,
+            from_me: false,
+            content: Content::Video {
+                caption: None,
+                media: crate::model::Media {
+                    mime: "video/mp4".into(),
+                    size: 10,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path: None,
+                    state: Default::default(),
+                },
+                seconds: Some(3),
+                gif: false,
+                note: false,
+            },
+            background: None,
+            viewed: false,
+            download_failed: false,
+        };
+        archive.put_status(&post()).expect("stored");
+        archive
+            .set_status_media_path("status-1", path)
+            .expect("downloaded");
+        let stored = archive.status("status-1").expect("read").expect("there");
+        assert_eq!(
+            stored
+                .content
+                .media()
+                .and_then(|media| media.path.as_deref()),
+            Some(path)
+        );
+        // A replayed copy without the file must not drop the downloaded one.
+        archive.put_status(&post()).expect("redelivered");
+        let stored = archive.status("status-1").expect("read").expect("there");
+        assert_eq!(
+            stored
+                .content
+                .media()
+                .and_then(|media| media.path.as_deref()),
+            Some(path)
+        );
     }
 
     /// Unlinking clears statuses with the rest of the archive, so the next
