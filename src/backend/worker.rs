@@ -2964,10 +2964,11 @@ impl Worker {
                 .into_iter()
                 .flatten()
                 .collect();
-            (chat.unread_mention, chat.unread_mentions) = self
+            chat.unread_mention = self
                 .archive
-                .unread_mentions(&chat.id, chat.unread, &ours)
-                .unwrap_or_default();
+                .unread_mention(&chat.id, chat.unread, &ours)
+                .ok()
+                .flatten();
         }
     }
 
