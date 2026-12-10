@@ -553,6 +553,8 @@ back. Clips over 64 MiB are not downloaded.
 
 An audio sticker has a speaker in its corner. Click it to download the
 sticker's sound to the local cache and play it; click again to stop it.
+Opening the sticker large plays its sound too. The sound plays at normal
+speed, sends no played receipt, and does not start the next voice message.
 
 ## Polls
 
