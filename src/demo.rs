@@ -19880,6 +19880,85 @@ mod tests {
         assert!(app.reply_to.is_none(), "the click does not start a reply");
     }
 
+    /// The hover controls beside your own bubble float over the chat, not on
+    /// the bubble: in light Messages they were drawn in the bubble's white
+    /// text on their white circles, and showed nothing (#1386).
+    #[test]
+    fn hover_controls_beside_own_messages_read_in_light_messages() {
+        fn flatten(shape: &egui::Shape, into: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| flatten(shape, into)),
+                shape => into.push(shape.clone()),
+            }
+        }
+        let mut app = app();
+        apply_flags(&mut app, Some("messages-light"));
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        let palette = crate::theme::Palette::messages_light();
+        assert_eq!(
+            app.palette.bubbles, palette.bubbles,
+            "the demo is in Messages"
+        );
+        assert!(!app.palette.dark, "the demo is in light Messages");
+
+        let chat = sample_ids()[0];
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 780.0));
+        let (bubble, controls) = app.conversations[chat]
+            .messages
+            .iter()
+            .rev()
+            .filter(|message| message.from_me)
+            .find_map(|message| {
+                let id = crate::ui::conversation::bubble_id(chat, &message.id);
+                let bubble = ctx.data(|data| data.get_temp::<egui::Rect>(id.with("rect")))?;
+                let controls =
+                    ctx.data(|data| data.get_temp::<egui::Rect>(id.with("react-rect")))?;
+                screen.contains_rect(controls).then_some((bubble, controls))
+            })
+            .expect("an own message with its hover controls on screen");
+
+        let mut shapes = Vec::new();
+        frame_sized(
+            &mut app,
+            &ctx,
+            780.0,
+            vec![egui::Event::PointerMoved(bubble.center())],
+        );
+        for clipped in frame_sized(&mut app, &ctx, 780.0, Vec::new()) {
+            flatten(&clipped.shape, &mut shapes);
+        }
+        let circle = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Circle(circle) if controls.contains(circle.center) => {
+                    Some(circle.fill)
+                }
+                _ => None,
+            })
+            .expect("the React control's circle is painted");
+        // An icon is a rectangle filled with its texture, tinted.
+        let icon = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill_texture_id() != egui::TextureId::default()
+                        && controls.contains_rect(rect.rect) =>
+                {
+                    Some(rect.fill)
+                }
+                _ => None,
+            })
+            .expect("the React control's icon is painted");
+        let ratio = crate::theme::contrast(icon, circle);
+        // Icons need 3:1 (WCAG 1.4.11).
+        assert!(
+            ratio >= 3.0,
+            "the icon {icon:?} on its circle {circle:?} reaches only {ratio:.2}:1"
+        );
+    }
+
     /// Forward sits a step past reply and opens the same dialog the context
     /// menu does, for the message it is drawn beside.
     #[test]

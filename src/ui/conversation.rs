@@ -5228,6 +5228,8 @@ fn bubble(
         tailed,
     } = place;
     let own = message.from_me;
+    // The controls that float beside the bubble sit on the chat, not on it.
+    let chat_palette = view.palette;
     // Greys that read on the panel can vanish on the bubble; use its own.
     let view = &View {
         palette: view.palette.on_bubble(own),
@@ -5282,6 +5284,7 @@ fn bubble(
                         response = Some(bubble_frame(
                             ui,
                             view,
+                            &chat_palette,
                             message,
                             album,
                             show_sender,
@@ -5334,6 +5337,7 @@ fn bubble(
                 response = Some(bubble_frame(
                     ui,
                     view,
+                    &chat_palette,
                     message,
                     album,
                     show_sender,
@@ -5966,11 +5970,13 @@ fn text_margin(palette: &Palette) -> Margin {
     }
 }
 
-/// Draws a message bubble and its menu.
+/// Draws a message bubble and its menu. `view` is in the bubble's colours,
+/// `chat_palette` the conversation's, for what floats beside the bubble.
 #[allow(clippy::too_many_arguments)]
 fn bubble_frame(
     ui: &mut egui::Ui,
     view: &View<'_>,
+    chat_palette: &Palette,
     message: &Message,
     album: Option<&[Message]>,
     show_sender: bool,
@@ -6212,7 +6218,14 @@ fn bubble_frame(
         actions.push(Action::PointMessage(message.id.clone()));
     }
 
-    reaction_affordance(ui, view, message, &bubble, &tiles, actions);
+    // The hover controls float over the chat beside the bubble, so they take
+    // the chat's colours: the bubble's would draw them white on their white
+    // circles beside your own light Messages bubble (#1386).
+    let beside = &View {
+        palette: *chat_palette,
+        ..*view
+    };
+    reaction_affordance(ui, beside, message, &bubble, &tiles, actions);
     // Read right-click from input because inner widgets own their responses.
     // The whole row counts, the empty strip beside the bubble included, as in
     // other messaging apps (#240). Count only the part inside the transcript's
