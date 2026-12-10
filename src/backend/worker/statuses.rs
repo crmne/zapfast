@@ -8,7 +8,17 @@
 
 use super::*;
 
-use crate::model::{STATUS_LIFE_SECS, StatusUpdate};
+use whatsapp_rust::schemas;
+
+use crate::model::{STATUS_LIFE_SECS, StatusAudience, StatusAudienceMode, StatusUpdate};
+
+type Mode = wa::sync_action_value::status_privacy_action::StatusDistributionMode;
+
+/// A status privacy saved here, and the library's as it was before.
+pub(super) type StatusPrivacySent = (
+    Option<Arc<wa::sync_action_value::StatusPrivacyAction>>,
+    Arc<wa::sync_action_value::StatusPrivacyAction>,
+);
 
 /// Why a status has nobody to go to.
 #[derive(Debug, PartialEq, Eq)]
@@ -16,36 +26,37 @@ enum NoAudience {
     /// The audience resolves to nobody, or its mode is unknown.
     Nobody,
     /// The deny list names a privacy id whose number this account does not
-    /// know, so the saved contact it is cannot be left out.
+    /// know, and no saved contact could be told apart from it.
     Unmatched,
 }
 
 /// The people a status goes to for one known audience mode: a restricted
 /// audience that names no member is never widened to everyone. `canonical`
 /// names a person as this account files them, so a privacy id and a phone
-/// number compare equal.
+/// number compare equal. `paired` says whether a saved contact's own privacy
+/// id is known: one that is cannot be a deny-list privacy id whose number is
+/// unknown.
 fn status_audience(
-    mode: wa::sync_action_value::status_privacy_action::StatusDistributionMode,
+    mode: Mode,
     saved: &[Jid],
     allowed: &[Jid],
     selected: &[Jid],
     canonical: impl Fn(&Jid) -> String,
+    paired: impl Fn(&Jid) -> bool,
 ) -> Result<Vec<Jid>, NoAudience> {
-    use wa::sync_action_value::status_privacy_action::StatusDistributionMode as Mode;
+    let mut unmatched = false;
     let mut recipients = match mode {
         Mode::CONTACTS => saved.to_vec(),
         Mode::ALLOW_LIST => allowed.to_vec(),
         Mode::DENY_LIST => {
-            if allowed
-                .iter()
-                .any(|jid| jid.is_lid() && canonical(jid).ends_with("@lid"))
-            {
-                return Err(NoAudience::Unmatched);
-            }
             let excluded: Vec<String> = allowed.iter().map(&canonical).collect();
+            // A privacy id with no known number could be any saved contact
+            // whose own privacy id is unknown, so those are left out.
+            unmatched = excluded.iter().any(|id| id.ends_with("@lid"));
             saved
                 .iter()
                 .filter(|jid| !excluded.contains(&canonical(jid)))
+                .filter(|jid| !unmatched || paired(jid))
                 .cloned()
                 .collect()
         }
@@ -55,7 +66,11 @@ fn status_audience(
     recipients.sort_by_key(|jid| canonical(jid));
     recipients.dedup_by(|left, right| canonical(left) == canonical(right));
     if recipients.is_empty() {
-        Err(NoAudience::Nobody)
+        Err(if unmatched {
+            NoAudience::Unmatched
+        } else {
+            NoAudience::Nobody
+        })
     } else {
         Ok(recipients)
     }
@@ -238,7 +253,6 @@ impl Worker {
         &self,
         client: &Client,
     ) -> Result<(Vec<Jid>, whatsapp_rust::StatusPrivacySetting), String> {
-        use wa::sync_action_value::status_privacy_action::StatusDistributionMode as Mode;
         use whatsapp_rust::StatusPrivacySetting;
         let locale = self.locale;
         let unsynced = || {
@@ -250,7 +264,7 @@ impl Worker {
         };
         let none =
             || crate::i18n::gettext(locale, "No contacts to share the status with").into_owned();
-        let Some(audience) = client.status().audience() else {
+        let Some(audience) = self.status_privacy(client) else {
             return Err(unsynced());
         };
         // An unknown mode is not permission to use everyone.
@@ -282,11 +296,12 @@ impl Worker {
             &listed(&audience.user_jid),
             &selected(&audience.custom_lists),
             |jid| self.canonical(jid),
+            |jid| self.lid_to_pn.values().any(|pn| pn == jid.user_base()),
         )
         .map_err(|reason| match reason {
             NoAudience::Nobody => none(),
             // A person the phone excludes by privacy id could still receive
-            // the post, so it waits until their number is known.
+            // the post, and nobody else could be told apart from them.
             NoAudience::Unmatched => crate::i18n::gettext(
                 locale,
                 "Your status audience names someone this device does not know yet",
@@ -301,12 +316,175 @@ impl Worker {
         Ok((recipients, privacy))
     }
 
+    /// The phone's status privacy: the one saved here while the library has
+    /// nothing newer, else the library's.
+    fn status_privacy(
+        &self,
+        client: &Client,
+    ) -> Option<Arc<wa::sync_action_value::StatusPrivacyAction>> {
+        let synced = client.status().audience();
+        match &self.status_privacy_sent {
+            Some((before, sent)) if *before == synced => Some(sent.clone()),
+            _ => synced,
+        }
+    }
+
+    /// Learns the numbers behind a deny list's privacy ids, and the privacy
+    /// ids of the saved contacts, from the library's own mapping, so a deny
+    /// list leaves out exactly the people it names.
+    async fn learn_status_audience_ids(&mut self, client: &Client) {
+        let Some(audience) = self.status_privacy(client) else {
+            return;
+        };
+        if audience.mode.and_then(|mode| mode.as_known()) != Some(Mode::DENY_LIST) {
+            return;
+        }
+        let unmapped = |worker: &Self| -> Vec<Jid> {
+            audience
+                .user_jid
+                .iter()
+                .filter_map(|id| id.parse::<Jid>().ok())
+                .filter(|jid| jid.is_lid() && !worker.lid_to_pn.contains_key(jid.user_base()))
+                .collect()
+        };
+        for jid in unmapped(self) {
+            if let Ok(Some(entry)) = client.get_lid_pn_entry(&jid).await {
+                self.learn_lid(&entry.lid, &entry.phone_number);
+            }
+        }
+        if unmapped(self).is_empty() {
+            return;
+        }
+        let unpaired: Vec<Jid> = self
+            .contacts
+            .values()
+            .filter(|contact| contact.saved)
+            .filter_map(|contact| contact.id.parse::<Jid>().ok())
+            .filter(|jid| jid.is_pn())
+            .filter(|jid| !self.lid_to_pn.values().any(|pn| pn == jid.user_base()))
+            .collect();
+        for jid in unpaired {
+            if let Ok(Some(entry)) = client.get_lid_pn_entry(&jid).await {
+                self.learn_lid(&entry.lid, &entry.phone_number);
+            }
+        }
+    }
+
+    /// Tells the privacy page who sees our status updates.
+    pub(super) fn emit_status_audience(&mut self) {
+        let audience = self
+            .client
+            .clone()
+            .and_then(|client| self.status_privacy(&client))
+            .and_then(|action| {
+                let mode = action.mode.and_then(|mode| mode.as_known())?;
+                let mode = match mode {
+                    Mode::CONTACTS => Some(StatusAudienceMode::Contacts),
+                    Mode::DENY_LIST => Some(StatusAudienceMode::Except),
+                    Mode::ALLOW_LIST => Some(StatusAudienceMode::Only),
+                    _ => None,
+                };
+                let mut people: Vec<ChatId> = if mode.is_some() {
+                    action
+                        .user_jid
+                        .iter()
+                        .map(|id| self.canonical_str(id))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                people.sort();
+                people.dedup();
+                Some(StatusAudience { mode, people })
+            });
+        self.emit(Event::StatusAudience(audience));
+    }
+
+    /// Tells WhatsApp who sees our status updates, then reads its answer
+    /// back so the next post goes to the new audience.
+    pub(super) async fn set_status_audience(&mut self, chosen: StatusAudience) {
+        let Some(client) = self.client.clone() else {
+            self.emit(Event::StatusAudienceSaved(Err(crate::i18n::gettext(
+                self.locale,
+                "Not connected to WhatsApp",
+            )
+            .into_owned())));
+            return;
+        };
+        let Some(mode) = chosen.mode else {
+            return;
+        };
+        // The phone files people by privacy id where it knows one.
+        let mut people = Vec::new();
+        for id in &chosen.people {
+            let Ok(jid) = id.parse::<Jid>() else {
+                continue;
+            };
+            let wire = match client.get_lid_pn_entry(&jid).await {
+                Ok(Some(entry)) if jid.is_pn() => format!("{}@lid", entry.lid),
+                _ => jid.to_non_ad_string(),
+            };
+            people.push(wire);
+        }
+        let before = self.status_privacy(&client);
+        let value = status_privacy_value(
+            before.as_deref(),
+            mode,
+            people,
+            jiff::Timestamp::now().as_millisecond(),
+        );
+        let session = self.account_session;
+        let commands = self.commands.clone();
+        let synced = client.status().audience();
+        let sent = Arc::new(
+            value
+                .status_privacy
+                .as_option()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        self.status_privacy_pending = Some((synced, sent));
+        tokio::spawn(async move {
+            let result = client
+                .send_app_state_action(&schemas::STATUS_PRIVACY, &[], &value)
+                .await
+                .map_err(|error| error.to_string());
+            if result.is_ok()
+                && let Err(error) = client
+                    .resync_app_state(
+                        [whatsapp_rust::WAPatchName::RegularHigh],
+                        whatsapp_rust::AppStateResyncMode::Snapshot,
+                    )
+                    .await
+            {
+                log::warn!("could not read the status privacy back: {error}");
+            }
+            let _ = commands.send(Command::StatusAudienceSet { session, result });
+        });
+    }
+
+    /// WhatsApp answered a status privacy change.
+    pub(super) fn status_audience_set(&mut self, result: Result<(), String>) {
+        let pending = self.status_privacy_pending.take();
+        match &result {
+            // Until the library reads something newer, the post goes to
+            // what was saved here, never to the audience it replaced.
+            Ok(()) => self.status_privacy_sent = pending,
+            Err(error) => log::warn!("status privacy not saved: {error}"),
+        }
+        self.emit(Event::StatusAudienceSaved(result));
+        self.emit_status_audience();
+    }
+
     /// The client and audience for a post, or the post's failure told to
     /// the window.
-    fn status_send_target(
+    async fn status_send_target(
         &mut self,
         attempt: u64,
     ) -> Option<(Arc<Client>, Vec<Jid>, whatsapp_rust::StatusPrivacySetting)> {
+        if let Some(client) = self.client.clone() {
+            self.learn_status_audience_ids(&client).await;
+        }
         let target = match self.client.clone() {
             Some(client) => self
                 .status_recipients(&client)
@@ -324,8 +502,8 @@ impl Worker {
         }
     }
 
-    pub(super) fn send_status_text(&mut self, attempt: u64, text: String, background: u32) {
-        let Some((client, recipients, privacy)) = self.status_send_target(attempt) else {
+    pub(super) async fn send_status_text(&mut self, attempt: u64, text: String, background: u32) {
+        let Some((client, recipients, privacy)) = self.status_send_target(attempt).await else {
             return;
         };
         let options = whatsapp_rust::StatusSendOptions::default().with_privacy(privacy);
@@ -364,13 +542,13 @@ impl Worker {
         });
     }
 
-    pub(super) fn send_status_image(
+    pub(super) async fn send_status_image(
         &mut self,
         attempt: u64,
         path: PathBuf,
         caption: Option<String>,
     ) {
-        let Some((client, recipients, privacy)) = self.status_send_target(attempt) else {
+        let Some((client, recipients, privacy)) = self.status_send_target(attempt).await else {
             return;
         };
         let options = whatsapp_rust::StatusSendOptions::default().with_privacy(privacy);
@@ -500,6 +678,34 @@ impl Worker {
     }
 }
 
+/// The phone's status privacy with `mode` and `people` in place of its
+/// own, keeping the lists made on the phone.
+fn status_privacy_value(
+    current: Option<&wa::sync_action_value::StatusPrivacyAction>,
+    mode: StatusAudienceMode,
+    people: Vec<String>,
+    at: i64,
+) -> wa::SyncActionValue {
+    let mode = match mode {
+        StatusAudienceMode::Contacts => Mode::CONTACTS,
+        StatusAudienceMode::Except => Mode::DENY_LIST,
+        StatusAudienceMode::Only => Mode::ALLOW_LIST,
+    };
+    let mut action = current.cloned().unwrap_or_default();
+    action.mode = Some(mode.into());
+    if !action.modes.is_empty() {
+        action.modes = vec![mode.into()];
+    }
+    // Everyone keeps the list the phone had, as the phone does.
+    if mode != Mode::CONTACTS {
+        action.user_jid = people;
+    }
+    let mut value = wa::SyncActionValue::default();
+    value.status_privacy = MessageField::some(action);
+    value.timestamp = Some(at);
+    value
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -510,7 +716,6 @@ mod tests {
 
     #[test]
     fn a_restricted_audience_never_widens_to_everyone() {
-        use wa::sync_action_value::status_privacy_action::StatusDistributionMode as Mode;
         let saved = [
             jid("15550000001@s.whatsapp.net"),
             jid("15550000002@s.whatsapp.net"),
@@ -519,31 +724,30 @@ mod tests {
         // A restricted list that selects nobody is nobody, not everyone.
         for mode in [Mode::CLOSE_FRIENDS, Mode::CUSTOM_LIST] {
             assert_eq!(
-                status_audience(mode, &saved, &[], &[], same),
+                status_audience(mode, &saved, &[], &[], same, |_| false),
                 Err(NoAudience::Nobody)
             );
         }
         // An allow list with no entry is nobody either.
         assert_eq!(
-            status_audience(Mode::ALLOW_LIST, &saved, &[], &[], same),
+            status_audience(Mode::ALLOW_LIST, &saved, &[], &[], same, |_| false),
             Err(NoAudience::Nobody)
         );
         // Contacts with nothing saved is nobody.
         assert_eq!(
-            status_audience(Mode::CONTACTS, &[], &[], &[], same),
+            status_audience(Mode::CONTACTS, &[], &[], &[], same, |_| false),
             Err(NoAudience::Nobody)
         );
         // A selected list keeps exactly its members.
         let selected = [jid("15550000003@s.whatsapp.net")];
         assert_eq!(
-            status_audience(Mode::CUSTOM_LIST, &saved, &[], &selected, same).unwrap(),
+            status_audience(Mode::CUSTOM_LIST, &saved, &[], &selected, same, |_| false).unwrap(),
             selected
         );
     }
 
     #[test]
     fn a_deny_list_excludes_by_canonical_identity() {
-        use wa::sync_action_value::status_privacy_action::StatusDistributionMode as Mode;
         let saved = [
             jid("15550000001@s.whatsapp.net"),
             jid("15550000002@s.whatsapp.net"),
@@ -555,21 +759,64 @@ mod tests {
             user => user.to_owned(),
         };
         let recipients =
-            status_audience(Mode::DENY_LIST, &saved, &excluded, &[], canonical).unwrap();
+            status_audience(Mode::DENY_LIST, &saved, &excluded, &[], canonical, |_| {
+                false
+            })
+            .unwrap();
         assert_eq!(recipients, [jid("15550000001@s.whatsapp.net")]);
     }
 
-    /// A deny list naming a privacy id with no known number refuses the
-    /// post: the saved contact it is could otherwise receive it.
+    /// A deny list naming a privacy id with no known number leaves out every
+    /// saved contact who could be that person, and sends to the rest.
     #[test]
-    fn a_deny_list_with_an_unknown_privacy_id_refuses() {
-        use wa::sync_action_value::status_privacy_action::StatusDistributionMode as Mode;
-        let saved = [jid("15550000002@s.whatsapp.net")];
+    fn a_deny_list_with_an_unknown_privacy_id_sends_only_to_told_apart() {
+        let saved = [
+            jid("15550000001@s.whatsapp.net"),
+            jid("15550000002@s.whatsapp.net"),
+        ];
         let excluded = [jid("42@lid")];
         let unmapped = |jid: &Jid| jid.to_string();
+        // Nobody can be told apart: the post is refused, never widened.
         assert_eq!(
-            status_audience(Mode::DENY_LIST, &saved, &excluded, &[], unmapped),
+            status_audience(Mode::DENY_LIST, &saved, &excluded, &[], unmapped, |_| false),
             Err(NoAudience::Unmatched)
         );
+        // The first contact's own privacy id is known, so it is not 42.
+        let paired = |jid: &Jid| jid.user.as_str() == "15550000001";
+        assert_eq!(
+            status_audience(Mode::DENY_LIST, &saved, &excluded, &[], unmapped, paired).unwrap(),
+            [jid("15550000001@s.whatsapp.net")]
+        );
+    }
+
+    /// Saving a choice changes the mode and its people and keeps what the
+    /// phone made: its custom lists, and its list when choosing everyone.
+    #[test]
+    fn a_saved_privacy_keeps_the_phones_lists() {
+        let mut phone = wa::sync_action_value::StatusPrivacyAction::default();
+        phone.mode = Some(Mode::DENY_LIST.into());
+        phone.user_jid = vec!["42@lid".into()];
+        phone.custom_lists = vec![Default::default()];
+        let only = status_privacy_value(
+            Some(&phone),
+            StatusAudienceMode::Only,
+            vec!["43@lid".into()],
+            7,
+        );
+        let action = only.status_privacy.as_option().unwrap();
+        assert_eq!(action.mode, Some(Mode::ALLOW_LIST.into()));
+        assert_eq!(action.user_jid, ["43@lid"]);
+        assert_eq!(action.custom_lists.len(), 1);
+        assert_eq!(only.timestamp, Some(7));
+        let everyone =
+            status_privacy_value(Some(&phone), StatusAudienceMode::Contacts, Vec::new(), 7);
+        let action = everyone.status_privacy.as_option().unwrap();
+        assert_eq!(action.mode, Some(Mode::CONTACTS.into()));
+        assert_eq!(action.user_jid, ["42@lid"]);
+        // With nothing from the phone, the choice stands alone.
+        let fresh = status_privacy_value(None, StatusAudienceMode::Except, vec!["1@lid".into()], 7);
+        let action = fresh.status_privacy.as_option().unwrap();
+        assert_eq!(action.mode, Some(Mode::DENY_LIST.into()));
+        assert_eq!(action.user_jid, ["1@lid"]);
     }
 }

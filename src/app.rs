@@ -4255,6 +4255,22 @@ impl App {
                 }
                 self.toast_error(error);
             }
+            Event::StatusAudience(audience) => {
+                if self.status_privacy_open && self.status_audience_draft.is_none() {
+                    self.status_audience_draft = audience.clone();
+                }
+                self.status_audience = Some(audience);
+            }
+            Event::StatusAudienceSaved(result) => {
+                self.status_audience_saving = false;
+                match result {
+                    Ok(()) => {
+                        self.status_privacy_open = false;
+                        self.status_audience_draft = None;
+                    }
+                    Err(error) => self.toast_error(error),
+                }
+            }
             Event::StatusImagePicked { token, path } => {
                 if token == self.status_pick_token
                     && self.status_composing
@@ -8212,6 +8228,7 @@ impl App {
             }
             Action::ComposeStatus => {
                 self.status_composing = !self.status_composing;
+                self.status_privacy_open = false;
                 // A picture still being picked belongs to the composition
                 // that asked for it.
                 self.status_pick_token += 1;
@@ -8253,6 +8270,43 @@ impl App {
             }
             Action::RetryStatusImage { id } => {
                 self.backend.send(Command::RetryStatusImage { id });
+            }
+            Action::ShowStatusPrivacy(open) => {
+                self.status_privacy_open = open;
+                self.status_audience_search.clear();
+                self.status_audience_draft = None;
+                if open {
+                    self.status_audience = None;
+                    self.backend.send(Command::LoadStatusAudience);
+                }
+            }
+            Action::SetStatusAudienceMode(mode) => {
+                if let Some(draft) = self.status_audience_draft.as_mut() {
+                    // A list made on the phone is replaced, not edited.
+                    if draft.mode.is_none() {
+                        draft.people.clear();
+                    }
+                    draft.mode = Some(mode);
+                }
+            }
+            Action::ToggleStatusAudiencePerson(id) => {
+                if let Some(draft) = self.status_audience_draft.as_mut() {
+                    match draft.people.iter().position(|person| *person == id) {
+                        Some(index) => {
+                            draft.people.remove(index);
+                        }
+                        None => draft.people.push(id),
+                    }
+                }
+            }
+            Action::SaveStatusAudience => {
+                if let Some(draft) = self.status_audience_draft.clone()
+                    && crate::ui::updates::audience_ready(&draft)
+                    && !self.status_audience_saving
+                {
+                    self.status_audience_saving = true;
+                    self.backend.send(Command::SetStatusAudience(draft));
+                }
             }
             Action::MarkStatusViewed { id, sender } => {
                 // Only a post the person sees counts as seen: not one in a
@@ -28424,6 +28478,52 @@ mod name_tests {
         app.apply_backend_event(Event::StatusPosted { attempt: 2 }, true);
         assert!(app.status_text.is_empty());
         assert!(!app.status_composing);
+    }
+
+    /// The status privacy page edits a copy of the phone's choice, saves it
+    /// only when it names someone to share with, and closes once saved.
+    #[test]
+    fn status_privacy_saves_a_complete_choice() {
+        use crate::model::{StatusAudience, StatusAudienceMode};
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        app.status_composing = true;
+        app.apply(Action::ShowStatusPrivacy(true), &ctx);
+        assert!(matches!(
+            commands.try_recv().expect("asked"),
+            Command::LoadStatusAudience
+        ));
+        let phone = StatusAudience {
+            mode: Some(StatusAudienceMode::Contacts),
+            people: Vec::new(),
+        };
+        app.apply_backend_event(Event::StatusAudience(Some(phone.clone())), true);
+        assert_eq!(app.status_audience_draft, Some(phone));
+
+        // "Only share with" nobody cannot be saved.
+        app.apply(
+            Action::SetStatusAudienceMode(StatusAudienceMode::Only),
+            &ctx,
+        );
+        app.apply(Action::SaveStatusAudience, &ctx);
+        assert!(commands.try_recv().is_err());
+
+        let friend = "15550000001@s.whatsapp.net".to_owned();
+        app.apply(Action::ToggleStatusAudiencePerson(friend.clone()), &ctx);
+        app.apply(Action::SaveStatusAudience, &ctx);
+        let Command::SetStatusAudience(chosen) = commands.try_recv().expect("saved") else {
+            panic!("not a save");
+        };
+        assert_eq!(chosen.mode, Some(StatusAudienceMode::Only));
+        assert_eq!(chosen.people, [friend]);
+        assert!(app.status_audience_saving);
+
+        app.apply_backend_event(Event::StatusAudienceSaved(Ok(())), true);
+        assert!(!app.status_audience_saving);
+        assert!(!app.status_privacy_open);
+        assert!(app.status_composing, "back to the composer");
     }
 
     /// The viewer marks what it shows as seen only while the person sees it:

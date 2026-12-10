@@ -65,6 +65,7 @@ mod polls;
 mod prefetch;
 mod star_recovery;
 mod statuses;
+use statuses::StatusPrivacySent;
 mod sticker_pace;
 mod stickers;
 #[cfg(test)]
@@ -1369,6 +1370,8 @@ pub async fn run(
         stars_recovering: false,
         downloads: HashSet::new(),
         status_downloads: HashSet::new(),
+        status_privacy_sent: None,
+        status_privacy_pending: None,
         read_sync: ReadSync::default(),
         favorite_chats: Default::default(),
         poll_decrypting: 0,
@@ -2036,6 +2039,11 @@ struct Worker {
     downloads: HashSet<(ChatId, String, Option<usize>)>,
     /// Status pictures downloading now, by status id.
     status_downloads: HashSet<String>,
+    /// The status privacy saved here, with the library's as it was then:
+    /// used until the library has something else.
+    status_privacy_sent: Option<StatusPrivacySent>,
+    /// The status privacy being saved, until WhatsApp answers.
+    status_privacy_pending: Option<StatusPrivacySent>,
     /// Serial forward in flight. The next send waits for the running one.
     forward_queue: Option<ForwardQueue<ForwardJob>>,
     call: Option<calls::CallRuntime>,
@@ -5426,6 +5434,9 @@ impl Worker {
         self.awaiting_ack.clear();
         self.early_acks.clear();
         self.account_session = self.account_session.wrapping_add(1);
+        // A status privacy saved under the old account is not the next one's.
+        self.status_privacy_sent = None;
+        self.status_privacy_pending = None;
         self.group_pictures_sent.clear();
         self.me_pn = None;
         self.me_lid = None;
@@ -8093,12 +8104,19 @@ impl Worker {
                 attempt,
                 text,
                 background,
-            } => self.send_status_text(attempt, text, background),
+            } => self.send_status_text(attempt, text, background).await,
             Command::SendStatusImage {
                 attempt,
                 path,
                 caption,
-            } => self.send_status_image(attempt, path, caption),
+            } => self.send_status_image(attempt, path, caption).await,
+            Command::LoadStatusAudience => self.emit_status_audience(),
+            Command::SetStatusAudience(audience) => self.set_status_audience(audience).await,
+            Command::StatusAudienceSet { session, result } => {
+                if session == self.account_session {
+                    self.status_audience_set(result);
+                }
+            }
             Command::PickStatusImage { token } => self.pick_status_image(token),
             Command::MarkStatusViewed {
                 id,
@@ -22616,6 +22634,8 @@ mod receipt_tests {
             stars_recovering: false,
             downloads: HashSet::new(),
             status_downloads: HashSet::new(),
+            status_privacy_sent: None,
+            status_privacy_pending: None,
             read_sync: ReadSync::default(),
             favorite_chats: Default::default(),
             poll_decrypting: 0,

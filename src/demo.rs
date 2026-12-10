@@ -3027,7 +3027,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             // post, a picture and a picture that failed to download, and the
             // composer for a new status.
             "updates" | "updates-viewer" | "updates-picture" | "updates-retry"
-            | "updates-composer" => {
+            | "updates-composer" | "updates-privacy" => {
                 statuses_sample(app);
                 match part {
                     "updates-viewer" => {
@@ -3040,6 +3040,36 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                         app.status_composing = true;
                         app.status_text = "Off to the launch, back on Monday 🚀".into();
                         app.status_background = crate::ui::updates::BACKGROUNDS[1];
+                    }
+                    "updates-privacy" => {
+                        // The people in the sample are saved contacts, whom
+                        // a status can go to.
+                        for sample in SAMPLES {
+                            if crate::model::phone_of(sample.id).is_some() {
+                                app.contacts.insert(
+                                    sample.id.to_owned(),
+                                    Contact {
+                                        id: sample.id.to_owned(),
+                                        full_name: Some(sample.name.to_owned()),
+                                        first_name: None,
+                                        push_name: None,
+                                        saved: true,
+                                    },
+                                );
+                            }
+                        }
+                        app.status_composing = true;
+                        app.status_privacy_open = true;
+                        let audience = crate::model::StatusAudience {
+                            mode: Some(crate::model::StatusAudienceMode::Except),
+                            people: SAMPLES
+                                .iter()
+                                .filter(|sample| sample.name == "Grace Hopper")
+                                .map(|sample| sample.id.to_owned())
+                                .collect(),
+                        };
+                        app.status_audience = Some(Some(audience.clone()));
+                        app.status_audience_draft = Some(audience);
                     }
                     _ => {}
                 }
@@ -10535,6 +10565,7 @@ mod tests {
             "updates-picture",
             "updates-retry",
             "updates-composer",
+            "updates-privacy",
             "pinned",
         ] {
             let mut app = self::app();

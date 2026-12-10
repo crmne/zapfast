@@ -618,6 +618,15 @@ pub enum Command {
     RetryStatusImage {
         id: String,
     },
+    /// Reads who sees our status updates, for the privacy page.
+    LoadStatusAudience,
+    /// Tells WhatsApp who sees our status updates.
+    SetStatusAudience(crate::model::StatusAudience),
+    /// Internal: WhatsApp answered `SetStatusAudience`, under `session`.
+    StatusAudienceSet {
+        session: u64,
+        result: Result<(), String>,
+    },
     /// Internal: a status we posted went out, under `session`.
     StatusPosted {
         session: u64,
@@ -1737,6 +1746,11 @@ pub enum Event {
         attempt: u64,
         error: String,
     },
+    /// Who sees our status updates, or `None` while the phone has not
+    /// synced it to this device.
+    StatusAudience(Option<crate::model::StatusAudience>),
+    /// WhatsApp answered the privacy page's save.
+    StatusAudienceSaved(Result<(), String>),
     /// The picture picked for a status post, under the pick that asked, or
     /// none when the picker closed.
     StatusImagePicked {

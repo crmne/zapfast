@@ -181,6 +181,17 @@ pub struct Account {
     pub status_attempt: u64,
     /// The picture pick asking now: only its answer fills the draft.
     pub status_pick_token: u64,
+    /// Whether the status privacy page shows over the composer.
+    pub status_privacy_open: bool,
+    /// Who sees our status updates, once read: `None` inside while the
+    /// phone has not synced it here.
+    pub status_audience: Option<Option<crate::model::StatusAudience>>,
+    /// The privacy page's choice while it is edited.
+    pub status_audience_draft: Option<crate::model::StatusAudience>,
+    /// Whether the privacy page's choice is being saved.
+    pub status_audience_saving: bool,
+    /// What the privacy page's search field holds.
+    pub status_audience_search: String,
     /// Participating WhatsApp Communities and their linked subgroups.
     pub communities: Vec<crate::model::CommunityInfo>,
     /// Whether a community refresh is currently in flight.
@@ -340,6 +351,11 @@ impl Account {
             status_caption: String::new(),
             status_posting: None,
             status_attempt: 0,
+            status_privacy_open: false,
+            status_audience: None,
+            status_audience_draft: None,
+            status_audience_saving: false,
+            status_audience_search: String::new(),
             status_pick_token: 0,
             communities: Vec::new(),
             communities_loading: false,

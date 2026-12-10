@@ -9,7 +9,9 @@ use egui::{Align, Color32, Frame, Key, Layout, Margin, Rect, RichText, Sense, Ve
 
 use crate::app::App;
 use crate::i18n::{Locale, gettext};
-use crate::model::{Action, ChatId, Content, STATUS_LIFE_SECS, StatusUpdate};
+use crate::model::{
+    Action, ChatId, Content, STATUS_LIFE_SECS, StatusAudience, StatusAudienceMode, StatusUpdate,
+};
 use crate::theme::{self, Icon, Palette};
 use crate::ui::widgets;
 
@@ -313,7 +315,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     schedule_expiry(ui.ctx(), &app.statuses);
     // The header and the body meet with no gap: the body keeps its own room.
     ui.spacing_mut().item_spacing.y = 0.0;
-    if app.status_composing {
+    if app.status_composing && app.status_privacy_open {
+        privacy(app, ui);
+    } else if app.status_composing {
         composer(app, ui);
     } else if let Some(sender) = app.status_viewer.clone() {
         viewer(app, ui, &sender);
@@ -767,6 +771,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
                     {
                         app.status_image = None;
                     }
+                    privacy_button(app, ui, &mut actions);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = GAP;
                         let post = ui.add_enabled_ui(!posting, |ui| {
@@ -852,11 +857,280 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
                     {
                         actions.push(Action::PickStatusImage);
                     }
+                    privacy_button(app, ui, &mut actions);
                 });
             },
         );
     });
     app.actions.extend(actions);
+}
+
+/// Opens the status privacy page.
+fn privacy_button(app: &App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    let palette = app.palette;
+    if theme::icon_button(
+        ui,
+        Icon::Eye,
+        18.0,
+        palette.secondary,
+        palette.text,
+        gettext(app.locale, "Status privacy").as_ref(),
+    )
+    .clicked()
+    {
+        actions.push(Action::ShowStatusPrivacy(true));
+    }
+}
+
+/// Whether a privacy choice can be saved: "Only share with" needs someone.
+pub fn audience_ready(audience: &StatusAudience) -> bool {
+    match audience.mode {
+        Some(StatusAudienceMode::Only) => !audience.people.is_empty(),
+        Some(_) => true,
+        None => false,
+    }
+}
+
+const PERSON_ROW: f32 = 52.0;
+
+/// Who sees our status updates: the phone's setting, read and saved through
+/// WhatsApp, with the people for "except" and "only".
+fn privacy(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let locale = app.locale;
+    if header(
+        app,
+        ui,
+        None,
+        gettext(locale, "Status privacy").as_ref(),
+        None,
+    ) {
+        app.actions.push(Action::ShowStatusPrivacy(false));
+    }
+    let mut actions = Vec::new();
+    body(&palette, ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        let draft = match &app.status_audience {
+            None => {
+                theme::spinner(ui, 20.0, palette.accent);
+                return;
+            }
+            Some(None) => {
+                theme::text(
+                    ui,
+                    gettext(
+                        locale,
+                        "Your status privacy has not reached this device yet. Open WhatsApp on your phone to sync it.",
+                    ),
+                    theme::regular(14.0),
+                    palette.secondary,
+                );
+                return;
+            }
+            Some(Some(_)) => app.status_audience_draft.clone(),
+        };
+        let Some(draft) = draft else {
+            return;
+        };
+        theme::text(
+            ui,
+            gettext(locale, "Who can see my status updates"),
+            theme::semibold(14.0),
+            palette.text,
+        );
+        if draft.mode.is_none() {
+            theme::text(
+                ui,
+                gettext(
+                    locale,
+                    "Your phone shares your status with a list made there. Choosing here replaces it.",
+                ),
+                theme::regular(13.0),
+                palette.secondary,
+            );
+        }
+        for (mode, label) in [
+            (StatusAudienceMode::Contacts, gettext(locale, "My contacts")),
+            (
+                StatusAudienceMode::Except,
+                gettext(locale, "My contacts except…"),
+            ),
+            (
+                StatusAudienceMode::Only,
+                gettext(locale, "Only share with…"),
+            ),
+        ] {
+            if mode_row(ui, &palette, label.as_ref(), draft.mode == Some(mode)) {
+                actions.push(Action::SetStatusAudienceMode(mode));
+            }
+        }
+        let saving = app.status_audience_saving;
+        let changed = app
+            .status_audience
+            .as_ref()
+            .and_then(Option::as_ref)
+            .is_none_or(|saved| *saved != draft);
+        let ready = audience_ready(&draft) && changed && !saving;
+        let listing = matches!(
+            draft.mode,
+            Some(StatusAudienceMode::Except | StatusAudienceMode::Only)
+        );
+        if listing {
+            ui.add_space(6.0);
+            let width = ui.available_width();
+            super::widgets::search_field(
+                ui,
+                locale,
+                &palette,
+                egui::Id::unique("status-audience-search"),
+                &mut app.status_audience_search,
+                gettext(locale, "Search contacts").as_ref(),
+                width,
+            );
+            let needle = crate::util::search_key(app.status_audience_search.trim());
+            // Statuses go to saved contacts only, so only they are offered.
+            let people: Vec<ChatId> = super::dialogs::contact_choices(app, &needle)
+                .into_iter()
+                .filter(|contact| contact.saved || draft.people.contains(&contact.id))
+                .map(|contact| contact.id)
+                .collect();
+            let height = (ui.available_height() - CONTROLS - GAP).max(PERSON_ROW);
+            egui::ScrollArea::vertical()
+                .id_salt("status-audience-people")
+                .max_height(height)
+                .auto_shrink([false, true])
+                .show_rows(ui, PERSON_ROW, people.len(), |ui, range| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for id in &people[range] {
+                        if person_row(app, ui, id, draft.people.contains(id)) {
+                            actions.push(Action::ToggleStatusAudiencePerson(id.clone()));
+                        }
+                    }
+                });
+        }
+        ui.add_space(GAP);
+        ui.horizontal(|ui| {
+            if saving {
+                theme::spinner(ui, 16.0, palette.accent);
+            }
+            if listing {
+                let count = draft.people.len();
+                theme::text(
+                    ui,
+                    crate::i18n::ngettext(
+                        locale,
+                        "{count} selected",
+                        "{count} selected",
+                        count as u32,
+                    )
+                    .replace("{count}", &count.to_string()),
+                    theme::regular(13.5),
+                    palette.secondary,
+                );
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let save = gettext(locale, "Save");
+                let clicked = ui
+                    .add_enabled_ui(ready, |ui| theme::pill_button(ui, &palette, &save, true))
+                    .inner
+                    .clicked();
+                if clicked && ready {
+                    actions.push(Action::SaveStatusAudience);
+                }
+            });
+        });
+    });
+    app.actions.extend(actions);
+}
+
+/// One of the three privacy choices. Returns whether it was clicked.
+fn mode_row(ui: &mut egui::Ui, palette: &Palette, label: &str, selected: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+    theme::reveal_focus(&response);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, label)
+    });
+    if ui.is_rect_visible(rect) {
+        if response.hovered() {
+            super::widgets::dialog_row_highlight(ui, rect, palette.surface_hover);
+        }
+        let dot = pos2(rect.left() + 18.0, rect.center().y);
+        ui.painter().circle_stroke(
+            dot,
+            8.0,
+            (
+                2.0,
+                if selected {
+                    palette.accent
+                } else {
+                    palette.secondary
+                },
+            ),
+        );
+        if selected {
+            ui.painter().circle_filled(dot, 4.5, palette.accent);
+        }
+        let line = widgets::line(
+            ui,
+            label,
+            theme::regular(14.5),
+            palette.text,
+            rect.width() - 44.0,
+            1,
+        );
+        line.paint(
+            ui,
+            pos2(rect.left() + 36.0, rect.center().y - line.size().y / 2.0),
+            palette.text,
+        );
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+/// One contact with its check box. Returns whether it was toggled.
+fn person_row(app: &mut App, ui: &mut egui::Ui, id: &str, picked: bool) -> bool {
+    let palette = app.palette;
+    let name = app.display_name(id);
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), PERSON_ROW), Sense::click());
+    theme::reveal_focus(&response);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), picked, &name)
+    });
+    let mut toggled = false;
+    if ui.is_rect_visible(rect) {
+        if response.hovered() {
+            super::widgets::dialog_row_highlight(ui, rect, palette.surface_hover);
+        }
+        let check = Rect::from_center_size(
+            pos2(rect.right() - 18.0, rect.center().y),
+            Vec2::splat(20.0),
+        );
+        toggled = widgets::round_check(ui, &palette, check, id, picked, true, &name);
+        let avatar =
+            Rect::from_center_size(pos2(rect.left() + 23.0, rect.center().y), Vec2::splat(38.0));
+        let picture = app.avatar(id);
+        widgets::paint_avatar(ui, &palette, avatar, &name, id, picture.as_deref());
+        let line = widgets::line(
+            ui,
+            &name,
+            theme::medium(14.5),
+            palette.text,
+            rect.width() - 90.0,
+            1,
+        );
+        line.paint(
+            ui,
+            pos2(rect.left() + 50.0, rect.center().y - line.size().y / 2.0),
+            palette.text,
+        );
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+        || toggled
 }
 
 /// One background to pick for a text status.

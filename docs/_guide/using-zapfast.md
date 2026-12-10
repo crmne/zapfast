@@ -731,9 +731,17 @@ button and an optional caption. **Post** sends it to the audience your phone's
 status privacy setting names: all contacts, only some, or everyone but some.
 A restricted audience that resolves to nobody refuses the post rather than
 sending it wider. If your phone has not sent its status privacy setting to
-this computer yet, or it excludes someone this computer cannot match to a
-contact yet, posting says so rather than guessing who may see it. Replying to
-a status is not supported yet.
+this computer yet, posting says so rather than guessing who may see it. When
+the setting excludes someone this computer cannot match to a contact yet, the
+post goes only to the contacts it can tell apart from them, and is refused if
+that is nobody. Replying to a status is not supported yet.
+
+The eye button beside the picture button opens **Status privacy**, which
+changes that setting on WhatsApp, for your phone and every linked device:
+**My contacts**, **My contacts except…** or **Only share with…**, with your
+saved contacts to tick for the last two. **Save** sends it to WhatsApp, and
+the next post goes to the new audience. A list made on the phone (close
+friends or a custom list) shows as such; choosing here replaces it.
 
 ## Copying
 
