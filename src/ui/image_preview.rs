@@ -326,11 +326,11 @@ fn header(
             } => Some(motion.clone()),
             _ => None,
         });
-    ui.horizontal(|ui| {
-        // The actions are laid out from the right edge first, and the title
+    super::mirror::horizontal(ui, app.locale.rtl(), |ui| {
+        // The actions are laid out from the end first, and the title
         // takes what is left of the row, truncated: a long chat name used to
         // run under the icons.
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             if theme::icon_button(
                 ui,
                 Icon::X,
@@ -553,7 +553,7 @@ fn header(
             }
             // Last, so it takes what the actions left, scrolling if it needs
             // more rather than drawn under them.
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.with_layout(super::mirror::from_start(ui, Align::Center), |ui| {
                 crate::ui::widgets::scrolling_text(
                     ui,
                     &title,

@@ -876,6 +876,7 @@ fastframe_icons::icons! {
         Archive => "archive",
         ArrowDown => "arrow-down",
         ArrowLeft => lucide "arrow-left",
+        ArrowRight => "arrow-right",
         Ban => "ban",
         Bell => "bell",
         BellOff => "bell-off",
@@ -1477,7 +1478,9 @@ pub fn chrome_in_headers(ctx: &egui::Context) -> bool {
 /// The room the caption buttons ZapFast draws take at each end of the top
 /// edge, beside a header [`TOP_BAR_HEIGHT`] tall. Zero on macOS (the traffic
 /// lights are [`traffic_light_inset`]), under the desktop's own title bar,
-/// and in full screen.
+/// and in full screen. On macOS in a mirrored interface, the traffic lights':
+/// the chat list moves to the right, so the open chat or page reaches the
+/// lights' corner and makes room for them as for caption buttons.
 pub fn caption_footprint(ctx: &egui::Context) -> fastframe_titlebar::Footprint {
     #[cfg(any(test, feature = "demo"))]
     if let Some(preview) =
@@ -1491,6 +1494,9 @@ pub fn caption_footprint(ctx: &egui::Context) -> fastframe_titlebar::Footprint {
         };
     }
     if cfg!(target_os = "macos") {
+        if crate::ui::mirror::rtl(ctx) {
+            return fastframe_titlebar::footprint(ctx, TOP_BAR_HEIGHT);
+        }
         return fastframe_titlebar::Footprint::default();
     }
     fastframe_titlebar::footprint(ctx, TOP_BAR_HEIGHT)

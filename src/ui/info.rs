@@ -147,7 +147,8 @@ fn contents(app: &mut App, ui: &mut egui::Ui, overlay: bool) {
         Some(info) => (info.chat.clone(), info.view),
         None => return,
     };
-    match view {
+    // Mirrored, the pane's rows start at its right.
+    super::mirror::column(ui, |ui| match view {
         InfoView::Overview => overview(app, ui, &chat, overlay),
         // A locked chat's media is never drawn: the overview shows instead.
         InfoView::Media(_) if !app.info_media_allowed() => {
@@ -175,7 +176,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, overlay: bool) {
             overview(app, ui, &chat, overlay);
         }
         InfoView::Members => members_view(app, ui, &chat),
-    }
+    });
 }
 
 /// The pane-style header: a button at the left, then the title. `focus`
@@ -195,9 +196,13 @@ fn header(
         .inner_margin(Margin::symmetric(14, 8))
         .show(ui, |ui| {
             let room = pane::caption_header(ui, vec2(14.0, 8.0));
-            ui.horizontal(|ui| {
+            // Mirrored, Close starts on the right; the caption buttons keep
+            // their corner.
+            let rtl = app.locale.rtl();
+            super::mirror::horizontal(ui, rtl, |ui| {
                 ui.set_min_height(super::conversation::HEADER_ROW);
-                ui.add_space(room.left);
+                ui.add_space(if rtl { room.right } else { room.left });
+                let icon = super::mirror::icon(icon, rtl);
                 let button =
                     theme::icon_button(ui, icon, 18.0, palette.secondary, palette.text, label)
                         .tab_stop(Stop::InfoClose);
@@ -1042,6 +1047,21 @@ fn member_row(
     name: &str,
     picks: &mut MemberPicks,
 ) {
+    // Mirrored, the avatar and name start at the right and the menu button
+    // sits at the left, the row's end.
+    super::mirror::row(ui, |ui| {
+        member_row_ltr(app, ui, shared, member, name, picks);
+    });
+}
+
+fn member_row_ltr(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    shared: &MemberRoles,
+    member: &str,
+    name: &str,
+    picks: &mut MemberPicks,
+) {
     let palette = app.palette;
     let locale = app.locale;
     let (rect, response) =
@@ -1056,9 +1076,12 @@ fn member_row(
             pos2(rect.right() - 14.0, rect.center().y),
             Vec2::splat(24.0),
         );
+        // It answers where the mirrored row shows it; it is painted at
+        // `spot`, which the row's flip moves there.
+        let hit = super::mirror::place(ui, spot);
         let more = ui
             .interact(
-                spot,
+                hit,
                 ui.scope_id().with(("member-menu", member)),
                 Sense::click(),
             )
@@ -1068,12 +1091,12 @@ fn member_row(
         #[cfg(any(test, feature = "demo"))]
         {
             ui.ctx()
-                .data_mut(|data| data.insert_temp(member_menu_id(member), spot));
+                .data_mut(|data| data.insert_temp(member_menu_id(member), hit));
             if app.open_member_menu.as_deref() == Some(member) {
                 egui::Popup::open_id(ui.ctx(), more.id.with("popup"));
             }
         }
-        more
+        (more, spot)
     });
     #[cfg(any(test, feature = "demo"))]
     ui.ctx()
@@ -1097,7 +1120,7 @@ fn member_row(
         );
         // The end of the row: the admin tag and the menu button.
         let mut end = rect.right() - 4.0;
-        if let Some(more) = &more {
+        if let Some((more, spot)) = &more {
             let color = if more.hovered() {
                 palette.text
             } else {
@@ -1105,10 +1128,10 @@ fn member_row(
             };
             if more.hovered() {
                 ui.painter()
-                    .circle_filled(more.rect.center(), 12.0, palette.surface_active);
+                    .circle_filled(spot.center(), 12.0, palette.surface_active);
             }
-            theme::paint_icon(ui, Icon::Ellipsis, more.rect, 16.0, color);
-            end = more.rect.left() - 4.0;
+            theme::paint_icon(ui, Icon::Ellipsis, *spot, 16.0, color);
+            end = spot.left() - 4.0;
         }
         if admin {
             let tag = widgets::line(
@@ -1146,7 +1169,7 @@ fn member_row(
         );
     }
     // The menu opens from its button or a right-click on the row.
-    if let Some(more) = &more {
+    if let Some((more, _)) = &more {
         let pick = |ui: &mut fastframe_ui::MenuUi<'_>| member_menu(ui, locale, &changes);
         let from_button = fastframe_ui::Menu::new()
             .id(more.id.with("popup"))
@@ -1486,39 +1509,51 @@ fn media_row(app: &mut App, ui: &mut egui::Ui, chat: &str, overlay: bool) {
     let title = media_title(app);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &title));
     if ui.is_rect_visible(rect) {
-        if response.hovered() {
-            // The label sits on the panel's margin, in line with the members
-            // header and the pictures under it; the highlight reaches past.
-            ui.painter()
-                .rect_filled(rect.expand2(vec2(6.0, 0.0)), 6.0, palette.surface_hover);
-        }
-        ui.painter().bidi_text(
-            pos2(rect.left(), rect.center().y),
-            Align2::LEFT_CENTER,
-            &title,
-            theme::regular(13.5),
-            palette.secondary,
-        );
-        let chevron = Rect::from_center_size(
-            pos2(rect.right() - 15.0, rect.center().y),
-            Vec2::splat(18.0),
-        );
-        theme::paint_icon(ui, Icon::ChevronRight, chevron, 18.0, palette.dim);
-        if let Some((count, cut)) = count {
-            // A "+" says the lists were cut, so the count is a floor.
-            let count = if cut {
-                crate::i18n::gettext(app.locale, "{}+").replace("{}", &count.to_string())
-            } else {
-                count.to_string()
-            };
+        // Mirrored, the title starts on the right and the count and chevron
+        // end on the left. The row answers clicks as a whole.
+        super::mirror::mirrored(ui, app.locale.rtl(), |ui| {
+            if response.hovered() {
+                // The label sits on the panel's margin, in line with the members
+                // header and the pictures under it; the highlight reaches past.
+                ui.painter()
+                    .rect_filled(rect.expand2(vec2(6.0, 0.0)), 6.0, palette.surface_hover);
+            }
             ui.painter().bidi_text(
-                pos2(chevron.left() - 2.0, rect.center().y),
-                Align2::RIGHT_CENTER,
-                count,
-                theme::regular(13.0),
+                pos2(rect.left(), rect.center().y),
+                Align2::LEFT_CENTER,
+                &title,
+                theme::regular(13.5),
+                palette.secondary,
+            );
+            let chevron = Rect::from_center_size(
+                pos2(rect.right() - 15.0, rect.center().y),
+                Vec2::splat(18.0),
+            );
+            theme::paint_icon(
+                ui,
+                // Painted before the row is mirrored, so it points to the
+                // end it will face: the left in a mirrored interface.
+                super::mirror::icon(Icon::ChevronRight, app.locale.rtl()),
+                chevron,
+                18.0,
                 palette.dim,
             );
-        }
+            if let Some((count, cut)) = count {
+                // A "+" says the lists were cut, so the count is a floor.
+                let count = if cut {
+                    crate::i18n::gettext(app.locale, "{}+").replace("{}", &count.to_string())
+                } else {
+                    count.to_string()
+                };
+                ui.painter().bidi_text(
+                    pos2(chevron.left() - 2.0, rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    count,
+                    theme::regular(13.0),
+                    palette.dim,
+                );
+            }
+        });
     }
     if response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1932,6 +1967,16 @@ fn item_row(
     title: &str,
     detail: &str,
 ) -> egui::Response {
+    super::mirror::row(ui, |ui| item_row_ltr(app, ui, icon, title, detail))
+}
+
+fn item_row_ltr(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    icon: Icon,
+    title: &str,
+    detail: &str,
+) -> egui::Response {
     let palette = app.palette;
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
@@ -2037,6 +2082,16 @@ fn text_link(ui: &mut egui::Ui, palette: &theme::Palette, label: &str, stop: u8)
 /// A row that leads somewhere: an icon in a round tile, a label, and a
 /// chevron, as the panel's "Group permissions" and "Add members".
 fn nav_row(app: &mut App, ui: &mut egui::Ui, icon: Icon, label: &str, stop: u8) -> egui::Response {
+    super::mirror::row(ui, |ui| nav_row_ltr(app, ui, icon, label, stop))
+}
+
+fn nav_row_ltr(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    stop: u8,
+) -> egui::Response {
     let palette = app.palette;
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
     let response = response.tab_stop(Stop::InfoControl(stop));
@@ -2070,7 +2125,13 @@ fn nav_row(app: &mut App, ui: &mut egui::Ui, icon: Icon, label: &str, stop: u8) 
             pos2(rect.right() - 15.0, rect.center().y),
             Vec2::splat(18.0),
         );
-        theme::paint_icon(ui, Icon::ChevronRight, chevron, 18.0, palette.dim);
+        theme::paint_icon(
+            ui,
+            super::mirror::icon(Icon::ChevronRight, super::mirror::rtl(ui.ctx())),
+            chevron,
+            18.0,
+            palette.dim,
+        );
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -2096,7 +2157,7 @@ fn invite_link(app: &mut App, ui: &mut egui::Ui, id: &str, can_reset: bool) {
             .circle_filled(tile.center(), 16.0, palette.accent.gamma_multiply(0.16));
         theme::paint_icon(ui, Icon::Link, tile, 17.0, palette.accent);
         ui.add_space(2.0);
-        ui.vertical(|ui| {
+        super::mirror::vertical(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             theme::text(
                 ui,
@@ -2318,7 +2379,7 @@ fn permission_row(
     let mut turned = None;
     let row = ui.horizontal(|ui| {
         let switch_room = 52.0;
-        ui.vertical(|ui| {
+        super::mirror::vertical(ui, |ui| {
             ui.set_width((ui.available_width() - switch_room).max(80.0));
             ui.spacing_mut().item_spacing.y = 2.0;
             let width = ui.available_width();
@@ -2336,7 +2397,7 @@ fn permission_row(
             let (spot, _) = ui.allocate_exact_size(line.size(), Sense::hover());
             line.paint(ui, spot.min, palette.secondary);
         });
-        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             let mut on = value.unwrap_or(false);
             let response = ui
                 .add_enabled_ui(enabled && value.is_some(), |ui| {

@@ -125,7 +125,7 @@ pub fn strip(app: &mut App, ui: &mut egui::Ui) {
                 if !call.phase.is_live() {
                     return;
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                     let locale = app.locale;
                     let hang_up = gettext(locale, "Hang up").into_owned();
                     if theme::icon_button(
@@ -306,16 +306,23 @@ fn corner_buttons(
         egui::pos2(corner.right() - room.right, corner.bottom() + room.top),
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(corner), |ui| {
-        ui.horizontal(|ui| {
+        super::mirror::horizontal(ui, super::mirror::rtl(ui.ctx()), |ui| {
             if call.phase.is_live() {
                 let back = gettext(locale, "Hide the call screen").into_owned();
-                if theme::icon_button(ui, Icon::ArrowLeft, 20.0, corner_tint, corner_hover, &back)
-                    .clicked()
+                if theme::icon_button(
+                    ui,
+                    super::mirror::icon(Icon::ArrowLeft, super::mirror::rtl(ui.ctx())),
+                    20.0,
+                    corner_tint,
+                    corner_hover,
+                    &back,
+                )
+                .clicked()
                 {
                     app.actions.push(Action::LeaveCallSurface);
                 }
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                 let (icon, tip) = if app.call_fullscreen {
                     (Icon::Minimize, gettext(locale, "Exit full screen"))
                 } else {

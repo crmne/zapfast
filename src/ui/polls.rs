@@ -18,7 +18,7 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
             theme::bold(18.0),
             palette.text,
         );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             if theme::icon_button(
                 ui,
                 Icon::X,
@@ -460,7 +460,7 @@ pub fn results(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str) {
             theme::semibold(18.0),
             palette.text,
         );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             if theme::icon_button(
                 ui,
                 Icon::X,
@@ -566,7 +566,7 @@ pub fn results(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str) {
                             34.0,
                             picture.as_deref(),
                         );
-                        ui.vertical(|ui| {
+                        super::mirror::vertical(ui, |ui| {
                             widgets::rich_text(ui, &voter.name, theme::regular(14.0), palette.text);
                             theme::text(
                                 ui,

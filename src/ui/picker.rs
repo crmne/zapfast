@@ -541,7 +541,7 @@ fn reaction_picker(app: &mut App, ctx: &egui::Context) {
                                     theme::semibold(13.0),
                                     palette.text,
                                 );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                                     if theme::icon_button(
                                         ui,
                                         Icon::X,
@@ -1524,7 +1524,7 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                 };
                 ui.horizontal(|ui| {
                     theme::text(ui, &pack.name, theme::semibold(13.0), palette.text);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                         let remove = theme::icon_button(
                             ui,
                             Icon::Trash,

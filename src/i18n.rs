@@ -72,6 +72,12 @@ impl Locale {
         Self::Arabic,
     ];
 
+    /// Whether the language reads right to left, so the interface is laid
+    /// out mirrored: what sits on the left for English sits on the right.
+    pub fn rtl(self) -> bool {
+        matches!(self, Self::Arabic)
+    }
+
     /// The language's own name, for the picker.
     pub fn label(self) -> &'static str {
         match self {
