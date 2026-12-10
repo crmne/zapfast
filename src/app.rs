@@ -6000,7 +6000,6 @@ impl App {
         {
             chat.unread = 0;
             chat.unread_mention = None;
-            chat.unread_mentions = 0;
             self.mark_read(&chat.id);
         }
         // Inside the authenticated folder the chat stays open; otherwise a
@@ -6978,7 +6977,6 @@ impl App {
             known.unread = 0;
             known.marked_unread = false;
             known.unread_mention = None;
-            known.unread_mentions = 0;
         }
         // Clear local unread state regardless of receipt settings.
         self.backend.send(Command::MarkRead {
@@ -27552,7 +27550,6 @@ mod tests {
         let mut muted_group = Chat::new("1-1@g.us".into(), "Loud".into());
         muted_group.muted_until = Some(i64::MAX);
         muted_group.unread = 9;
-        muted_group.unread_mentions = 1;
         let mut archived_group = Chat::new("2-1@g.us".into(), "Past".into());
         archived_group.archived = true;
         archived_group.unread = 4;
