@@ -847,6 +847,11 @@ Under the **Favorites** chip, the list keeps the phone's order and stays in plac
 While you scroll through a conversation, the day of the first message on screen
 stays at the top of the transcript, and fades away a moment after you stop.
 
+Opening a chat with unread messages starts at the unread divider, just above
+the first one, as on the phone. If everything below the divider does not fit
+the window, the chat opens at its end instead, where the conversation left
+off; scroll up and the divider is still there.
+
 A shared contact message shows the name from its vCard. When the card names a
 WhatsApp account, **Chat** opens a private conversation with it and, if the
 person is not already in ZapFast's contacts, **Add** saves them, adding them to
