@@ -8,7 +8,7 @@ msgstr ""
 "Report-Msgid-Bugs-To: https://github.com/crmne/zapfast/issues/new?template=tra"
 "nslation.yml\n"
 "POT-Creation-Date: 2026-11-01 20:11+0100\n"
-"PO-Revision-Date: 2026-12-09 16:49-0700\n"
+"PO-Revision-Date: 2026-12-09 21:19-0700\n"
 "Last-Translator: techmanwalker <lito.15@proton.me>\n"
 "Language-Team: Spanish <kde-i18n-doc@kde.org>\n"
 "Language: es\n"
@@ -39,7 +39,7 @@ msgstr "Elige al menos una persona para el grupo."
 
 #: src/new_group.rs:198
 msgid "Connect to WhatsApp to create a group."
-msgstr " Conéctate a WhatsApp para crear un grupo."
+msgstr "Conéctate a WhatsApp para crear un grupo."
 
 #: src/new_group.rs:201
 msgid ""
@@ -2058,7 +2058,7 @@ msgstr "Cambiar la contraseña de bloqueo de aplicación"
 
 #: src/ui/settings.rs:996
 msgid "Turn off the app lock"
-msgstr "Desactivar el bloqueo de aplicación"
+msgstr "Desactivar bloqueo de aplicación"
 
 #: src/ui/settings.rs:1006
 msgid "Current password"
