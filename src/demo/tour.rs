@@ -1861,7 +1861,7 @@ mod tests {
             );
         }
         for _ in 0..20 {
-            if tour.labels.contains_key("Follow system") {
+            if tour.labels.contains_key("Follow system") && tour.labels.contains_key("Light") {
                 break;
             }
             frame(
@@ -1873,6 +1873,26 @@ mod tests {
                     Event::MouseWheel {
                         unit: egui::MouseWheelUnit::Point,
                         delta: vec2(0.0, 30.0),
+                        modifiers: Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ],
+            );
+        }
+        for _ in 0..20 {
+            if tour.labels.contains_key("Catppuccin") {
+                break;
+            }
+            frame(
+                &mut app,
+                &mut tour,
+                &ctx,
+                vec![
+                    Event::PointerMoved(menu_pos),
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, -30.0),
                         modifiers: Modifiers::NONE,
                         phase: egui::TouchPhase::Move,
                         source: egui::MouseWheelSource::Unknown,
@@ -1892,6 +1912,26 @@ mod tests {
             egui::Color32::from_rgb(0x1e, 0x1e, 0x2e)
         );
         click(&mut app, &mut tour, &ctx, "Catppuccin");
+        for _ in 0..20 {
+            if tour.labels.contains_key("Follow system") && tour.labels.contains_key("Light") {
+                break;
+            }
+            frame(
+                &mut app,
+                &mut tour,
+                &ctx,
+                vec![
+                    Event::PointerMoved(menu_pos),
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, 30.0),
+                        modifiers: Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ],
+            );
+        }
         click(&mut app, &mut tour, &ctx, "Follow system");
         assert!(app.settings.custom_theme.is_none());
         assert_eq!(app.settings.theme, ThemeChoice::System);
