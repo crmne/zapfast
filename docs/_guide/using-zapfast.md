@@ -720,11 +720,10 @@ the left and right arrow keys. A post you see on screen is marked seen here,
 and the read receipt goes to the poster when read receipts are on for the
 number and its privacy setting allows them, as for chat messages. A status you
 posted from any of your devices appears under **My status**. A post's picture
-or video downloads in the background; one that could not be downloaded offers
-**Try again** while the post is live. A video starts playing when its post
-shows, with the same controls as a video in a chat: click it to pause or play,
-seek along its bar, mute it, or change its speed. Posts older than 24 hours
-disappear on their own, even while the page stays open.
+downloads in the background; one that could not be downloaded offers **Try
+again** while the post is live. A video status shows its description: videos
+do not play here yet. Posts older than 24 hours disappear on their own, even
+while the page stays open.
 
 The **New status** button in the list's header opens the composer. Write text
 and pick one of the background colours, or add a picture with the picture

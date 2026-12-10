@@ -1682,8 +1682,8 @@ fn message_info_sample(app: &mut App, recorded: bool) {
 }
 
 /// The Updates page's sample: our own post, a person with one post seen
-/// and one new, a new picture, a picture that could not be downloaded, a
-/// new video, and a person whose only post was seen.
+/// and one new, a new picture, a picture that could not be downloaded, and
+/// a person whose only post was seen.
 fn statuses_sample(app: &mut App) {
     use crate::model::StatusUpdate;
     use crate::ui::updates::BACKGROUNDS;
@@ -1755,23 +1755,6 @@ fn statuses_sample(app: &mut App) {
             false,
         ),
         failed,
-        status(
-            "status-video",
-            7,
-            40,
-            Content::Video {
-                caption: Some("Liftoff, as it happened".into()),
-                media: {
-                    let mut media = media("video/mp4", stock::VIDEO.len() as u64, None, None);
-                    media.path = Some(stock::save(&dir, "demo-video.mp4", stock::VIDEO));
-                    media
-                },
-                seconds: Some(4),
-                gif: false,
-                note: false,
-            },
-            false,
-        ),
         status("status-margaret", 5, 600, Content::text("Launch day"), true),
     ];
     app.statuses_loaded = true;
@@ -3041,10 +3024,10 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.call_log_loaded = true;
             }
             // The Updates page: the list of posters, the viewer on a text
-            // post, a picture, a picture that failed to download, a video, and
-            // the composer for a new status.
+            // post, a picture and a picture that failed to download, and the
+            // composer for a new status.
             "updates" | "updates-viewer" | "updates-picture" | "updates-retry"
-            | "updates-video" | "updates-composer" => {
+            | "updates-composer" => {
                 statuses_sample(app);
                 match part {
                     "updates-viewer" => {
@@ -3053,10 +3036,6 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     }
                     "updates-picture" => app.status_viewer = Some(SAMPLES[2].id.to_owned()),
                     "updates-retry" => app.status_viewer = Some(SAMPLES[3].id.to_owned()),
-                    "updates-video" => {
-                        app.video.silence();
-                        app.status_viewer = Some(SAMPLES[7].id.to_owned());
-                    }
                     "updates-composer" => {
                         app.status_composing = true;
                         app.status_text = "Off to the launch, back on Monday 🚀".into();
@@ -10555,7 +10534,6 @@ mod tests {
             "updates-viewer",
             "updates-picture",
             "updates-retry",
-            "updates-video",
             "updates-composer",
             "pinned",
         ] {
@@ -12171,7 +12149,6 @@ mod tests {
             "updates-viewer",
             "updates-picture",
             "updates-retry",
-            "updates-video",
             "updates-composer",
             "updates-viewer,light",
         ] {

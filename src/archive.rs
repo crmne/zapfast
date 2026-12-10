@@ -3500,13 +3500,12 @@ impl Archive {
         Ok(())
     }
 
-    /// Stores a downloaded picture's or video's path on a status.
+    /// Stores a downloaded picture's path on a status.
     pub fn set_status_media_path(&self, id: &str, path: &Path) -> Result<()> {
         let Some(mut status) = self.status(id)? else {
             return Ok(());
         };
-        let (Content::Image { media, .. } | Content::Video { media, .. }) = &mut status.content
-        else {
+        let Content::Image { media, .. } = &mut status.content else {
             return Ok(());
         };
         media.path = Some(path.to_owned());
@@ -7492,53 +7491,6 @@ pub(crate) mod tests {
             .prune_statuses(stored.timestamp + 1)
             .expect("pruned");
         assert!(archive.status("status-1").expect("read").is_none());
-    }
-
-    /// A status video's download is filed on the post, as a picture's is.
-    #[test]
-    fn a_status_video_keeps_its_downloaded_file() {
-        let archive = super::Archive::in_memory().expect("opens");
-        let status = StatusUpdate {
-            id: "status-video".into(),
-            sender: "1@s.whatsapp.net".into(),
-            sender_name: None,
-            timestamp: 1_700_000_000,
-            from_me: false,
-            content: Content::Video {
-                caption: Some("look".into()),
-                media: crate::model::Media {
-                    mime: "video/mp4".into(),
-                    size: 10,
-                    width: None,
-                    height: None,
-                    album: None,
-                    path: None,
-                    state: Default::default(),
-                },
-                seconds: Some(5),
-                gif: false,
-                note: false,
-            },
-            background: None,
-            viewed: false,
-            download_failed: false,
-        };
-        archive.put_status(&status).expect("stored");
-        let path = std::path::Path::new("/cache/status-video.mp4");
-        archive
-            .set_status_media_path("status-video", path)
-            .expect("filed");
-        let stored = archive
-            .status("status-video")
-            .expect("read")
-            .expect("there");
-        assert_eq!(
-            stored
-                .content
-                .media()
-                .and_then(|media| media.path.as_deref()),
-            Some(path)
-        );
     }
 
     /// Unlinking clears statuses with the rest of the archive, so the next

@@ -614,9 +614,8 @@ pub enum Command {
         sender: String,
         receipts: bool,
     },
-    /// Downloads a status picture or video again from the post's stored
-    /// protobuf.
-    RetryStatusMedia {
+    /// Downloads a status picture again from the post's stored protobuf.
+    RetryStatusImage {
         id: String,
     },
     /// Internal: a status we posted went out, under `session`.

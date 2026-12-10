@@ -988,7 +988,6 @@ fn video(
                 locale: app.locale,
                 accent: palette.accent,
                 expanded: true,
-                window_switch: true,
             },
             message,
             path,
