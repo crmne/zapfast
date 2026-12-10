@@ -140,6 +140,7 @@ fn label_chips(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                 .tab_stop(Stop::Label(u8::try_from(index).unwrap_or(u8::MAX)));
         ui.ctx()
             .data_mut(|data| data.insert_temp(chip_id(&id), chip.rect));
+        widgets::track_chip_focus("label-chips", &chip);
         if chip.clicked() {
             // A second click on the active chip returns to every chat, the
             // way the other chips behave.
@@ -147,7 +148,7 @@ fn label_chips(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         }
     }
     let locale = app.locale;
-    if theme::icon_button(
+    let manage = theme::icon_button(
         ui,
         Icon::Plus,
         15.0,
@@ -155,9 +156,9 @@ fn label_chips(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         palette.text,
         &gettext(locale, "Manage labels"),
     )
-    .tab_stop(Stop::ManageLabels)
-    .clicked()
-    {
+    .tab_stop(Stop::ManageLabels);
+    widgets::track_chip_focus("label-chips", &manage);
+    if manage.clicked() {
         app.actions.push(Action::ShowDialog(Dialog::Labels));
     }
     if let Some(label) = pick {

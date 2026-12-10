@@ -1373,6 +1373,25 @@ fn chip_scroll_target_id(id_salt: &str) -> egui::Id {
     egui::Id::unique(("chip-scroll-target", id_salt))
 }
 
+/// Stable id for the rect of a chip that gained keyboard focus this frame.
+fn chip_scroll_focus_id(id_salt: &str) -> egui::Id {
+    egui::Id::unique(("chip-scroll-focus", id_salt))
+}
+
+/// Records a newly keyboard-focused widget inside [`chip_scroll_row`] so
+/// [`chip_scroll_controls`] can scroll it clear of any visible scroll button.
+pub fn track_chip_focus(id_salt: &str, response: &egui::Response) {
+    let keyboard = response.ctx.data(|data| {
+        data.get_temp::<bool>(theme::keyboard_focus_id())
+            .unwrap_or(false)
+    });
+    if keyboard && response.gained_focus() {
+        response
+            .ctx
+            .data_mut(|data| data.insert_temp(chip_scroll_focus_id(id_salt), Some(response.rect)));
+    }
+}
+
 /// Stable id for a chip row's left scroll button, used by interaction tests.
 pub fn chip_scroll_left_id(id_salt: &str) -> egui::Id {
     egui::Id::unique(("chip-scroll-left", id_salt))
@@ -1429,6 +1448,7 @@ pub fn chip_scroll_controls<R>(
     const BUTTON_SIZE: f32 = 22.0;
     const BUTTON_INSET: f32 = 2.0;
     const FADE_EXTRA: f32 = 12.0;
+    const FOCUS_CLEARANCE: f32 = BUTTON_SIZE + BUTTON_INSET + 4.0;
 
     let rect = row.inner_rect;
     let current = row.state.clamped_offset().x;
@@ -1438,6 +1458,36 @@ pub fn chip_scroll_controls<R>(
     let step = (rect.width() * 0.65).clamp(96.0, 180.0);
     let left_id = chip_scroll_left_id(id_salt);
     let right_id = chip_scroll_right_id(id_salt);
+
+    if let Some(chip_rect) = ui.ctx().data_mut(|data| {
+        data.remove_temp::<Option<Rect>>(chip_scroll_focus_id(id_salt))
+            .flatten()
+    }) {
+        let safe_left = if can_left {
+            rect.left() + FOCUS_CLEARANCE
+        } else {
+            rect.left()
+        };
+        let safe_right = if can_right {
+            rect.right() - FOCUS_CLEARANCE
+        } else {
+            rect.right()
+        };
+        let next = if chip_rect.left() < safe_left {
+            Some((current + (chip_rect.left() - safe_left)).max(0.0))
+        } else if chip_rect.right() > safe_right {
+            Some((current + (chip_rect.right() - safe_right)).min(max_offset))
+        } else {
+            None
+        };
+        if let Some(target) = next
+            && (target - current).abs() > 0.5
+        {
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(chip_scroll_target_id(id_salt), target));
+            ui.ctx().request_repaint();
+        }
+    }
 
     if can_left {
         if !palette.vibrant() {
