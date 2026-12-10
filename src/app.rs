@@ -4077,20 +4077,37 @@ impl App {
         use crate::model::ChatKind;
         let group = ChatKind::from_id(chat) == ChatKind::Group;
         let now = Instant::now();
-        let wall = crate::util::now();
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |wall| wall.as_secs_f64());
         let Some(typers) = self.typing.get_mut(chat) else {
             return;
         };
         let ends = |since: Instant| {
-            let started =
-                wall.saturating_sub(now.saturating_duration_since(since).as_secs() as i64);
-            sent_at >= started
+            Self::message_ends_typing(
+                now.saturating_duration_since(since).as_secs_f64(),
+                wall,
+                sent_at,
+            )
         };
         if group {
             typers.retain(|(who, _, since)| who != sender || !ends(*since));
         } else {
             typers.retain(|(_, _, since)| !ends(*since));
         }
+    }
+
+    /// Whether a message sent at `sent_at` can end a typing state that began
+    /// `ago` seconds before the message was handled, at wall-clock second
+    /// `wall`.
+    ///
+    /// The timestamp names a whole second, not a moment: a state inside that
+    /// second may be older or newer than the message, so only one that began
+    /// before the second did is surely older. `ago` keeps the exact instant of
+    /// the state, subsecond included, instead of rebuilding it from truncated
+    /// seconds.
+    fn message_ends_typing(ago: f64, wall: f64, sent_at: i64) -> bool {
+        ago >= wall - sent_at as f64
     }
 
     /// Moves typing state saved under a privacy id to the phone number once
@@ -14176,6 +14193,22 @@ mod tests {
             true,
         );
         assert!(app.typing_in(chat).is_empty());
+    }
+
+    /// The message timestamp is whole seconds, so a typing state in the
+    /// message's own second is left alone, and the exact age of the session
+    /// decides the rest.
+    #[test]
+    fn a_message_ends_only_typing_from_an_earlier_second() {
+        // Typing began at 100.900, the message was sent at 100.950 and is
+        // handled at 101.100: both lie in the message's second, so which is
+        // newer is unknown and the dots stay.
+        assert!(!App::message_ends_typing(0.2, 101.1, 100));
+        // The same with the message sent at 100.2, a new typing at 100.6 and
+        // the cleanup at 100.7.
+        assert!(!App::message_ends_typing(0.1, 100.7, 100));
+        // A state that began before that second is surely older than it.
+        assert!(App::message_ends_typing(1.5, 101.1, 100));
     }
 
     #[test]
