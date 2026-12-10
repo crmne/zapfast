@@ -3,6 +3,7 @@
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, Sense, Stroke, pos2, vec2};
 
 use crate::app::App;
+use crate::bidi::{PainterExt as _, ResponseExt as _, TextEditExt as _};
 use crate::model::{Action, Dialog};
 use crate::theme::{self, Icon};
 
@@ -380,13 +381,15 @@ fn unlock_locked_chats(app: &mut App, ui: &mut egui::Ui) {
         .memory(|memory| memory.has_focus(entry_id) || (setup && memory.has_focus(confirm_id)))
         && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     let local_code_hint = crate::i18n::gettext(app.locale, "Local code");
-    let entry = ui.add(
-        egui::TextEdit::singleline(&mut app.chat_lock_entry)
-            .id(entry_id)
-            .password(true)
-            .hint_text(local_code_hint)
-            .desired_width(f32::INFINITY),
-    );
+    let entry = ui
+        .add(
+            egui::TextEdit::singleline(&mut app.chat_lock_entry)
+                .id(entry_id)
+                .password(true)
+                .bidi_hint_text(ui, &*local_code_hint, egui::FontSelection::Default)
+                .desired_width(f32::INFINITY),
+        )
+        .bidi_hint(&local_code_hint);
     if ui.memory(|memory| memory.focused().is_none()) {
         entry.request_focus();
     }
@@ -396,9 +399,10 @@ fn unlock_locked_chats(app: &mut App, ui: &mut egui::Ui) {
             egui::TextEdit::singleline(&mut app.chat_lock_confirm)
                 .id(confirm_id)
                 .password(true)
-                .hint_text(confirm_code_hint)
+                .bidi_hint_text(ui, &*confirm_code_hint, egui::FontSelection::Default)
                 .desired_width(f32::INFINITY),
-        );
+        )
+        .bidi_hint(&confirm_code_hint);
     }
     if app.chat_lock_error {
         theme::paragraph(
@@ -862,7 +866,7 @@ fn forward_footer(app: &mut App, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         let button_width = ui
             .painter()
-            .layout_no_wrap(label.to_string(), theme::semibold(13.0), palette.on_accent)
+            .bidi_layout_no_wrap(label.to_string(), theme::semibold(13.0), palette.on_accent)
             .size()
             .x
             + 36.0;
@@ -915,14 +919,13 @@ fn forward_footer(app: &mut App, ui: &mut egui::Ui) {
         None
     };
     if let Some(limit) = limit {
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(limit)
-                    .font(theme::regular(13.0))
-                    .color(palette.secondary),
-            )
-            .wrap(),
-        );
+        ui.add(crate::bidi::label_widget(
+            ui,
+            egui::RichText::new(limit)
+                .font(theme::regular(13.0))
+                .color(palette.secondary),
+            egui::TextWrapMode::Wrap,
+        ));
     }
 }
 
@@ -1025,7 +1028,7 @@ fn shortcuts(app: &mut App, ui: &mut egui::Ui) {
         .iter()
         .map(|(keys, _)| {
             ui.painter()
-                .layout_no_wrap(
+                .bidi_layout_no_wrap(
                     super::keys::label(keys),
                     theme::semibold(13.0),
                     egui::Color32::WHITE,
@@ -1073,11 +1076,10 @@ fn shortcuts(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(12.0);
     // The hint bar's × hides it; this brings it back.
     let mut hints = app.settings.show_shortcut_hints;
+    let show_hints = crate::i18n::gettext(app.locale, "Show shortcut hints under the message box");
     if ui
-        .checkbox(
-            &mut hints,
-            crate::i18n::gettext(app.locale, "Show shortcut hints under the message box"),
-        )
+        .checkbox(&mut hints, crate::bidi::atom(&*show_hints))
+        .bidi_name(&show_hints)
         .changed()
     {
         app.actions.push(Action::SetShortcutHints(hints));
@@ -1208,7 +1210,8 @@ fn join_group(app: &mut App, ui: &mut egui::Ui) {
             title(ui, app, &crate::i18n::gettext(app.locale, "Group invite"));
             ui.horizontal(|ui| {
                 theme::spinner(ui, 16.0, palette.accent);
-                ui.label(
+                crate::bidi::label(
+                    ui,
                     egui::RichText::new(crate::i18n::gettext(app.locale, "Looking up the group…"))
                         .color(palette.secondary),
                 );
@@ -1228,7 +1231,7 @@ fn join_group(app: &mut App, ui: &mut egui::Ui) {
     super::widgets::rich_text(ui, &info.subject, theme::semibold(17.0), palette.text);
     let members = crate::i18n::ngettext(app.locale, "{} member", "{} members", info.members as u32)
         .replace("{}", &info.members.to_string());
-    ui.label(egui::RichText::new(members).color(palette.secondary));
+    crate::bidi::label(ui, egui::RichText::new(members).color(palette.secondary));
     if let Some(description) = &info.description {
         ui.add_space(4.0);
         egui::ScrollArea::vertical()
@@ -1450,22 +1453,23 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
         .corner_radius(CornerRadius::same(theme::RADIUS))
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
+            let hint = crate::i18n::gettext(locale, "Emojis that describe it, like 😂 or ❤️");
             ui.add(
                 egui::TextEdit::singleline(&mut draft.emojis)
                     .id(egui::Id::unique("sticker-maker-emojis"))
-                    .hint_text(
-                        egui::RichText::new(crate::i18n::gettext(
-                            locale,
-                            "Emojis that describe it, like 😂 or ❤️",
-                        ))
-                        .color(palette.dim)
-                        .font(theme::regular(13.0)),
+                    .bidi_hint_text(
+                        ui,
+                        egui::RichText::new(&*hint)
+                            .color(palette.dim)
+                            .font(theme::regular(13.0)),
+                        theme::regular(13.0),
                     )
                     .font(theme::regular(13.0))
                     .text_color(palette.text)
                     .frame(Frame::NONE)
                     .desired_width(f32::INFINITY),
-            );
+            )
+            .bidi_hint(&hint);
         });
     app.sticker_draft = Some(draft);
     ui.add_space(10.0);
@@ -1924,10 +1928,12 @@ fn pair_with_phone(app: &mut App, ui: &mut egui::Ui) {
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut app.pair_phone)
                         .id(id)
-                        .hint_text(
+                        .bidi_hint_text(
+                            ui,
                             egui::RichText::new("15551234567")
                                 .color(palette.dim)
                                 .font(theme::regular(16.0)),
+                            theme::regular(16.0),
                         )
                         .font(theme::regular(16.0))
                         .text_color(palette.text)
@@ -1958,7 +1964,7 @@ fn pair_with_phone(app: &mut App, ui: &mut egui::Ui) {
                         &crate::i18n::gettext(app.locale, "Get a code"),
                         true,
                     )
-                    .on_disabled_hover_text(hint)
+                    .bidi_disabled_hover_text(hint)
                 })
                 .inner;
             if (get_code.clicked() || submit) && ready {
@@ -2017,13 +2023,15 @@ fn new_contact(app: &mut App, ui: &mut egui::Ui) {
         field.inner
     };
     macro_rules! edit {
-        ($buffer:expr, $salt:literal, $hint:expr, $width:expr) => {
+        ($ui:expr, $buffer:expr, $salt:literal, $hint:expr, $width:expr) => {
             egui::TextEdit::singleline($buffer)
                 .id(egui::Id::unique($salt))
-                .hint_text(
+                .bidi_hint_text(
+                    $ui,
                     egui::RichText::new($hint)
                         .color(palette.dim)
                         .font(theme::regular(16.0)),
+                    theme::regular(16.0),
                 )
                 .font(theme::regular(16.0))
                 .text_color(palette.text)
@@ -2034,6 +2042,7 @@ fn new_contact(app: &mut App, ui: &mut egui::Ui) {
     let phone_empty = app.new_contact_phone.is_empty();
     let phone_field = boxed(ui, &mut |ui| {
         let response = ui.add(edit!(
+            ui,
             &mut app.new_contact_phone,
             "new-contact-phone",
             "+1 555 123 4567",
@@ -2067,6 +2076,7 @@ fn new_contact(app: &mut App, ui: &mut egui::Ui) {
             let first = boxed(ui, &mut |ui| {
                 ui.add(
                     edit!(
+                        ui,
                         &mut app.new_contact_name,
                         "new-contact-first",
                         first_name_hint.as_ref(),
@@ -2075,10 +2085,12 @@ fn new_contact(app: &mut App, ui: &mut egui::Ui) {
                     .align(egui::Align2([first_align, egui::Align::TOP]))
                     .layouter(&mut layouter),
                 )
+                .bidi_hint(&first_name_hint)
             });
             let last = boxed(ui, &mut |ui| {
                 ui.add(
                     edit!(
+                        ui,
                         &mut app.new_contact_last,
                         "new-contact-last",
                         surname_hint.as_ref(),
@@ -2087,6 +2099,7 @@ fn new_contact(app: &mut App, ui: &mut egui::Ui) {
                     .align(egui::Align2([last_align, egui::Align::TOP]))
                     .layouter(&mut layouter),
                 )
+                .bidi_hint(&surname_hint)
             });
             (first, last)
         })
@@ -2139,7 +2152,7 @@ fn new_contact(app: &mut App, ui: &mut egui::Ui) {
                         &crate::i18n::gettext(app.locale, "Save contact"),
                         named,
                     )
-                    .on_disabled_hover_text(hint.as_ref())
+                    .bidi_disabled_hover_text(hint.as_ref())
                     .clicked();
                     let message = theme::pill_button(
                         ui,
@@ -2147,7 +2160,7 @@ fn new_contact(app: &mut App, ui: &mut egui::Ui) {
                         &crate::i18n::gettext(app.locale, "Message"),
                         !named,
                     )
-                    .on_disabled_hover_text(hint.as_ref())
+                    .bidi_disabled_hover_text(hint.as_ref())
                     .clicked();
                     (save, message)
                 })
@@ -2241,7 +2254,7 @@ pub struct TimerRow {
 /// A filled button for a destructive action.
 pub(super) fn danger_button(ui: &mut egui::Ui, app: &mut App, label: &str) -> egui::Response {
     let palette = app.palette;
-    let galley = ui.painter().layout_no_wrap(
+    let galley = ui.painter().bidi_layout_no_wrap(
         label.to_owned(),
         theme::semibold(13.0),
         egui::Color32::WHITE,

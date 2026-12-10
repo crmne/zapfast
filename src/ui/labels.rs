@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use egui::{Color32, CornerRadius, Rect, Sense, Stroke, pos2, vec2};
 
 use crate::app::App;
+use crate::bidi::{PainterExt as _, ResponseExt as _, TextEditExt as _};
 use crate::i18n::{Locale, gettext, ngettext, pgettext};
 use crate::model::{Action, Chat, Dialog, Label};
 use crate::theme::{self, Icon, Palette};
@@ -248,14 +249,17 @@ pub fn manager(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         );
     } else {
         ui.horizontal(|ui| {
-            let field = ui.add(
-                egui::TextEdit::singleline(&mut app.label_name)
-                    .id(name_field_id())
-                    .hint_text(gettext(locale, "New label"))
-                    .char_limit(crate::archive::NAME_LIMIT)
-                    .desired_width(160.0)
-                    .font(theme::regular(14.0)),
-            );
+            let hint = gettext(locale, "New label");
+            let field = ui
+                .add(
+                    egui::TextEdit::singleline(&mut app.label_name)
+                        .id(name_field_id())
+                        .bidi_hint_text(ui, &*hint, theme::regular(14.0))
+                        .char_limit(crate::archive::NAME_LIMIT)
+                        .desired_width(160.0)
+                        .font(theme::regular(14.0)),
+                )
+                .bidi_hint(&hint);
             if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
                 create(app);
             }
@@ -378,7 +382,7 @@ pub fn manager(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             ngettext(locale, "{} chat", "{} chats", count as u32).replace("{}", &count.to_string());
         let worn_width = ui
             .painter()
-            .layout_no_wrap(worn.clone(), theme::regular(12.0), palette.dim)
+            .bidi_layout_no_wrap(worn.clone(), theme::regular(12.0), palette.dim)
             .size()
             .x;
         let worn_line = widgets::line(ui, &worn, theme::regular(12.0), palette.dim, worn_width, 1);
@@ -413,7 +417,7 @@ pub fn manager(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             app.label_editing = Some((label.id.clone(), label.name.clone()));
             ui.memory_mut(|memory| memory.request_focus(rename_field_id(&label.id)));
         }
-        edit.on_hover_text(rename.as_ref());
+        edit.bidi_hover_text(rename.as_ref());
         let trash = ui.interact(
             delete_rect,
             egui::Id::unique(("label-delete", &label.id)),
@@ -435,7 +439,7 @@ pub fn manager(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         if trash.clicked() {
             delete = Some(label.id.clone());
         }
-        trash.on_hover_text(remove.as_ref());
+        trash.bidi_hover_text(remove.as_ref());
     }
     if let Some((id, name, color_hex)) = save {
         app.actions.push(Action::UpdateLabel {

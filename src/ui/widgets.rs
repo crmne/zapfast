@@ -10,6 +10,7 @@ use fastframe_ui::MessageStatus;
 use fastframe_ui::paint::{self, fill_outline};
 
 use crate::bidi;
+use crate::bidi::{PainterExt as _, ResponseExt as _, TextEditExt as _};
 use crate::emoji;
 use crate::model::Delivery;
 use crate::theme::{self, Icon, Palette};
@@ -430,7 +431,7 @@ pub fn paint_avatar(
                 theme::paint_icon(ui, icon, rect, size * 0.5, Color32::WHITE);
             }
             Placeholder::Initials(initials) => {
-                ui.painter().text(
+                ui.painter().bidi_text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
                     initials,
@@ -518,7 +519,7 @@ pub fn badge(ui: &Ui, palette: &Palette, at: egui::Pos2, count: u32, muted: bool
     };
     let galley = ui
         .painter()
-        .layout_no_wrap(label, theme::semibold(11.0), palette.on_accent);
+        .bidi_layout_no_wrap(label, theme::semibold(11.0), palette.on_accent);
     let width = (galley.size().x + 12.0).max(20.0);
     let rect = Rect::from_center_size(at, vec2(width, 20.0));
     let fill = if muted { palette.dim } else { palette.accent };
@@ -535,7 +536,7 @@ pub fn badge(ui: &Ui, palette: &Palette, at: egui::Pos2, count: u32, muted: bool
 pub fn mention_badge(ui: &Ui, palette: &Palette, at: egui::Pos2) -> f32 {
     let galley =
         ui.painter()
-            .layout_no_wrap("@".to_owned(), theme::semibold(12.0), palette.on_accent);
+            .bidi_layout_no_wrap("@".to_owned(), theme::semibold(12.0), palette.on_accent);
     let rect = Rect::from_center_size(at, vec2(20.0, 20.0));
     ui.painter()
         .circle_filled(rect.center(), 10.0, palette.accent);
@@ -610,7 +611,7 @@ pub fn menu_width(ui: &Ui, labels: &[&str], icons: bool) -> f32 {
         .iter()
         .map(|label| {
             ui.painter()
-                .layout_no_wrap(label.to_string(), theme::regular(13.5), Color32::WHITE)
+                .bidi_layout_no_wrap(label.to_string(), theme::regular(13.5), Color32::WHITE)
                 .size()
                 .x
         })
@@ -1042,12 +1043,13 @@ pub fn empty_state(ui: &mut Ui, palette: &Palette, icon: Icon, title: &str, body
         theme::text(ui, title, theme::semibold(16.0), palette.text);
         ui.add_space(2.0);
         ui.add(
-            egui::Label::new(
+            crate::bidi::label_widget(
+                ui,
                 egui::RichText::new(body)
                     .font(theme::regular(13.5))
                     .color(palette.secondary),
+                egui::TextWrapMode::Wrap,
             )
-            .wrap()
             .selectable(false),
         );
     });
@@ -1138,10 +1140,12 @@ pub fn search_field(
     };
     let output = egui::TextEdit::singleline(text)
         .id(id)
-        .hint_text(
+        .bidi_hint_text(
+            ui,
             egui::RichText::new(hint)
                 .color(palette.dim)
                 .font(theme::regular(14.0)),
+            theme::regular(14.0),
         )
         .font(theme::regular(14.0))
         .text_color(palette.text)
@@ -1157,7 +1161,7 @@ pub fn search_field(
             Rect::from_min_size(output.galley_pos, output.galley.size()),
         );
     });
-    let response = output.response.response;
+    let response = output.response.response.bidi_hint(hint);
     theme::focus_outline(ui, response.id, rect, height / 2.0);
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_label(hint));
@@ -1215,7 +1219,7 @@ pub fn credit(ui: &mut Ui, palette: &Palette, locale: crate::i18n::Locale) -> bo
         theme::text(ui, "\u{2665}  ", theme::regular(13.0), palette.danger);
         theme::text(ui, before, theme::regular(13.0), palette.secondary);
         clicked = theme::link(ui, "Carmine Paolino", theme::medium(13.0), palette.link)
-            .on_hover_text(AUTHOR_URL)
+            .bidi_hover_text(AUTHOR_URL)
             .clicked();
         if !after.is_empty() {
             theme::text(ui, after, theme::regular(13.0), palette.secondary);
@@ -1648,7 +1652,7 @@ fn soft_triangle(points: &[egui::Pos2], color: Color32, blur: f32) -> egui::Shap
 pub fn chip(ui: &mut Ui, palette: &Palette, label: &str) -> egui::Response {
     let galley =
         ui.painter()
-            .layout_no_wrap(label.to_owned(), theme::medium(12.0), palette.secondary);
+            .bidi_layout_no_wrap(label.to_owned(), theme::medium(12.0), palette.secondary);
     let size = galley.size() + vec2(20.0, 10.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     if ui.is_rect_visible(rect) {
@@ -1748,9 +1752,9 @@ fn dotted_chip(
         palette.secondary
     };
     let painter = ui.painter();
-    let text = painter.layout_no_wrap(label.to_owned(), theme::medium(12.5), color);
-    let number =
-        (count > 0).then(|| painter.layout_no_wrap(count.to_string(), theme::regular(11.5), color));
+    let text = painter.bidi_layout_no_wrap(label.to_owned(), theme::medium(12.5), color);
+    let number = (count > 0)
+        .then(|| painter.bidi_layout_no_wrap(count.to_string(), theme::regular(11.5), color));
     let gap = 5.0;
     let dot_width = if dot.is_some() { 8.0 + gap } else { 0.0 };
     let width =
@@ -2380,7 +2384,7 @@ mod tests {
                 ui,
                 &palette,
                 egui::Frame::new().fill(palette.surface).inner_margin(8),
-                |ui| ui.label("x"),
+                |ui| crate::bidi::label(ui, "x"),
             )
             .response
             .rect;

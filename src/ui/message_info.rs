@@ -5,6 +5,7 @@ use fastframe_ui::MessageStatus;
 
 use super::widgets;
 use crate::app::App;
+use crate::bidi::PainterExt as _;
 use crate::i18n::{gettext, ngettext};
 use crate::model::{Action, Delivery, Message, MessageReceipts, Recipient};
 use crate::theme::{self, Icon, Palette};
@@ -142,7 +143,7 @@ fn bubble(
     let shown = Frame::new()
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
-            let clock = ui.painter().layout_no_wrap(
+            let clock = ui.painter().bidi_layout_no_wrap(
                 crate::util::clock(message.timestamp),
                 theme::regular(11.5),
                 palette.secondary,

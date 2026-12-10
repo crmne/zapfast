@@ -10,6 +10,7 @@
 use egui::{Align, Frame, Layout, Margin, Rect, Sense, Vec2, pos2, vec2};
 
 use crate::app::App;
+use crate::bidi::PainterExt as _;
 use crate::i18n::{Locale, gettext, ngettext};
 use crate::model::{Action, CallFilter, CallStatus, Content, Message};
 use crate::theme::{self, Icon};
@@ -432,7 +433,7 @@ fn history_row(app: &mut App, ui: &mut egui::Ui, row: &[Message], actions: &mut 
     let right = button_rect.left() - 6.0;
     let stamp_galley = ui
         .painter()
-        .layout_no_wrap(stamp, theme::regular(11.5), palette.dim);
+        .bidi_layout_no_wrap(stamp, theme::regular(11.5), palette.dim);
     let name_top = rect.top() + 14.0;
     ui.painter().galley(
         pos2(right - stamp_galley.size().x, name_top + 2.0),
@@ -514,7 +515,7 @@ fn paint_summary(
     let font = theme::regular(13.0);
     let measure = |text: &str| {
         ui.painter()
-            .layout_no_wrap(text.to_owned(), font.clone(), palette.secondary)
+            .bidi_layout_no_wrap(text.to_owned(), font.clone(), palette.secondary)
             .size()
             .x
     };
@@ -747,15 +748,16 @@ fn start(app: &mut App, ui: &mut egui::Ui) {
         ui.add_space(18.0);
         ui.set_max_width(360.0);
         ui.add(
-            egui::Label::new(
+            crate::bidi::label_widget(
+                ui,
                 egui::RichText::new(gettext(
                     locale,
                     "Call one person by voice or video, or choose a call in the list to see it.",
                 ))
                 .font(theme::regular(13.5))
                 .color(palette.secondary),
+                egui::TextWrapMode::Wrap,
             )
-            .wrap()
             .selectable(false),
         );
     });
@@ -1047,7 +1049,7 @@ mod tests {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             width = ui
                 .painter()
-                .layout_no_wrap(
+                .bidi_layout_no_wrap(
                     text.to_owned(),
                     crate::theme::regular(13.0),
                     egui::Color32::WHITE,
