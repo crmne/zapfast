@@ -8,7 +8,7 @@
 //! it, and rodio plays it; its position steers the clock while it lasts. Other codecs
 //! are reported so the video can open in the system player instead.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -676,6 +676,10 @@ pub struct Player {
     audible: bool,
     /// When the playing video's message was last drawn on screen.
     seen: Cell<Instant>,
+    /// The post whose video was last started automatically. Kept apart from
+    /// the session so a decoder that refuses one is not started again on
+    /// every frame, only when the person clicks it.
+    auto: RefCell<Option<String>>,
     /// Longest side frames are decoded to: larger while the video covers
     /// the window.
     side: u32,
@@ -699,6 +703,7 @@ impl Player {
             muted: false,
             audible: true,
             seen: Cell::new(Instant::now()),
+            auto: RefCell::new(None),
             side: MAX_SIDE,
             speed: 1.0,
         }
@@ -924,6 +929,19 @@ impl Player {
             total: session.total,
             frame: session.texture.clone(),
         })
+    }
+
+    /// Whether `message`'s video was already started automatically once.
+    pub fn auto_started(&self, message: &str) -> bool {
+        self.auto.borrow().as_deref() == Some(message)
+    }
+
+    /// Records that `message`'s video was started automatically.
+    pub fn mark_auto_started(&self, message: &str) {
+        let mut auto = self.auto.borrow_mut();
+        if auto.as_deref() != Some(message) {
+            *auto = Some(message.to_owned());
+        }
     }
 
     /// Records that `message` was drawn on screen. A playing video that
@@ -1566,6 +1584,19 @@ mod tests {
         assert_eq!(texture.resolution(), image.resolution());
         assert_eq!(session.last_frame.as_deref(), Some(&image));
         assert!(new_ctx.tex_manager().read().meta(texture.id()).is_some());
+    }
+
+    #[test]
+    fn an_automatic_start_is_remembered_after_its_session_goes_away() {
+        let mut player = Player::new(Waker::default());
+        assert!(!player.auto_started("clip"));
+        player.mark_auto_started("clip");
+        assert!(player.auto_started("clip"));
+        assert!(!player.auto_started("other"));
+        // A refused decode clears the session, not the attempt.
+        player.stop();
+        assert!(player.message().is_none());
+        assert!(player.auto_started("clip"));
     }
 
     #[test]

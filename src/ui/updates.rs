@@ -681,45 +681,57 @@ fn post(
                 }
             }
             if let Some(caption) = caption {
-                let mut below = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(Rect::from_min_max(
-                            pos2(inner.left(), picture_area.bottom() + GAP),
-                            inner.max,
-                        ))
-                        .layout(Layout::top_down(Align::Center)),
+                caption_under(
+                    ui,
+                    &palette,
+                    caption,
+                    inner,
+                    picture_area.bottom() + GAP,
+                    actions,
                 );
-                let style = crate::markup::Style {
-                    size: 14.0,
-                    color: palette.text,
-                    secondary: palette.secondary,
-                    link: palette.link,
-                    mention: palette.accent,
-                };
-                let laid = crate::markup::layout(&below, caption, &[], &style, inner.width());
-                linked_text(&mut below, &laid, actions);
             }
         }
-        Content::Video { media, .. } => {
+        Content::Video { caption, media, .. } => {
             ui.painter().rect_filled(card, radius, palette.surface);
+            let caption_height = caption.as_ref().map_or(0.0, |caption| {
+                GAP + ui
+                    .painter()
+                    .layout(
+                        caption.clone(),
+                        theme::regular(14.0),
+                        palette.text,
+                        inner.width(),
+                    )
+                    .size()
+                    .y
+            });
+            // The video and its caption share the card, the video keeping
+            // its shape in what is left.
+            let room = vec2(inner.width(), (inner.height() - caption_height).max(0.0));
             let path = media.path.as_deref().filter(|path| path.is_file());
             let Some(path) = path else {
                 let failed = media.path.is_some() || status.download_failed;
-                ui.add_space(((inner.height() - 20.0) / 2.0).max(0.0));
                 let message = if failed {
                     gettext(locale, "Could not download the video")
                 } else {
                     gettext(locale, "Downloading the video…")
                 };
+                let mut middle = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(Rect::from_min_size(inner.min, room))
+                        .layout(Layout::top_down(Align::Center)),
+                );
+                let height = if failed { 64.0 } else { 20.0 };
+                middle.add_space(((room.y - height) / 2.0).max(0.0));
                 theme::text(
-                    ui,
+                    &mut middle,
                     message.as_ref(),
                     theme::regular(14.0),
                     palette.secondary,
                 );
                 if failed
                     && theme::icon_button(
-                        ui,
+                        &mut middle,
                         Icon::Refresh,
                         18.0,
                         palette.secondary,
@@ -732,16 +744,30 @@ fn post(
                         id: status.id.clone(),
                     });
                 }
+                if let Some(caption) = caption {
+                    caption_under(
+                        ui,
+                        &palette,
+                        caption,
+                        inner,
+                        inner.top() + room.y + GAP,
+                        actions,
+                    );
+                }
                 return;
             };
             let play = || Action::PlayStatusVideo {
                 id: status.id.clone(),
                 path: path.to_owned(),
             };
-            // A video plays as soon as its post shows, as on the phone.
-            if app.video.message() != Some(status.id.as_str()) {
+            // A video plays as soon as its post shows, as on the phone, but
+            // once: one the decoder refused keeps its fallback instead of
+            // being started again on every frame.
+            let attempted = app.video.auto_started(&status.id);
+            if !attempted && app.video.message() != Some(status.id.as_str()) {
                 actions.push(play());
             }
+            app.video.mark_auto_started(&status.id);
             app.video.saw(&status.id);
             let playing = app.video.status(&status.id);
             let frame = playing.as_ref().and_then(|playing| playing.frame.clone());
@@ -750,8 +776,11 @@ fn post(
                 .map(|frame| frame.resolution_vec2())
                 .filter(|size| size.x > 0.0 && size.y > 0.0)
                 .unwrap_or(vec2(9.0, 16.0));
-            let scale = (inner.width() / size.x).min(inner.height() / size.y);
-            let area = Rect::from_center_size(inner.center(), size * scale);
+            let scale = (room.x / size.x).min(room.y / size.y);
+            let area = Rect::from_center_size(
+                pos2(inner.center().x, inner.top() + room.y / 2.0),
+                size * scale,
+            );
             if let Some(frame) = frame {
                 ui.painter().image(
                     frame.id(),
@@ -763,7 +792,9 @@ fn post(
             let paused = playing
                 .as_ref()
                 .is_some_and(|playing| playing.state == crate::video::State::Paused);
-            if paused {
+            // A paused, finished or refused video shows the button that
+            // starts it again; a click is the retry.
+            if paused || (attempted && playing.is_none()) {
                 ui.painter()
                     .circle_filled(area.center(), 28.0, Color32::from_black_alpha(140));
                 theme::paint_icon(
@@ -788,6 +819,16 @@ fn post(
             if response.clicked() {
                 actions.push(play());
             }
+            if let Some(caption) = caption {
+                caption_under(
+                    ui,
+                    &palette,
+                    caption,
+                    inner,
+                    inner.top() + room.y + GAP,
+                    actions,
+                );
+            }
         }
         other => {
             ui.painter().rect_filled(card, radius, palette.surface);
@@ -802,10 +843,40 @@ fn post(
     }
 }
 
+/// Draws a post's caption under `top`, wrapped to `area`'s width.
+fn caption_under(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    caption: &str,
+    area: Rect,
+    top: f32,
+    actions: &mut Vec<Action>,
+) {
+    let mut below = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(Rect::from_min_max(pos2(area.left(), top), area.max))
+            .layout(Layout::top_down(Align::Center)),
+    );
+    let style = crate::markup::Style {
+        size: 14.0,
+        color: palette.text,
+        secondary: palette.secondary,
+        link: palette.link,
+        mention: palette.accent,
+    };
+    let laid = crate::markup::layout(&below, caption, &[], &style, area.width());
+    linked_text(&mut below, &laid, actions);
+}
+
 /// Draws laid-out status text; a click on a link in it opens the link, as
 /// in a message.
 fn linked_text(ui: &mut egui::Ui, laid: &crate::markup::Text, actions: &mut Vec<Action>) {
     let (rect, response) = ui.allocate_exact_size(laid.galley.size(), Sense::click());
+    // Painted text is invisible to screen readers unless its response
+    // carries the plain text.
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), laid.accessible_text())
+    });
     crate::markup::paint(ui, laid, rect.min, Color32::WHITE);
     let link = |pos| super::conversation::link_at_pos(laid, rect.min, pos);
     if response.hover_pos().and_then(link).is_some() {
