@@ -107,15 +107,12 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     );
                     ui.add_space(6.0);
                     ui.add(
-                        egui::Label::new(
-                            RichText::new(crate::i18n::gettext(
+                        crate::bidi::label_widget(ui, RichText::new(crate::i18n::gettext(
                                 locale,
                                 "Finish any unsent messages or recordings before restarting. ZapFast will briefly disconnect, then reconnect automatically.",
                             ))
                             .font(theme::regular(14.0))
-                            .color(palette.secondary),
-                        )
-                        .wrap(),
+                            .color(palette.secondary), egui::TextWrapMode::Wrap),
                     );
                     action = Some((
                         crate::i18n::gettext(locale, "Restart to update"),

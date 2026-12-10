@@ -212,7 +212,7 @@ pub(crate) mod tests {
             let ctx = reading(reader);
             let mut attached = None;
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                ui.label("text");
+                crate::bidi::label(ui, "text");
                 if probe {
                     attached = Some(screen_reader_attached(ui.ctx()));
                 }
