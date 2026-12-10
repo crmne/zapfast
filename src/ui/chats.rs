@@ -3559,10 +3559,10 @@ mod tests {
         };
 
         frame(&mut app, vec![]);
-        let before = ctx
+        let all_rect = ctx
             .data(|data| data.get_temp::<Rect>(filter_chip_id(ChatFilter::All)))
-            .expect("filter chips drawn")
-            .left();
+            .expect("filter chips drawn");
+        let before = all_rect.left();
         assert!(
             ctx.data(|data| {
                 data.get_temp::<Option<Rect>>(widgets::chip_scroll_left_id("chat-filters"))
@@ -3578,12 +3578,21 @@ mod tests {
             })
             .expect("right scroll button appears on overflow");
         assert!(
-            ctx.data(|data| {
+            (right_btn.center().y - all_rect.center().y).abs() <= 2.0,
+            "filter right scroll button ({right_btn:?}) must be vertically centered on the chip row ({all_rect:?})"
+        );
+        let label_right_btn = ctx
+            .data(|data| {
                 data.get_temp::<Option<Rect>>(widgets::chip_scroll_right_id("label-chips"))
                     .flatten()
             })
-            .is_some(),
-            "label row also shows right scroll button on overflow"
+            .expect("label row also shows right scroll button on overflow");
+        let first_label_rect = ctx
+            .data(|data| data.get_temp::<Rect>(super::labels::chip_id("0")))
+            .expect("label chip drawn");
+        assert!(
+            (label_right_btn.center().y - first_label_rect.center().y).abs() <= 2.0,
+            "label right scroll button ({label_right_btn:?}) must be vertically centered on the label row ({first_label_rect:?})"
         );
 
         // Hover then click right button: scrolls right without clicking an underlying chip.
@@ -3612,6 +3621,10 @@ mod tests {
                     .flatten()
             })
             .expect("left scroll button appears once scrolled");
+        assert!(
+            (left_btn.center().y - all_rect.center().y).abs() <= 2.0,
+            "filter left scroll button ({left_btn:?}) must be vertically centered on the chip row ({all_rect:?})"
+        );
 
         // Click left button: returns back to start and hides left button again.
         frame(&mut app, vec![egui::Event::PointerMoved(left_btn.center())]);
@@ -3764,12 +3777,26 @@ mod tests {
                     unit: egui::MouseWheelUnit::Point,
                     delta: vec2(wheel_delta, 0.0),
                     modifiers: egui::Modifiers::NONE,
-                    phase: egui::TouchPhase::Move,
+                    phase: egui::TouchPhase::End,
                     source: egui::MouseWheelSource::Unknown,
                 },
             ],
         );
-        frame(&mut app, vec![]);
+        // Let egui's scroll smoothing settle before starting keyboard navigation.
+        for _ in 0..20 {
+            let prev = ctx
+                .data(|data| data.get_temp::<Rect>(filter_chip_id(ChatFilter::Groups)))
+                .unwrap()
+                .left();
+            frame(&mut app, vec![]);
+            let next = ctx
+                .data(|data| data.get_temp::<Rect>(filter_chip_id(ChatFilter::Groups)))
+                .unwrap()
+                .left();
+            if (next - prev).abs() < 0.01 {
+                break;
+            }
+        }
 
         let groups_before = ctx
             .data(|data| data.get_temp::<Rect>(filter_chip_id(ChatFilter::Groups)))
@@ -3833,7 +3860,7 @@ mod tests {
             .unwrap();
         assert!(
             (favorites_after.left() - favorites_before.left()).abs() < 0.5,
-            "chip already clear of both buttons should retain its scroll position"
+            "chip already clear of both buttons should retain its scroll position (before={favorites_before:?}, after={favorites_after:?}, left_btn={left_btn:?}, right_btn={right_btn_after:?})"
         );
     }
 

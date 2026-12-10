@@ -1450,7 +1450,17 @@ pub fn chip_scroll_controls<R>(
     const FADE_EXTRA: f32 = 12.0;
     const FOCUS_CLEARANCE: f32 = BUTTON_SIZE + BUTTON_INSET + 4.0;
 
-    let rect = row.inner_rect;
+    // `ScrollAreaOutput::inner_rect` keeps the pre-auto-shrink height from
+    // `ScrollArea::begin`, which stretches to the bottom of the panel. Clamp
+    // it to the row's content height so fades and scroll buttons align with
+    // the chips instead of landing behind the list below.
+    let rect = Rect::from_min_size(
+        row.inner_rect.min,
+        vec2(
+            row.inner_rect.width(),
+            row.content_size.y.min(row.inner_rect.height()),
+        ),
+    );
     let current = row.state.clamped_offset().x;
     let max_offset = (row.content_size.x - rect.width()).max(0.0);
     let can_left = current > 0.5;
@@ -1463,20 +1473,31 @@ pub fn chip_scroll_controls<R>(
         data.remove_temp::<Option<Rect>>(chip_scroll_focus_id(id_salt))
             .flatten()
     }) {
-        let safe_left = if can_left {
+        let button_edge = BUTTON_SIZE + BUTTON_INSET;
+        let clear_left = if can_left {
+            rect.left() + button_edge
+        } else {
+            rect.left()
+        };
+        let clear_right = if can_right {
+            rect.right() - button_edge
+        } else {
+            rect.right()
+        };
+        let target_left = if can_left {
             rect.left() + FOCUS_CLEARANCE
         } else {
             rect.left()
         };
-        let safe_right = if can_right {
+        let target_right = if can_right {
             rect.right() - FOCUS_CLEARANCE
         } else {
             rect.right()
         };
-        let next = if chip_rect.left() < safe_left {
-            Some((current + (chip_rect.left() - safe_left)).max(0.0))
-        } else if chip_rect.right() > safe_right {
-            Some((current + (chip_rect.right() - safe_right)).min(max_offset))
+        let next = if chip_rect.left() < clear_left {
+            Some((current + (chip_rect.left() - target_left)).max(0.0))
+        } else if chip_rect.right() > clear_right {
+            Some((current + (chip_rect.right() - target_right)).min(max_offset))
         } else {
             None
         };
