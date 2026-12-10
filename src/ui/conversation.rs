@@ -3327,6 +3327,9 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     let mut first_row: Option<&str> = None;
     let scroll_to_bottom =
         app.scroll_to_bottom && divider.as_ref().is_none_or(|(.., placed)| *placed);
+    // Stuck to the end as the frame starts: whatever the reader did before is
+    // behind them, so reaching the top again takes a move of their own.
+    let stuck_to_end = app.scroll_to_bottom;
     // The message a quote or search result jumped to flashes once in view.
     let jump = app
         .jump_highlight
@@ -4576,6 +4579,20 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     if first_show && pinned && !redo && (output.state.clamped_offset().y - offset).abs() >= 0.5 {
         ui.ctx().request_discard("scrolled to the end");
     }
+    // The reader moved the view this frame, as opposed to the program placing
+    // it (the end, the unread divider, a jump, a page landing above).
+    let moved_now = reader_scrolled
+        || wheel_over_list
+        || carried != 0.0
+        || edge_scrolled_up
+        || pending_scroll.is_some()
+        || key_scroll.is_some();
+    if moved_now {
+        conversation.reader_moved = true;
+    } else if stuck_to_end {
+        conversation.reader_moved = false;
+    }
+    let reader_moved = conversation.reader_moved;
     if reader_scrolled {
         key_scroll = None;
     }
@@ -4668,8 +4685,9 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     let fits = output.content_size.y <= output.inner_rect.height() + 1.0;
     let near_top = output.state.clamped_offset().y < 80.0;
     // Only a transcript the reader scrolled up through is their ask; a short
-    // chat, or one still on its way to the end, is not.
-    let explicit = near_top && !fits && !scroll_to_bottom;
+    // chat, one still on its way to the end, or one the unread divider left
+    // near its top (#1375) is not.
+    let explicit = near_top && !fits && !scroll_to_bottom && reader_moved;
     // A reader reaching the top while an automatic request waits claims it.
     let claim = fetching && explicit && !fetching_explicit;
     if !held_place

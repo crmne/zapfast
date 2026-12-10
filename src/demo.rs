@@ -21552,6 +21552,92 @@ mod tests {
         }
     }
 
+    /// Opening a short chat with unread messages leaves the view on the
+    /// unread divider, near the top: the phone is asked for older messages
+    /// on its own, and that request stays automatic, so a silent phone is
+    /// not reported 30 seconds later (#1375).
+    #[test]
+    fn the_unread_divider_near_the_top_does_not_ask_the_phone_for_the_reader() {
+        let root = tempfile::Builder::new()
+            .prefix("zapfast-demo-")
+            .tempdir()
+            .unwrap();
+        let (mut app, _events) = App::headless(AppDirs::under(root.path()), Settings::default());
+        ROOTS.with(|roots| roots.borrow_mut().push(root));
+        populate(&mut app);
+        let chat = sample_ids()[0].to_owned();
+        app.open_chat = None;
+        for row in &mut app.chats {
+            row.unread = if row.id == chat { 2 } else { 0 };
+        }
+        let conversation = app.conversations.get_mut(&chat).unwrap();
+        conversation.messages.clear();
+        lengthen_chat(&mut app, &chat, 10, "short");
+        let conversation = app.conversations.get_mut(&chat).unwrap();
+        // The archive holds the whole chat; only the phone may have more.
+        conversation.complete = true;
+        conversation.phone_exhausted = false;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        phone_requests(&app);
+        app.actions
+            .push(crate::model::Action::OpenChat(chat.clone()));
+        let mut requests = Vec::new();
+        for _ in 0..6 {
+            frame_with(&mut app, &ctx, Vec::new());
+            requests.extend(phone_requests(&app));
+        }
+        assert!(
+            app.unread_divider
+                .as_ref()
+                .is_some_and(|divider| divider.placed),
+            "the divider placed the view"
+        );
+        let (offset, _) = scroll_metrics(&ctx, &chat);
+        assert!(offset < 80.0, "the view is near the top: {offset}");
+        assert_eq!(requests, [false], "one automatic request for a short chat");
+        assert!(!app.conversations[&chat].phone_explicit);
+    }
+
+    /// The reader going to the top of a chat the archive holds whole asks
+    /// the phone for older messages as theirs, so a silent phone is reported.
+    #[test]
+    fn the_reader_going_to_the_top_asks_the_phone_explicitly() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let chat = sample_ids()[0].to_owned();
+        for row in &mut app.chats {
+            row.unread = 0;
+        }
+        lengthen_chat(&mut app, &chat, 60, "top");
+        let conversation = app.conversations.get_mut(&chat).unwrap();
+        conversation.complete = true;
+        conversation.phone_exhausted = false;
+        render(&mut app, &ctx);
+        assert_eq!(phone_requests(&app), [false; 0], "nothing asked at the end");
+        press_key(&mut app, &ctx, egui::Key::Home, egui::Modifiers::NONE);
+        settle_key_scroll(&mut app, &ctx);
+        let (offset, _) = scroll_metrics(&ctx, &chat);
+        assert!(offset < 80.0, "at the top: {offset}");
+        assert_eq!(phone_requests(&app), [true]);
+        assert!(app.conversations[&chat].phone_explicit);
+    }
+
+    /// Whether each phone-history request sent since the last call was
+    /// the reader's own.
+    fn phone_requests(app: &App) -> Vec<bool> {
+        app.backend
+            .take_demo_commands()
+            .into_iter()
+            .filter_map(|command| match command {
+                crate::backend::Command::FetchOlder { explicit, .. } => Some(explicit),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// A page of older history that lands while the reader is at the top
     /// stays above them: the message they were reading keeps its place
     /// instead of the view jumping up into the new page.

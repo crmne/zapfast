@@ -221,6 +221,11 @@ pub struct Conversation {
     /// transcript can keep it where the reader was looking when the page
     /// lands rather than jumping up to the new rows above it.
     pub(crate) keep_place: Option<String>,
+    /// Whether the reader moved the transcript themselves (wheel, trackpad,
+    /// scroll bar, keys, a drag at its edge) since it last stuck to the end.
+    /// Only then is reaching its top their ask for older messages: the unread
+    /// divider also leaves the view near the top of a short chat (#1375).
+    pub(crate) reader_moved: bool,
 }
 
 /// A keyboard scroll the message list eases through, one instant step per
