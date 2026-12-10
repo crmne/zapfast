@@ -141,6 +141,10 @@ name or description, in the interface language or in English.
 - **Wallpaper**: WhatsApp's light and dark chat wallpaper colours, with or
   without doodles.
 - **Zoom**: interface scale, also `Ctrl+Plus`, `Ctrl+Minus` and `Ctrl+0`.
+  This setting is the only source of the interface zoom: a zoom applied
+  from outside it (egui's own shortcut or gesture, or one inherited from
+  the window) is reset to the setting on the next frame, and the reset is
+  logged.
 - **Language**: the interface language, or **Auto** to follow the system.
   Brazilian Portuguese, European Portuguese, German, Spanish, Italian, French,
   Russian, Simplified Chinese, Traditional Chinese, Turkish, Indonesian,
