@@ -6460,6 +6460,9 @@ const CAROUSEL_GAP: f32 = 8.0;
 
 /// Returns the shared card width, bounded by [`CARD_WIDTH`] and `cap`.
 fn settled_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f32) -> Option<f32> {
+    if matches!(message.content, Content::GroupInvitation { .. }) {
+        return Some(CARD_WIDTH.min(cap));
+    }
     if matches!(
         message.content,
         Content::Location { .. } | Content::LiveLocation { .. }
@@ -8532,6 +8535,7 @@ fn copyable_text(content: &Content) -> Option<String> {
         Content::Text { text, .. } | Content::Interactive { text, .. } => Some(text.clone()),
         Content::Image { caption, .. }
         | Content::Video { caption, .. }
+        | Content::GroupInvitation { caption, .. }
         | Content::Document { caption, .. } => caption.clone(),
         Content::Location {
             latitude,
@@ -8798,6 +8802,7 @@ fn content(
         }),
         Content::Image { caption, .. }
         | Content::Video { caption, .. }
+        | Content::GroupInvitation { caption, .. }
         | Content::Document { caption, .. } => caption.is_some(),
         _ => false,
     };
@@ -9056,6 +9061,36 @@ fn content(
                 actions,
             );
             None
+        }
+        Content::GroupInvitation {
+            name,
+            caption,
+            expires,
+            missing_join_fields,
+        } => {
+            let card = ui.available_width().min(CARD_WIDTH);
+            group_invitation_card(
+                ui,
+                view,
+                message,
+                name.as_deref(),
+                *expires,
+                *missing_join_fields,
+                card,
+                actions,
+            );
+            caption.as_ref().and_then(|caption| {
+                rich_body(
+                    ui,
+                    view,
+                    message,
+                    caption,
+                    card,
+                    Some(reserve),
+                    Some(card),
+                    actions,
+                )
+            })
         }
         Content::Contact {
             display_name,
@@ -10627,6 +10662,109 @@ fn preview_card(
             data.insert_temp(right_clicked_link_id(), url.to_owned());
         });
     }
+}
+
+/// The invitation and its status form an inset card; the optional note belongs to the bubble.
+#[expect(clippy::too_many_arguments)]
+fn group_invitation_card(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    name: Option<&str>,
+    expires: Option<i64>,
+    missing_join_fields: bool,
+    width: f32,
+    actions: &mut Vec<Action>,
+) {
+    use crate::i18n::gettext;
+    let palette = view.palette;
+    let remaining = expires.map(|until| until.saturating_sub(view.now));
+    if let Some(seconds) = remaining.filter(|seconds| *seconds > 0) {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs(seconds.min(86400) as u64));
+    }
+    let expired = remaining.is_some_and(|seconds| seconds <= 0);
+    let unavailable = expires.is_none() || missing_join_fields;
+    let can_preview = !expired
+        && !unavailable
+        && !message.from_me
+        && !message.forwarded
+        && !message.edited
+        && view.chat.kind == crate::model::ChatKind::Direct;
+    ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+        ui.set_width(width);
+        Frame::new()
+            .fill(Color32::from_black_alpha(30))
+            .corner_radius(6)
+            .show(ui, |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                Frame::new().inner_margin(Margin::same(8)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(vec2(42.0, 42.0), Sense::hover());
+                        ui.painter().circle_filled(
+                            rect.center(),
+                            rect.width() / 2.0,
+                            palette.secondary.gamma_multiply(0.55),
+                        );
+                        theme::paint_icon(ui, Icon::Users, rect, 24.0, palette.text);
+                        if ui.is_rect_visible(rect)
+                            && let Some(bytes) = message.thumbnail.as_deref()
+                        {
+                            let uri = thumbnail_uri(ui.ctx(), &message.chat, &message.id, bytes);
+                            paint_cover(ui, uri, rect, rect.width() / 2.0);
+                        }
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            if let Some(name) = name {
+                                widgets::rich_text(ui, name, theme::semibold(15.0), palette.text);
+                            }
+                            theme::text(
+                                ui,
+                                gettext(view.locale, "WhatsApp group invite"),
+                                theme::regular(13.0),
+                                palette.secondary,
+                            );
+                        });
+                    });
+                });
+                if expired || unavailable || can_preview {
+                    Frame::new()
+                        .fill(Color32::from_black_alpha(24))
+                        .corner_radius(CornerRadius {
+                            sw: 6,
+                            se: 6,
+                            ..Default::default()
+                        })
+                        .inner_margin(Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.set_width((width - 16.0).max(1.0));
+                            if can_preview {
+                                if theme::link(
+                                    ui,
+                                    gettext(view.locale, "View invite"),
+                                    theme::medium(13.0),
+                                    palette.link,
+                                )
+                                .clicked()
+                                {
+                                    actions.push(Action::ViewGroupInvitation {
+                                        chat: message.chat.clone(),
+                                        id: message.id.clone(),
+                                    });
+                                }
+                            } else {
+                                let status = if expired {
+                                    gettext(view.locale, "Invite expired")
+                                } else {
+                                    gettext(view.locale, "Invite unavailable")
+                                };
+                                theme::text(ui, status, theme::regular(13.0), palette.secondary);
+                            }
+                        });
+                }
+            });
+    });
 }
 
 /// The inside of a link preview card, a bubble's or the composer's: a

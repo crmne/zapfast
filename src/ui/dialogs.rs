@@ -1226,9 +1226,11 @@ fn join_group(app: &mut App, ui: &mut egui::Ui) {
         InviteState::Joining(info) => (info, true),
     };
     super::widgets::rich_text(ui, &info.subject, theme::semibold(17.0), palette.text);
-    let members = crate::i18n::ngettext(app.locale, "{} member", "{} members", info.members as u32)
-        .replace("{}", &info.members.to_string());
-    ui.label(egui::RichText::new(members).color(palette.secondary));
+    if let Some(count) = info.members {
+        let members = crate::i18n::ngettext(app.locale, "{} member", "{} members", count as u32)
+            .replace("{}", &count.to_string());
+        ui.label(egui::RichText::new(members).color(palette.secondary));
+    }
     if let Some(description) = &info.description {
         ui.add_space(4.0);
         egui::ScrollArea::vertical()
@@ -1237,7 +1239,10 @@ fn join_group(app: &mut App, ui: &mut egui::Ui) {
                 super::widgets::rich_text(ui, description, theme::regular(13.5), palette.text);
             });
     }
-    let member = app.chats.iter().any(|chat| chat.id == info.id);
+    let member = app
+        .chats
+        .iter()
+        .any(|chat| chat.id == info.id && !chat.left);
     if info.approval && !member {
         ui.add_space(4.0);
         theme::paragraph(

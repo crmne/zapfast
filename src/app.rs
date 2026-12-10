@@ -351,6 +351,7 @@ pub(crate) fn can_select(content: &Content) -> bool {
         Content::Revoked
             | Content::PhoneOnly { .. }
             | Content::Unsupported { .. }
+            | Content::GroupInvitation { .. }
             | Content::Poll { .. }
             | Content::Interactive { .. }
             | Content::Call { .. }
@@ -5167,25 +5168,31 @@ impl App {
                     });
                 }
             }
-            Event::InvitePreview { code, result } => {
+            Event::InvitePreview { target, result } => {
                 use crate::model::InviteState;
-                if let Some(invite) = self.invite.as_mut().filter(|invite| invite.code == code) {
+                if live
+                    && let Some(invite) = self
+                        .invite
+                        .as_mut()
+                        .filter(|invite| invite.target == target)
+                {
                     invite.state = match result {
                         Ok(info) => InviteState::Ready(info),
                         Err(error) => InviteState::Failed(error),
                     };
                 }
             }
-            Event::InviteJoined { code, result } => {
-                if self
-                    .invite
-                    .as_ref()
-                    .is_some_and(|invite| invite.code == code)
+            Event::InviteJoined { target, result } => {
+                if live
+                    && self
+                        .invite
+                        .as_ref()
+                        .is_some_and(|invite| invite.target == target)
                 {
                     match result {
                         Ok((id, pending)) => {
                             self.invite = None;
-                            if live && self.dialog == Some(Dialog::JoinGroup) {
+                            if self.dialog == Some(Dialog::JoinGroup) {
                                 self.dialog = None;
                             }
                             if pending {
@@ -5193,7 +5200,7 @@ impl App {
                                     self.locale,
                                     "Request sent. An admin must approve it before you join.",
                                 ));
-                            } else if live {
+                            } else {
                                 self.actions.push(Action::OpenChat(id));
                             }
                         }
@@ -8826,12 +8833,7 @@ impl App {
                         ));
                     }
                 } else if let Some(code) = crate::safety::group_invite_code(&url) {
-                    self.invite = Some(crate::model::GroupInvite {
-                        code: code.clone(),
-                        state: crate::model::InviteState::Loading,
-                    });
-                    self.dialog = Some(Dialog::JoinGroup);
-                    self.backend.send(Command::PreviewInvite(code));
+                    self.preview_group_invite(crate::model::InviteTarget::Link(code));
                 } else if let Some(url) = crate::safety::external_url(&url) {
                     ctx.open_url(egui::OpenUrl::new_tab(url));
                 } else {
@@ -10084,22 +10086,25 @@ impl App {
                     self.account_mut().mark_settings_dirty();
                 }
             }
+            Action::ViewGroupInvitation { chat, id } => {
+                self.preview_group_invite(crate::model::InviteTarget::Message { chat, id });
+            }
             Action::JoinGroup => {
                 use crate::model::InviteState;
                 let ready = self.invite.as_ref().and_then(|invite| match &invite.state {
                     InviteState::Ready(info) => {
-                        Some((info.id.clone(), invite.code.clone(), info.clone()))
+                        Some((info.id.clone(), invite.target.clone(), info.clone()))
                     }
                     _ => None,
                 });
-                if let Some((id, code, info)) = ready {
-                    if self.chats.iter().any(|chat| chat.id == id) {
+                if let Some((id, target, info)) = ready {
+                    if self.chats.iter().any(|chat| chat.id == id && !chat.left) {
                         self.invite = None;
                         self.dialog = None;
                         self.actions.push(Action::OpenChat(id));
                     } else if let Some(invite) = self.invite.as_mut() {
                         invite.state = InviteState::Joining(info);
-                        self.backend.send(Command::JoinInvite(code));
+                        self.backend.send(Command::JoinInvite(target));
                     }
                 }
             }
@@ -11108,6 +11113,15 @@ impl App {
                 }
             }
         }
+    }
+
+    fn preview_group_invite(&mut self, target: crate::model::InviteTarget) {
+        self.invite = Some(crate::model::GroupInvite {
+            target: target.clone(),
+            state: crate::model::InviteState::Loading,
+        });
+        self.dialog = Some(Dialog::JoinGroup);
+        self.backend.send(Command::PreviewInvite(target));
     }
 
     /// WhatsApp answered for a group's invite link: the panel's row shows
@@ -21550,13 +21564,13 @@ mod tests {
         assert_eq!(app.dialog, Some(Dialog::JoinGroup));
         assert!(matches!(
             commands.try_recv(),
-            Ok(Command::PreviewInvite(code)) if code == "AbCdEf1234567890XyZ"
+            Ok(Command::PreviewInvite(crate::model::InviteTarget::Link(code))) if code == "AbCdEf1234567890XyZ"
         ));
         let info = InviteInfo {
             id: "1@g.us".into(),
             subject: "Club".into(),
             description: None,
-            members: 3,
+            members: Some(3),
             approval: false,
         };
         app.invite.as_mut().unwrap().state = InviteState::Ready(info);
@@ -21569,6 +21583,76 @@ mod tests {
         // A second click while joining sends nothing more.
         app.apply(Action::JoinGroup, &ctx);
         assert!(commands.try_recv().is_err());
+    }
+
+    #[test]
+    fn switching_accounts_discards_the_old_invite_and_its_late_result() {
+        use crate::model::{InviteState, InviteTarget};
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _commands) = two_accounts(directory.path());
+        let (backend, _first_commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        let target = InviteTarget::Link("sample-invite".into());
+        app.preview_group_invite(target.clone());
+        app.switch_account(&AccountId::parse("2").unwrap());
+        assert!(app.invite.is_none() && app.dialog.is_none());
+        app.preview_group_invite(target.clone());
+        events
+            .send(Event::InvitePreview {
+                target: target.clone(),
+                result: Err("old result".into()),
+            })
+            .unwrap();
+        events
+            .send(Event::InviteJoined {
+                target,
+                result: Ok(("123@g.us".into(), false)),
+            })
+            .unwrap();
+        app.handle_events();
+        assert_eq!(app.dialog, Some(Dialog::JoinGroup));
+        assert!(matches!(
+            app.invite.as_ref().unwrap().state,
+            InviteState::Loading
+        ));
+    }
+
+    #[test]
+    fn private_group_invite_joins_only_the_previewed_message_after_confirmation() {
+        use crate::model::{InviteInfo, InviteState, InviteTarget};
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let chat = "44@s.whatsapp.net".to_owned();
+        let id = "sample-invite".to_owned();
+        let target = InviteTarget::Message {
+            chat: chat.clone(),
+            id: id.clone(),
+        };
+        let ctx = egui::Context::default();
+        app.apply(Action::ViewGroupInvitation { chat, id }, &ctx);
+        assert!(matches!(commands.try_recv(), Ok(Command::PreviewInvite(t)) if t == target));
+        app.apply(Action::JoinGroup, &ctx);
+        assert!(commands.try_recv().is_err());
+        let preview = || Event::InvitePreview {
+            target: target.clone(),
+            result: Ok(InviteInfo {
+                id: "11@g.us".into(),
+                subject: "Sample group".into(),
+                description: None,
+                members: None,
+                approval: false,
+            }),
+        };
+        app.apply_backend_event(preview(), false);
+        assert!(matches!(
+            app.invite.as_ref().unwrap().state,
+            InviteState::Loading
+        ));
+        app.apply_backend_event(preview(), true);
+        assert!(commands.try_recv().is_err());
+        app.apply(Action::JoinGroup, &ctx);
+        assert!(matches!(commands.try_recv(), Ok(Command::JoinInvite(t)) if t == target));
     }
 
     /// Create sends the draft once; WhatsApp's answer opens the group and
@@ -28964,8 +29048,10 @@ mod app_lock_tests {
         try_password(&mut app, &ctx, PASSWORD);
 
         assert_eq!(
-            app.invite.as_ref().map(|invite| invite.code.as_str()),
-            Some("AbCdEf1234567890XyZ"),
+            app.invite.as_ref().map(|invite| &invite.target),
+            Some(&crate::model::InviteTarget::Link(
+                "AbCdEf1234567890XyZ".into()
+            )),
             "the unlock shows the invite"
         );
         assert!(app.app_lock.deferred.is_empty(), "and forgets it");
@@ -29009,8 +29095,10 @@ mod app_lock_tests {
         try_password(&mut app, &ctx, PASSWORD);
         assert_eq!(app.open_chat.as_deref(), Some(CHAT));
         assert_eq!(
-            app.invite.as_ref().map(|invite| invite.code.as_str()),
-            Some("AbCdEf1234567890XyZ")
+            app.invite.as_ref().map(|invite| &invite.target),
+            Some(&crate::model::InviteTarget::Link(
+                "AbCdEf1234567890XyZ".into()
+            ))
         );
         assert!(
             app.dialog == Some(Dialog::JoinGroup),
