@@ -5098,8 +5098,10 @@ impl App {
                     conversation.phone_misses = (conversation.phone_misses + 1).min(7);
                 }
                 conversation.phone_delivered = false;
-                // Page the archive again after phone history arrives.
-                conversation.complete = false;
+                // Page the archive again after phone history arrives. An
+                // empty chat has nothing to page, and keeping it complete
+                // keeps its chip and the link that retries the phone (#842).
+                conversation.complete = !conversation.messages.is_empty();
             }
             Event::ReceiptsPrivacy { disabled } => self.account_receipts_off = disabled,
             Event::AccountPrivacy { values, failed } => {
@@ -17134,6 +17136,7 @@ mod tests {
         let chat = "peer@s.whatsapp.net";
         {
             let conversation = app.conversations.entry(chat.into()).or_default();
+            conversation.merge(vec![message(chat, "m1", 100)], false);
             conversation.fetching_phone = true;
             conversation.phone_misses = 2;
             conversation.complete = true;
@@ -17176,6 +17179,44 @@ mod tests {
         assert!(conversation.phone_exhausted);
         assert!(!conversation.complete);
         assert!(!conversation.fetching_phone);
+    }
+
+    /// A phone request for an empty chat that fails leaves nothing to page:
+    /// the chat stays complete, so its chip and the link that retries the
+    /// phone are reachable again once the cooldown passes (#842).
+    #[test]
+    fn a_failed_phone_request_keeps_an_empty_chat_retryable() {
+        let mut app = app();
+        let (backend, events) = Backend::detached();
+        app.backend = backend;
+        let chat = "empty@s.whatsapp.net";
+        {
+            let conversation = app.conversations.entry(chat.into()).or_default();
+            conversation.complete = true;
+            conversation.fetching_phone = true;
+            conversation.phone_explicit = true;
+        }
+
+        events
+            .send(Event::OlderFetched {
+                chat: chat.into(),
+                more: true,
+                silent: false,
+            })
+            .unwrap();
+        app.handle_events();
+
+        let conversation = app.conversations.get(chat).expect("the chat");
+        assert!(
+            conversation.complete,
+            "an empty chat has nothing to page, so the link stays reachable"
+        );
+        assert!(!conversation.fetching_phone);
+        assert_eq!(conversation.phone_misses, 1);
+        assert!(
+            conversation.phone_waiting(),
+            "the retry waits out the phone's cooldown"
+        );
     }
 
     #[test]
