@@ -22,6 +22,9 @@ use crate::backend::Waker;
 
 /// Longest side of a decoded frame in pixels: about twice the widest bubble.
 const MAX_SIDE: u32 = 720;
+/// Automatic starts remembered, so a video seen again is not started again
+/// by itself. Far more than one run shows; the oldest is forgotten.
+const AUTO_STARTED_REMEMBERED: usize = 256;
 /// Longest side of a frame while the video covers the window.
 const EXPANDED_SIDE: u32 = 1920;
 /// Frames decoded ahead of the clock.
@@ -676,10 +679,10 @@ pub struct Player {
     audible: bool,
     /// When the playing video's message was last drawn on screen.
     seen: Cell<Instant>,
-    /// The post whose video was last started automatically. Kept apart from
-    /// the session so a decoder that refuses one is not started again on
-    /// every frame, only when the person clicks it.
-    auto: RefCell<Option<String>>,
+    /// The posts whose videos were started automatically, oldest first. Kept
+    /// apart from the session so a decoder that refuses one is not started
+    /// again, only when the person clicks it.
+    auto: RefCell<Vec<String>>,
     /// Longest side frames are decoded to: larger while the video covers
     /// the window.
     side: u32,
@@ -703,7 +706,7 @@ impl Player {
             muted: false,
             audible: true,
             seen: Cell::new(Instant::now()),
-            auto: RefCell::new(None),
+            auto: RefCell::new(Vec::new()),
             side: MAX_SIDE,
             speed: 1.0,
         }
@@ -933,15 +936,19 @@ impl Player {
 
     /// Whether `message`'s video was already started automatically once.
     pub fn auto_started(&self, message: &str) -> bool {
-        self.auto.borrow().as_deref() == Some(message)
+        self.auto.borrow().iter().any(|started| started == message)
     }
 
     /// Records that `message`'s video was started automatically.
     pub fn mark_auto_started(&self, message: &str) {
         let mut auto = self.auto.borrow_mut();
-        if auto.as_deref() != Some(message) {
-            *auto = Some(message.to_owned());
+        if auto.iter().any(|started| started == message) {
+            return;
         }
+        if auto.len() == AUTO_STARTED_REMEMBERED {
+            auto.remove(0);
+        }
+        auto.push(message.to_owned());
     }
 
     /// Records that `message` was drawn on screen. A playing video that
@@ -1587,16 +1594,19 @@ mod tests {
     }
 
     #[test]
-    fn an_automatic_start_is_remembered_after_its_session_goes_away() {
+    fn an_automatic_start_is_remembered_after_another_video_and_a_stop() {
         let mut player = Player::new(Waker::default());
-        assert!(!player.auto_started("clip"));
-        player.mark_auto_started("clip");
-        assert!(player.auto_started("clip"));
-        assert!(!player.auto_started("other"));
-        // A refused decode clears the session, not the attempt.
+        assert!(!player.auto_started("a"));
+        player.mark_auto_started("a");
+        player.mark_auto_started("b");
+        assert!(player.auto_started("a"), "an earlier post is not forgotten");
+        assert!(player.auto_started("b"));
+        assert!(!player.auto_started("c"));
+        // A refused decode clears the session, not the attempts.
         player.stop();
         assert!(player.message().is_none());
-        assert!(player.auto_started("clip"));
+        assert!(player.auto_started("a"));
+        assert!(player.auto_started("b"));
     }
 
     #[test]
