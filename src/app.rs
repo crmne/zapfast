@@ -4471,6 +4471,16 @@ impl App {
                 {
                     self.backend.send(Command::LoadCallLog);
                 }
+                if !older && let Some(typers) = self.typing.get_mut(&chat) {
+                    typers.retain(|(who, _, _)| {
+                        !messages
+                            .iter()
+                            .any(|message| !message.from_me && message.sender == *who)
+                    });
+                    if typers.is_empty() {
+                        self.typing.remove(&chat);
+                    }
+                }
                 let conversation = self.conversations.entry(chat.clone()).or_default();
                 let was_empty = conversation.messages.is_empty();
                 let messages_empty = messages.is_empty();
