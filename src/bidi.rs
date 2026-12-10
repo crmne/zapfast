@@ -37,7 +37,22 @@ pub fn layout_editor(
     wrap: f32,
     multiline: bool,
 ) -> (Arc<Galley>, Vec<(usize, usize, String)>) {
-    let (mut job, clusters) = crate::emoji::editor_job(text, format);
+    let (job, clusters) = crate::emoji::editor_job(text, format);
+    (
+        layout_editor_job(ui, job, format, wrap, multiline),
+        clusters,
+    )
+}
+
+/// Lays out an editor job built by [`crate::emoji::editor_job`], whose
+/// sections may since have been restyled.
+pub fn layout_editor_job(
+    ui: &egui::Ui,
+    mut job: egui::text::LayoutJob,
+    format: &TextFormat,
+    wrap: f32,
+    multiline: bool,
+) -> Arc<Galley> {
     job.wrap.max_width = wrap;
     job.break_on_newline = multiline;
     job.keep_trailing_whitespace = true;
@@ -47,8 +62,7 @@ pub fn layout_editor(
             section.format.line_height = Some(line_height);
         }
     }
-    let galley = fastframe_ui::bidi::reorder(ui.fonts_mut(|fonts| fonts.layout_job(job)));
-    (galley, clusters)
+    fastframe_ui::bidi::reorder(ui.fonts_mut(|fonts| fonts.layout_job(job)))
 }
 
 /// Places each line of `galley` in visual order and records logical caret
