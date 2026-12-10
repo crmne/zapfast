@@ -1,8 +1,9 @@
 //! The worker side of the account status ("story") updates.
 //!
 //! Incoming posts are filed in the archive `statuses` table, with their own
-//! protobuf so pictures can be downloaded again, and their pictures download
-//! into the media cache, like any attachment. Outgoing posts go through the
+//! protobuf so their media can be downloaded again. Pictures download into
+//! the media cache on arrival, like any attachment; a video once the viewer
+//! shows its post. Outgoing posts go through the
 //! protocol library status API, to the audience the phone's privacy setting
 //! names, and never to a wider one.
 
@@ -18,6 +19,51 @@ enum NoAudience {
     /// The deny list names a privacy id whose number this account does not
     /// know, so the saved contact it is cannot be left out.
     Unmatched,
+}
+
+/// What a status post downloads: its picture or its video.
+enum StatusMedia {
+    Image(wa::message::ImageMessage),
+    Video(wa::message::VideoMessage),
+}
+
+impl StatusMedia {
+    /// The post's picture or video, if it has one. A round video (PTV) is a
+    /// video too, as the worker classifies it.
+    fn of(base: &wa::Message) -> Option<Self> {
+        if let Some(image) = base.image_message.as_option() {
+            Some(Self::Image(image.clone()))
+        } else {
+            base.video_message
+                .as_option()
+                .or(base.ptv_message.as_option())
+                .map(|video| Self::Video(video.clone()))
+        }
+    }
+
+    fn downloadable(&self) -> &dyn Downloadable {
+        match self {
+            Self::Image(image) => image,
+            Self::Video(video) => video,
+        }
+    }
+
+    fn mime(&self) -> String {
+        match self {
+            Self::Image(image) => image.mimetype.clone(),
+            Self::Video(video) => video.mimetype.clone(),
+        }
+        .unwrap_or_default()
+    }
+
+    /// A picture downloads on its own, under the automatic limit; a video
+    /// only once the person opens the post, like a clip clicked in a chat.
+    fn limit(&self) -> u64 {
+        match self {
+            Self::Image(_) => ATTACHMENT_DOWNLOAD_LIMIT,
+            Self::Video(_) => u64::MAX,
+        }
+    }
 }
 
 /// The people a status goes to for one known audience mode: a restricted
@@ -143,21 +189,18 @@ impl Worker {
         {
             log::warn!("could not store a status update's raw message: {error}");
         }
-        // A status picture downloads like any attachment, into the cache.
+        // A status picture downloads like any attachment, into the cache. A
+        // video waits until the viewer reaches it: clips are larger, and most
+        // are never opened.
         if !already_downloaded && let Some(image) = base.image_message.as_option() {
-            self.download_status_image(&status.id, &sender, image.clone());
+            self.download_status_media(&status.id, &sender, StatusMedia::Image(image.clone()));
         }
         self.emit_statuses();
     }
 
-    /// Downloads a status picture into the media cache, once at a time per
-    /// status.
-    pub(super) fn download_status_image(
-        &mut self,
-        id: &str,
-        sender: &str,
-        image: wa::message::ImageMessage,
-    ) {
+    /// Downloads a status picture or video into the media cache, once at a
+    /// time per status.
+    fn download_status_media(&mut self, id: &str, sender: &str, media: StatusMedia) {
         if !self.status_downloads.insert(id.to_owned()) {
             return;
         }
@@ -165,6 +208,7 @@ impl Worker {
             // Offline: the viewer offers Try again, as for a failed download.
             self.status_downloads.remove(id);
             let _ = self.archive.set_status_download_failed(id, true);
+            self.emit_statuses();
             return;
         };
         let dir = self.dirs.media_cache_dir();
@@ -173,11 +217,10 @@ impl Worker {
         let sender = sender.to_owned();
         let session = self.account_session;
         tokio::spawn(async move {
-            let mime = image.mimetype.clone().unwrap_or_default();
-            let path = media_path(&dir, &sender, &id, &mime, None);
+            let path = media_path(&dir, &sender, &id, &media.mime(), None);
             let result = with_attachment_deadline(
-                attachment_deadline(image.file_length),
-                download_attachment(&client, &image, &dir, &path, ATTACHMENT_DOWNLOAD_LIMIT),
+                attachment_deadline(media.downloadable().file_length()),
+                download_attachment(&client, media.downloadable(), &dir, &path, media.limit()),
             )
             .await;
             let _ = commands.send(Command::StatusDownloaded {
@@ -188,42 +231,43 @@ impl Worker {
         });
     }
 
-    /// Downloads a status picture again from the post's stored protobuf, for
+    /// Downloads a status's picture or video from the post's stored
+    /// protobuf: a video once the viewer shows it, and either one again after
     /// a failed download or one the media cache has lost.
-    pub(super) fn retry_status_image(&mut self, id: String) {
+    pub(super) fn fetch_status_media(&mut self, id: String) {
         let Some(status) = self.archive.status(&id).ok().flatten() else {
             return;
         };
-        let image = self
+        let media = self
             .archive
             .status_raw(&id)
             .ok()
             .flatten()
             .and_then(|raw| wa::Message::decode_from_slice(&raw).ok())
-            .and_then(|message| {
-                message
-                    .get_base_message()
-                    .image_message
-                    .as_option()
-                    .cloned()
-            });
-        let Some(image) = image else {
+            .and_then(|message| StatusMedia::of(message.get_base_message()));
+        let Some(media) = media else {
+            // A post whose media cannot be read now offers Try again rather
+            // than waiting on a download that never started.
+            let _ = self.archive.set_status_download_failed(&id, true);
+            self.emit_statuses();
             return;
         };
         let sender = status.sender.clone();
-        self.download_status_image(&id, &sender, image);
+        self.download_status_media(&id, &sender, media);
     }
 
-    /// Files a downloaded status picture, or records that it failed.
+    /// Files a downloaded status picture or video, or records that it failed.
     pub(super) fn status_downloaded(&mut self, id: String, result: Result<PathBuf, String>) {
         self.status_downloads.remove(&id);
         match result {
             Ok(path) => {
-                let _ = self.archive.set_status_media_path(&id, &path);
-                let _ = self.archive.set_status_download_failed(&id, false);
+                // A file the archive does not name is not downloaded: the viewer
+                // would wait on it forever, so it offers Try again instead.
+                let filed = self.archive.set_status_media_path(&id, &path).is_ok();
+                let _ = self.archive.set_status_download_failed(&id, !filed);
             }
             Err(error) => {
-                log::debug!("status picture not downloaded: {error}");
+                log::debug!("status media not downloaded: {error}");
                 let _ = self.archive.set_status_download_failed(&id, true);
             }
         }
@@ -503,6 +547,84 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A post's picture downloads under the automatic limit and its video
+    /// as one the person asked for; a text post has nothing to download.
+    #[test]
+    fn a_status_downloads_its_picture_or_video() {
+        let mut image = wa::message::ImageMessage::default();
+        image.mimetype = Some("image/jpeg".into());
+        let mut picture = wa::Message::default();
+        picture.image_message = MessageField::some(image);
+        let media = StatusMedia::of(&picture).expect("a picture");
+        assert_eq!(media.mime(), "image/jpeg");
+        assert_eq!(media.limit(), ATTACHMENT_DOWNLOAD_LIMIT);
+
+        let mut clip = wa::message::VideoMessage::default();
+        clip.mimetype = Some("video/mp4".into());
+        let mut video = wa::Message::default();
+        video.video_message = MessageField::some(clip);
+        let media = StatusMedia::of(&video).expect("a video");
+        assert_eq!(media.mime(), "video/mp4");
+        assert_eq!(media.limit(), u64::MAX);
+
+        // A round video is classified as a video, so it downloads as one.
+        let mut round = wa::message::VideoMessage::default();
+        round.mimetype = Some("video/mp4".into());
+        let mut note = wa::Message::default();
+        note.ptv_message = MessageField::some(round);
+        let media = StatusMedia::of(&note).expect("a round video");
+        assert!(matches!(media, StatusMedia::Video(_)));
+
+        assert!(StatusMedia::of(&wa::Message::default()).is_none());
+    }
+
+    /// A post whose stored protobuf cannot be read offers Try again, instead
+    /// of leaving the viewer on a download that never started.
+    #[test]
+    fn a_status_whose_media_cannot_be_read_offers_try_again() {
+        let (mut worker, events, _commands, _wa) = super::super::receipt_tests::worker();
+        let status = StatusUpdate {
+            id: "status-video".into(),
+            sender: "1@s.whatsapp.net".into(),
+            sender_name: None,
+            timestamp: crate::util::now(),
+            from_me: false,
+            content: crate::model::Content::Video {
+                caption: None,
+                media: crate::model::Media {
+                    mime: "video/mp4".into(),
+                    size: 10,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path: None,
+                    state: Default::default(),
+                },
+                seconds: Some(4),
+                gif: false,
+                note: false,
+            },
+            background: None,
+            viewed: false,
+            download_failed: false,
+        };
+        // Filed without its protobuf, so there is nothing to download from.
+        worker.archive.put_status(&status).expect("stored");
+        worker.fetch_status_media("status-video".into());
+        let stored = worker
+            .archive
+            .status("status-video")
+            .expect("read")
+            .expect("there");
+        assert!(stored.download_failed, "the viewer offers Try again");
+        let told = events.try_iter().any(|event| {
+            matches!(&event, Event::Statuses(statuses)
+                if statuses.iter().any(|status| status.id == "status-video" && status.download_failed))
+        });
+        assert!(told, "the window hears it");
+        assert!(worker.status_downloads.is_empty(), "nothing is in flight");
+    }
 
     fn jid(id: &str) -> Jid {
         id.parse().expect("a jid")

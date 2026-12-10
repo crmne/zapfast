@@ -614,8 +614,10 @@ pub enum Command {
         sender: String,
         receipts: bool,
     },
-    /// Downloads a status picture again from the post's stored protobuf.
-    RetryStatusImage {
+    /// Downloads a status's picture or video from the post's stored
+    /// protobuf: a video once the viewer shows it, either one again after a
+    /// failure.
+    FetchStatusMedia {
         id: String,
     },
     /// Internal: a status we posted went out, under `session`.
@@ -626,8 +628,8 @@ pub enum Command {
         content: Content,
         background: Option<u32>,
     },
-    /// Internal: a status picture finished downloading, or failed, under
-    /// `session`.
+    /// Internal: a status picture or video finished downloading, or failed,
+    /// under `session`.
     StatusDownloaded {
         session: u64,
         id: String,
