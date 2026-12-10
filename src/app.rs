@@ -4063,6 +4063,50 @@ impl App {
         })
     }
 
+    /// Ends a sender's typing state: only theirs in a group, every state in a
+    /// direct chat, where only the contact can be typing and their id may
+    /// arrive in another form (a privacy id) than the message's.
+    fn end_typing(&mut self, chat: &str, sender: &str) {
+        let group = self.chat(chat).is_some_and(Chat::is_group);
+        if let Some(typers) = self.typing.get_mut(chat) {
+            if group {
+                typers.retain(|(who, _, _)| who != sender);
+            } else {
+                typers.clear();
+            }
+        }
+    }
+
+    /// Moves typing state saved under a privacy id to the phone number once
+    /// the mapping is learned, so the dots end with the next message instead
+    /// of waiting for `TYPING_TIMEOUT`.
+    fn rekey_typing(&mut self, from: &str, to: &str) {
+        if from == to {
+            return;
+        }
+        // A direct chat is keyed by the id too.
+        if let Some(typers) = self.typing.remove(from) {
+            self.typing.entry(to.to_owned()).or_default().extend(typers);
+        }
+        for typers in self.typing.values_mut() {
+            for (who, _, _) in typers.iter_mut() {
+                if who == from {
+                    *who = to.to_owned();
+                }
+            }
+            // Renaming can leave two entries of one sender: keep the newest.
+            let mut kept: Vec<(String, crate::model::ChatActivity, Instant)> = Vec::new();
+            for typer in typers.drain(..) {
+                match kept.iter_mut().find(|(who, _, _)| *who == typer.0) {
+                    Some(existing) if existing.2 < typer.2 => *existing = typer,
+                    Some(_) => {}
+                    None => kept.push(typer),
+                }
+            }
+            *typers = kept;
+        }
+    }
+
     /// Active typers and voice recorders in a chat, with their display names.
     pub fn typing_in(&self, chat: &str) -> Vec<(String, String, crate::model::ChatActivity)> {
         self.typing
@@ -4157,6 +4201,7 @@ impl App {
                 chats,
                 state,
             } => {
+                self.rekey_typing(&from, &to);
                 if !self.events_hidden
                     && let Some(Dialog::ConfirmBlock { chat, .. }) = &mut self.dialog
                     && chat == &from
@@ -4597,18 +4642,8 @@ impl App {
             Event::Incoming { chat, message } => {
                 // A message ends its sender's typing state. WhatsApp stops the
                 // indicator when one is sent, but that pause can be lost, and
-                // the dots would otherwise stay up until `TYPING_TIMEOUT`. In a
-                // one-to-one chat the only possible typer is the contact,
-                // whose id may arrive in another form (a privacy id) than the
-                // message's. In a group, only the sender's state ends.
-                let group = self.chat(&chat).is_some_and(Chat::is_group);
-                if let Some(typers) = self.typing.get_mut(&chat) {
-                    if group {
-                        typers.retain(|(who, _, _)| who != &message.sender);
-                    } else {
-                        typers.clear();
-                    }
-                }
+                // the dots would otherwise stay up until `TYPING_TIMEOUT`.
+                self.end_typing(&chat, &message.sender);
                 self.maybe_notify(&chat, &message);
             }
             Event::Picked {
@@ -4806,13 +4841,14 @@ impl App {
                 chat,
                 sender,
                 activity,
-            } => {
-                let typers = self.typing.entry(chat).or_default();
-                typers.retain(|(who, _, _)| *who != sender);
-                if let Some(activity) = activity {
+            } => match activity {
+                Some(activity) => {
+                    let typers = self.typing.entry(chat).or_default();
+                    typers.retain(|(who, _, _)| *who != sender);
                     typers.push((sender, activity, Instant::now()));
                 }
-            }
+                None => self.end_typing(&chat, &sender),
+            },
             Event::Presence {
                 id,
                 online,
@@ -14031,6 +14067,47 @@ mod tests {
         let typers = app.typing_in(group);
         assert_eq!(typers.len(), 1);
         assert_eq!(typers[0].0, grace);
+    }
+
+    /// A group chatstate that arrived under an unknown privacy id is renamed
+    /// to the phone number when the next message teaches the mapping, so that
+    /// message still ends the dots instead of leaving them until the timeout.
+    #[test]
+    fn a_learned_mapping_renames_typing_before_the_message_ends_it() {
+        let mut app = app();
+        let group = "123-456@g.us";
+        let (lid, pn) = ("200000000000001@lid", "15550000000@s.whatsapp.net");
+        app.chats.push(Chat::new(group.into(), "Club".into()));
+        app.apply_backend_event(
+            Event::Typing {
+                chat: group.into(),
+                sender: lid.into(),
+                activity: Some(crate::model::ChatActivity::Typing),
+            },
+            true,
+        );
+        assert_eq!(app.typing_in(group)[0].0, lid);
+        // The worker learns the pair from the message's sender_alt and says so.
+        app.apply_backend_event(
+            Event::BlocklistMapped {
+                from: lid.into(),
+                to: pn.into(),
+                chats: app.chats.clone(),
+                state: app.blocklist.clone(),
+            },
+            true,
+        );
+        assert_eq!(app.typing_in(group)[0].0, pn);
+        let mut sent = message(group, "m1", 1);
+        sent.sender = pn.into();
+        app.apply_backend_event(
+            Event::Incoming {
+                chat: group.into(),
+                message: Box::new(sent),
+            },
+            true,
+        );
+        assert!(app.typing_in(group).is_empty(), "the message ends the dots");
     }
 
     #[test]

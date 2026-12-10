@@ -6805,6 +6805,16 @@ impl Worker {
             .flatten()
             .unwrap_or(message);
         self.polish(&mut stored);
+        // A live message ends its sender's typing state even when the phone
+        // already read it: `Event::Incoming` only goes out for unread ones,
+        // so this rides on the typing event the interface already handles.
+        if is_new && !stored.from_me && !self.syncing {
+            self.emit(Event::Typing {
+                chat: chat.clone(),
+                sender: stored.sender.clone(),
+                activity: None,
+            });
+        }
         // Notify only for live incoming messages, not history replay.
         let incoming = (unread && !self.syncing).then(|| stored.clone());
         self.emit(Event::Messages {
@@ -26274,6 +26284,29 @@ mod receipt_tests {
                 .timestamp,
             140
         );
+    }
+
+    /// A message the phone already read still ends its sender's typing
+    /// state: the cleanup rides on the typing event, not on the notification
+    /// one, which is skipped for a read message.
+    #[test]
+    fn a_read_message_still_ends_its_senders_typing_state() {
+        let (mut worker, events, _inbox, _wa) = worker();
+        worker.store_message(own_message("reply", 200), None, None);
+        while events.try_recv().is_ok() {}
+        worker.store_message(incoming("late", 150), None, None);
+        let ended: Vec<String> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Typing {
+                    sender,
+                    activity: None,
+                    ..
+                } => Some(sender),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ended, vec![PEER.to_owned()]);
     }
 
     #[test]
