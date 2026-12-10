@@ -3645,7 +3645,6 @@ fn saved_name(name: Option<String>) -> Option<String> {
     name.filter(|name| !crate::model::is_number_only(name))
 }
 
-/// Reads one `statuses` row.
 /// The file a status post downloads: its picture or its video.
 fn status_media(content: &Content) -> Option<&Media> {
     match content {
@@ -3661,6 +3660,7 @@ fn status_media_mut(content: &mut Content) -> Option<&mut Media> {
     }
 }
 
+/// Reads one `statuses` row.
 fn status_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StatusUpdate> {
     let content: String = row.get(5)?;
     Ok(StatusUpdate {

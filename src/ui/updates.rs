@@ -816,9 +816,6 @@ fn missing(
     }
 }
 
-/// A downloaded video status, played by the chats' video player: it starts
-/// on its own when its post is reached, a click on it pauses or plays it,
-/// and the chats' controls run along its bottom.
 /// The narrowest bar that holds the video's play button, time, seek track,
 /// speed and sound without overlapping.
 const CONTROLS_MIN_WIDTH: f32 = 240.0;
@@ -846,6 +843,9 @@ struct ClipArea {
     controls: Rect,
 }
 
+/// A downloaded video status, played by the chats' video player: it starts
+/// on its own when its post is reached, a click on it pauses or plays it,
+/// and the chats' controls run along its bottom.
 fn clip(
     app: &App,
     ui: &mut egui::Ui,

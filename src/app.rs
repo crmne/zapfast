@@ -2147,6 +2147,7 @@ impl App {
         self.player.stop();
         self.video.stop();
         self.video_chat = None;
+        self.video_status = None;
         self.video_wanted = None;
         self.motion_playing = None;
         self.voice_chat = None;
@@ -11826,9 +11827,11 @@ impl App {
             self.viewer_media_chat = None;
             self.viewer_media_state.clear();
         }
-        // Larger frames while the viewer shows the clip, the bubble's size
-        // otherwise. Only a clip on the viewer plays while it is open.
-        self.video.set_expanded(self.image_preview.is_some());
+        // Larger frames while the viewer or a status card shows the clip,
+        // the bubble's size otherwise. Only a clip on the viewer plays while
+        // it is open.
+        self.video
+            .set_expanded(self.image_preview.is_some() || status_video);
         if let Some(crate::video::Notice::Unsupported(path)) = self.video.poll(ctx) {
             self.toast(crate::i18n::gettext(
                 self.locale,
@@ -11849,6 +11852,9 @@ impl App {
             // A chat video still downloading would start once it lands and
             // take the screen's one player from the status.
             self.video_wanted = None;
+            // The card is about the viewer's size, not a bubble's: decode at
+            // that size from the start rather than again on the next frame.
+            self.video.set_expanded(true);
             self.video.toggle(&message, &path);
             self.video_status = Some(message);
             self.video_chat = None;
@@ -28597,6 +28603,7 @@ mod name_tests {
         app.apply(Action::OpenStatusSender("1@s.whatsapp.net".into()), &ctx);
         // A clip in that chat is still downloading to play.
         app.video_wanted = Some(("2@s.whatsapp.net".into(), "chat-clip".into()));
+        let bubble = app.video.side();
         app.apply(
             Action::PlayVideo {
                 message: "status-1".into(),
@@ -28612,6 +28619,10 @@ mod name_tests {
         assert_eq!(app.video.message(), Some("status-1"));
         app.tick_video(&ctx);
         assert_eq!(app.video.message(), Some("status-1"), "the viewer keeps it");
+        assert!(
+            app.video.side() > bubble,
+            "a card's frames are the viewer's size, not a bubble's"
+        );
 
         app.apply(Action::NextStatus, &ctx);
         app.tick_video(&ctx);
