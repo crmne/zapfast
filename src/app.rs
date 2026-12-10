@@ -14141,6 +14141,11 @@ mod tests {
             true,
         );
         assert_eq!(app.typing_in(group)[0].0, pn);
+        // The chatstate just arrived; age it into an earlier second so the
+        // message is surely newer than the typing it ends, without sleeping.
+        for (_, _, since) in app.typing.get_mut(group).expect("typing saved") {
+            *since = Instant::now() - Duration::from_secs(60);
+        }
         let mut sent = message(group, "m1", crate::util::now());
         sent.sender = pn.into();
         app.apply_backend_event(
