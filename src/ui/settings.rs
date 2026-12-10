@@ -246,18 +246,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             );
             ui.ctx()
                 .data_mut(|data| data.insert_temp(column_id(), column.x_range()));
+            // Mirrored, the page reads from the right: egui starts each row
+            // inside from the side the column aligns to.
+            let rtl = super::mirror::rtl(ui.ctx());
+            let align = if rtl { Align::Max } else { Align::Min };
             ui.scope_builder(
                 egui::UiBuilder::new()
                     .max_rect(column)
-                    .layout(Layout::top_down(Align::Min)),
+                    .layout(Layout::top_down(align)),
                 |ui| {
                     ui.set_width(width);
                     ui.add_space(room.top);
                     ui.horizontal(|ui| {
-                        ui.add_space(room.left);
+                        ui.add_space(if rtl { room.right } else { room.left });
                         if theme::icon_button(
                             ui,
-                            Icon::ArrowLeft,
+                            super::mirror::icon(Icon::ArrowLeft, super::mirror::rtl(ui.ctx())),
                             20.0,
                             palette.secondary,
                             palette.text,
@@ -405,7 +409,18 @@ fn sections(app: &App) -> Vec<Section> {
             } else {
                 wallpaper_label(app.locale, app.settings.wallpaper_color_for(palette.dark))
             };
-            if theme::soft_button(ui, &palette, Some(Icon::ChevronRight), &label, false).clicked() {
+            if theme::soft_button(
+                ui,
+                &palette,
+                Some(super::mirror::icon(
+                    Icon::ChevronRight,
+                    super::mirror::rtl(ui.ctx()),
+                )),
+                &label,
+                false,
+            )
+            .clicked()
+            {
                 app.actions.push(Action::Open(Page::Wallpaper));
             }
         },
@@ -1140,7 +1155,7 @@ fn keyed(text: Text) -> Text {
 /// The theme menu and the button that opens the themes folder.
 fn theme_picker(ui: &mut egui::Ui, app: &mut App) {
     let palette = app.palette;
-    ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+    ui.with_layout(super::mirror::down_to_end(ui), |ui| {
         let selected = app
             .settings
             .custom_theme
@@ -1288,8 +1303,11 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
     super::banner(app, ui);
     let palette = app.palette;
     let body_height = ui.available_height().max(0.0);
+    // Mirrored, the colours are on the right and the preview on the left.
+    let rtl = app.locale.rtl();
+    let start = if rtl { Align::Max } else { Align::Min };
     ui.with_layout(
-        Layout::left_to_right(Align::Min).with_main_align(Align::Min),
+        super::mirror::start_to_end(rtl, Align::Min).with_main_align(start),
         |ui| {
             const HEADER_HEIGHT: f32 = 52.0;
             const MIN_PREVIEW_WIDTH: f32 = 180.0;
@@ -1313,14 +1331,14 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
                         egui::UiBuilder::new()
                             .max_rect(header)
                             .layout(
-                                Layout::left_to_right(Align::Center)
-                                    .with_main_align(Align::Min),
+                                super::mirror::start_to_end(rtl, Align::Center)
+                                    .with_main_align(start),
                             ),
                         |ui| {
                             ui.add_space(24.0);
                             if theme::icon_button(
                                 ui,
-                                Icon::ArrowLeft,
+                                super::mirror::icon(Icon::ArrowLeft, super::mirror::rtl(ui.ctx())),
                                 20.0,
                                 palette.secondary,
                                 palette.text,
@@ -1405,7 +1423,12 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
                     );
                 },
             );
-            let divider_x = ui.cursor().left();
+            // Between the two: where the preview starts, after the colours.
+            let divider_x = if rtl {
+                ui.cursor().right()
+            } else {
+                ui.cursor().left()
+            };
             let divider_top = ui.cursor().top();
             ui.allocate_ui_with_layout(
                 vec2(preview_width, body_height),
@@ -1538,7 +1561,7 @@ fn storage_usage(ui: &mut egui::Ui, app: &mut App) {
             theme::medium(14.0),
             palette.text,
         );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             let clearing = app.storage_clearing;
             let label = crate::i18n::gettext(locale, "Clear…");
             let clear = ui
@@ -1630,7 +1653,7 @@ fn storage_bar_row(
 ) {
     ui.horizontal(|ui| {
         theme::text(ui, label, theme::medium(14.0), palette.text);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             theme::text(
                 ui,
                 format!("{count} · {}", crate::util::bytes(bytes)),
@@ -1777,7 +1800,7 @@ fn account(app: &mut App, ui: &mut egui::Ui) {
         {
             app.actions.push(Action::PickProfilePicture);
         }
-        ui.vertical(|ui| {
+        super::mirror::vertical(ui, |ui| {
             ui.set_width(name_width);
             if let Some((draft_name, draft_about)) = &mut draft {
                 submitted |= profile_field(
@@ -1829,7 +1852,7 @@ fn account(app: &mut App, ui: &mut egui::Ui) {
             }
         });
         if beside {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                 // Right to left: the last button is the rightmost.
                 for (icon, label, action) in buttons.iter().rev() {
                     if theme::soft_button(ui, &palette, Some(*icon), label, false).clicked() {
@@ -1922,7 +1945,7 @@ fn about(app: &mut App, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.x = 14.0;
         let (logo, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
         theme::mark(ui, logo.center(), 44.0);
-        ui.vertical(|ui| {
+        super::mirror::vertical(ui, |ui| {
             theme::text(
                 ui,
                 format!("ZapFast {}", env!("CARGO_PKG_VERSION")),
@@ -2148,7 +2171,7 @@ fn privacy_control(ui: &mut egui::Ui, app: &mut App, kind: PrivacyKind) {
     let selected = current.map_or(Cow::Borrowed("\u{2014}"), |choice| choice.label(locale));
     let pending = app.account_privacy.pending(kind);
     ui.add_enabled_ui(!pending, |ui| {
-        ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+        ui.with_layout(super::mirror::down_to_end(ui), |ui| {
             let salt = format!("privacy_{}", kind.wire_name());
             let response = egui::ComboBox::from_id_salt(salt)
                 .selected_text(" ")

@@ -125,7 +125,7 @@ pub fn strip(app: &mut App, ui: &mut egui::Ui) {
                 if !call.phase.is_live() {
                     return;
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                     let locale = app.locale;
                     let hang_up = gettext(locale, "Hang up").into_owned();
                     if theme::icon_button(
@@ -312,16 +312,23 @@ fn corner_buttons(
         egui::pos2(corner.right() - room.right, corner.bottom() + room.top),
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(corner), |ui| {
-        ui.horizontal(|ui| {
+        super::mirror::horizontal(ui, super::mirror::rtl(ui.ctx()), |ui| {
             if call.phase.is_live() {
                 let back = gettext(locale, "Hide the call screen").into_owned();
-                if theme::icon_button(ui, Icon::ArrowLeft, 20.0, corner_tint, corner_hover, &back)
-                    .clicked()
+                if theme::icon_button(
+                    ui,
+                    super::mirror::icon(Icon::ArrowLeft, super::mirror::rtl(ui.ctx())),
+                    20.0,
+                    corner_tint,
+                    corner_hover,
+                    &back,
+                )
+                .clicked()
                 {
                     app.actions.push(Action::LeaveCallSurface);
                 }
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                 let (icon, tip) = if app.call_fullscreen {
                     (Icon::Minimize, gettext(locale, "Exit full screen"))
                 } else {
@@ -621,7 +628,9 @@ fn devices(ui: &mut egui::Ui, app: &mut App, call: &CallUpdate, palette: &Palett
         .map(|device| (device.id.clone(), device.label.clone()))
         .collect();
     let mut actions = Vec::new();
-    {
+    // From the reading start, so in Arabic the microphone comes first on
+    // the right and each picker's title lines up to its right edge.
+    ui.with_layout(super::mirror::from_start(ui, Align::Center), |ui| {
         let pickers = if call.video { 3.0 } else { 2.0 };
         let width = pickers * PICKER + (pickers - 1.0) * 16.0;
         ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
@@ -659,7 +668,7 @@ fn devices(ui: &mut egui::Ui, app: &mut App, call: &CallUpdate, palette: &Palett
             }
             .show(ui, &mut actions, Action::SetCallCameraDevice);
         }
-    }
+    });
     app.actions.extend(actions);
 }
 
@@ -695,7 +704,7 @@ impl Picker<'_> {
             })
             .or_else(|| self.current.map(str::to_owned))
             .unwrap_or_else(|| self.default_label.to_owned());
-        ui.vertical(|ui| {
+        super::mirror::vertical(ui, |ui| {
             ui.set_width(PICKER);
             ui.horizontal(|ui| {
                 theme::icon(ui, self.icon, 13.0, self.palette.secondary);

@@ -24,6 +24,7 @@ pub mod login;
 pub mod look;
 pub mod menu;
 pub mod message_info;
+pub(crate) mod mirror;
 pub mod new_group;
 pub(crate) mod overlay;
 pub mod pane;
@@ -48,6 +49,7 @@ use crate::theme::{self, Icon};
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let ctx = &ctx;
+    mirror::set_rtl(ctx, app.locale.rtl());
     track_keyboard_focus(ctx);
     info::release_thumbnails(app, ctx);
     picker::release_gif_animations(app, ctx);
@@ -155,6 +157,16 @@ fn list_pane_only(app: &App) -> bool {
 /// while the app is locked.
 fn announce(app: &mut App, ctx: &egui::Context) {
     app.announcer.show(ctx, !app.app_lock.is_locked());
+}
+
+/// A panel at the start of the window: the left, or the right when the
+/// interface is mirrored for a right-to-left language.
+pub(crate) fn start_panel(locale: crate::i18n::Locale, id: impl egui::AsIdSalt) -> egui::Panel {
+    if locale.rtl() {
+        egui::Panel::right(id)
+    } else {
+        egui::Panel::left(id)
+    }
 }
 
 /// The chat list, or the open chat or page with the list beside it unless
@@ -656,15 +668,23 @@ fn banner(app: &mut App, ui: &mut egui::Ui) {
             let room = caption_room(ui.ctx(), ui.max_rect(), BANNER_MIN_CONTENT);
             caption_drag(ui, ui.max_rect().with_max_y(ui.max_rect().top() + room.top));
             ui.add_space(room.top);
-            ui.horizontal(|ui| {
-                ui.add_space(room.left);
+            // Mirrored, the banner reads from the right; the room for the
+            // caption buttons stays on their side.
+            let rtl = mirror::rtl(ui.ctx());
+            let (start, end) = if rtl {
+                (room.right, room.left)
+            } else {
+                (room.left, room.right)
+            };
+            mirror::horizontal(ui, rtl, |ui| {
+                ui.add_space(start);
                 // Progress/connection events wake the window. A long history
                 // sync must not redraw every message just to spin this icon.
                 theme::icon(ui, icon, 15.0, color);
                 theme::text(ui, text, theme::medium(13.0), palette.text);
                 if retry || download.is_some() {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add_space(room.right);
+                    ui.with_layout(mirror::from_end(ui, egui::Align::Center), |ui| {
+                        ui.add_space(end);
                         if download.is_some() {
                             if theme::soft_button(
                                 ui,

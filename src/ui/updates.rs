@@ -206,6 +206,10 @@ fn row_summary(locale: Locale, group: &Group) -> String {
 /// (the accent's while something is unseen), their name, what they posted,
 /// and when.
 fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action>) {
+    super::mirror::row(ui, |ui| row_ltr(app, ui, group, actions))
+}
+
+fn row_ltr(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action>) {
     use super::chats::row_layout as layout;
     let palette = app.palette;
     let locale = app.locale;
@@ -356,11 +360,19 @@ fn header(
         .inner_margin(Margin::symmetric(14, 8))
         .show(ui, |ui| {
             let room = super::pane::caption_header(ui, vec2(14.0, 8.0));
-            ui.horizontal(|ui| {
+            // The window's caption buttons keep their corners, so the room
+            // for them stays on its side when the row is mirrored.
+            let rtl = super::mirror::rtl(ui.ctx());
+            super::mirror::horizontal(ui, rtl, |ui| {
                 ui.set_min_height(super::conversation::HEADER_ROW);
-                ui.add_space(room.left);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(room.right);
+                let (start, end) = if rtl {
+                    (room.right, room.left)
+                } else {
+                    (room.left, room.right)
+                };
+                ui.add_space(start);
+                ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
+                    ui.add_space(end);
                     close = theme::icon_button(
                         ui,
                         Icon::X,
@@ -370,7 +382,7 @@ fn header(
                         gettext(app.locale, "Close").as_ref(),
                     )
                     .clicked();
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.with_layout(super::mirror::from_start(ui, Align::Center), |ui| {
                         if let Some((name, id)) = person {
                             let picture = app.avatar(id);
                             widgets::avatar(ui, &palette, name, id, 40.0, picture.as_deref());
@@ -969,7 +981,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
             ui.put(area, widgets::file_image(ui, &path).max_size(area.size()));
             ui.allocate_ui_with_layout(
                 vec2(ui.available_width(), CONTROLS),
-                Layout::left_to_right(Align::Center),
+                super::mirror::from_start(ui, Align::Center),
                 |ui| {
                     ui.spacing_mut().item_spacing.x = GAP;
                     if theme::icon_button(
@@ -984,7 +996,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
                     {
                         app.status_image = None;
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = GAP;
                         let post = ui.add_enabled_ui(!posting, |ui| {
                             theme::icon_button(
@@ -1038,13 +1050,13 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
             .bidi_hint(&hint);
         ui.allocate_ui_with_layout(
             vec2(ui.available_width(), CONTROLS),
-            Layout::left_to_right(Align::Center),
+            super::mirror::from_start(ui, Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 for background in BACKGROUNDS {
                     swatch(app, ui, background);
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = GAP;
                     let ready = !posting && !app.status_text.trim().is_empty();
                     let post = ui.add_enabled_ui(ready, |ui| {

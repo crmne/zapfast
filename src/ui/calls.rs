@@ -285,7 +285,9 @@ pub fn filter_chip_id(filter: CallFilter) -> egui::Id {
 pub fn filter_chips(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     ui.add_space(8.0);
-    ui.horizontal(|ui| {
+    // Mirrored, the chips start at the right, as the chat list's do.
+    let rtl = super::mirror::rtl(ui.ctx());
+    super::mirror::horizontal(ui, rtl, |ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
         for filter in CallFilter::EVERY {
             let selected = app.call_filter == filter;
@@ -319,6 +321,10 @@ pub fn row_id(chat: &str, message: &str) -> egui::Id {
 /// button to call back the same way. A click opens the chat beside the
 /// list at that call.
 fn history_row(app: &mut App, ui: &mut egui::Ui, row: &[Message], actions: &mut Vec<Action>) {
+    super::mirror::row(ui, |ui| history_row_ltr(app, ui, row, actions))
+}
+
+fn history_row_ltr(app: &mut App, ui: &mut egui::Ui, row: &[Message], actions: &mut Vec<Action>) {
     let message = &row[0];
     let Some(entry) = Entry::of(message) else {
         return;
@@ -380,6 +386,8 @@ fn history_row(app: &mut App, ui: &mut egui::Ui, row: &[Message], actions: &mut 
         == crate::model::ChatKind::Group
         && crate::calls::group_calls_enabled();
     if !link && (!entry.group || group_chat) {
+        // Mirrored, the button sits, and answers, on the row's left.
+        let button_rect = super::mirror::place(ui, button_rect);
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(button_rect)
@@ -390,16 +398,18 @@ fn history_row(app: &mut App, ui: &mut egui::Ui, row: &[Message], actions: &mut 
         } else {
             (Icon::Phone, gettext(locale, "Voice call"))
         };
-        if theme::icon_button(
-            &mut child,
-            icon,
-            18.0,
-            palette.secondary,
-            palette.text,
-            tooltip.as_ref(),
-        )
-        .clicked()
-        {
+        let clicked = super::mirror::kept(ui, || {
+            theme::icon_button(
+                &mut child,
+                icon,
+                18.0,
+                palette.secondary,
+                palette.text,
+                tooltip.as_ref(),
+            )
+            .clicked()
+        });
+        if clicked {
             actions.push(if entry.video {
                 Action::StartVideoCall(message.chat.clone())
             } else {

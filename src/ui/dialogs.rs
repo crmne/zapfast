@@ -82,7 +82,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 | Dialog::ConfirmJoinCallLink { .. } => 380.0,
             });
             ui.spacing_mut().item_spacing.y = 8.0;
-            match dialog {
+            // Mirrored, the dialog's rows start at its right: egui lays a
+            // horizontal row out from the side its parent aligns to.
+            super::mirror::column(ui, |ui| match dialog {
                 Dialog::CreatePoll(chat) => super::polls::create(app, ui, &chat),
                 Dialog::SendLocation(chat) => super::locations::send(app, ui, &chat),
                 Dialog::PollResults { chat, message } => {
@@ -152,7 +154,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::ConfirmJoinCallLink { token, video } => {
                     confirm_join_call_link(app, ui, token, video)
                 }
-            }
+            });
         });
     #[cfg(any(test, feature = "demo"))]
     if matches!(app.dialog, Some(Dialog::Forward { .. })) {
@@ -197,7 +199,7 @@ fn interactive_list(app: &mut App, ui: &mut egui::Ui, chat: &str, message: &str,
         );
         let (rect, _) = ui.allocate_exact_size(heading.size(), Sense::hover());
         heading.paint(ui, rect.min, palette.text);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             if theme::icon_button(
                 ui,
                 Icon::X,
@@ -651,7 +653,11 @@ fn forward(app: &mut App, ui: &mut egui::Ui, messages: &[String]) {
         egui::UiBuilder::new()
             .id_salt("forward-footer")
             .max_rect(ui.available_rect_before_wrap())
-            .layout(Layout::bottom_up(Align::Min)),
+            .layout(Layout::bottom_up(if super::mirror::rtl(ui.ctx()) {
+                Align::Max
+            } else {
+                Align::Min
+            })),
     );
     forward_footer(app, &mut footer);
     let footer_rect = footer.min_rect();
@@ -948,7 +954,7 @@ fn title(ui: &mut egui::Ui, app: &mut App, label: &str) {
     let palette = app.palette;
     ui.horizontal(|ui| {
         theme::text(ui, label, theme::bold(18.0), palette.text);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             let close = theme::icon_button(
                 ui,
                 Icon::X,
@@ -999,7 +1005,7 @@ fn shortcut_row(
 ) {
     ui.horizontal_top(|ui| {
         let rest = (ui.available_width() - keys_width - ui.spacing().item_spacing.x).max(60.0);
-        ui.allocate_ui_with_layout(vec2(keys_width, 0.0), Layout::top_down(Align::Min), |ui| {
+        ui.allocate_ui_with_layout(vec2(keys_width, 0.0), super::mirror::down(ui), |ui| {
             ui.set_width(keys_width);
             theme::text(
                 ui,
@@ -1008,7 +1014,7 @@ fn shortcut_row(
                 palette.text,
             );
         });
-        ui.allocate_ui_with_layout(vec2(rest, 0.0), Layout::top_down(Align::Min), |ui| {
+        ui.allocate_ui_with_layout(vec2(rest, 0.0), super::mirror::down(ui), |ui| {
             ui.set_width(rest);
             theme::paragraph(ui, what, theme::regular(13.0), palette.secondary);
         });
@@ -1053,23 +1059,19 @@ fn shortcuts(app: &mut App, ui: &mut egui::Ui) {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = SHORTCUTS_GUTTER;
                 for rows in super::keys::SHORTCUTS.chunks(per_column) {
-                    ui.allocate_ui_with_layout(
-                        vec2(column, 0.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.set_width(column);
-                            ui.spacing_mut().item_spacing = vec2(18.0, 8.0);
-                            for (keys, what) in rows {
-                                shortcut_row(
-                                    ui,
-                                    &palette,
-                                    keys_width,
-                                    keys,
-                                    &super::keys::does(locale, what),
-                                );
-                            }
-                        },
-                    );
+                    ui.allocate_ui_with_layout(vec2(column, 0.0), super::mirror::down(ui), |ui| {
+                        ui.set_width(column);
+                        ui.spacing_mut().item_spacing = vec2(18.0, 8.0);
+                        for (keys, what) in rows {
+                            shortcut_row(
+                                ui,
+                                &palette,
+                                keys_width,
+                                keys,
+                                &super::keys::does(locale, what),
+                            );
+                        }
+                    });
                 }
             });
         });
@@ -1092,7 +1094,7 @@ fn about(app: &mut App, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         let (logo, _) = ui.allocate_exact_size(egui::Vec2::splat(44.0), egui::Sense::hover());
         theme::mark(ui, logo.center(), 44.0);
-        ui.vertical(|ui| {
+        super::mirror::vertical(ui, |ui| {
             theme::text(ui, "ZapFast", theme::bold(17.0), palette.text);
             let version_label = crate::i18n::gettext(app.locale, "Version {version}")
                 .replace("{version}", env!("CARGO_PKG_VERSION"));
@@ -1255,7 +1257,7 @@ fn join_group(app: &mut App, ui: &mut egui::Ui) {
     }
     ui.add_space(10.0);
     ui.horizontal(|ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             let label = match (member, info.approval) {
                 (true, _) => crate::i18n::gettext(app.locale, "Open chat"),
                 (false, true) => crate::i18n::gettext(app.locale, "Request to join"),
@@ -1290,7 +1292,7 @@ fn cancel_row(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     ui.add_space(10.0);
     ui.horizontal(|ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             if theme::pill_button(
                 ui,
                 &palette,
@@ -1335,7 +1337,7 @@ fn sticker_pack(app: &mut App, ui: &mut egui::Ui) {
         });
     ui.add_space(10.0);
     ui.horizontal(|ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             if theme::pill_button(
                 ui,
                 &palette,
@@ -1475,7 +1477,7 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(10.0);
     let can_send = app.open_chat.is_some();
     ui.horizontal(|ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             if can_send
                 && theme::pill_button(ui, &palette, &crate::i18n::gettext(locale, "Send"), true)
                     .clicked()
@@ -1697,7 +1699,7 @@ pub(super) fn confirm_destructive(
     ui.add_space(10.0);
     let cancel = crate::i18n::gettext(app.locale, "Cancel");
     ui.horizontal(|ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             let enabled = !matches!(app.dialog, Some(Dialog::ConfirmBlock { .. }))
                 || (app.is_connected() && app.blocklist.editable());
             if ui
@@ -1817,7 +1819,7 @@ fn confirm_buttons(app: &mut App, ui: &mut egui::Ui, label: &str, action: Action
     let palette = app.palette;
     let cancel = crate::i18n::gettext(app.locale, "Cancel");
     ui.horizontal(|ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             if danger_button(ui, app, label).clicked() {
                 app.actions.push(action);
             }
@@ -1877,7 +1879,7 @@ fn confirm_leave_group(app: &mut App, ui: &mut egui::Ui, id: &str) {
     }
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             if theme::pill_button(
                 ui,
                 &palette,
@@ -1948,7 +1950,7 @@ fn pair_with_phone(app: &mut App, ui: &mut egui::Ui) {
     theme::focus_outline(ui, id, field.response.rect, f32::from(theme::RADIUS));
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             let ready = app.pair_phone.chars().filter(char::is_ascii_digit).count() >= 7;
             // Stay the main action, but look and read as unavailable until
             // the number is long enough.
@@ -2135,7 +2137,7 @@ fn new_contact(app: &mut App, ui: &mut egui::Ui) {
                 palette.secondary,
             );
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             let (save, message) = ui
                 .add_enabled_ui(ready, |ui| {
                     let hint = if app.new_contact_pending {
@@ -2224,7 +2226,9 @@ pub(super) fn disappearing_timer_row(
         text: text.to_owned(),
         rect: Rect::NOTHING,
     };
-    ui.horizontal(|ui| {
+    // The icon leads, on the right in a mirrored interface.
+    let rtl = super::mirror::rtl(ui.ctx());
+    super::mirror::horizontal(ui, rtl, |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.add_space(((ui.available_width() - ICON - GAP - line.size().x) / 2.0).max(0.0));
         let (slot, _) = ui.allocate_exact_size(vec2(ICON, height), Sense::hover());

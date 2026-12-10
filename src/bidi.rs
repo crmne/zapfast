@@ -395,6 +395,20 @@ pub(crate) fn is_strong_rtl(c: char) -> bool {
     )
 }
 
+/// Whether the first character with a strong direction in `text` reads
+/// left to right, as in "@Ada, see you": the paragraph direction Unicode
+/// would give it.
+pub(crate) fn starts_left_to_right(text: &str) -> bool {
+    let classes = CodePointMapData::<BidiClass>::new();
+    text.chars()
+        .find_map(|c| match classes.get(c) {
+            BidiClass::LeftToRight => Some(true),
+            BidiClass::RightToLeft | BidiClass::ArabicLetter => Some(false),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
 /// Characters with Unicode bidi class R or AL.
 pub fn is_rtl(c: char) -> bool {
     is_strong_rtl(c)

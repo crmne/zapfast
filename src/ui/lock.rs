@@ -1,7 +1,7 @@
 //! The lock screen: everything the app lock hides is left undrawn, and the
 //! window shows only this card.
 
-use egui::{Align, Key, Layout, Modifiers};
+use egui::{Align, Key, Modifiers};
 
 use crate::app::App;
 use crate::app_lock::Forgetting;
@@ -138,8 +138,8 @@ fn confirm_unlink(app: &mut App, ui: &mut egui::Ui) {
         palette.text,
     );
     ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    super::mirror::horizontal(ui, locale.rtl(), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             if super::dialogs::danger_button(ui, app, &gettext(locale, "Unlink")).clicked() {
                 app.actions.push(Action::UnlinkLockedApp);
             }

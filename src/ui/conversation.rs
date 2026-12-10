@@ -128,12 +128,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // beside the conversation: it casts the same shadow across it, from
     // under the header down. A narrow window has no list beside it.
     if !super::narrow(ui.ctx()) {
+        let rtl = app.locale.rtl();
         widgets::paint_shadow_beside(
             ui,
             &app.palette,
-            header.left(),
+            if rtl { header.right() } else { header.left() },
             header.bottom(),
             ui.max_rect().bottom(),
+            rtl,
         );
     }
 }
@@ -448,14 +450,24 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
             let room = super::caption_room(ui.ctx(), ui.max_rect(), HEADER_MIN_CONTENT);
             ui.add_space(room.top);
             let narrow = super::narrow(ui.ctx());
-            let row = ui.horizontal(|ui| {
+            // Mirrored, the avatar and name start on the right and the
+            // buttons end on the left; the caption buttons keep their corner.
+            let rtl = app.locale.rtl();
+            let (start_room, end_room) = if rtl {
+                (room.right, room.left)
+            } else {
+                (room.left, room.right)
+            };
+            let row = super::mirror::horizontal(ui, rtl, |ui| {
                 // Give both rows a fixed height so their contents align.
                 ui.set_min_height(HEADER_ROW);
                 // With no chat list beside it, the header clears the traffic
-                // lights itself.
-                if narrow && theme::macos_chrome(ui.ctx()) {
+                // lights itself. Mirrored, the list is on the right and
+                // `caption_room` keeps the lights' room at the left, the end.
+                if !rtl && narrow && theme::macos_chrome(ui.ctx()) {
                     ui.add_space(theme::traffic_light_inset(ui.ctx()));
-                } else if app.sidebar_mode() == crate::model::SidebarDisplayMode::CollapsedIconsOnly
+                } else if !rtl
+                    && app.sidebar_mode() == crate::model::SidebarDisplayMode::CollapsedIconsOnly
                     && app.page == crate::model::Page::Chats
                     && !super::macos_title_strip(app, ui.ctx())
                 {
@@ -463,7 +475,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                     // unless they have the strip above it.
                     ui.add_space(super::rail::lights_overhang(ui.ctx()));
                 }
-                ui.add_space(room.left);
+                ui.add_space(start_room);
                 let picture = app.avatar(&chat.id);
                 let (subtitle, color) = subtitle(app, chat);
                 let call_here = app.call_live_here(&chat.id);
@@ -479,7 +491,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                 };
                 let community = app.community_of_chat(chat).cloned();
                 let community_button = if community.is_some() { 1.0 } else { 0.0 };
-                let extra = room.right + caption_gap(room.right);
+                let extra = end_room + caption_gap(end_room);
                 let buttons = if narrow { 3.0 } else { 2.0 } + call_buttons + community_button;
                 // In a narrow pane, or on vibrant glass, which takes more room,
                 // Search and the call buttons go into More rather than push
@@ -506,7 +518,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                 (ui.available_width() - right_controls).max(80.0),
                                 HEADER_ROW,
                             ),
-                            Layout::left_to_right(Align::Center),
+                            super::mirror::start_to_end(rtl, Align::Center),
                             |ui| {
                                 let avatar_response = widgets::avatar(
                                     ui,
@@ -526,7 +538,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                 }
                                 // Room for the name's glass pill to clear the avatar.
                                 ui.add_space(if palette.vibrant() { 14.0 } else { 4.0 });
-                                ui.vertical(|ui| {
+                                super::mirror::vertical(ui, |ui| {
                                     let width = ui.available_width().max(80.0);
                                     ui.set_max_width(width);
                                     // On glass the lines centre on the avatar: the
@@ -544,7 +556,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                         // Center the name on the avatar.
                                         ui.allocate_ui_with_layout(
                                             vec2(width, 40.0),
-                                            Layout::left_to_right(Align::Center),
+                                            super::mirror::start_to_end(rtl, Align::Center),
                                             |ui| {
                                                 text = widgets::rich_text(
                                                     ui,
@@ -572,7 +584,11 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                                     40.0
                                                 },
                                             ),
-                                            Layout::top_down(Align::Min),
+                                            Layout::top_down(if rtl {
+                                                Align::Max
+                                            } else {
+                                                Align::Min
+                                            }),
                                             |ui| {
                                                 text = widgets::rich_text(
                                                     ui,
@@ -586,7 +602,11 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                                 )
                                                 .rect;
                                                 ui.with_layout(
-                                                    Layout::bottom_up(Align::Min),
+                                                    Layout::bottom_up(if rtl {
+                                                        Align::Max
+                                                    } else {
+                                                        Align::Min
+                                                    }),
                                                     |ui| {
                                                         text = text.union(
                                                             widgets::rich_text(
@@ -651,8 +671,8 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                     crate::i18n::gettext(app.locale, "Leave group")
                 };
                 let select_messages_label = crate::i18n::gettext(app.locale, "Select messages");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(room.right + caption_gap(room.right));
+                ui.with_layout(super::mirror::end_to_start(rtl, Align::Center), |ui| {
+                    ui.add_space(end_room + caption_gap(end_room));
                     // Each button on a vibrant window floats on its own glass,
                     // with room around it.
                     if palette.vibrant() {
@@ -944,7 +964,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                         };
                         let back = theme::icon_button(
                             ui,
-                            Icon::ArrowLeft,
+                            super::mirror::icon(Icon::ArrowLeft, super::mirror::rtl(ui.ctx())),
                             18.0,
                             palette.secondary,
                             palette.text,
@@ -1806,7 +1826,9 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
             let pill = widgets::raised(ui, &palette, composer_pill(&palette), |ui| {
             ui.allocate_ui_with_layout(
                 vec2(ui.available_width(), row_height),
-                Layout::left_to_right(Align::Max),
+                // Mirrored, the plus starts on the right and Send ends on
+                // the left.
+                super::mirror::start_to_end(app.locale.rtl(), Align::Max),
                 |ui| {
                 // The plus sits in the field's rounded left end, centred as
                 // the send button is in the right one.
@@ -1912,7 +1934,13 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                     theme::regular(BODY_SIZE),
                                     palette.text,
                                 );
-                                let composer_rtl = crate::bidi::base_rtl(&app.composer);
+                                // An empty draft's hint and caret start where
+                                // the interface reads from.
+                                let composer_rtl = if app.composer.is_empty() {
+                                    app.locale.rtl()
+                                } else {
+                                    crate::bidi::base_rtl(&app.composer)
+                                };
                                 let mut layouter = |ui: &egui::Ui,
                                                     text: &dyn egui::TextBuffer,
                                                     wrap: f32| {
@@ -2272,7 +2300,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 };
                 let hint = super::keys::label(hint_text.as_ref());
                 ui.add_space(2.0);
-                ui.horizontal(|ui| {
+                super::mirror::horizontal(ui, app.locale.rtl(), |ui| {
                     if theme::icon_button(
                         ui,
                         Icon::X,
@@ -2287,7 +2315,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                     }
                     theme::text(ui, &hint, theme::regular(11.0), palette.dim);
                     // Open the shortcut list without consuming typed `?`.
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.with_layout(super::mirror::end_to_start(app.locale.rtl(), Align::Center), |ui| {
                         if theme::icon_button(
                             ui,
                             Icon::Keyboard,
@@ -2385,7 +2413,10 @@ fn ink_middle(ui: &egui::Ui, line_height: f32) -> f32 {
 /// Lays out a control centred in the composer's last-line band, however
 /// tall the draft has grown, so every control shares one vertical centre.
 fn last_line<R>(ui: &mut egui::Ui, line: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.allocate_ui_with_layout(vec2(0.0, line), Layout::left_to_right(Align::Center), add)
+    // In the row's own direction: a box that starts empty grows towards the
+    // row's end, which is the left in a mirrored interface.
+    let layout = Layout::from_main_dir_and_cross_align(ui.layout().main_dir(), Align::Center);
+    ui.allocate_ui_with_layout(vec2(0.0, line), layout, add)
         .inner
 }
 
@@ -2519,10 +2550,10 @@ fn unsent_voice_strip(app: &mut App, ui: &mut egui::Ui, samples: usize) {
     let discard = crate::i18n::gettext(app.locale, "Discard voice message");
     widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
+        super::mirror::horizontal(ui, app.locale.rtl(), |ui| {
             theme::icon(ui, Icon::Mic, 16.0, palette.danger);
             theme::text(ui, &label, theme::semibold(12.5), palette.danger);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                 let button = theme::icon_button(
                     ui,
                     Icon::X,
@@ -2571,9 +2602,9 @@ fn upload_strips(app: &mut App, ui: &mut egui::Ui, chat: &str) {
         let fraction = (upload.percent > 0).then(|| f32::from(upload.percent) / 100.0);
         let _strip = widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
+            super::mirror::horizontal(ui, app.locale.rtl(), |ui| {
                 theme::progress(ui, 16.0, fraction, palette.accent);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                     let button = theme::icon_button(
                         ui,
                         Icon::X,
@@ -2598,7 +2629,7 @@ fn upload_strips(app: &mut App, ui: &mut egui::Ui, chat: &str) {
                         theme::tabular(fastframe_fonts::Weight::Regular, 12.5),
                         palette.secondary,
                     );
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.with_layout(super::mirror::from_start(ui, Align::Center), |ui| {
                         theme::text(ui, &label, theme::semibold(12.5), palette.text);
                     });
                 });
@@ -2620,9 +2651,10 @@ fn upload_strips(app: &mut App, ui: &mut egui::Ui, chat: &str) {
 
 fn edit_strip(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
+    let rtl = app.locale.rtl();
     widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
+        super::mirror::horizontal(ui, rtl, |ui| {
             theme::icon(ui, Icon::Pencil, 16.0, palette.accent);
             theme::text(
                 ui,
@@ -2630,7 +2662,7 @@ fn edit_strip(app: &mut App, ui: &mut egui::Ui) {
                 theme::semibold(12.5),
                 palette.accent,
             );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.with_layout(super::mirror::end_to_start(rtl, Align::Center), |ui| {
                 if theme::icon_button(
                     ui,
                     Icon::X,
@@ -2657,14 +2689,16 @@ fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
         app.display_name_or(&quoted.sender, quoted.sender_name.as_deref())
     };
     let summary = markup::plain(&quoted.summary_in(app.locale), &app.mention_list(quoted));
+    let rtl = app.locale.rtl();
     let strip = widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
         ui.set_width(ui.available_width().max(0.0));
-        ui.horizontal(|ui| {
+        super::mirror::horizontal(ui, rtl, |ui| {
             let (bar, _) = ui.allocate_exact_size(vec2(3.0, 34.0), Sense::hover());
             ui.painter().rect_filled(bar, 2.0, palette.accent);
-            ui.vertical(|ui| {
+            let width = (ui.available_width() - 40.0).max(0.0);
+            let align = if rtl { Align::Max } else { Align::Min };
+            ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(align), |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.set_max_width((ui.available_width() - 40.0).max(0.0));
                 widgets::rich_text(
                     ui,
                     &crate::i18n::gettext(app.locale, "Replying to {who}").replace("{who}", &who),
@@ -2673,7 +2707,7 @@ fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
                 );
                 widgets::rich_text(ui, &summary, theme::regular(12.5), palette.secondary);
             });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.with_layout(super::mirror::end_to_start(rtl, Align::Center), |ui| {
                 if theme::icon_button(
                     ui,
                     Icon::X,
@@ -2709,7 +2743,7 @@ fn link_preview_strip(app: &mut App, ui: &mut egui::Ui) {
             let loading = crate::i18n::gettext(app.locale, "Loading preview…");
             widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
                 ui.set_width(ui.available_width().max(0.0));
-                ui.horizontal(|ui| {
+                super::mirror::horizontal(ui, app.locale.rtl(), |ui| {
                     let (bar, _) = ui.allocate_exact_size(vec2(3.0, 18.0), Sense::hover());
                     ui.painter().rect_filled(bar, 2.0, palette.accent);
                     theme::text(ui, loading, theme::regular(12.5), palette.secondary);
@@ -4992,12 +5026,14 @@ fn typing_dots(ui: &mut egui::Ui, palette: &Palette) {
 const REACTION_AFFORDANCE_SIZE: f32 = 26.0;
 const REACTION_AFFORDANCE_GAP: f32 = 6.0;
 
-/// Places the hover reaction control beside the bubble, swapping sides near an edge.
-pub fn reaction_affordance_rect(bubble: Rect, bounds: Rect, own: bool) -> Rect {
+/// Places the hover reaction control beside the bubble, swapping sides near an
+/// edge. `right` says the bubble sits on the right, as a sent one does unless
+/// the interface is mirrored.
+pub fn reaction_affordance_rect(bubble: Rect, bounds: Rect, right: bool) -> Rect {
     let size = Vec2::splat(REACTION_AFFORDANCE_SIZE);
     let before = bubble.left() - REACTION_AFFORDANCE_GAP - size.x;
     let after = bubble.right() + REACTION_AFFORDANCE_GAP;
-    let (preferred, fallback) = if own {
+    let (preferred, fallback) = if right {
         (before, after)
     } else {
         (after, before)
@@ -5060,7 +5096,7 @@ fn reaction_affordance(
     if matches!(message.content, Content::Call { .. }) {
         return;
     }
-    let rect = reaction_affordance_rect(shown, bounds, message.from_me);
+    let rect = reaction_affordance_rect(shown, bounds, message.from_me != view.locale.rtl());
     let pointer = ui.input(|input| input.pointer.interact_pos());
     // Stay hidden under any floating layer, as the context menu does. The
     // affordance sits beside the bubble, so test the bubble itself rather than
@@ -5316,15 +5352,24 @@ fn bubble(
         reply_on_double_click(&strip, message, actions);
     }
     let mut response = None;
+    // A mirrored interface puts the messages received on the right and the
+    // ones sent on the left.
+    let end = own != view.locale.rtl();
     ui.with_layout(
-        Layout::top_down(if own { Align::Max } else { Align::Min }),
+        Layout::top_down(if end { Align::Max } else { Align::Min }),
         |ui| {
             if with_avatar {
-                ui.horizontal_top(|ui| {
+                let row = if view.locale.rtl() {
+                    Layout::right_to_left(Align::Min)
+                } else {
+                    Layout::left_to_right(Align::Min)
+                };
+                ui.with_layout(row, |ui| {
                     let (space, _) =
                         ui.allocate_exact_size(Vec2::splat(SENDER_AVATAR), Sense::hover());
-                    // Keep bubble content vertically laid out inside the row.
-                    ui.vertical(|ui| {
+                    // Keep bubble content vertically laid out inside the row,
+                    // against the avatar on either side.
+                    super::mirror::vertical(ui, |ui| {
                         response = Some(bubble_frame(
                             ui,
                             view,
@@ -6050,7 +6095,7 @@ fn bubble_frame(
     let early = previous.map(|rect| ui.interact(rect, bubble_id, Sense::CLICK));
     // Painted once the contents are measured, beneath them.
     let backdrop = ui.painter().add(egui::Shape::Noop);
-    let tail = (tailed && fill != Color32::TRANSPARENT).then_some(if own {
+    let tail = (tailed && fill != Color32::TRANSPARENT).then_some(if own != view.locale.rtl() {
         widgets::Side::Right
     } else {
         widgets::Side::Left
@@ -12157,7 +12202,7 @@ fn attachment(
     );
     let rows = name.galley.rows.len().max(1) as f32;
     let taller = name.size().y * (rows - 1.0) / rows;
-    let cut = name.galley.elided;
+    let cut = name.elided();
     let response = Frame::new()
         .fill(palette.window.gamma_multiply(0.35))
         .corner_radius(CornerRadius::same(8))
@@ -12720,7 +12765,7 @@ fn select_box(ui: &egui::Ui, palette: &Palette, rect: Rect, checked: bool) {
 fn selection_bar(app: &mut App, ui: &mut egui::Ui, chat: &str, selected: &[String]) {
     let palette = app.palette;
     let locale = app.locale;
-    ui.horizontal(|ui| {
+    super::mirror::horizontal(ui, app.locale.rtl(), |ui| {
         if theme::icon_button(
             ui,
             Icon::X,
@@ -12742,7 +12787,7 @@ fn selection_bar(app: &mut App, ui: &mut egui::Ui, chat: &str, selected: &[Strin
         )
         .replace("{count}", &selected.len().to_string());
         theme::text(ui, &count, theme::medium(14.5), palette.text);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             // The selection stays open with nothing in it, as its check
             // boxes do; there is nothing to forward until one is ticked.
             let forward = ui
