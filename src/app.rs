@@ -4271,6 +4271,24 @@ impl App {
                     Err(error) => self.toast_error(error),
                 }
             }
+            Event::StatusReacted { id, attempt, sent } => {
+                // Only the newest click on a post owns its heart: an older
+                // answer, a failure included, changes nothing.
+                let Some((latest, before)) = self.status_like_pending.get(&id).copied() else {
+                    return;
+                };
+                if latest != attempt {
+                    return;
+                }
+                self.status_like_pending.remove(&id);
+                if !sent {
+                    if before {
+                        self.status_liked.insert(id);
+                    } else {
+                        self.status_liked.remove(&id);
+                    }
+                }
+            }
             Event::StatusImagePicked { token, path } => {
                 if token == self.status_pick_token
                     && self.status_composing
@@ -5750,6 +5768,8 @@ impl App {
                 self.status_audience_draft = None;
                 self.status_audience_search.clear();
                 self.status_liked.clear();
+                self.status_like_attempt = 0;
+                self.status_like_pending.clear();
                 if live {
                     self.pending.clear();
                     self.pending_view_once = false;
@@ -8281,14 +8301,24 @@ impl App {
                 self.backend.send(Command::RetryStatusImage { id });
             }
             Action::LikeStatus { id, sender } => {
-                let emoji = if self.status_liked.remove(&id) {
+                let before = self.status_liked.contains(&id);
+                let emoji = if before {
+                    self.status_liked.remove(&id);
                     String::new()
                 } else {
                     self.status_liked.insert(id.clone());
                     "\u{2764}".to_owned()
                 };
-                self.backend
-                    .send(Command::ReactStatus { id, sender, emoji });
+                self.status_like_attempt += 1;
+                let attempt = self.status_like_attempt;
+                self.status_like_pending
+                    .insert(id.clone(), (attempt, before));
+                self.backend.send(Command::ReactStatus {
+                    id,
+                    sender,
+                    emoji,
+                    attempt,
+                });
             }
             Action::PlayStatusVideo { id, path } => {
                 // One sound at a time; the player stops once Updates is left.
@@ -28567,7 +28597,10 @@ mod name_tests {
         };
         app.apply(like.clone(), &ctx);
         assert!(app.status_liked.contains("status-1"));
-        let Command::ReactStatus { id, sender, emoji } = commands.try_recv().expect("sent") else {
+        let Command::ReactStatus {
+            id, sender, emoji, ..
+        } = commands.try_recv().expect("sent")
+        else {
             panic!("not a status reaction");
         };
         assert_eq!(
@@ -28580,6 +28613,52 @@ mod name_tests {
             panic!("not a status reaction");
         };
         assert!(emoji.is_empty(), "an empty reaction takes it back");
+    }
+
+    /// A like the worker could not send puts its heart back, but an older
+    /// answer never undoes a newer click.
+    #[test]
+    fn a_failed_like_puts_its_heart_back_only_for_its_click() {
+        let mut app = app();
+        let (backend, _commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let like = Action::LikeStatus {
+            id: "status-1".into(),
+            sender: "1@s.whatsapp.net".into(),
+        };
+        app.apply(like.clone(), &ctx);
+        assert!(app.status_liked.contains("status-1"));
+        app.apply_backend_event(
+            Event::StatusReacted {
+                id: "status-1".into(),
+                attempt: 1,
+                sent: false,
+            },
+            true,
+        );
+        assert!(
+            !app.status_liked.contains("status-1"),
+            "the unsent heart goes"
+        );
+
+        // Three clicks later, the answer to the second one is stale.
+        app.apply(like.clone(), &ctx);
+        app.apply(like.clone(), &ctx);
+        app.apply(like, &ctx);
+        assert!(app.status_liked.contains("status-1"));
+        app.apply_backend_event(
+            Event::StatusReacted {
+                id: "status-1".into(),
+                attempt: 2,
+                sent: false,
+            },
+            true,
+        );
+        assert!(
+            app.status_liked.contains("status-1"),
+            "a stale failure changes nothing"
+        );
     }
 
     /// A privacy save in flight when the account unlinks cannot leave the

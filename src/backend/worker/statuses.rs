@@ -833,25 +833,51 @@ impl Worker {
 
     /// Reacts to a status, as liking it does, or takes the reaction back
     /// when `emoji` is empty. WhatsApp fans the reaction out to the author's
-    /// devices.
-    pub(super) fn react_status(&mut self, id: String, sender: String, emoji: String) {
+    /// devices. `attempt` names this click, so its answer can put back only
+    /// the heart it changed.
+    pub(super) fn react_status(&mut self, id: String, sender: String, emoji: String, attempt: u64) {
         let Some(client) = self.client.clone() else {
             self.emit(Event::Error(
                 crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
             ));
+            self.emit(Event::StatusReacted {
+                id,
+                attempt,
+                sent: false,
+            });
             return;
         };
         let Ok(author) = sender.parse::<Jid>() else {
             return;
         };
         let key = status_reaction_key(&id, &author);
+        let commands = self.commands.clone();
+        let session = self.account_session;
         tokio::spawn(async move {
-            if let Err(error) = client
+            let result = client
                 .send_reaction_raw(Jid::status_broadcast(), key, &emoji)
                 .await
-            {
-                log::debug!("status reaction not sent: {error}");
-            }
+                .map(|_| ())
+                .map_err(|error| {
+                    log::debug!("status reaction not sent: {error}");
+                    error.to_string()
+                });
+            let _ = commands.send(Command::StatusReacted {
+                session,
+                id,
+                attempt,
+                result,
+            });
+        });
+    }
+
+    /// The answer to a like: a failure puts the heart back, if no newer
+    /// click on the same post replaced it.
+    pub(super) fn status_reacted(&mut self, id: String, attempt: u64, result: Result<(), String>) {
+        self.emit(Event::StatusReacted {
+            id,
+            attempt,
+            sent: result.is_ok(),
         });
     }
 

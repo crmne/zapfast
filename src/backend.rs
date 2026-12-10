@@ -619,11 +619,19 @@ pub enum Command {
         id: String,
     },
     /// Reacts to a status with `emoji`, or takes the reaction back when it
-    /// is empty.
+    /// is empty; `attempt` comes back with the answer.
     ReactStatus {
         id: String,
         sender: String,
         emoji: String,
+        attempt: u64,
+    },
+    /// Internal: sending a status reaction finished, under `session`.
+    StatusReacted {
+        session: u64,
+        id: String,
+        attempt: u64,
+        result: Result<(), String>,
     },
     /// Reads who sees our status updates, for the privacy page.
     LoadStatusAudience,
@@ -1758,6 +1766,13 @@ pub enum Event {
     StatusAudience(Option<crate::model::StatusAudience>),
     /// WhatsApp answered the privacy page's save.
     StatusAudienceSaved(Result<(), String>),
+    /// Sending a status reaction finished: `sent` is false when it failed,
+    /// so the heart put up for `attempt` goes back.
+    StatusReacted {
+        id: String,
+        attempt: u64,
+        sent: bool,
+    },
     /// The picture picked for a status post, under the pick that asked, or
     /// none when the picker closed.
     StatusImagePicked {
