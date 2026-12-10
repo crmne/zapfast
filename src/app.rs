@@ -8271,6 +8271,14 @@ impl App {
             Action::RetryStatusImage { id } => {
                 self.backend.send(Command::RetryStatusImage { id });
             }
+            Action::PlayStatusVideo { id, path } => {
+                // One sound at a time; the player stops once Updates is left.
+                self.player.stop();
+                self.voice_chat = None;
+                self.voice_wanted = None;
+                self.video.toggle(&id, &path);
+                self.video_chat = self.open_chat.clone();
+            }
             Action::ShowStatusPrivacy(open) => {
                 self.status_privacy_open = open;
                 self.status_audience_search.clear();

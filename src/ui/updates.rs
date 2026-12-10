@@ -583,12 +583,15 @@ fn post(
                 radius,
                 background_color(status.background.unwrap_or(BACKGROUNDS[0])),
             );
-            let font = theme::semibold(22.0);
-            let height = ui
-                .painter()
-                .layout(text.clone(), font.clone(), Color32::WHITE, inner.width())
-                .size()
-                .y;
+            let style = crate::markup::Style {
+                size: 22.0,
+                color: Color32::WHITE,
+                secondary: Color32::from_white_alpha(200),
+                link: Color32::from_rgb(170, 215, 255),
+                mention: Color32::WHITE,
+            };
+            let laid = crate::markup::layout(ui, text, &[], &style, inner.width());
+            let height = laid.galley.size().y;
             // Long statuses scroll inside the card instead of leaving it.
             egui::ScrollArea::vertical()
                 .id_salt(("status-text", &status.id))
@@ -597,11 +600,7 @@ fn post(
                 .show(ui, |ui| {
                     ui.vertical_centered(|ui| {
                         ui.add_space(((inner.height() - height) / 2.0).max(0.0));
-                        ui.add(
-                            egui::Label::new(RichText::new(text).font(font).color(Color32::WHITE))
-                                .wrap()
-                                .selectable(false),
-                        );
+                        linked_text(ui, &laid, actions);
                     });
                 });
         }
@@ -690,15 +689,104 @@ fn post(
                         ))
                         .layout(Layout::top_down(Align::Center)),
                 );
-                below.add(
-                    egui::Label::new(
-                        RichText::new(caption)
-                            .font(theme::regular(14.0))
-                            .color(palette.text),
-                    )
-                    .wrap()
-                    .selectable(false),
+                let style = crate::markup::Style {
+                    size: 14.0,
+                    color: palette.text,
+                    secondary: palette.secondary,
+                    link: palette.link,
+                    mention: palette.accent,
+                };
+                let laid = crate::markup::layout(&below, caption, &[], &style, inner.width());
+                linked_text(&mut below, &laid, actions);
+            }
+        }
+        Content::Video { media, .. } => {
+            ui.painter().rect_filled(card, radius, palette.surface);
+            let path = media.path.as_deref().filter(|path| path.is_file());
+            let Some(path) = path else {
+                let failed = media.path.is_some() || status.download_failed;
+                ui.add_space(((inner.height() - 20.0) / 2.0).max(0.0));
+                let message = if failed {
+                    gettext(locale, "Could not download the video")
+                } else {
+                    gettext(locale, "Downloading the video…")
+                };
+                theme::text(
+                    ui,
+                    message.as_ref(),
+                    theme::regular(14.0),
+                    palette.secondary,
                 );
+                if failed
+                    && theme::icon_button(
+                        ui,
+                        Icon::Refresh,
+                        18.0,
+                        palette.secondary,
+                        palette.text,
+                        gettext(locale, "Try again").as_ref(),
+                    )
+                    .clicked()
+                {
+                    actions.push(Action::RetryStatusImage {
+                        id: status.id.clone(),
+                    });
+                }
+                return;
+            };
+            let play = || Action::PlayStatusVideo {
+                id: status.id.clone(),
+                path: path.to_owned(),
+            };
+            // A video plays as soon as its post shows, as on the phone.
+            if app.video.message() != Some(status.id.as_str()) {
+                actions.push(play());
+            }
+            app.video.saw(&status.id);
+            let playing = app.video.status(&status.id);
+            let frame = playing.as_ref().and_then(|playing| playing.frame.clone());
+            let size = frame
+                .as_ref()
+                .map(|frame| frame.resolution_vec2())
+                .filter(|size| size.x > 0.0 && size.y > 0.0)
+                .unwrap_or(vec2(9.0, 16.0));
+            let scale = (inner.width() / size.x).min(inner.height() / size.y);
+            let area = Rect::from_center_size(inner.center(), size * scale);
+            if let Some(frame) = frame {
+                ui.painter().image(
+                    frame.id(),
+                    area,
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+            let paused = playing
+                .as_ref()
+                .is_some_and(|playing| playing.state == crate::video::State::Paused);
+            if paused {
+                ui.painter()
+                    .circle_filled(area.center(), 28.0, Color32::from_black_alpha(140));
+                theme::paint_icon(
+                    ui,
+                    Icon::Play,
+                    Rect::from_center_size(area.center(), Vec2::splat(24.0)),
+                    24.0,
+                    Color32::WHITE,
+                );
+            }
+            let label = gettext(locale, "Play or pause the video");
+            let response = ui
+                .interact(
+                    area,
+                    egui::Id::unique(("status-video", &status.id)),
+                    Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, label.as_ref())
+            });
+            if response.clicked() {
+                actions.push(play());
             }
         }
         other => {
@@ -711,6 +799,22 @@ fn post(
                 palette.secondary,
             );
         }
+    }
+}
+
+/// Draws laid-out status text; a click on a link in it opens the link, as
+/// in a message.
+fn linked_text(ui: &mut egui::Ui, laid: &crate::markup::Text, actions: &mut Vec<Action>) {
+    let (rect, response) = ui.allocate_exact_size(laid.galley.size(), Sense::click());
+    crate::markup::paint(ui, laid, rect.min, Color32::WHITE);
+    let link = |pos| super::conversation::link_at_pos(laid, rect.min, pos);
+    if response.hover_pos().and_then(link).is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if response.clicked()
+        && let Some(url) = response.interact_pointer_pos().and_then(link)
+    {
+        actions.push(Action::OpenUrl(url.to_owned()));
     }
 }
 
@@ -753,7 +857,25 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
         if let Some(path) = app.status_image.clone() {
             ui.painter().rect_filled(card, radius, palette.surface);
             let area = card.shrink(PAD);
-            ui.put(area, widgets::file_image(ui, &path).max_size(area.size()));
+            if crate::model::is_status_video(&path) {
+                // A video shows as its name: decoding a frame here would
+                // stall the window.
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let mut middle = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(area)
+                        .layout(Layout::top_down(Align::Center)),
+                );
+                middle.add_space(((area.height() - 60.0) / 2.0).max(0.0));
+                theme::icon(&mut middle, Icon::Video, 32.0, palette.secondary);
+                middle.add_space(8.0);
+                theme::text(&mut middle, name, theme::regular(14.0), palette.text);
+            } else {
+                ui.put(area, widgets::file_image(ui, &path).max_size(area.size()));
+            }
             ui.allocate_ui_with_layout(
                 vec2(ui.available_width(), CONTROLS),
                 Layout::left_to_right(Align::Center),
@@ -765,7 +887,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
                         18.0,
                         palette.secondary,
                         palette.text,
-                        gettext(locale, "Remove the picture").as_ref(),
+                        gettext(locale, "Remove").as_ref(),
                     )
                     .clicked()
                     {
@@ -851,7 +973,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
                         18.0,
                         palette.secondary,
                         palette.text,
-                        gettext(locale, "Add a picture").as_ref(),
+                        gettext(locale, "Add a picture or video").as_ref(),
                     )
                     .clicked()
                     {

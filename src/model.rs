@@ -2193,6 +2193,13 @@ pub enum Page {
     Wallpaper,
 }
 
+/// Whether a file picked for a status post is a video: WhatsApp plays MP4.
+pub fn is_status_video(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("mp4"))
+}
+
 /// Who sees our status updates: the phone's status privacy, as WhatsApp
 /// syncs it, in the three choices the Updates page offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3008,6 +3015,11 @@ pub enum Action {
     /// Downloads a status picture again from the post's stored protobuf.
     RetryStatusImage {
         id: String,
+    },
+    /// Plays or pauses a status's downloaded video in the viewer.
+    PlayStatusVideo {
+        id: String,
+        path: PathBuf,
     },
     /// Opens the status privacy page over the composer, or closes it.
     ShowStatusPrivacy(bool),

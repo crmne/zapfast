@@ -20,6 +20,75 @@ pub(super) type StatusPrivacySent = (
     Arc<wa::sync_action_value::StatusPrivacyAction>,
 );
 
+/// The attachment a status carries.
+pub(super) enum StatusMedia {
+    Image(wa::message::ImageMessage),
+    Video(wa::message::VideoMessage),
+}
+
+fn status_media(base: &wa::Message) -> Option<StatusMedia> {
+    if let Some(image) = base.image_message.as_option() {
+        return Some(StatusMedia::Image(image.clone()));
+    }
+    base.video_message
+        .as_option()
+        .cloned()
+        .map(StatusMedia::Video)
+}
+
+/// The post inside the wrappers only statuses use (Add yours, a group's
+/// status, a spoiler), which the library's own unwrapping leaves on.
+fn status_body(base: &wa::Message) -> &wa::Message {
+    let mut current = base;
+    for _ in 0..4 {
+        let inner = [
+            &current.status_add_yours,
+            &current.group_status_message,
+            &current.group_status_message_v2,
+            &current.spoiler_message,
+        ]
+        .into_iter()
+        .find_map(|wrapper| wrapper.as_option().and_then(|w| w.message.as_option()));
+        match inner {
+            Some(inner) => current = inner.get_base_message(),
+            None => break,
+        }
+    }
+    current
+}
+
+/// The field numbers set at the top of an encoded protobuf message.
+fn top_level_fields(mut bytes: &[u8]) -> Vec<u64> {
+    fn varint(bytes: &mut &[u8]) -> Option<u64> {
+        let mut value = 0u64;
+        for shift in (0..64).step_by(7) {
+            let (&byte, rest) = bytes.split_first()?;
+            *bytes = rest;
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return Some(value);
+            }
+        }
+        None
+    }
+    let mut fields = Vec::new();
+    while let Some(key) = varint(&mut bytes) {
+        let skip = match key & 7 {
+            0 => varint(&mut bytes).map(|_| 0),
+            1 => Some(8),
+            2 => varint(&mut bytes).map(|length| length as usize),
+            5 => Some(4),
+            _ => None,
+        };
+        let Some(skip) = skip.filter(|skip| *skip <= bytes.len()) else {
+            break;
+        };
+        bytes = &bytes[skip..];
+        fields.push(key >> 3);
+    }
+    fields
+}
+
 /// Why a status has nobody to go to.
 #[derive(Debug, PartialEq, Eq)]
 enum NoAudience {
@@ -90,13 +159,64 @@ impl Worker {
 
     /// Files one incoming (or phone-sent) status post.
     pub(super) fn ingest_status(&mut self, message: &Arc<wa::Message>, info: &MessageInfo) {
-        let sender = if info.source.is_from_me {
-            self.me()
-        } else {
-            self.canonical(&info.source.sender)
+        self.file_status(
+            message,
+            &info.id,
+            Some(&info.source.sender),
+            info.source.is_from_me,
+            info.timestamp.as_secs(),
+            &info.push_name,
+        );
+    }
+
+    /// Files the statuses a history chunk carries: the ones still within
+    /// their 24 hours when this device linked or came back.
+    pub(super) fn ingest_history_statuses(&mut self, statuses: &[wa::WebMessageInfo]) {
+        let before = crate::util::now() - STATUS_LIFE_SECS;
+        for entry in statuses {
+            let (Some(message), Some(key)) = (entry.message.as_option(), entry.key.as_option())
+            else {
+                continue;
+            };
+            let timestamp = entry.message_timestamp.unwrap_or(0) as i64;
+            let Some(id) = key.id.as_deref().filter(|_| timestamp > before) else {
+                continue;
+            };
+            let from_me = key.from_me.unwrap_or(false);
+            let sender = entry
+                .participant
+                .as_deref()
+                .or(key.participant.as_deref())
+                .and_then(|id| id.parse::<Jid>().ok());
+            if sender.is_none() && !from_me {
+                continue;
+            }
+            self.file_status(
+                message,
+                id,
+                sender.as_ref(),
+                from_me,
+                timestamp,
+                entry.push_name.as_deref().unwrap_or_default(),
+            );
+        }
+    }
+
+    fn file_status(
+        &mut self,
+        message: &wa::Message,
+        id: &str,
+        sender: Option<&Jid>,
+        from_me: bool,
+        timestamp: i64,
+        push_name: &str,
+    ) {
+        let sender = match sender {
+            Some(sender) if !from_me => self.canonical(sender),
+            _ => self.me(),
         };
-        let from_me = info.source.is_from_me || self.is_me(&sender);
-        let base = message.get_base_message();
+        let from_me = from_me || self.is_me(&sender);
+        let base = status_body(message.get_base_message());
         // A revoke takes the post back; a reaction is not part of the feed.
         if let Some(protocol) = base.protocol_message.as_option() {
             if protocol.r#type == Some(wa::message::protocol_message::Type::REVOKE)
@@ -114,9 +234,16 @@ impl Worker {
             .extended_text_message
             .as_option()
             .and_then(|text| text.background_argb);
-        let Some(content) = classify(message) else {
+        let Some(content) = classify(base) else {
             return;
         };
+        if matches!(&content, Content::Unsupported { what } if what == "message") {
+            // Field numbers only, never contents: enough to learn the shape.
+            log::info!(
+                "status in an unrecognized shape, top-level fields {:?}",
+                top_level_fields(&message.encode_to_vec())
+            );
+        }
         // The feed shows text, pictures and clips; anything else WhatsApp
         // adds later is kept as its user-facing description.
         let content = match content {
@@ -129,19 +256,19 @@ impl Worker {
         // The picture already in the archive stays, however this copy came.
         let already_downloaded = self
             .archive
-            .status(&info.id)
+            .status(id)
             .ok()
             .flatten()
             .and_then(|stored| stored.content.media().and_then(|media| media.path.clone()))
             .is_some();
-        let sender_name = (!info.push_name.is_empty())
-            .then(|| info.push_name.to_string())
+        let sender_name = (!push_name.is_empty())
+            .then(|| push_name.to_string())
             .or_else(|| self.name_for(&sender));
         let status = StatusUpdate {
-            id: info.id.to_string(),
+            id: id.to_owned(),
             sender: sender.clone(),
             sender_name,
-            timestamp: info.timestamp.as_secs(),
+            timestamp,
             from_me,
             content,
             background,
@@ -158,21 +285,17 @@ impl Worker {
         {
             log::warn!("could not store a status update's raw message: {error}");
         }
-        // A status picture downloads like any attachment, into the cache.
-        if !already_downloaded && let Some(image) = base.image_message.as_option() {
-            self.download_status_image(&status.id, &sender, image.clone());
+        // A status picture or clip downloads like any attachment, into the
+        // cache.
+        if !already_downloaded && let Some(media) = status_media(base) {
+            self.download_status_image(&status.id, &sender, media);
         }
         self.emit_statuses();
     }
 
     /// Downloads a status picture into the media cache, once at a time per
     /// status.
-    pub(super) fn download_status_image(
-        &mut self,
-        id: &str,
-        sender: &str,
-        image: wa::message::ImageMessage,
-    ) {
+    pub(super) fn download_status_image(&mut self, id: &str, sender: &str, media: StatusMedia) {
         if !self.status_downloads.insert(id.to_owned()) {
             return;
         }
@@ -188,11 +311,20 @@ impl Worker {
         let sender = sender.to_owned();
         let session = self.account_session;
         tokio::spawn(async move {
-            let mime = image.mimetype.clone().unwrap_or_default();
-            let path = media_path(&dir, &sender, &id, &mime, None);
+            let (downloadable, mime, length): (&dyn Downloadable, _, _) = match &media {
+                StatusMedia::Image(image) => (image, image.mimetype.clone(), image.file_length),
+                StatusMedia::Video(video) => (video, video.mimetype.clone(), video.file_length),
+            };
+            let path = media_path(&dir, &sender, &id, &mime.unwrap_or_default(), None);
             let result = with_attachment_deadline(
-                attachment_deadline(image.file_length),
-                download_attachment(&client, &image, &dir, &path, ATTACHMENT_DOWNLOAD_LIMIT),
+                attachment_deadline(length),
+                download_attachment(
+                    &client,
+                    downloadable,
+                    &dir,
+                    &path,
+                    ATTACHMENT_DOWNLOAD_LIMIT,
+                ),
             )
             .await;
             let _ = commands.send(Command::StatusDownloaded {
@@ -209,24 +341,18 @@ impl Worker {
         let Some(status) = self.archive.status(&id).ok().flatten() else {
             return;
         };
-        let image = self
+        let media = self
             .archive
             .status_raw(&id)
             .ok()
             .flatten()
             .and_then(|raw| wa::Message::decode_from_slice(&raw).ok())
-            .and_then(|message| {
-                message
-                    .get_base_message()
-                    .image_message
-                    .as_option()
-                    .cloned()
-            });
-        let Some(image) = image else {
+            .and_then(|message| status_media(status_body(message.get_base_message())));
+        let Some(media) = media else {
             return;
         };
         let sender = status.sender.clone();
-        self.download_status_image(&id, &sender, image);
+        self.download_status_image(&id, &sender, media);
     }
 
     /// Files a downloaded status picture, or records that it failed.
@@ -554,6 +680,30 @@ impl Worker {
         let options = whatsapp_rust::StatusSendOptions::default().with_privacy(privacy);
         let session = self.account_session;
         let commands = self.commands.clone();
+        if crate::model::is_status_video(&path) {
+            let locale = self.locale;
+            tokio::spawn(async move {
+                let command =
+                    match send_status_video(&client, &path, caption, &recipients, options, locale)
+                        .await
+                    {
+                        Ok((id, content)) => Command::StatusPosted {
+                            session,
+                            attempt,
+                            id,
+                            content,
+                            background: None,
+                        },
+                        Err(error) => Command::StatusFailed {
+                            session,
+                            attempt,
+                            error,
+                        },
+                    };
+                let _ = commands.send(command);
+            });
+            return;
+        }
         tokio::spawn(async move {
             let send = async {
                 let data = tokio::fs::read(&path)
@@ -665,17 +815,90 @@ impl Worker {
             let path = rfd::FileDialog::new()
                 .set_title(crate::i18n::gettext(
                     locale,
-                    "Choose a picture for your status",
+                    "Choose a picture or video for your status",
                 ))
                 .add_filter(
-                    crate::i18n::gettext(locale, "Images"),
-                    &["jpg", "jpeg", "png", "webp", "gif"],
+                    crate::i18n::gettext(locale, "Pictures and videos"),
+                    &["jpg", "jpeg", "png", "webp", "gif", "mp4"],
                 )
                 .pick_file();
             let _ = events.send(Event::StatusImagePicked { token, path });
             waker.wake();
         });
     }
+}
+
+/// Uploads an MP4 and posts it as a status, with its first frame as the
+/// thumbnail and its length from the file. Returns the post's id and what
+/// to file for it.
+async fn send_status_video(
+    client: &Client,
+    path: &Path,
+    caption: Option<String>,
+    recipients: &[Jid],
+    options: whatsapp_rust::StatusSendOptions,
+    locale: crate::i18n::Locale,
+) -> Result<(String, Content), String> {
+    let data = tokio::fs::read(path)
+        .await
+        .map_err(|error| error.to_string())?;
+    let poster = {
+        let data = data.clone();
+        tokio::task::spawn_blocking(move || crate::animation::poster(&data))
+            .await
+            .ok()
+            .flatten()
+    };
+    let Some(poster) = poster else {
+        return Err(
+            crate::i18n::gettext(locale, "This video cannot be read. Post an MP4 video.")
+                .into_owned(),
+        );
+    };
+    let thumbnail = poster
+        .picture
+        .as_ref()
+        .map(|picture| {
+            encode_jpeg(
+                &image::DynamicImage::ImageRgb8(picture.clone()).thumbnail(320, 320),
+                70,
+            )
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let size = data.len() as u64;
+    let upload = client
+        .upload(data, MediaType::Video, UploadOptions::default())
+        .await
+        .map_err(|error| error.to_string())?;
+    let sent = client
+        .status()
+        .send_video(
+            upload,
+            thumbnail,
+            poster.seconds,
+            caption.as_deref(),
+            recipients,
+            options,
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    let content = Content::Video {
+        caption,
+        media: Media {
+            mime: "video/mp4".to_owned(),
+            size,
+            width: Some(poster.width),
+            height: Some(poster.height),
+            album: None,
+            path: Some(path.to_owned()),
+            state: Default::default(),
+        },
+        seconds: Some(poster.seconds),
+        gif: false,
+        note: false,
+    };
+    Ok((sent.message_id.to_string(), content))
 }
 
 /// The phone's status privacy with `mode` and `people` in place of its
@@ -787,6 +1010,34 @@ mod tests {
             status_audience(Mode::DENY_LIST, &saved, &excluded, &[], unmapped, paired).unwrap(),
             [jid("15550000001@s.whatsapp.net")]
         );
+    }
+
+    /// A post inside a status-only wrapper is read as the post itself, and
+    /// its clip is what the feed downloads.
+    #[test]
+    fn a_wrapped_status_video_is_its_video() {
+        let mut video = wa::Message::default();
+        video.video_message = MessageField::some(Default::default());
+        let mut wrapped = wa::Message::default();
+        wrapped.status_add_yours = MessageField::some({
+            let mut proto = wa::message::FutureProofMessage::default();
+            proto.message = MessageField::some(video);
+            proto
+        });
+        let body = status_body(&wrapped);
+        assert!(body.video_message.is_set());
+        assert!(matches!(status_media(body), Some(StatusMedia::Video(_))));
+        assert!(matches!(classify(body), Some(Content::Video { .. })));
+    }
+
+    /// The shape of an unknown post is logged as field numbers alone.
+    #[test]
+    fn top_level_fields_name_only_field_numbers() {
+        let mut message = wa::Message::default();
+        message.conversation = Some("private words".into());
+        message.status_add_yours = MessageField::some(Default::default());
+        assert_eq!(top_level_fields(&message.encode_to_vec()), [1, 95]);
+        assert!(top_level_fields(&[0xff]).is_empty(), "a broken key stops");
     }
 
     /// Saving a choice changes the mode and its people and keeps what the
