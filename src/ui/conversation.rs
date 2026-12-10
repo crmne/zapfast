@@ -1793,7 +1793,12 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                         .size()
                         .y
                 })
-                .or_else(|| ui.ctx().read_response(id).map(|previous| previous.rect.height()))
+                // The text's own height last frame: the editor's box adds its margin.
+                .or_else(|| {
+                    ui.ctx()
+                        .data(|data| data.get_temp::<Rect>(composer_text_id()))
+                        .map(|painted| painted.height())
+                })
                 .unwrap_or(line_height)
                 .clamp(min_text_height, min_text_height * 6.0);
             let row_height = (text_height + 2.0 * field_margin).max(line);
@@ -1873,14 +1878,26 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                         ui.set_width((field_width - 16.0).max(0.0));
                         ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.add_space(top);
+                        // The scroll area clips the text. One as tall as the
+                        // lines cut off the Arabic fallback, which is enlarged
+                        // to read as large as Latin text and draws beyond its
+                        // line, so it reaches into the padding around the text
+                        // and the editor's margin keeps the lines in place.
+                        let margin = Margin {
+                            left: 0,
+                            right: 0,
+                            top: whole_points(top),
+                            bottom: whole_points(bottom),
+                        };
+                        let overhang = f32::from(margin.top) + f32::from(margin.bottom);
+                        ui.add_space(top - f32::from(margin.top));
                         // Grow from one to six lines, then scroll. The height
                         // is this frame's draft, measured above, rather than
                         // the scroll area's memory of the last frame.
                         egui::ScrollArea::vertical()
                             .id_salt("composer-scroll")
-                            .max_height(text_height)
-                            .min_scrolled_height(text_height)
+                            .max_height(text_height + overhang)
+                            .min_scrolled_height(text_height + overhang)
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 // egui 0.37 gives a text field at least a widget's height
@@ -1910,13 +1927,12 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                 };
                                 let wrap = ui.available_width();
                                 ui.ctx().data_mut(|data| data.insert_temp(wrap_id, wrap));
-                                let selection_before = egui::TextEdit::load_state(ui.ctx(), id)
-                                    .and_then(|state| state.cursor.char_range())
-                                    .filter(|range| !range.is_empty());
+                                let caret_before = egui::TextEdit::load_state(ui.ctx(), id)
+                                    .and_then(|state| state.cursor.char_range());
+                                let selection_before = caret_before.filter(|range| !range.is_empty());
                                 let mut output = egui::TextEdit::multiline(&mut app.composer)
                                     .id(id)
-                                    .frame(Frame::NONE)
-                                    .margin(Margin::ZERO)
+                                    .frame(Frame::NONE.inner_margin(margin))
                                     .hint_text(
                                         egui::RichText::new(if app.pending.is_empty() {
                                             crate::i18n::gettext(app.locale, "Type a message")
@@ -1944,6 +1960,31 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                     })
                                     .layouter(&mut layouter)
                                     .show(ui);
+                                // egui scrolls a moved caret's line box into view,
+                                // which leaves out the margin the line's marks and
+                                // descenders draw into. Scroll to the line with its
+                                // margin instead, as egui would: on an edit or a
+                                // caret move.
+                                let ends = |range: egui::text::CCursorRange| {
+                                    (range.primary.index, range.secondary.index)
+                                };
+                                if output.response.response.has_focus()
+                                    && let Some(range) = output.cursor_range
+                                    && (output.response.response.changed()
+                                        || caret_before.is_some_and(|before| ends(before) != ends(range)))
+                                {
+                                    let caret = output
+                                        .galley
+                                        .pos_from_cursor(range.primary)
+                                        .translate(output.galley_pos.to_vec2());
+                                    ui.scroll_to_rect(
+                                        Rect::from_min_max(
+                                            egui::pos2(caret.left(), caret.top() - f32::from(margin.top)),
+                                            egui::pos2(caret.right(), caret.bottom() + f32::from(margin.bottom)),
+                                        ),
+                                        None,
+                                    );
+                                }
                                 // egui moves the caret on any pointer press, including a
                                 // secondary click. A modal menu also disables the field.
                                 // Keep the selection the menu acts on until it closes.
@@ -2137,7 +2178,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                     response.request_focus();
                                 }
                             });
-                        ui.add_space(bottom);
+                        ui.add_space(bottom - f32::from(margin.bottom));
                         });
                     });
                 if view_once
@@ -2328,6 +2369,11 @@ pub(crate) fn composer_pill_id() -> egui::Id {
 /// precisely. `App::at_bottom` covers ordinary UI checks.
 pub(crate) fn scroll_metrics_id(chat: &ChatId) -> egui::Id {
     egui::Id::unique(("message-scroll-metrics", chat))
+}
+
+/// `points` rounded down to whole points, for an editor's [`Margin`].
+fn whole_points(points: f32) -> i8 {
+    points.floor().clamp(0.0, f32::from(i8::MAX)) as i8
 }
 
 /// How far below the top of a composer text row the middle of its ink sits,
