@@ -6805,18 +6805,12 @@ impl Worker {
             .flatten()
             .unwrap_or(message);
         self.polish(&mut stored);
-        // A live message ends its sender's typing state even when the phone
-        // already read it: `Event::Incoming` only goes out for unread ones,
-        // so this rides on the typing event the interface already handles.
-        if is_new && !stored.from_me && !self.syncing {
-            self.emit(Event::Typing {
-                chat: chat.clone(),
-                sender: stored.sender.clone(),
-                activity: None,
-            });
-        }
-        // Notify only for live incoming messages, not history replay.
-        let incoming = (unread && !self.syncing).then(|| stored.clone());
+        // Every live incoming message reaches the interface, read or not, so
+        // its sender's typing state ends; only an unread one outside the
+        // history's quiet window notifies. A message delayed in that window
+        // still ends the dots.
+        let notify = unread && !self.syncing;
+        let incoming = (is_new && !stored.from_me).then(|| stored.clone());
         self.emit(Event::Messages {
             chat: chat.clone(),
             messages: vec![stored],
@@ -6834,6 +6828,7 @@ impl Worker {
             self.emit(Event::Incoming {
                 chat,
                 message: Box::new(message),
+                notify,
             });
         }
     }
@@ -26286,27 +26281,40 @@ mod receipt_tests {
         );
     }
 
-    /// A message the phone already read still ends its sender's typing
-    /// state: the cleanup rides on the typing event, not on the notification
-    /// one, which is skipped for a read message.
+    /// A message the phone already read still reaches the interface, without
+    /// notifying, so its sender's typing state ends.
     #[test]
     fn a_read_message_still_ends_its_senders_typing_state() {
         let (mut worker, events, _inbox, _wa) = worker();
         worker.store_message(own_message("reply", 200), None, None);
         while events.try_recv().is_ok() {}
         worker.store_message(incoming("late", 150), None, None);
-        let ended: Vec<String> = events
+        let notifies: Vec<bool> = events
             .try_iter()
             .filter_map(|event| match event {
-                Event::Typing {
-                    sender,
-                    activity: None,
-                    ..
-                } => Some(sender),
+                Event::Incoming { notify, .. } => Some(notify),
                 _ => None,
             })
             .collect();
-        assert_eq!(ended, vec![PEER.to_owned()]);
+        assert_eq!(notifies, vec![false], "read on the phone: no notification");
+    }
+
+    /// A live message during history sync is still an arrival: it ends the
+    /// sender's typing state, while the quiet window keeps it from notifying.
+    #[test]
+    fn a_message_during_history_sync_still_ends_its_senders_typing_state() {
+        let (mut worker, events, _inbox, _wa) = worker();
+        worker.set_syncing(true);
+        while events.try_recv().is_ok() {}
+        worker.store_message(incoming("live", 300), None, None);
+        let notifies: Vec<bool> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Incoming { notify, .. } => Some(notify),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notifies, vec![false], "the history window stays quiet");
     }
 
     #[test]
@@ -26335,7 +26343,8 @@ mod receipt_tests {
         assert!(
             !events
                 .try_iter()
-                .any(|event| matches!(event, Event::Incoming { .. }))
+                .any(|event| matches!(event, Event::Incoming { notify: true, .. })),
+            "a late message does not notify"
         );
     }
 

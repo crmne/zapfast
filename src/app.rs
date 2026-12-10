@@ -4063,17 +4063,33 @@ impl App {
         })
     }
 
-    /// Ends a sender's typing state: only theirs in a group, every state in a
-    /// direct chat, where only the contact can be typing and their id may
-    /// arrive in another form (a privacy id) than the message's.
-    fn end_typing(&mut self, chat: &str, sender: &str) {
-        let group = self.chat(chat).is_some_and(Chat::is_group);
-        if let Some(typers) = self.typing.get_mut(chat) {
-            if group {
-                typers.retain(|(who, _, _)| who != sender);
-            } else {
-                typers.clear();
-            }
+    /// Ends a sender's typing state when their message arrives: only theirs
+    /// in a group, every state in a direct chat, where only the contact can
+    /// be typing and their id may arrive in another form (a privacy id) than
+    /// the message's. The chat's suffix says which, so a group the list has
+    /// not loaded yet still counts as one.
+    ///
+    /// A message older than a typing state (a delayed delivery, already read
+    /// on the phone) does not end it: the contact may have started typing
+    /// again since. The state keeps the instant it arrived, so it is put on
+    /// the message's clock before the two are compared.
+    fn end_typing(&mut self, chat: &str, sender: &str, sent_at: i64) {
+        use crate::model::ChatKind;
+        let group = ChatKind::from_id(chat) == ChatKind::Group;
+        let now = Instant::now();
+        let wall = crate::util::now();
+        let Some(typers) = self.typing.get_mut(chat) else {
+            return;
+        };
+        let ends = |since: Instant| {
+            let started =
+                wall.saturating_sub(now.saturating_duration_since(since).as_secs() as i64);
+            sent_at >= started
+        };
+        if group {
+            typers.retain(|(who, _, since)| who != sender || !ends(*since));
+        } else {
+            typers.retain(|(_, _, since)| !ends(*since));
         }
     }
 
@@ -4639,12 +4655,20 @@ impl App {
                         .collect();
                 }
             }
-            Event::Incoming { chat, message } => {
+            Event::Incoming {
+                chat,
+                message,
+                notify,
+            } => {
                 // A message ends its sender's typing state. WhatsApp stops the
                 // indicator when one is sent, but that pause can be lost, and
-                // the dots would otherwise stay up until `TYPING_TIMEOUT`.
-                self.end_typing(&chat, &message.sender);
-                self.maybe_notify(&chat, &message);
+                // the dots would otherwise stay up until `TYPING_TIMEOUT`. A
+                // message already read on the phone is not unread, so it does
+                // not notify, but it still ends the dots.
+                self.end_typing(&chat, &message.sender, message.timestamp);
+                if notify {
+                    self.maybe_notify(&chat, &message);
+                }
             }
             Event::Picked {
                 chat,
@@ -4841,14 +4865,13 @@ impl App {
                 chat,
                 sender,
                 activity,
-            } => match activity {
-                Some(activity) => {
-                    let typers = self.typing.entry(chat).or_default();
-                    typers.retain(|(who, _, _)| *who != sender);
+            } => {
+                let typers = self.typing.entry(chat).or_default();
+                typers.retain(|(who, _, _)| *who != sender);
+                if let Some(activity) = activity {
                     typers.push((sender, activity, Instant::now()));
                 }
-                None => self.end_typing(&chat, &sender),
-            },
+            }
             Event::Presence {
                 id,
                 online,
@@ -14021,13 +14044,15 @@ mod tests {
             vec![(
                 chat.into(),
                 crate::model::ChatActivity::Typing,
-                Instant::now(),
+                Instant::now() - Duration::from_secs(60),
             )],
         );
+        // Already read on the phone, so it does not notify.
         events
             .send(Event::Incoming {
                 chat: chat.into(),
-                message: Box::new(message(chat, "m1", 1)),
+                message: Box::new(message(chat, "m1", crate::util::now())),
+                notify: false,
             })
             .unwrap();
         app.handle_events();
@@ -14050,17 +14075,18 @@ mod tests {
             (
                 id.to_owned(),
                 crate::model::ChatActivity::Typing,
-                Instant::now(),
+                Instant::now() - Duration::from_secs(60),
             )
         };
         app.typing
             .insert(group.into(), vec![typer(ada), typer(grace)]);
-        let mut sent = message(group, "m2", 2);
+        let mut sent = message(group, "m2", crate::util::now());
         sent.sender = ada.into();
         events
             .send(Event::Incoming {
                 chat: group.into(),
                 message: Box::new(sent),
+                notify: true,
             })
             .unwrap();
         app.handle_events();
@@ -14098,16 +14124,58 @@ mod tests {
             true,
         );
         assert_eq!(app.typing_in(group)[0].0, pn);
-        let mut sent = message(group, "m1", 1);
+        let mut sent = message(group, "m1", crate::util::now());
         sent.sender = pn.into();
         app.apply_backend_event(
             Event::Incoming {
                 chat: group.into(),
                 message: Box::new(sent),
+                notify: true,
             },
             true,
         );
         assert!(app.typing_in(group).is_empty(), "the message ends the dots");
+    }
+
+    /// A message delivered late, already read on the phone, does not end a
+    /// typing state the contact started after sending it.
+    #[test]
+    fn a_delayed_message_keeps_a_newer_typing_state() {
+        let mut app = app();
+        let chat = "1@s.whatsapp.net";
+        app.chats.push(Chat::new(chat.into(), "Ada".into()));
+        app.typing.insert(
+            chat.into(),
+            vec![(
+                chat.into(),
+                crate::model::ChatActivity::Typing,
+                Instant::now() - Duration::from_secs(60),
+            )],
+        );
+        // Sent two minutes ago, before the typing started.
+        app.apply_backend_event(
+            Event::Incoming {
+                chat: chat.into(),
+                message: Box::new(message(chat, "m1", crate::util::now() - 120)),
+                notify: true,
+            },
+            true,
+        );
+        assert_eq!(
+            app.typing_in(chat).len(),
+            1,
+            "the delayed message leaves the newer typing state alone"
+        );
+        // A message sent now is what ends it.
+        app.apply_backend_event(
+            Event::Incoming {
+                chat: chat.into(),
+                message: Box::new(message(chat, "m2", crate::util::now())),
+                notify: true,
+            },
+            true,
+        );
+        assert!(app.typing_in(chat).is_empty());
     }
 
     #[test]
