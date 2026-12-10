@@ -172,6 +172,14 @@ pub const INFO_TOAST_LIFETIME: Duration = Duration::from_millis(3200);
 const MAX_ERROR_TOASTS: usize = 3;
 /// Typing-state timeout when no stop event arrives.
 const TYPING_TIMEOUT: Duration = Duration::from_secs(12);
+/// How fresh a message must be for its whole second to be trusted as newer
+/// than a typing state received before it, in seconds of arrival delay.
+/// The message's second is the server's and the delay is read on our clock,
+/// which can run a few seconds fast: a tighter bound would then leave the
+/// dots of a message that just arrived up until `TYPING_TIMEOUT`. A message
+/// held back longer (delivered from the offline queue) still keeps a typing
+/// state that may be newer.
+const PROMPT: f64 = 10.0;
 /// How long the chat list's search waits after the last keystroke before it
 /// scans the archive, which takes seconds on a long history.
 const SEARCH_DELAY: Duration = Duration::from_millis(250);
@@ -4078,6 +4086,91 @@ impl App {
         })
     }
 
+    /// Ends a sender's typing state when their message arrives: only theirs
+    /// in a group, every state in a direct chat, where only the contact can
+    /// be typing and their id may arrive in another form (a privacy id) than
+    /// the message's. The chat's suffix says which, so a group the list has
+    /// not loaded yet still counts as one.
+    ///
+    /// A message older than a typing state (a delayed delivery, already read
+    /// on the phone) does not end it: the contact may have started typing
+    /// again since. The state keeps the instant it arrived, so it is put on
+    /// the message's clock before the two are compared.
+    fn end_typing(&mut self, chat: &str, sender: &str, sent_at: i64) {
+        use crate::model::ChatKind;
+        let group = ChatKind::from_id(chat) == ChatKind::Group;
+        let now = Instant::now();
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |wall| wall.as_secs_f64());
+        let Some(typers) = self.typing.get_mut(chat) else {
+            return;
+        };
+        let ends = |since: Instant| {
+            Self::message_ends_typing(
+                now.saturating_duration_since(since).as_secs_f64(),
+                wall,
+                sent_at,
+            )
+        };
+        if group {
+            typers.retain(|(who, _, since)| who != sender || !ends(*since));
+        } else {
+            typers.retain(|(_, _, since)| !ends(*since));
+        }
+    }
+
+    /// Whether a message sent at `sent_at` can end a typing state that began
+    /// `ago` seconds before the message was handled, at wall-clock second
+    /// `wall`.
+    ///
+    /// The timestamp names a whole second, not a moment, so a state inside
+    /// that second is ambiguous: it may have arrived before or after the
+    /// message was sent. `ago` keeps the exact instant of the state,
+    /// subsecond included, instead of rebuilding it from truncated seconds.
+    /// The policy:
+    ///
+    /// - a state from before the message's second began (`ago > age`) is
+    ///   surely older and ends;
+    /// - a message handled within [`PROMPT`] seconds of its second is fresh,
+    ///   and a state that arrived before it is taken as older and ends;
+    /// - a late message keeps a state from its own second, since the contact
+    ///   may have started typing again after sending it.
+    fn message_ends_typing(ago: f64, wall: f64, sent_at: i64) -> bool {
+        let age = wall - sent_at as f64;
+        ago > age || age < PROMPT
+    }
+
+    /// Moves typing state saved under a privacy id to the phone number once
+    /// the mapping is learned, so the dots end with the next message instead
+    /// of waiting for `TYPING_TIMEOUT`.
+    fn rekey_typing(&mut self, from: &str, to: &str) {
+        if from == to {
+            return;
+        }
+        // A direct chat is keyed by the id too.
+        if let Some(typers) = self.typing.remove(from) {
+            self.typing.entry(to.to_owned()).or_default().extend(typers);
+        }
+        for typers in self.typing.values_mut() {
+            for (who, _, _) in typers.iter_mut() {
+                if who == from {
+                    *who = to.to_owned();
+                }
+            }
+            // Renaming can leave two entries of one sender: keep the newest.
+            let mut kept: Vec<(String, crate::model::ChatActivity, Instant)> = Vec::new();
+            for typer in typers.drain(..) {
+                match kept.iter_mut().find(|(who, _, _)| *who == typer.0) {
+                    Some(existing) if existing.2 < typer.2 => *existing = typer,
+                    Some(_) => {}
+                    None => kept.push(typer),
+                }
+            }
+            *typers = kept;
+        }
+    }
+
     /// Active typers and voice recorders in a chat, with their display names.
     pub fn typing_in(&self, chat: &str) -> Vec<(String, String, crate::model::ChatActivity)> {
         self.typing
@@ -4172,6 +4265,7 @@ impl App {
                 chats,
                 state,
             } => {
+                self.rekey_typing(&from, &to);
                 if !self.events_hidden
                     && let Some(Dialog::ConfirmBlock { chat, .. }) = &mut self.dialog
                     && chat == &from
@@ -4609,7 +4703,21 @@ impl App {
                         .collect();
                 }
             }
-            Event::Incoming { chat, message } => self.maybe_notify(&chat, &message),
+            Event::Incoming {
+                chat,
+                message,
+                notify,
+            } => {
+                // A message ends its sender's typing state. WhatsApp stops the
+                // indicator when one is sent, but that pause can be lost, and
+                // the dots would otherwise stay up until `TYPING_TIMEOUT`. A
+                // message already read on the phone is not unread, so it does
+                // not notify, but it still ends the dots.
+                self.end_typing(&chat, &message.sender, message.timestamp);
+                if notify {
+                    self.maybe_notify(&chat, &message);
+                }
+            }
             Event::Picked {
                 chat,
                 paths,
@@ -14006,6 +14114,177 @@ mod tests {
         app.tick(&egui::Context::default());
         assert!(!app.composing);
         assert_eq!(app.typing_expiry(Instant::now()), None);
+    }
+
+    /// A message ends its sender's typing state, so a lost pause does not
+    /// leave the dots up until `TYPING_TIMEOUT`.
+    #[test]
+    fn a_message_ends_its_senders_typing_state() {
+        let mut app = app();
+        let (backend, events) = Backend::detached();
+        app.backend = backend;
+        let chat = "1@s.whatsapp.net";
+        app.chats.push(Chat::new(chat.into(), "Ada".into()));
+        app.typing.insert(
+            chat.into(),
+            vec![(
+                chat.into(),
+                crate::model::ChatActivity::Typing,
+                Instant::now() - Duration::from_secs(60),
+            )],
+        );
+        // Already read on the phone, so it does not notify.
+        events
+            .send(Event::Incoming {
+                chat: chat.into(),
+                message: Box::new(message(chat, "m1", crate::util::now())),
+                notify: false,
+            })
+            .unwrap();
+        app.handle_events();
+        assert!(
+            app.typing_in(chat).is_empty(),
+            "the contact's message ended their typing state"
+        );
+    }
+
+    /// In a group, one member's message ends only that member's typing.
+    #[test]
+    fn a_group_message_ends_only_its_senders_typing_state() {
+        let mut app = app();
+        let (backend, events) = Backend::detached();
+        app.backend = backend;
+        let group = "123-456@g.us";
+        let (ada, grace) = ("1@s.whatsapp.net", "2@s.whatsapp.net");
+        app.chats.push(Chat::new(group.into(), "Club".into()));
+        let typer = |id: &str| {
+            (
+                id.to_owned(),
+                crate::model::ChatActivity::Typing,
+                Instant::now() - Duration::from_secs(60),
+            )
+        };
+        app.typing
+            .insert(group.into(), vec![typer(ada), typer(grace)]);
+        let mut sent = message(group, "m2", crate::util::now());
+        sent.sender = ada.into();
+        events
+            .send(Event::Incoming {
+                chat: group.into(),
+                message: Box::new(sent),
+                notify: true,
+            })
+            .unwrap();
+        app.handle_events();
+        let typers = app.typing_in(group);
+        assert_eq!(typers.len(), 1);
+        assert_eq!(typers[0].0, grace);
+    }
+
+    /// A group chatstate that arrived under an unknown privacy id is renamed
+    /// to the phone number when the next message teaches the mapping, so that
+    /// message still ends the dots instead of leaving them until the timeout.
+    #[test]
+    fn a_learned_mapping_renames_typing_before_the_message_ends_it() {
+        let mut app = app();
+        let group = "123-456@g.us";
+        let (lid, pn) = ("200000000000001@lid", "15550000000@s.whatsapp.net");
+        app.chats.push(Chat::new(group.into(), "Club".into()));
+        app.apply_backend_event(
+            Event::Typing {
+                chat: group.into(),
+                sender: lid.into(),
+                activity: Some(crate::model::ChatActivity::Typing),
+            },
+            true,
+        );
+        assert_eq!(app.typing_in(group)[0].0, lid);
+        // The worker learns the pair from the message's sender_alt and says so.
+        app.apply_backend_event(
+            Event::BlocklistMapped {
+                from: lid.into(),
+                to: pn.into(),
+                chats: app.chats.clone(),
+                state: app.blocklist.clone(),
+            },
+            true,
+        );
+        assert_eq!(app.typing_in(group)[0].0, pn);
+        // The chatstate just arrived; age it into an earlier second so the
+        // message is surely newer than the typing it ends, without sleeping.
+        for (_, _, since) in app.typing.get_mut(group).expect("typing saved") {
+            *since = Instant::now() - Duration::from_secs(60);
+        }
+        let mut sent = message(group, "m1", crate::util::now());
+        sent.sender = pn.into();
+        app.apply_backend_event(
+            Event::Incoming {
+                chat: group.into(),
+                message: Box::new(sent),
+                notify: true,
+            },
+            true,
+        );
+        assert!(app.typing_in(group).is_empty(), "the message ends the dots");
+    }
+
+    /// A message delivered late, already read on the phone, does not end a
+    /// typing state the contact started after sending it.
+    #[test]
+    fn a_delayed_message_keeps_a_newer_typing_state() {
+        let mut app = app();
+        let chat = "1@s.whatsapp.net";
+        app.chats.push(Chat::new(chat.into(), "Ada".into()));
+        app.typing.insert(
+            chat.into(),
+            vec![(
+                chat.into(),
+                crate::model::ChatActivity::Typing,
+                Instant::now() - Duration::from_secs(60),
+            )],
+        );
+        // Sent two minutes ago, before the typing started.
+        app.apply_backend_event(
+            Event::Incoming {
+                chat: chat.into(),
+                message: Box::new(message(chat, "m1", crate::util::now() - 120)),
+                notify: true,
+            },
+            true,
+        );
+        assert_eq!(
+            app.typing_in(chat).len(),
+            1,
+            "the delayed message leaves the newer typing state alone"
+        );
+        // A message sent now is what ends it.
+        app.apply_backend_event(
+            Event::Incoming {
+                chat: chat.into(),
+                message: Box::new(message(chat, "m2", crate::util::now())),
+                notify: true,
+            },
+            true,
+        );
+        assert!(app.typing_in(chat).is_empty());
+    }
+
+    /// A typing state in the message's own second is ended by a prompt
+    /// message, which arrived after it, and kept for a late one, which may
+    /// have been sent before the contact typed again.
+    #[test]
+    fn a_late_message_keeps_typing_from_its_own_second() {
+        // Typing at 100.2, message sent at 100.8, handled at 101.1: prompt,
+        // so the dots end even though both timestamps read 100.
+        assert!(App::message_ends_typing(0.9, 101.1, 100));
+        // The same message on a clock running five seconds fast still reads
+        // as prompt: the dots end.
+        assert!(App::message_ends_typing(0.9, 106.1, 100));
+        // The same state, but the message is thirty seconds old: it may have
+        // been sent before the typing, so the dots stay.
+        assert!(!App::message_ends_typing(0.6, 130.0, 100));
+        // A state from an earlier second is surely older, prompt or not.
+        assert!(App::message_ends_typing(31.0, 130.0, 100));
     }
 
     #[test]
