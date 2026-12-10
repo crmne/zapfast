@@ -980,6 +980,11 @@ panel closes. In a narrow window the panel is a page of its own: **Back**
 returns to the chat. A locked
 chat's media is listed only while the locked folder is open.
 
+However narrow the conversation gets, every message row is laid out at the
+conversation's width. A message whose content is wider than the view (a round
+video in a squeezed chat, for example) is clipped at the edge, and the messages
+after it, sent ones and voice notes included, stay inside the window.
+
 A person's details also list the groups you are both in, under a heading
 such as **3 groups in common**: click one to open it. Groups you left and
 locked chats are not listed.
