@@ -60,6 +60,7 @@ mod link_preview;
 mod link_preview_setting;
 mod link_watch;
 mod new_group;
+mod placeholder_resend;
 mod poll_history;
 mod polls;
 mod prefetch;
@@ -4799,6 +4800,7 @@ impl Worker {
                 self.ask_bot_names();
                 self.recover_stars();
                 self.recover_link_previews();
+                self.resend_waiting_placeholders();
                 let _ = self.archive.retry_poll_votes();
                 self.pump_poll_votes();
                 if let Some(client) = self.client.clone() {
@@ -6655,7 +6657,7 @@ impl Worker {
                     }
                 }
                 _ => Content::Unsupported {
-                    what: "Waiting for this message. Open WhatsApp on your phone".to_owned(),
+                    what: placeholder_resend::WAITING_FOR_PHONE.to_owned(),
                 },
             },
             status: if from_me {

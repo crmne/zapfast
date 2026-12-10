@@ -397,6 +397,16 @@ impl MessageCopy {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WaitingPlaceholder {
+    pub chat: String,
+    pub id: String,
+    pub sender: String,
+    pub from_me: bool,
+    pub timestamp: i64,
+    pub list: Option<String>,
+}
+
 /// How a merge settles the reactions of a message it meets twice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reactions {
@@ -2450,6 +2460,33 @@ impl Archive {
              AND json_extract(content, '$.what') = 'message'",
         )?;
         let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        rows.collect()
+    }
+
+    pub fn waiting_placeholders(
+        &self,
+        what: &str,
+        since: i64,
+        limit: usize,
+    ) -> Result<Vec<WaitingPlaceholder>> {
+        let mut statement = self.connection.prepare(
+            "SELECT chat, id, sender, from_me, timestamp, broadcast_list FROM messages
+             WHERE timestamp >= ?2 AND json_valid(content)
+             AND json_extract(content, '$.kind') = 'unsupported'
+             AND json_extract(content, '$.what') = ?1
+             ORDER BY timestamp DESC
+             LIMIT ?3",
+        )?;
+        let rows = statement.query_map(params![what, since, limit as i64], |row| {
+            Ok(WaitingPlaceholder {
+                chat: row.get(0)?,
+                id: row.get(1)?,
+                sender: row.get(2)?,
+                from_me: row.get(3)?,
+                timestamp: row.get(4)?,
+                list: row.get(5)?,
+            })
+        })?;
         rows.collect()
     }
 
