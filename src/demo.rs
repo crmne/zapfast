@@ -21990,6 +21990,49 @@ mod tests {
         );
     }
 
+    /// A link focused with Tab can still be followed with Home: the key
+    /// scrolls the list, and that scroll is the reader's ask, unlike the
+    /// link's own reveal (#842).
+    #[test]
+    fn home_asks_the_phone_while_the_history_link_is_focused() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let chat = sample_ids()[0].to_owned();
+        lengthen_chat(&mut app, &chat, 60, "home-link");
+        {
+            let conversation = app.conversations.get_mut(&chat).expect("open chat");
+            conversation.complete = true;
+            conversation.phone_exhausted = false;
+        }
+        assert!(!app.account().settings.history_prefetch);
+        render(&mut app, &ctx);
+        let link = crate::ui::focus::stops(&ctx)
+            .into_iter()
+            .find_map(|(stop, id)| (stop == crate::ui::focus::Stop::HistoryLink).then_some(id))
+            .expect("the link is a Tab stop");
+        ctx.memory_mut(|memory| memory.request_focus(link));
+        app.backend.record_demo_commands();
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Home, egui::Modifiers::NONE)],
+        );
+        for _ in 0..40 {
+            frame_with(&mut app, &ctx, Vec::new());
+        }
+        let asked = app.backend.take_demo_commands().iter().any(|command| {
+            matches!(
+                command,
+                crate::backend::Command::FetchOlder {
+                    chat: asked,
+                    explicit: true
+                } if asked == &chat
+            )
+        });
+        assert!(asked, "Home asks the phone as the reader's scroll");
+    }
+
     #[test]
     fn a_repeated_pgup_during_its_animation_adds_another_page() {
         let mut app = app();

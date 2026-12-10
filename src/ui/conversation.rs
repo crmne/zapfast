@@ -4658,6 +4658,9 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         scroll_to_bottom,
         focus::focused(ui.ctx(), Stop::HistoryLink),
         reader_scrolled,
+        // Home, End and the page keys ease the list through `KeyScroll`;
+        // they are the reader moving, even while the link holds the focus.
+        key_scroll.is_some() || pending_scroll.is_some(),
     );
     // A reader reaching the top while an automatic request waits claims it.
     let claim = fetching && explicit && !fetching_explicit;
@@ -4799,8 +4802,12 @@ fn asks_phone_at_top(
     scroll_to_bottom: bool,
     link_focused: bool,
     reader_scrolled: bool,
+    keyboard_scrolled: bool,
 ) -> bool {
-    near_top && !fits && !scroll_to_bottom && !(link_focused && !reader_scrolled)
+    near_top
+        && !fits
+        && !scroll_to_bottom
+        && !(link_focused && !reader_scrolled && !keyboard_scrolled)
 }
 
 /// Whether the top of the transcript may offer the reader a link to ask the
@@ -14498,22 +14505,26 @@ END:VCARD"
     /// asks the phone, while a real scroll there still does (#842).
     #[test]
     fn a_focused_link_is_not_a_reader_scroll() {
-        assert!(asks_phone_at_top(true, false, false, false, false));
+        assert!(asks_phone_at_top(true, false, false, false, false, false));
         assert!(
-            !asks_phone_at_top(true, false, false, true, false),
+            !asks_phone_at_top(true, false, false, true, false, false),
             "the Tab reveal is not an ask"
         );
         assert!(
-            asks_phone_at_top(true, false, false, true, true),
-            "a scroll while the link is focused still is"
+            asks_phone_at_top(true, false, false, true, false, true),
+            "Home while the link is focused still is"
         );
-        assert!(!asks_phone_at_top(false, false, false, false, true));
         assert!(
-            !asks_phone_at_top(true, true, false, false, true),
+            asks_phone_at_top(true, false, false, true, true, false),
+            "a wheel scroll while the link is focused still is"
+        );
+        assert!(!asks_phone_at_top(false, false, false, false, true, true));
+        assert!(
+            !asks_phone_at_top(true, true, false, false, true, true),
             "a short chat does not scroll"
         );
         assert!(
-            !asks_phone_at_top(true, false, true, false, true),
+            !asks_phone_at_top(true, false, true, false, true, true),
             "the view is pinned to the end"
         );
     }
