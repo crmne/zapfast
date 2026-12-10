@@ -4617,14 +4617,13 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     }
     // Either way the divider is settled: landed on, or left above the view
     // while the chat opened at its end. It is not tried again.
-    if divider_placed || divider_skipped {
-        if let Some(divider) = app
+    if (divider_placed || divider_skipped)
+        && let Some(divider) = app
             .unread_divider
             .as_mut()
             .filter(|divider| divider.chat == chat.id)
-        {
-            divider.placed = true;
-        }
+    {
+        divider.placed = true;
     }
     if divider_placed {
         app.scroll_to_bottom = false;
