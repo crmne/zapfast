@@ -608,6 +608,20 @@ impl Worker {
         &mut self,
         attempt: u64,
     ) -> Option<(Arc<Client>, Vec<Jid>, whatsapp_rust::StatusPrivacySetting)> {
+        // Until an accepted privacy change is read back, the only audience
+        // known here is the one it replaced, which may be broader. Wait for
+        // the answer rather than post to it.
+        if self.status_privacy_pending.is_some() {
+            self.emit(Event::StatusFailed {
+                attempt,
+                error: crate::i18n::gettext(
+                    self.locale,
+                    "Your status privacy is still saving, try again in a moment",
+                )
+                .into_owned(),
+            });
+            return None;
+        }
         if let Some(client) = self.client.clone() {
             self.learn_status_audience_ids(&client).await;
         }

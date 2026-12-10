@@ -5741,6 +5741,14 @@ impl App {
                 self.status_caption.clear();
                 self.status_posting = None;
                 self.status_pick_token += 1;
+                // A privacy save in flight belonged to that account too: its
+                // answer is discarded, and leaving the flag set would keep the
+                // next account from saving at all.
+                self.status_audience_saving = false;
+                self.status_privacy_open = false;
+                self.status_audience = None;
+                self.status_audience_draft = None;
+                self.status_audience_search.clear();
                 if live {
                     self.pending.clear();
                     self.pending_view_once = false;
@@ -28532,6 +28540,28 @@ mod name_tests {
         assert!(!app.status_audience_saving);
         assert!(!app.status_privacy_open);
         assert!(app.status_composing, "back to the composer");
+    }
+
+    /// A privacy save in flight when the account unlinks cannot leave the
+    /// next account unable to save, so logout forgets it and its editor.
+    #[test]
+    fn logout_forgets_a_status_privacy_save_in_flight() {
+        use crate::model::{StatusAudience, StatusAudienceMode};
+        let mut app = app();
+        app.status_privacy_open = true;
+        app.status_audience_saving = true;
+        app.status_audience = Some(None);
+        app.status_audience_draft = Some(StatusAudience {
+            mode: Some(StatusAudienceMode::Contacts),
+            people: Vec::new(),
+        });
+        app.status_audience_search = "ada".into();
+        app.handle_link(crate::backend::LinkStatus::LoggedOut, true);
+        assert!(!app.status_audience_saving);
+        assert!(!app.status_privacy_open);
+        assert!(app.status_audience.is_none());
+        assert!(app.status_audience_draft.is_none());
+        assert!(app.status_audience_search.is_empty());
     }
 
     /// The viewer marks what it shows as seen only while the person sees it:
