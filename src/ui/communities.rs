@@ -185,7 +185,7 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
     }
 
     let needle = crate::util::search_key(app.communities_search.trim());
-    let mut communities: Vec<CommunityInfo> = app
+    let mut keyed: Vec<(CommunityInfo, Option<usize>, i64, String)> = app
         .communities
         .iter()
         .filter(|community| {
@@ -197,24 +197,24 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
                     .into_iter()
                     .any(|sg| app.name_matches(&sg.name, &needle))
         })
-        .cloned()
+        .map(|community| {
+            let pin = app.pinned_community_index(&community.id);
+            let activity = if pin.is_some() {
+                0
+            } else {
+                app.community_last_activity(community)
+            };
+            let lower = community.name.to_lowercase();
+            (community.clone(), pin, activity, lower)
+        })
         .collect();
-    communities.sort_by(|a, b| {
-        let a_pin = app.pinned_community_index(&a.id);
-        let b_pin = app.pinned_community_index(&b.id);
-        match (a_pin, b_pin) {
-            (Some(ai), Some(bi)) => ai.cmp(&bi),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => {
-                let a_activity = app.community_last_activity(a);
-                let b_activity = app.community_last_activity(b);
-                b_activity
-                    .cmp(&a_activity)
-                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            }
-        }
+    keyed.sort_by(|a, b| match (a.1, b.1) {
+        (Some(ai), Some(bi)) => ai.cmp(&bi),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => b.2.cmp(&a.2).then_with(|| a.3.cmp(&b.3)),
     });
+    let communities: Vec<CommunityInfo> = keyed.into_iter().map(|(c, _, _, _)| c).collect();
 
     if communities.is_empty() {
         widgets::empty_state(

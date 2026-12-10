@@ -332,7 +332,7 @@ fn search_and_filters(app: &mut App, ui: &mut egui::Ui) {
     if app.page == Page::Communities {
         let mut text = app.communities_search.clone();
         let hint = crate::i18n::gettext(app.locale, "Search communities or groups");
-        widgets::search_field(
+        let response = widgets::search_field(
             ui,
             app.locale,
             &palette,
@@ -342,6 +342,10 @@ fn search_and_filters(app: &mut App, ui: &mut egui::Ui) {
             width,
         )
         .tab_stop(Stop::Search);
+        if app.focus_communities_search {
+            app.focus_communities_search = false;
+            response.request_focus();
+        }
         app.communities_search = text;
         return;
     }

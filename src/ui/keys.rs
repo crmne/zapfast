@@ -1093,14 +1093,16 @@ fn sticker_view_keys(app: &mut App, ctx: &egui::Context) {
     }
 }
 
-/// Ctrl+F searches the open chat, as in WhatsApp, the chat list when no
-/// chat is open, and the settings on the Settings page.
+/// Ctrl+F searches the open chat, as in WhatsApp, the communities list on the
+/// Communities page, the chat list when no chat is open, and the settings on
+/// the Settings page.
 fn find_action(app: &App) -> Action {
     match app.page {
         Page::Settings => Action::FocusSettingsSearch,
         Page::Chats | Page::Calls | Page::Communities if app.open_chat.is_some() => {
             Action::OpenChatSearch
         }
+        Page::Communities => Action::FocusCommunitiesSearch,
         _ => Action::FocusSearch,
     }
 }
@@ -1472,6 +1474,18 @@ mod tests {
         assert!(matches!(find_action(&app), Action::OpenChatSearch));
         app.page = Page::Settings;
         assert!(matches!(find_action(&app), Action::FocusSettingsSearch));
+        app.page = Page::Communities;
+        assert!(matches!(find_action(&app), Action::OpenChatSearch));
+        app.open_chat = None;
+        assert!(matches!(find_action(&app), Action::FocusCommunitiesSearch));
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.sidebar_visible = false;
+        app.actions.push(Action::FocusCommunitiesSearch);
+        app.background_frame(&ctx);
+        assert_eq!(app.page, Page::Communities);
+        assert!(app.sidebar_visible);
+        assert!(app.focus_communities_search);
         app.page = Page::Wallpaper;
         assert!(matches!(find_action(&app), Action::FocusSearch));
     }

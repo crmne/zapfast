@@ -900,6 +900,7 @@ pub struct App {
     /// What the Settings page is filtered by.
     pub settings_search: String,
     pub focus_settings_search: bool,
+    pub focus_communities_search: bool,
     pub quit_requested: bool,
     pub window_focused: bool,
     /// The live call, or the outcome of the one that just ended. One call at
@@ -1834,6 +1835,7 @@ impl App {
             focus_search: false,
             settings_search: String::new(),
             focus_settings_search: false,
+            focus_communities_search: false,
             quit_requested: false,
             window_focused: false,
             call: None,
@@ -11157,6 +11159,13 @@ impl App {
             Action::FocusSettingsSearch => {
                 self.page = Page::Settings;
                 self.focus_settings_search = true;
+            }
+            Action::FocusCommunitiesSearch => {
+                self.close_chat_search();
+                self.sidebar_visible = true;
+                self.page = Page::Communities;
+                self.focus_composer = false;
+                self.focus_communities_search = true;
             }
             Action::SearchSettings(text) => self.settings_search = text,
             Action::FocusComposer => {
