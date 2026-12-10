@@ -136,6 +136,7 @@ pub fn handle(ctx: &Context) -> bool {
             egui::Event::Key {
                 key,
                 pressed,
+                repeat,
                 modifiers,
                 ..
             } => {
@@ -156,7 +157,8 @@ pub fn handle(ctx: &Context) -> bool {
                     && !modifiers.ctrl
                     && !modifiers.alt
                 {
-                    if ALPHABET.contains(letter) {
+                    // A held letter repeats, and its repeats type nothing.
+                    if !*repeat && ALPHABET.contains(letter) {
                         session.typed.push(letter);
                         if !session
                             .targets
@@ -694,6 +696,26 @@ mod tests {
         let point = found[0].point;
         assert!(bubble.contains(point));
         assert!(!bubble.shrink(INSET + 1.0).contains(point), "{point:?}");
+    }
+
+    /// A held key's repeats type no letter: holding the key that brought
+    /// the labels up (F in the app) does not pick the label it names.
+    #[test]
+    fn a_held_letter_types_once() {
+        let mut bench = Bench::new();
+        bench.pass(Vec::new(), false);
+        // The labels come up as S goes down, and S stays down.
+        bench.pass(vec![key(Key::S)], true);
+        assert_eq!(bench.labels(), ["s", "a"]);
+        // egui reads a press of a key already down as a repeat.
+        let (taken, left) = bench.pass(vec![key(Key::S)], false);
+        assert!(
+            taken && left.is_empty(),
+            "the repeat is the labels', unused"
+        );
+        assert!(active(&bench.ctx));
+        bench.pass(Vec::new(), false);
+        assert_eq!(bench.clicks, [0, 0]);
     }
 
     #[test]

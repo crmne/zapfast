@@ -56,6 +56,7 @@ const LEFT_BY_ESCAPE: &[&str] = &[
     "chat-message-search",
     super::settings::SEARCH_ID,
     "calls-search",
+    "communities-search",
 ];
 
 /// Routes keyboard commands to actions, respecting overlays and text focus.
@@ -65,11 +66,12 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         return;
     }
     // F labels what can be clicked, while no text field takes the letter,
-    // ahead of any F of the screen's own (the message list's Forward).
+    // ahead of any F of the screen's own (the message list's Forward),
+    // once however long it is held.
     if app.settings.keyboard_hints
         && !ctx.text_edit_focused()
         && !egui::Popup::is_any_open(ctx)
-        && ctx.input_mut(|input| take_plain(input, Key::F))
+        && ctx.input_mut(|input| take_plain_once(input, Key::F))
         && super::hints::start(ctx)
     {
         // A label typed in the same pass as F goes to the new labels.
@@ -2448,7 +2450,14 @@ mod tests {
         assert!(!crate::ui::hints::active(&ctx), "off by default");
 
         let (_root, mut app, ctx) = typing(true);
-        pass_over_a_field(&mut app, &ctx, vec![key_event(Key::F)]);
+        let f_up = egui::Event::Key {
+            key: Key::F,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        pass_over_a_field(&mut app, &ctx, vec![key_event(Key::F), f_up]);
         assert!(!crate::ui::hints::active(&ctx), "F is typed in the field");
         pass_over_a_field(&mut app, &ctx, vec![key_event(Key::Escape)]);
         pass_over_a_field(&mut app, &ctx, vec![key_event(Key::F)]);
@@ -2457,6 +2466,9 @@ mod tests {
         // without closing the chat.
         pass_over_a_field(&mut app, &ctx, vec![key_event(Key::Escape)]);
         assert!(!crate::ui::hints::active(&ctx));
+        // F, still held, repeats, and brings no labels back.
+        pass_over_a_field(&mut app, &ctx, vec![key_event(Key::F)]);
+        assert!(!crate::ui::hints::active(&ctx), "a held F repeats");
         assert!(app.actions.is_empty(), "{:?}", app.actions);
     }
 
