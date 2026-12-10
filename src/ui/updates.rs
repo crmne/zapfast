@@ -687,14 +687,17 @@ fn post(
                     caption,
                     inner,
                     picture_area.bottom() + GAP,
+                    &status.id,
                     actions,
                 );
             }
         }
         Content::Video { caption, media, .. } => {
             ui.painter().rect_filled(card, radius, palette.surface);
+            // A caption takes at most half the card, so the video keeps a
+            // usable picture and click target; a longer one scrolls.
             let caption_height = caption.as_ref().map_or(0.0, |caption| {
-                GAP + ui
+                (GAP + ui
                     .painter()
                     .layout(
                         caption.clone(),
@@ -703,7 +706,8 @@ fn post(
                         inner.width(),
                     )
                     .size()
-                    .y
+                    .y)
+                    .min(inner.height() / 2.0)
             });
             // The video and its caption share the card, the video keeping
             // its shape in what is left.
@@ -751,6 +755,7 @@ fn post(
                         caption,
                         inner,
                         inner.top() + room.y + GAP,
+                        &status.id,
                         actions,
                     );
                 }
@@ -826,6 +831,7 @@ fn post(
                     caption,
                     inner,
                     inner.top() + room.y + GAP,
+                    &status.id,
                     actions,
                 );
             }
@@ -850,8 +856,10 @@ fn caption_under(
     caption: &str,
     area: Rect,
     top: f32,
+    id: &str,
     actions: &mut Vec<Action>,
 ) {
+    let top = top.min(area.bottom());
     let mut below = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(Rect::from_min_max(pos2(area.left(), top), area.max))
@@ -864,8 +872,16 @@ fn caption_under(
         link: palette.link,
         mention: palette.accent,
     };
-    let laid = crate::markup::layout(&below, caption, &[], &style, area.width());
-    linked_text(&mut below, &laid, actions);
+    // A caption longer than its room scrolls instead of leaving the card.
+    egui::ScrollArea::vertical()
+        .id_salt(("status-caption", id))
+        .auto_shrink([false, true])
+        .show(&mut below, |ui| {
+            ui.vertical_centered(|ui| {
+                let laid = crate::markup::layout(ui, caption, &[], &style, area.width());
+                linked_text(ui, &laid, actions);
+            });
+        });
 }
 
 /// Draws laid-out status text; a click on a link in it opens the link, as
