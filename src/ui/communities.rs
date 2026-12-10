@@ -278,6 +278,11 @@ pub fn community_row_id(id: &str) -> egui::Id {
     egui::Id::unique(("community-row", id))
 }
 
+/// Stable id of a community row's collapse/expand chevron toggle.
+pub fn community_collapse_toggle_id(id: &str) -> egui::Id {
+    egui::Id::unique(("community-collapse-toggle", id))
+}
+
 /// What a list row leads with: a picture, or the Announcements bell.
 enum Lead<'a> {
     Avatar { name: &'a str, id: &'a str },
@@ -294,13 +299,13 @@ struct Entry<'a> {
     line: &'a str,
     stamp: String,
     unread: Option<(u32, bool, bool)>,
-    chevron: bool,
+    collapse_toggle: Option<(egui::Id, bool)>,
     selected: bool,
     enabled: bool,
     stop: Stop,
 }
 
-fn entry_row(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> egui::Response {
+fn entry_row(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> (egui::Response, bool) {
     let palette = app.palette;
     let (rect, _) = ui.allocate_exact_size(
         vec2(ui.available_width(), theme::ROW_HEIGHT),
@@ -335,7 +340,7 @@ fn entry_row(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> egui::Respon
         )
     });
     if !ui.is_rect_visible(rect) {
-        return response;
+        return (response, false);
     }
     if entry.selected {
         widgets::row_highlight(ui, &palette, rect, palette.surface_active);
@@ -392,6 +397,49 @@ fn entry_row(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> egui::Respon
     );
     let line_y = rect.top() + row_layout::LINE_TOP;
     let mut line_right = right;
+    let mut toggle_clicked = false;
+    if let Some((toggle_id, collapsed)) = entry.collapse_toggle {
+        let toggle_rect =
+            Rect::from_center_size(pos2(line_right - 11.0, line_y + 8.0), Vec2::splat(22.0));
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(toggle_id, Some(toggle_rect)));
+        let toggle_response = ui
+            .interact(toggle_rect, toggle_id, Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let toggle_label = if collapsed {
+            gettext(app.locale, "Expand")
+        } else {
+            gettext(app.locale, "Collapse")
+        };
+        toggle_response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), toggle_label.as_ref())
+        });
+        if toggle_response.is_pointer_button_down_on() {
+            ui.painter()
+                .circle_filled(toggle_rect.center(), 11.0, palette.surface_active);
+        } else if toggle_response.hovered() {
+            ui.painter()
+                .circle_filled(toggle_rect.center(), 11.0, palette.surface_hover);
+        }
+        let icon = if collapsed {
+            Icon::ChevronRight
+        } else {
+            Icon::ChevronDown
+        };
+        let icon_color = if toggle_response.hovered() {
+            palette.text
+        } else {
+            palette.dim
+        };
+        icon.image(icon_color, 14.0).paint_at(
+            ui,
+            Rect::from_center_size(toggle_rect.center(), Vec2::splat(14.0)),
+        );
+        toggle_clicked = toggle_response
+            .on_hover_text(toggle_label.as_ref())
+            .clicked();
+        line_right -= 24.0;
+    }
     if let Some((count, marked, muted)) = entry.unread.filter(|_| unread) {
         let width = widgets::unread_indicator(
             ui,
@@ -402,12 +450,6 @@ fn entry_row(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> egui::Respon
             muted,
         );
         line_right -= width + 6.0;
-    } else if entry.chevron {
-        Icon::ChevronRight.image(palette.dim, 14.0).paint_at(
-            ui,
-            Rect::from_center_size(pos2(line_right - 7.0, line_y + 8.0), Vec2::splat(14.0)),
-        );
-        line_right -= 20.0;
     }
     let line_color = if unread {
         palette.secondary
@@ -423,7 +465,7 @@ fn entry_row(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> egui::Respon
         1,
     )
     .paint(ui, pos2(left, line_y), line_color);
-    response
+    (response, toggle_clicked)
 }
 
 /// What a community's own row says under its name.
@@ -469,7 +511,7 @@ fn community_rows(
     if pinned {
         meta = format!("{} · {meta}", gettext(locale, "Pinned"));
     }
-    let response = entry_row(
+    let (response, toggle_clicked) = entry_row(
         app,
         ui,
         Entry {
@@ -482,7 +524,8 @@ fn community_rows(
             line: &meta,
             stamp,
             unread: (unread > 0).then(|| (u32::try_from(unread).unwrap_or(u32::MAX), false, false)),
-            chevron: true,
+            collapse_toggle: (!searching)
+                .then_some((community_collapse_toggle_id(&community.id), collapsed)),
             selected: app.selected_community.as_deref() == Some(community.id.as_str())
                 && app.open_chat.is_none(),
             enabled: true,
@@ -555,7 +598,10 @@ fn community_rows(
                 ui.close();
             }
         });
-    if response.clicked() {
+    if toggle_clicked {
+        app.actions
+            .push(Action::ToggleCollapseCommunity(community.id.clone()));
+    } else if response.clicked() {
         app.actions
             .push(Action::OpenCommunity(community.id.clone()));
     }
@@ -684,7 +730,7 @@ fn subgroup_row(
         .filter(|c| c.last_activity > 0)
         .map(|c| crate::util::chat_stamp(locale, c.last_activity))
         .unwrap_or_default();
-    let response = entry_row(
+    let (response, _) = entry_row(
         app,
         ui,
         Entry {
@@ -707,7 +753,7 @@ fn subgroup_row(
             unread: chat
                 .as_ref()
                 .map(|c| (c.unread, c.marked_unread, c.muted(crate::util::now()))),
-            chevron: false,
+            collapse_toggle: None,
             selected: app.open_chat.as_deref() == Some(sg.id.as_str()),
             enabled: can_activate,
             stop,
@@ -4981,6 +5027,91 @@ mod tests {
         assert!(
             ann_disabled,
             "offline unjoined Announcements row should report disabled in AccessKit"
+        );
+    }
+
+    #[test]
+    fn community_chevron_toggles_collapse_without_opening_overview() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(dir.path()),
+            crate::settings::Settings::default(),
+        );
+        app.page = crate::model::Page::Communities;
+        let mut general = Chat::new("gen@g.us".into(), "General".into());
+        general.parent_group_jid = Some("comm@g.us".into());
+        general.unread = 3;
+        app.chats.push(general);
+        app.communities = vec![CommunityInfo {
+            id: "comm@g.us".into(),
+            name: "Builders".into(),
+            description: None,
+            participant_count: Some(12),
+            subgroups: vec![CommunitySubgroup {
+                id: "gen@g.us".into(),
+                name: "General".into(),
+                participant_count: Some(12),
+                is_default_sub_group: false,
+                is_general_chat: true,
+                is_hidden_group: false,
+            }],
+        }];
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+
+        let click = |pos: egui::Pos2| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let frame = |app: &mut App, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(320.0, 400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| list(app, ui),
+            );
+            out.textures_delta.clear();
+        };
+
+        // Even with an unread badge on the community, the collapse chevron is present and clickable.
+        frame(&mut app, vec![]);
+        let toggle_rect = ctx
+            .data(|data| {
+                data.get_temp::<Option<Rect>>(community_collapse_toggle_id("comm@g.us"))
+                    .flatten()
+            })
+            .expect("collapse chevron rendered even when unread badge is shown");
+
+        frame(&mut app, click(toggle_rect.center()));
+        assert_eq!(
+            app.actions,
+            vec![Action::ToggleCollapseCommunity("comm@g.us".into())],
+            "clicking chevron must toggle collapse without opening the community overview"
+        );
+
+        // Clicking the rest of the row opens the community overview without toggling collapse.
+        app.actions.clear();
+        let row_click = pos2(toggle_rect.left() - 80.0, toggle_rect.center().y);
+        frame(&mut app, click(row_click));
+        assert_eq!(
+            app.actions,
+            vec![Action::OpenCommunity("comm@g.us".into())],
+            "clicking the community row outside the chevron must open its overview"
         );
     }
 }

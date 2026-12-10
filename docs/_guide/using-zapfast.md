@@ -1090,10 +1090,11 @@ account's archive; the refresh button in the list's header reads them again.
   description and every group, with **Join** beside the ones you are not in.
 - Communities are sorted with **pinned** communities at the top (in your own
   order) followed by unpinned communities ordered by most recent chat activity.
-  Right-click a community row to **Pin** or **Unpin**, **Move up** / **Move
-  down** among pinned communities, or **Collapse** / **Expand** its subgroup
-  list (**Move up**, **Move down**, **Collapse**, and **Expand** are hidden
-  while community search is active; clear the search first to use them).
+  Click a community row's chevron (or right-click the row) to **Collapse** /
+  **Expand** its subgroup list, and right-click a community row to **Pin** or
+  **Unpin**, or **Move up** / **Move down** among pinned communities (**Move
+  up**, **Move down**, **Collapse**, and **Expand** are hidden while community
+  search is active; clear the search first to use them).
 - Use the **+** button in the Communities header to create a **New community**
   (with optional description and General group). From a community overview, use
   **Add groups** (opening the **Add existing groups** dialog) to link standalone
