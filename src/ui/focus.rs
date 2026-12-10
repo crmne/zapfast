@@ -247,6 +247,19 @@ pub fn finish(ctx: &Context, active: bool) {
     }
 }
 
+/// Whether `stop` is the focused control this pass.
+pub fn focused(ctx: &Context, stop: Stop) -> bool {
+    let focused = ctx.memory(|memory| memory.focused());
+    ctx.data(|data| {
+        data.get_temp::<Order>(order_id()).is_some_and(|order| {
+            order
+                .controls
+                .iter()
+                .any(|(known, id)| *known == stop && Some(*id) == focused)
+        })
+    })
+}
+
 fn next(controls: &[(Stop, Id)], movement: Move) -> Option<Id> {
     if controls.is_empty() {
         return None;
