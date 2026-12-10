@@ -325,12 +325,17 @@ impl Conversation {
         self.messages.iter().find(|message| message.id == id)
     }
 
-    /// Whether the phone answered too recently to be asked again: each
-    /// unanswered or empty request backs off, doubling its misses.
-    pub fn phone_waiting(&self) -> bool {
+    /// How long until the phone may be asked again, if it is in backoff:
+    /// each unanswered or empty request doubles the wait, up to ten minutes.
+    pub fn phone_cooldown_left(&self) -> Option<Duration> {
         let cooldown = (PHONE_COOLDOWN * 2u32.pow(self.phone_misses)).min(Duration::from_secs(600));
-        self.phone_answered
-            .is_some_and(|answered| answered.elapsed() < cooldown)
+        let left = cooldown.checked_sub(self.phone_answered?.elapsed())?;
+        (!left.is_zero()).then_some(left)
+    }
+
+    /// Whether the phone answered too recently to be asked again.
+    pub fn phone_waiting(&self) -> bool {
+        self.phone_cooldown_left().is_some()
     }
 }
 
@@ -17217,6 +17222,28 @@ mod tests {
             conversation.phone_waiting(),
             "the retry waits out the phone's cooldown"
         );
+    }
+
+    /// The cooldown that hides the retry link has a deadline the view can ask
+    /// to be repainted at, and each miss doubles it up to the cap.
+    #[test]
+    fn the_phone_cooldown_reports_its_remaining_time() {
+        let mut conversation = Conversation::default();
+        assert_eq!(conversation.phone_cooldown_left(), None);
+        conversation.phone_answered = Some(Instant::now());
+        let first = conversation.phone_cooldown_left().expect("the cooldown");
+        assert!(!first.is_zero() && first <= PHONE_COOLDOWN);
+        conversation.phone_misses = 1;
+        assert!(
+            conversation.phone_cooldown_left().unwrap() > first,
+            "each miss doubles the wait"
+        );
+        conversation.phone_misses = 7;
+        assert!(
+            conversation.phone_cooldown_left().unwrap() <= Duration::from_secs(600),
+            "the wait is capped"
+        );
+        assert!(conversation.phone_waiting());
     }
 
     #[test]

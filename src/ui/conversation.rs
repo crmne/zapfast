@@ -4738,7 +4738,7 @@ fn top_of_history(
     conversation: &Conversation,
     actions: &mut Vec<Action>,
 ) {
-    let palette = view.palette;
+    let palette = &view.palette;
     let locale = view.locale;
     ui.vertical_centered(|ui| {
         if !conversation.complete {
@@ -4783,18 +4783,25 @@ fn top_of_history(
     });
 }
 
-/// Whether the top of the transcript offers the reader a link to ask the
+/// Whether the top of the transcript may offer the reader a link to ask the
 /// phone: with Fetch older history off nothing asks on its own, and an empty
 /// or short chat has nothing to scroll (#842).
+fn phone_history_link_wanted(
+    history_prefetch: bool,
+    connected: bool,
+    conversation: &Conversation,
+) -> bool {
+    !history_prefetch && connected && !conversation.fetching_phone && !conversation.phone_exhausted
+}
+
+/// Whether the link is drawn this frame: wanted, and not waiting out the
+/// phone's cooldown, which would drop the click.
 fn phone_history_link_offered(
     history_prefetch: bool,
     connected: bool,
     conversation: &Conversation,
 ) -> bool {
-    !history_prefetch
-        && connected
-        && !conversation.fetching_phone
-        && !conversation.phone_exhausted
+    phone_history_link_wanted(history_prefetch, connected, conversation)
         && !conversation.phone_waiting()
 }
 
@@ -4806,19 +4813,32 @@ fn phone_history_link(
     conversation: &Conversation,
     actions: &mut Vec<Action>,
 ) {
-    if !phone_history_link_offered(view.history_prefetch, view.connected, conversation) {
+    if !phone_history_link_wanted(view.history_prefetch, view.connected, conversation) {
         return;
     }
-    if theme::link(
+    if !phone_history_link_offered(view.history_prefetch, view.connected, conversation) {
+        // Only the cooldown can be left: it ends by itself, so repaint then,
+        // or the link stays hidden until another event wakes the window.
+        if let Some(left) = conversation.phone_cooldown_left() {
+            ui.ctx().request_repaint_after(left);
+        }
+        return;
+    }
+    let response = theme::link(
         ui,
         crate::i18n::gettext(view.locale, "Load older messages from your phone"),
         theme::regular(12.5),
         view.palette.accent,
-    )
-    .clicked()
-    {
+    );
+    theme::reveal_focus(&response);
+    let keyboard = response.has_focus()
+        && ui.input(|input| {
+            input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space)
+        });
+    if response.clicked() || keyboard {
         actions.push(Action::FetchOlder(view.chat.id.clone()));
     }
+    response.tab_stop(Stop::HistoryLink);
 }
 
 /// Live chat activity with stacked avatars, typing dots, and a recording icon.
@@ -14284,6 +14304,11 @@ END:VCARD"
     /// Runs `check` with a still view of one plain chat, as a footer test
     /// needs one to paint into.
     fn with_still_view(check: impl FnOnce(&View<'_>)) {
+        with_connected_view(false, check);
+    }
+
+    /// The same still view, with the phone connected or not.
+    fn with_connected_view(connected: bool, check: impl FnOnce(&View<'_>)) {
         let directory = tempfile::tempdir().unwrap();
         let (app, _events) = App::headless(
             crate::paths::AppDirs::under(directory.path()),
@@ -14301,7 +14326,7 @@ END:VCARD"
             me: None,
             auto_download: app.settings.auto_download,
             history_prefetch: false,
-            connected: false,
+            connected,
             poll_voting: &app.poll_voting,
             interactive_pending: &app.interactive_sending,
             anchor: None,
@@ -14365,6 +14390,43 @@ END:VCARD"
             !phone_history_link_offered(false, true, &conversation),
             "the phone has nothing older"
         );
+    }
+
+    /// The link stands in for automatic history requests, so it joins the Tab
+    /// cycle, and while the phone's cooldown hides it the frame asks to be
+    /// repainted when the cooldown ends (#842).
+    #[test]
+    fn the_phone_history_link_is_reachable_and_repaints_after_the_cooldown() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        with_connected_view(true, |view| {
+            let mut conversation = Conversation {
+                complete: true,
+                ..Conversation::default()
+            };
+            let draw = |ctx: &egui::Context, conversation: &Conversation| {
+                let mut actions = Vec::new();
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    top_of_history(ui, view, conversation, &mut actions);
+                });
+                output.textures_delta.clear();
+                output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+            };
+            draw(&ctx, &conversation);
+            assert!(
+                focus::stops(&ctx)
+                    .iter()
+                    .any(|(stop, _)| *stop == Stop::HistoryLink),
+                "the link is reachable with Tab"
+            );
+
+            conversation.phone_answered = Some(std::time::Instant::now());
+            let delay = draw(&ctx, &conversation);
+            assert!(
+                delay <= Duration::from_secs(6),
+                "the frame wakes no later than the cooldown's end: {delay:?}"
+            );
+        });
     }
 
     #[test]
