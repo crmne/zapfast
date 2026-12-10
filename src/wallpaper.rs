@@ -107,10 +107,10 @@ pub fn doodle_ink(background: Color32) -> Color32 {
     let (ink, step) = if luma - f32::from(DARK_INK) > f32::from(LIGHT_INK) - luma {
         (DARK_INK, 23.2)
     } else {
-        (LIGHT_INK, 38.0)
+        (LIGHT_INK, 15.0)
     };
     let distance = (luma - f32::from(ink)).abs().max(1.0);
-    let alpha = (step / distance).clamp(0.1, 0.4);
+    let alpha = (step / distance).clamp(0.05, 0.4);
     Color32::from_rgba_unmultiplied(ink, ink, ink, (alpha * 255.0).round() as u8)
 }
 
@@ -454,15 +454,18 @@ mod tests {
                     over(background.g(), ink[1]),
                     over(background.b(), ink[2]),
                 );
+                let minimum = if ink[0] == 30 { 20.0 } else { 14.0 };
                 assert!(
-                    (after - before).abs() >= 20.0,
+                    (after - before).abs() >= minimum,
                     "doodles fade into {background:?}: {before} to {after}"
                 );
             }
         }
-        // WhatsApp's own light and dark defaults keep their familiar look.
+        // WhatsApp's own light and dark defaults keep their familiar look,
+        // with dark themes matching WhatsApp Web's fainter doodles.
         assert_eq!(ink_alpha(doodle_ink(Color32::from_rgb(245, 241, 235))), 28);
-        assert_eq!(ink_alpha(doodle_ink(Color32::from_rgb(22, 23, 23))), 42);
+        assert_eq!(ink_alpha(doodle_ink(Color32::from_rgb(22, 23, 23))), 16);
+        assert_eq!(ink_alpha(doodle_ink(Color32::from_rgb(11, 20, 26))), 16);
     }
 
     fn ink_alpha(ink: Color32) -> u8 {
