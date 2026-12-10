@@ -11846,6 +11846,9 @@ impl App {
             self.player.stop();
             self.voice_chat = None;
             self.voice_wanted = None;
+            // A chat video still downloading would start once it lands and
+            // take the screen's one player from the status.
+            self.video_wanted = None;
             self.video.toggle(&message, &path);
             self.video_status = Some(message);
             self.video_chat = None;
@@ -28592,6 +28595,8 @@ mod name_tests {
         later.timestamp += 1;
         app.statuses = vec![later, video_status("status-1", Some(sample))];
         app.apply(Action::OpenStatusSender("1@s.whatsapp.net".into()), &ctx);
+        // A clip in that chat is still downloading to play.
+        app.video_wanted = Some(("2@s.whatsapp.net".into(), "chat-clip".into()));
         app.apply(
             Action::PlayVideo {
                 message: "status-1".into(),
@@ -28600,6 +28605,10 @@ mod name_tests {
             &ctx,
         );
         assert_eq!(app.video_status.as_deref(), Some("status-1"));
+        assert_eq!(
+            app.video_wanted, None,
+            "the chat clip no longer waits to take the player"
+        );
         assert_eq!(app.video.message(), Some("status-1"));
         app.tick_video(&ctx);
         assert_eq!(app.video.message(), Some("status-1"), "the viewer keeps it");

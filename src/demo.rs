@@ -3047,7 +3047,11 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     }
                     "updates-picture" => app.status_viewer = Some(SAMPLES[2].id.to_owned()),
                     "updates-retry" => app.status_viewer = Some(SAMPLES[3].id.to_owned()),
-                    "updates-video" => app.status_viewer = Some(SAMPLES[7].id.to_owned()),
+                    "updates-video" => {
+                        app.status_viewer = Some(SAMPLES[7].id.to_owned());
+                        // Screenshots and layout tests stay quiet.
+                        app.video.silence();
+                    }
                     "updates-composer" => {
                         app.status_composing = true;
                         app.status_text = "Off to the launch, back on Monday 🚀".into();
@@ -12197,8 +12201,18 @@ mod tests {
         let ctx = egui::Context::default();
         app.attach(&ctx);
         apply_flags(&mut app, Some("updates-video"));
-        render(&mut app, &ctx);
-        assert_eq!(app.video.message(), Some("status-yael"));
+        // Not only asked for: it decodes and shows a frame.
+        let started = std::time::Instant::now();
+        while app.video.status("status-yael").is_none_or(|status| {
+            status.state != crate::video::State::Playing || status.frame.is_none()
+        }) {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(10),
+                "the clip plays"
+            );
+            render(&mut app, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert_eq!(app.video_status.as_deref(), Some("status-yael"));
     }
 

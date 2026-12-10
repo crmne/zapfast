@@ -675,7 +675,18 @@ fn post(
             let picture_area =
                 Rect::from_center_size(pos2(inner.center().x, top + picture.y / 2.0), picture);
             match path {
-                Some(path) => clip(app, ui, picture_area, status, path, playing, actions),
+                Some(path) => clip(
+                    app,
+                    ui,
+                    ClipArea {
+                        picture: picture_area,
+                        controls: controls_area(picture_area, inner),
+                    },
+                    status,
+                    path,
+                    playing,
+                    actions,
+                ),
                 None => {
                     let failed = media.path.is_some() || status.download_failed;
                     // A clip downloads once its post is on screen.
@@ -808,10 +819,40 @@ fn missing(
 /// A downloaded video status, played by the chats' video player: it starts
 /// on its own when its post is reached, a click on it pauses or plays it,
 /// and the chats' controls run along its bottom.
+/// The narrowest bar that holds the video's play button, time, seek track,
+/// speed and sound without overlapping.
+const CONTROLS_MIN_WIDTH: f32 = 240.0;
+
+/// Where a status clip's controls go: along the clip's foot, but at least
+/// [`CONTROLS_MIN_WIDTH`] wide (as far as the card allows), so a tall clip in
+/// a short window keeps its seek track and buttons apart.
+fn controls_area(picture: Rect, room: Rect) -> Rect {
+    let width = picture
+        .width()
+        .max(CONTROLS_MIN_WIDTH)
+        .min(room.width().max(picture.width()));
+    let left = (picture.center().x - width / 2.0)
+        .max(room.left())
+        .min(room.right() - width);
+    Rect::from_min_max(
+        pos2(left, picture.top()),
+        pos2(left + width, picture.bottom()),
+    )
+}
+
+/// Where a status clip draws: the picture, and the bar under its controls.
+struct ClipArea {
+    picture: Rect,
+    controls: Rect,
+}
+
 fn clip(
     app: &App,
     ui: &mut egui::Ui,
-    area: Rect,
+    ClipArea {
+        picture: area,
+        controls,
+    }: ClipArea,
     status: &StatusUpdate,
     path: &std::path::Path,
     playing: Option<crate::video::Status>,
@@ -875,7 +916,7 @@ fn clip(
                 },
                 &status.id,
                 path,
-                area,
+                controls,
                 &playing,
                 actions,
             );
@@ -1066,6 +1107,29 @@ fn swatch(app: &mut App, ui: &mut egui::Ui, background: u32) {
 
 #[cfg(test)]
 mod tests {
+    /// A tall clip in a short window keeps controls wide enough to use,
+    /// centred on it and inside the card; a wide clip keeps its own width.
+    #[test]
+    fn a_tall_clip_keeps_room_for_its_controls() {
+        use super::{CONTROLS_MIN_WIDTH, controls_area};
+        use egui::{Rect, pos2, vec2};
+        let room = Rect::from_min_size(pos2(10.0, 0.0), vec2(360.0, 240.0));
+        // 9:16 at 240 points tall is 135 wide.
+        let picture = Rect::from_center_size(room.center(), vec2(135.0, 240.0));
+        let controls = controls_area(picture, room);
+        assert_eq!(controls.width(), CONTROLS_MIN_WIDTH);
+        assert_eq!(controls.center().x, picture.center().x);
+        assert_eq!(controls.bottom(), picture.bottom());
+        assert!(room.contains_rect(controls));
+        // A card narrower than the minimum gives the controls all of it.
+        let narrow = Rect::from_min_size(pos2(0.0, 0.0), vec2(180.0, 240.0));
+        let picture = Rect::from_center_size(narrow.center(), vec2(60.0, 240.0));
+        assert_eq!(controls_area(picture, narrow), narrow);
+        // A wide clip's controls are its own width.
+        let picture = Rect::from_center_size(room.center(), vec2(320.0, 180.0));
+        assert_eq!(controls_area(picture, room), picture);
+    }
+
     use super::*;
 
     fn status(id: &str, sender: &str, timestamp: i64, viewed: bool) -> StatusUpdate {

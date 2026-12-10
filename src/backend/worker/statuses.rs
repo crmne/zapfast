@@ -28,13 +28,15 @@ enum StatusMedia {
 }
 
 impl StatusMedia {
-    /// The post's picture or video, if it has one.
+    /// The post's picture or video, if it has one. A round video (PTV) is a
+    /// video too, as the worker classifies it.
     fn of(base: &wa::Message) -> Option<Self> {
         if let Some(image) = base.image_message.as_option() {
             Some(Self::Image(image.clone()))
         } else {
             base.video_message
                 .as_option()
+                .or(base.ptv_message.as_option())
                 .map(|video| Self::Video(video.clone()))
         }
     }
@@ -244,6 +246,10 @@ impl Worker {
             .and_then(|raw| wa::Message::decode_from_slice(&raw).ok())
             .and_then(|message| StatusMedia::of(message.get_base_message()));
         let Some(media) = media else {
+            // A post whose media cannot be read now offers Try again rather
+            // than waiting on a download that never started.
+            let _ = self.archive.set_status_download_failed(&id, true);
+            self.emit_statuses();
             return;
         };
         let sender = status.sender.clone();
@@ -255,8 +261,10 @@ impl Worker {
         self.status_downloads.remove(&id);
         match result {
             Ok(path) => {
-                let _ = self.archive.set_status_media_path(&id, &path);
-                let _ = self.archive.set_status_download_failed(&id, false);
+                // A file the archive does not name is not downloaded: the viewer
+                // would wait on it forever, so it offers Try again instead.
+                let filed = self.archive.set_status_media_path(&id, &path).is_ok();
+                let _ = self.archive.set_status_download_failed(&id, !filed);
             }
             Err(error) => {
                 log::debug!("status media not downloaded: {error}");
@@ -560,7 +568,62 @@ mod tests {
         assert_eq!(media.mime(), "video/mp4");
         assert_eq!(media.limit(), u64::MAX);
 
+        // A round video is classified as a video, so it downloads as one.
+        let mut round = wa::message::VideoMessage::default();
+        round.mimetype = Some("video/mp4".into());
+        let mut note = wa::Message::default();
+        note.ptv_message = MessageField::some(round);
+        let media = StatusMedia::of(&note).expect("a round video");
+        assert!(matches!(media, StatusMedia::Video(_)));
+
         assert!(StatusMedia::of(&wa::Message::default()).is_none());
+    }
+
+    /// A post whose stored protobuf cannot be read offers Try again, instead
+    /// of leaving the viewer on a download that never started.
+    #[test]
+    fn a_status_whose_media_cannot_be_read_offers_try_again() {
+        let (mut worker, events, _commands, _wa) = super::super::receipt_tests::worker();
+        let status = StatusUpdate {
+            id: "status-video".into(),
+            sender: "1@s.whatsapp.net".into(),
+            sender_name: None,
+            timestamp: crate::util::now(),
+            from_me: false,
+            content: crate::model::Content::Video {
+                caption: None,
+                media: crate::model::Media {
+                    mime: "video/mp4".into(),
+                    size: 10,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path: None,
+                    state: Default::default(),
+                },
+                seconds: Some(4),
+                gif: false,
+                note: false,
+            },
+            background: None,
+            viewed: false,
+            download_failed: false,
+        };
+        // Filed without its protobuf, so there is nothing to download from.
+        worker.archive.put_status(&status).expect("stored");
+        worker.fetch_status_media("status-video".into());
+        let stored = worker
+            .archive
+            .status("status-video")
+            .expect("read")
+            .expect("there");
+        assert!(stored.download_failed, "the viewer offers Try again");
+        let told = events.try_iter().any(|event| {
+            matches!(&event, Event::Statuses(statuses)
+                if statuses.iter().any(|status| status.id == "status-video" && status.download_failed))
+        });
+        assert!(told, "the window hears it");
+        assert!(worker.status_downloads.is_empty(), "nothing is in flight");
     }
 
     fn jid(id: &str) -> Jid {
