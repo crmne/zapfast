@@ -3626,6 +3626,12 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                 .inner_margin(Margin::symmetric(side, 10))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    // Every row lays out in the view's width, never in the
+                    // width a row before it grew the list to: a row wider than
+                    // the view would otherwise carry every row after it to its
+                    // right edge, own messages and voice notes off screen
+                    // (#1368).
+                    let row_width = ui.available_width();
                     ui.spacing_mut().item_spacing.y = 3.0;
                     if under > 0.0 {
                         ui.add_space(under);
@@ -3778,6 +3784,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                         let row = ui.scope_builder(
                             if hidden { builder.invisible() } else { builder },
                             |ui| {
+                                ui.set_max_width(row_width);
                                 if new_day {
                                     ui.add_space(8.0);
                                     ui.vertical_centered(|ui| {

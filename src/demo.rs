@@ -13376,6 +13376,82 @@ mod tests {
         }
     }
 
+    /// A row wider than the message view does not carry the rows after it
+    /// out of the window: a round video is wider than a chat squeezed by a
+    /// wide chat list, and the message under it still ends inside the view
+    /// (#1368).
+    #[test]
+    fn a_row_wider_than_the_view_keeps_the_rows_after_it_inside() {
+        let mut app = app();
+        app.sidebar_visible = true;
+        app.settings.sidebar_width = 400.0;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let chat = sample_ids()[0].to_owned();
+        app.conversations.get_mut(&chat).unwrap().messages = vec![
+            // A round video keeps its 220-point side whatever the bubble's
+            // width, so a squeezed view makes this row wider than itself.
+            message(
+                &chat,
+                "round-video",
+                false,
+                100,
+                Content::Video {
+                    media: media("video/mp4", 900_000, Some(300), Some(300)),
+                    caption: None,
+                    seconds: Some(3),
+                    gif: false,
+                    note: true,
+                },
+            ),
+            message(
+                &chat,
+                "after-the-wide-row",
+                true,
+                200,
+                Content::Text {
+                    text: "After the wide row".into(),
+                    preview: None,
+                },
+            ),
+        ];
+        for _ in 0..4 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(620.0, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let ctx = ui.ctx().clone();
+                    app.background_frame(&ctx);
+                    app.frame_ui(ui);
+                },
+            );
+            output.textures_delta.clear();
+        }
+        let viewport = app
+            .selection_view
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .expect("the message viewport is on screen");
+        let after = ctx
+            .data(|data| {
+                data.get_temp::<egui::Rect>(
+                    crate::ui::conversation::bubble_id(&chat, "after-the-wide-row").with("rect"),
+                )
+            })
+            .expect("the row after the wide one is on screen");
+        assert!(
+            after.right() <= viewport.right() + 1.0,
+            "the row after a wide one ends at {} past the view's {}",
+            after.right(),
+            viewport.right()
+        );
+    }
+
     /// A video's poster fills its bubble without being stretched: a wide
     /// poster on a tall video shows its middle at its own shape (#1191).
     #[test]
