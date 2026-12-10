@@ -3303,7 +3303,15 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
             unread_divider_message(&conversation.messages, divider.count)
                 .map(|message| (message.id.clone(), divider.count, divider.placed))
         });
+    // Where the divider would scroll the view to, decided once the rows below
+    // it are laid out; whether that scroll was issued; and whether the divider
+    // was left alone because it is far from the end.
     let mut divider_placed = false;
+    let mut divider_target: Option<egui::Rect> = None;
+    // Whether every row below the divider was laid out this pass, so the
+    // distance from it to the end is measured rather than estimated.
+    let mut divider_rows_exact = true;
+    let mut divider_skipped = false;
     let selection: Option<Vec<String>> = app
         .selection
         .as_ref()
@@ -3325,8 +3333,9 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     // below, or the first one when it is above them all.
     let mut swept_to: Option<&str> = None;
     let mut first_row: Option<&str> = None;
-    let scroll_to_bottom =
-        app.scroll_to_bottom && divider.as_ref().is_none_or(|(.., placed)| *placed);
+    // A divider within the view still takes it below, once the rows are
+    // laid out; a long unread backlog leaves the chat at its end instead.
+    let scroll_to_bottom = app.scroll_to_bottom;
     // The message a quote or search result jumped to flashes once in view.
     let jump = app
         .jump_highlight
@@ -3714,6 +3723,11 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                     })
                         });
                         if !lay_out_all && !near && !selected {
+                            if divider_target.is_some() {
+                                // Below the divider: its distance to the end
+                                // would rest on this row's estimate.
+                                divider_rows_exact = false;
+                            }
                             // The body rect of a row that just left the
                             // layout marks where it last was, not where it is.
                             if known
@@ -3812,11 +3826,9 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                         .inner;
                                     if !placed && view.anchor.is_none() {
                                         // Clear of the header that may lie over the top.
-                                        ui.scroll_to_rect(
+                                        divider_target = Some(
                                             response.rect.with_min_y(response.rect.top() - under),
-                                            Some(Align::Min),
                                         );
-                                        divider_placed = true;
                                     }
                                     ui.add_space(4.0);
                                 }
@@ -4363,15 +4375,42 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                         typing_bubble(ui, &view, &typing);
                     }
                     ui.add_space(4.0);
+                    // Whether this frame pins the view to the end, the only
+                    // thing that may leave the divider above it.
+                    let pin_takes = scroll_to_bottom
+                        && (scroll_forced || hold_bottom || !keyboard_navigation.get())
+                        && view.reaction.is_none();
+                    // The divider is worth landing on only while what it marks
+                    // fits the view. With more unread than a screen, scrolling
+                    // there would open the chat in the middle of its history,
+                    // away from where the conversation left off (#1070), so
+                    // the chat opens at its end instead. Without the pin to
+                    // take the view there, the divider keeps it as before.
+                    // Every row is laid out while the divider is unplaced
+                    // (`lay_out_all`), so the distance is measured, not
+                    // estimated; `divider_rows_exact` keeps that true if a
+                    // later change skips one. Only a picture that resizes
+                    // after decoding could still shift it, and the divider is
+                    // a guide, not a boundary.
+                    if let Some(target) = divider_target {
+                        let distance = ui.cursor().min.y - target.top();
+                        if !pin_takes
+                            || !divider_rows_exact
+                            || divider_within_view(distance, viewport.height())
+                        {
+                            ui.scroll_to_rect(target, Some(Align::Min));
+                            divider_placed = true;
+                        } else {
+                            divider_skipped = true;
+                        }
+                    }
                     // An explicit jump (Ctrl+End, or the return-to-bottom
                     // button) wins over a message bubble's retained keyboard
                     // focus; other triggers still defer to it, so an
                     // automatic pin does not pull the view away from what a
-                    // keyboard-navigating reader is looking at.
-                    if scroll_to_bottom
-                        && (scroll_forced || hold_bottom || !keyboard_navigation.get())
-                        && view.reaction.is_none()
-                    {
+                    // keyboard-navigating reader is looking at. A divider
+                    // just landed on keeps the view.
+                    if pin_takes && !divider_placed {
                         ui.scroll_to_rect_animation(
                             Rect::from_min_size(ui.cursor().min, Vec2::ZERO),
                             None,
@@ -4576,14 +4615,17 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     {
         app.scroll_to_bottom = false;
     }
-    if divider_placed {
-        if let Some(divider) = app
+    // Either way the divider is settled: landed on, or left above the view
+    // while the chat opened at its end. It is not tried again.
+    if (divider_placed || divider_skipped)
+        && let Some(divider) = app
             .unread_divider
             .as_mut()
             .filter(|divider| divider.chat == chat.id)
-        {
-            divider.placed = true;
-        }
+    {
+        divider.placed = true;
+    }
+    if divider_placed {
         app.scroll_to_bottom = false;
     }
     if let Some(jump) = &mut app.jump_highlight
@@ -5148,6 +5190,13 @@ fn unread_divider_message(messages: &[Message], count: u32) -> Option<&Message> 
         .rev()
         .filter(|message| !message.from_me && !crate::model::local_message_id(&message.id))
         .nth(count.saturating_sub(1) as usize)
+}
+
+/// Whether the unread divider is close enough to the end to be worth landing
+/// on: everything from it down fits the view. A longer unread backlog would
+/// open the chat in the middle of its history (#1070).
+fn divider_within_view(distance: f32, viewport: f32) -> bool {
+    distance <= viewport
 }
 
 /// The system row a disappearing-message timer change leaves in the
@@ -13244,6 +13293,16 @@ END:VCARD"
         assert_eq!(unread_divider_message(&rows, 1).unwrap().id, "newest");
         // Neither local row is counted, so the second real message is chosen.
         assert_eq!(unread_divider_message(&rows, 2).unwrap().id, "old");
+    }
+
+    /// A divider lands only while what it marks fits the view: one screen of
+    /// unread messages yes, a point more no.
+    #[test]
+    fn the_unread_divider_is_landed_on_only_within_a_view() {
+        assert!(divider_within_view(200.0, 780.0));
+        assert!(divider_within_view(780.0, 780.0));
+        assert!(!divider_within_view(780.5, 780.0));
+        assert!(!divider_within_view(2_000.0, 780.0));
     }
 
     #[test]
