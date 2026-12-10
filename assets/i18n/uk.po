@@ -57,7 +57,7 @@ msgstr "Новий чат"
 
 #: src/macos.rs:84
 msgid "Close Window"
-msgstr ""
+msgstr "Закрити вікно"
 
 #: src/macos.rs:90
 #, fuzzy
@@ -67,11 +67,11 @@ msgstr "Редагувати"
 
 #: src/macos.rs:94
 msgid "Undo"
-msgstr ""
+msgstr "Відмінити"
 
 #: src/macos.rs:97
 msgid "Redo"
-msgstr ""
+msgstr "Повторити"
 
 #: src/macos.rs:101 src/ui/conversation.rs:2031
 #, fuzzy
@@ -85,7 +85,7 @@ msgstr "Копіювати текст"
 
 #: src/macos.rs:105 src/ui/conversation.rs:2034
 msgid "Paste"
-msgstr ""
+msgstr "Вставити"
 
 #: src/macos.rs:110
 #, fuzzy
@@ -94,7 +94,7 @@ msgstr "Вибрати"
 
 #: src/macos.rs:116
 msgid "Find…"
-msgstr ""
+msgstr "Знайти…"
 
 #: src/macos.rs:120
 #, fuzzy
@@ -103,7 +103,7 @@ msgstr "Одноразовий перегляд"
 
 #: src/macos.rs:124
 msgid "Toggle Sidebar"
-msgstr ""
+msgstr "Показати або сховати бічну панель"
 
 #: src/macos.rs:130
 #, fuzzy
@@ -117,11 +117,11 @@ msgstr "Зменшити"
 
 #: src/macos.rs:140
 msgid "Actual Size"
-msgstr ""
+msgstr "Фактичний розмір"
 
 #: src/macos.rs:146
 msgid "Window"
-msgstr ""
+msgstr "Вікно"
 
 #: src/macos.rs:150
 #, fuzzy
@@ -136,7 +136,7 @@ msgstr "Оновити ZapFast"
 
 #: src/macos.rs:158
 msgid "Help"
-msgstr ""
+msgstr "Довідка"
 
 #: src/macos.rs:162
 #, fuzzy
@@ -228,11 +228,11 @@ msgstr "Пропущені"
 
 #: src/model.rs:1177
 msgid "Enter a question of up to 255 characters."
-msgstr ""
+msgstr "Введіть запитання довжиною до 255 символів."
 
 #: src/model.rs:1180
 msgid "Add 2–12 answers, each with 1–100 characters."
-msgstr ""
+msgstr "Додайте від 2 до 12 відповідей, кожна довжиною від 1 до 100 символів."
 
 #: src/model.rs:1182
 #, fuzzy
@@ -363,17 +363,17 @@ msgstr "Запрошення до групи"
 #: src/model.rs:1902
 msgctxt "unsupported message"
 msgid "event"
-msgstr ""
+msgstr "подія"
 
 #: src/model.rs:1903
 msgctxt "unsupported message"
 msgid "product"
-msgstr ""
+msgstr "товар"
 
 #: src/model.rs:1904
 msgctxt "unsupported message"
 msgid "payment"
-msgstr ""
+msgstr "платіж"
 
 #: src/model.rs:1905
 #, fuzzy
@@ -677,7 +677,7 @@ msgstr "Оновити"
 #: src/ui/chats.rs:295 src/ui/keys.rs:1272 src/ui/rail.rs:384
 #: src/ui/communities.rs:684
 msgid "Communities"
-msgstr ""
+msgstr "Спільноти"
 
 #: src/ui/chats.rs:296 src/ui/chats.rs:1539 src/ui/settings.rs:464
 #: src/ui/keys.rs:1269 src/ui/rail.rs:351
@@ -694,7 +694,7 @@ msgstr "Новий дзвінок"
 
 #: src/ui/chats.rs:334
 msgid "Search communities or groups"
-msgstr ""
+msgstr "Пошук спільнот або груп"
 
 #: src/ui/chats.rs:349
 msgid "Search name or number"
@@ -715,15 +715,15 @@ msgstr "Новий чат"
 
 #: src/ui/chats.rs:517
 msgid "Refresh communities"
-msgstr ""
+msgstr "Оновити спільноти"
 
 #: src/ui/chats.rs:527
 msgid "Hide the chat list (⌘B)"
-msgstr ""
+msgstr "Сховати список чатів (⌘B)"
 
 #: src/ui/chats.rs:529
 msgid "Hide the chat list (Ctrl+B)"
-msgstr ""
+msgstr "Сховати список чатів (Ctrl+B)"
 
 #: src/ui/chats.rs:787
 #, fuzzy
@@ -752,7 +752,7 @@ msgstr "Непрочитаних чатів: {count}"
 
 #: src/ui/chats.rs:894
 msgid "New messages from every account appear here."
-msgstr ""
+msgstr "Тут з'являтимуться нові повідомлення з усіх облікових записів."
 
 #: src/ui/chats.rs:1251
 #, fuzzy
@@ -761,7 +761,7 @@ msgstr "Розархівувати"
 
 #: src/ui/chats.rs:1252
 msgid "Archived chats appear here."
-msgstr ""
+msgstr "Тут з'являтимуться архівовані чати."
 
 #: src/ui/chats.rs:1257
 #, fuzzy
@@ -804,7 +804,7 @@ msgstr "Дзвінків ще немає"
 
 #: src/ui/chats.rs:1274
 msgid "Use New chat to message a contact or yourself."
-msgstr ""
+msgstr "Скористайтеся кнопкою «Новий чат», щоб написати контакту або собі."
 
 #: src/ui/chats.rs:1451
 #, fuzzy
@@ -813,7 +813,7 @@ msgstr "Заблоковані чати"
 
 #: src/ui/chats.rs:1454
 msgid "Lock a chat from its context menu to hide it here."
-msgstr ""
+msgstr "Щоб сховати чат тут, заблокуйте його через контекстне меню."
 
 #: src/ui/chats.rs:1528
 #, fuzzy
@@ -822,7 +822,7 @@ msgstr "Результати опитування"
 
 #: src/ui/chats.rs:1529
 msgid "Try another name, number, or message text."
-msgstr ""
+msgstr "Спробуйте інше ім'я, номер або текст повідомлення."
 
 #: src/ui/chats.rs:1583
 msgid "Messages"
@@ -1067,7 +1067,7 @@ msgstr "Завершити дзвінок"
 #: src/ui/conversation.rs:908
 #, rust-format
 msgid "Community: {name}"
-msgstr ""
+msgstr "Спільнота: {name}"
 
 #: src/ui/conversation.rs:1006
 #, rust-format
@@ -1082,7 +1082,7 @@ msgstr "{names} і {last} друкують…"
 #: src/ui/conversation.rs:1050 src/app.rs:3351 src/ui/communities.rs:84
 #: src/ui/communities.rs:512 src/ui/communities.rs:975
 msgid "Announcements"
-msgstr ""
+msgstr "Оголошення"
 
 #: src/ui/conversation.rs:1065 src/app.rs:3334
 msgid "Group"
@@ -1132,7 +1132,7 @@ msgstr "Додати вкладення"
 
 #: src/ui/conversation.rs:1838
 msgid "Emoji, GIFs, and stickers"
-msgstr ""
+msgstr "Емодзі, GIF і наліпки"
 
 #: src/ui/conversation.rs:1925
 msgid "Type a message"
@@ -1255,7 +1255,7 @@ msgstr "Закріпити повідомлення"
 
 #: src/ui/conversation.rs:2599
 msgid "Stop editing (Esc)"
-msgstr ""
+msgstr "Припинити редагування (Esc)"
 
 #: src/ui/conversation.rs:2629
 #, fuzzy, rust-format
@@ -1330,7 +1330,7 @@ msgstr "Групові дзвінки доступні на телефоні"
 #: src/ui/conversation.rs:5749
 #, rust-format
 msgid "Playback speed {label}"
-msgstr ""
+msgstr "Швидкість відтворення {label}"
 
 #: src/ui/conversation.rs:6839 src/ui/conversation.rs:6856
 #, fuzzy
@@ -1352,6 +1352,8 @@ msgid ""
 "This message could not be sent, and ZapFast will not retry it. Send it again "
 "yourself."
 msgstr ""
+"Не вдалося надіслати це повідомлення, і ZapFast не повторюватиме спробу. "
+"Надішліть його ще раз самостійно."
 
 #: src/ui/conversation.rs:7158 src/ui/conversation.rs:7640
 #: src/ui/conversation.rs:8255 src/ui/message_info.rs:18
@@ -1600,7 +1602,7 @@ msgstr "завантажується"
 #: src/ui/conversation.rs:9698
 #, rust-format
 msgid "Failed: {error}"
-msgstr ""
+msgstr "Помилка: {error}"
 
 #: src/ui/conversation.rs:9794 src/ui/conversation.rs:9975
 #, fuzzy, rust-format
@@ -1707,15 +1709,17 @@ msgstr "Не вдалося завантажити. Натисніть, щоб �
 
 #: src/ui/conversation.rs:12339
 msgid "Preparing playback speed"
-msgstr ""
+msgstr "Підготовка швидкості відтворення"
 
 #: src/ui/conversation.rs:12343
 msgid "Playback speed. Right-click for every speed."
 msgstr ""
+"Швидкість відтворення. Клацніть правою кнопкою миші, щоб побачити всі "
+"швидкості."
 
 #: src/ui/conversation.rs:12416
 msgid "Discard"
-msgstr ""
+msgstr "Видалити"
 
 #: src/ui/conversation.rs:12504
 msgid "Cancel selection"
@@ -2218,15 +2222,19 @@ msgstr "Показати в чаті"
 msgid ""
 "This link joins a video call. Your microphone and camera turn on as you join."
 msgstr ""
+"Це посилання приєднує до відеодзвінка. Під час приєднання увімкнуться "
+"мікрофон і камера."
 
 #: src/ui/dialogs.rs:1760
 msgid "This link joins a voice call. Your microphone turns on as you join."
 msgstr ""
+"Це посилання приєднує до аудіодзвінка. Під час приєднання увімкнеться "
+"мікрофон."
 
 #: src/ui/dialogs.rs:1768 src/ui/communities.rs:859 src/ui/communities.rs:1041
 #: src/ui/communities.rs:1214
 msgid "Join"
-msgstr ""
+msgstr "Приєднатися"
 
 #: src/ui/dialogs.rs:1785
 msgid "Remove from the group?"
@@ -2369,33 +2377,43 @@ msgid ""
 "The selected theme is unavailable. Keeping the last usable appearance. See "
 "the log for details."
 msgstr ""
+"Вибрана тема недоступна. Залишено останній придатний вигляд. Подробиці "
+"дивіться в журналі."
 
 #: src/ui/settings.rs:352
 msgid "The themes folder could not be read. See the log for details."
-msgstr ""
+msgstr "Не вдалося прочитати теку тем. Подробиці дивіться в журналі."
 
 #: src/ui/settings.rs:356
 msgid ""
 "The themes folder has more than 512 entries. Keep fewer files there to list "
 "the custom palettes."
 msgstr ""
+"Тека тем містить понад 512 елементів. Залиште там менше файлів, щоб побачити "
+"власні палітри."
 
 #: src/ui/settings.rs:360
 msgid ""
 "Only 128 custom palettes can be listed. Keep fewer JSON files in the themes "
 "folder to see the rest."
 msgstr ""
+"Можна показати лише 128 власних палітр. Залиште в теці тем менше файлів "
+"JSON, щоб побачити решту."
 
 #: src/ui/settings.rs:364
 msgid ""
 "The Omarchy palette could not be loaded. Keeping the last usable appearance. "
 "See the log for details."
 msgstr ""
+"Не вдалося завантажити палітру Omarchy. Залишено останній придатний вигляд. "
+"Подробиці дивіться в журналі."
 
 #: src/ui/settings.rs:368
 msgid ""
 "Custom themes could not be loaded. Run zapfast reload-themes to try again."
 msgstr ""
+"Не вдалося завантажити власні теми. Виконайте zapfast reload-themes, щоб "
+"спробувати знову."
 
 #: src/ui/settings.rs:378
 msgid "Appearance"
@@ -2625,6 +2643,7 @@ msgstr "Показати в чаті"
 #: src/ui/settings.rs:712
 msgid "Closing the window keeps ZapFast in the Dock. Quit with Ctrl+Q."
 msgstr ""
+"Після закриття вікна ZapFast залишається в Dock. Щоб вийти, натисніть Ctrl+Q."
 
 #: src/ui/settings.rs:718
 msgid "Keep running when the window closes"
@@ -2884,7 +2903,7 @@ msgstr "Пошук у налаштуваннях"
 
 #: src/ui/settings.rs:1322
 msgid "Set chat wallpaper"
-msgstr ""
+msgstr "Встановити шпалери чату"
 
 #: src/ui/settings.rs:1349
 msgid "Add doodles"
@@ -2992,11 +3011,11 @@ msgstr "Червоний"
 
 #: src/ui/updates.rs:29
 msgid "Olive"
-msgstr ""
+msgstr "Оливковий"
 
 #: src/ui/updates.rs:30
 msgid "Gray"
-msgstr ""
+msgstr "Сірий"
 
 #: src/ui/updates.rs:31
 #, fuzzy
@@ -3005,7 +3024,7 @@ msgstr "Колір"
 
 #: src/ui/updates.rs:90
 msgid "My status"
-msgstr ""
+msgstr "Мій статус"
 
 #: src/ui/updates.rs:154
 #, fuzzy
@@ -3048,6 +3067,8 @@ msgstr "{count} відео"
 #: src/ui/updates.rs:329
 msgid "Click a person to see their status. Updates disappear after 24 hours."
 msgstr ""
+"Натисніть на людину, щоб переглянути її статус. Оновлення зникають через 24 "
+"години."
 
 #: src/ui/updates.rs:523
 #, fuzzy
@@ -3080,7 +3101,7 @@ msgstr "Вилучити цей набір"
 
 #: src/ui/updates.rs:779 src/ui/updates.rs:834
 msgid "Post"
-msgstr ""
+msgstr "Опублікувати"
 
 #: src/ui/updates.rs:792
 #, fuzzy
@@ -3462,7 +3483,7 @@ msgstr "Поки нікого"
 
 #: src/app.rs:30 src/backend/worker.rs:357
 msgid "No longer available on WhatsApp's servers"
-msgstr ""
+msgstr "Більше недоступно на серверах WhatsApp"
 
 #: src/app.rs:1103
 msgid "Could not check the number. Please try again."
@@ -3502,12 +3523,12 @@ msgstr "Заблокувати чат"
 
 #: src/app.rs:1413 src/app.rs:2550 src/app.rs:20772 src/ui/keys.rs:1347
 msgid "Quit"
-msgstr ""
+msgstr "Вийти"
 
 #: src/app.rs:2192 src/app.rs:2203
 #, rust-format
 msgid "Could not add an account: {error}"
-msgstr ""
+msgstr "Не вдалося додати обліковий запис: {error}"
 
 #: src/app.rs:2295
 msgid "Could not delete the removed account's files"
@@ -3525,11 +3546,11 @@ msgstr "{name} (ви)"
 
 #: src/app.rs:3445
 msgid "AI assistant"
-msgstr ""
+msgstr "ШІ-помічник"
 
 #: src/app.rs:3447 src/app.rs:3523 src/app.rs:3598
 msgid "Unknown"
-msgstr ""
+msgstr "Невідомий"
 
 #: src/app.rs:4132
 msgid "Media cache cleared"
@@ -3538,7 +3559,7 @@ msgstr "Кеш медіафайлів очищено"
 #: src/app.rs:4292
 #, rust-format
 msgid "Could not refresh communities: {error}"
-msgstr ""
+msgstr "Не вдалося оновити спільноти: {error}"
 
 #: src/app.rs:4308
 #, fuzzy
@@ -3568,7 +3589,7 @@ msgstr ""
 
 #: src/app.rs:5052
 msgid "History loaded"
-msgstr ""
+msgstr "Історію завантажено"
 
 #: src/app.rs:5057
 msgid "Loading chat history"
@@ -3703,7 +3724,7 @@ msgstr[2] "Надсилання голосу…"
 
 #: src/app.rs:8481
 msgid "History is already being requested for this chat"
-msgstr ""
+msgstr "Історію для цього чату вже запитано"
 
 #: src/app.rs:8493
 #, fuzzy
@@ -3712,7 +3733,7 @@ msgstr "Завантаження попередніх голосів із тел
 
 #: src/app.rs:8546 src/backend/worker.rs:133 src/backend/worker.rs:19503
 msgid "This attachment is larger than the 64 MiB automatic download limit"
-msgstr ""
+msgstr "Це вкладення перевищує ліміт автоматичного завантаження в 64 МіБ"
 
 #: src/app.rs:8597
 #, fuzzy
@@ -3796,11 +3817,11 @@ msgstr[2] "До групи додано {count} учасників"
 
 #: src/app.rs:11271
 msgid "For safety, open this file yourself from its folder"
-msgstr ""
+msgstr "З міркувань безпеки відкрийте цей файл самостійно з його теки"
 
 #: src/app.rs:11498
 msgid "Allow ZapFast in System Settings, under Login Items."
-msgstr ""
+msgstr "Дозвольте ZapFast у Системних параметрах, у розділі «Об'єкти входу»."
 
 #: src/app.rs:11507
 #, fuzzy, rust-format
@@ -3962,39 +3983,39 @@ msgstr "Відповідних контактів не знайдено"
 
 #: src/ui/picker.rs:206
 msgid "Smileys & Emotion"
-msgstr ""
+msgstr "Смайлики й емоції"
 
 #: src/ui/picker.rs:207
 msgid "People & Body"
-msgstr ""
+msgstr "Люди й тіло"
 
 #: src/ui/picker.rs:208
 msgid "Animals & Nature"
-msgstr ""
+msgstr "Тварини й природа"
 
 #: src/ui/picker.rs:209
 msgid "Food & Drink"
-msgstr ""
+msgstr "Їжа й напої"
 
 #: src/ui/picker.rs:210
 msgid "Travel & Places"
-msgstr ""
+msgstr "Подорожі й місця"
 
 #: src/ui/picker.rs:211
 msgid "Activities"
-msgstr ""
+msgstr "Активності"
 
 #: src/ui/picker.rs:212
 msgid "Objects"
-msgstr ""
+msgstr "Об'єкти"
 
 #: src/ui/picker.rs:213
 msgid "Symbols"
-msgstr ""
+msgstr "Символи"
 
 #: src/ui/picker.rs:214
 msgid "Flags"
-msgstr ""
+msgstr "Прапори"
 
 #: src/ui/picker.rs:539
 msgid "React to message"
@@ -4178,7 +4199,7 @@ msgstr "Виберіть чат ліворуч."
 
 #: src/ui/keys.rs:1259
 msgid "Walk the open chat's search results and jump to one"
-msgstr ""
+msgstr "Переходити результатами пошуку у відкритому чаті"
 
 #: src/ui/keys.rs:1261
 #, fuzzy
@@ -4192,25 +4213,27 @@ msgstr "Попередній місяць"
 
 #: src/ui/keys.rs:1264
 msgid "Previous / next chat, as in WhatsApp"
-msgstr ""
+msgstr "Попередній / наступний чат, як у WhatsApp"
 
 #: src/ui/keys.rs:1267
 msgid "Open a chat by its position in the chat list"
-msgstr ""
+msgstr "Відкрити чат за його позицією в списку чатів"
 
 #: src/ui/keys.rs:1275
 msgid "Edit the previous message (when the input is empty)"
-msgstr ""
+msgstr "Редагувати попереднє повідомлення (коли поле введення порожнє)"
 
 #: src/ui/keys.rs:1277
 msgid "Send (Shift+Enter for a new line)"
-msgstr ""
+msgstr "Надіслати (Shift+Enter — новий рядок)"
 
 #: src/ui/keys.rs:1281
 msgid ""
 "Dismiss the current action, close the chat, or return from search, Calls, "
 "Starred or Archived"
 msgstr ""
+"Скасувати поточну дію, закрити чат або повернутися з пошуку, дзвінків, "
+"позначених чи архіву"
 
 #: src/ui/keys.rs:1284
 #, fuzzy
@@ -4219,15 +4242,15 @@ msgstr "Написати собі"
 
 #: src/ui/keys.rs:1286
 msgid "Archive or unarchive the open chat"
-msgstr ""
+msgstr "Архівувати або розархівувати відкритий чат"
 
 #: src/ui/keys.rs:1288
 msgid "Switch to the next linked number"
-msgstr ""
+msgstr "Перейти до наступного підключеного номера"
 
 #: src/ui/keys.rs:1290
 msgid "Paste text, or stage a picture from the clipboard"
-msgstr ""
+msgstr "Вставити текст або додати зображення з буфера обміну"
 
 #: src/ui/keys.rs:1292
 #, fuzzy
@@ -4236,11 +4259,11 @@ msgstr "Вибрано повідомлень: {count}"
 
 #: src/ui/keys.rs:1293
 msgid "Collapse or expand the chat list"
-msgstr ""
+msgstr "Згорнути або розгорнути список чатів"
 
 #: src/ui/keys.rs:1296
 msgid "Jump to the newest message (when the input is empty)"
-msgstr ""
+msgstr "Перейти до найновішого повідомлення (коли поле введення порожнє)"
 
 #: src/ui/keys.rs:1298
 #, fuzzy
@@ -4249,15 +4272,15 @@ msgstr "Назад до повідомлення (Esc)"
 
 #: src/ui/keys.rs:1300
 msgid "Move through messages (in the message list)"
-msgstr ""
+msgstr "Переміщатися між повідомленнями (у списку повідомлень)"
 
 #: src/ui/keys.rs:1303
 msgid "Message menu (in the message list)"
-msgstr ""
+msgstr "Меню повідомлення (у списку повідомлень)"
 
 #: src/ui/keys.rs:1306
 msgid "Reply to the message (in the message list)"
-msgstr ""
+msgstr "Відповісти на повідомлення (у списку повідомлень)"
 
 #: src/ui/keys.rs:1309
 #, fuzzy
@@ -4266,19 +4289,19 @@ msgstr "Назад до повідомлення (Esc)"
 
 #: src/ui/keys.rs:1312
 msgid "Copy the message (in the message list)"
-msgstr ""
+msgstr "Копіювати повідомлення (у списку повідомлень)"
 
 #: src/ui/keys.rs:1315
 msgid "Forward the message (in the message list)"
-msgstr ""
+msgstr "Переслати повідомлення (у списку повідомлень)"
 
 #: src/ui/keys.rs:1318
 msgid "Delete the message for me (in the message list)"
-msgstr ""
+msgstr "Видалити повідомлення для себе (у списку повідомлень)"
 
 #: src/ui/keys.rs:1322
 msgid "Delete the message for everyone (in the message list)"
-msgstr ""
+msgstr "Видалити повідомлення для всіх (у списку повідомлень)"
 
 #: src/ui/keys.rs:1325
 #, fuzzy
@@ -4287,11 +4310,11 @@ msgstr "Перейти до повідомлення, на яке відпові
 
 #: src/ui/keys.rs:1327
 msgid "Scroll the open chat by a page"
-msgstr ""
+msgstr "Прокрутити відкритий чат на сторінку"
 
 #: src/ui/keys.rs:1330
 msgid "Top / bottom of the open chat (when the input is empty)"
-msgstr ""
+msgstr "На початок / в кінець відкритого чату (коли поле введення порожнє)"
 
 #: src/ui/keys.rs:1333
 #, fuzzy
@@ -4305,7 +4328,7 @@ msgstr "Скинути"
 
 #: src/ui/keys.rs:1336
 msgid "Previous / next item in the media viewer"
-msgstr ""
+msgstr "Попередній / наступний елемент у переглядачі медіа"
 
 #: src/ui/keys.rs:1339
 #, fuzzy
@@ -4319,7 +4342,7 @@ msgstr "Задати пароль блокування програми"
 
 #: src/ui/keys.rs:1345
 msgid "Close the window (ZapFast remains in the tray)"
-msgstr ""
+msgstr "Закрити вікно (ZapFast залишиться в системному треї)"
 
 #: src/privacy.rs:42
 msgctxt "privacy"
@@ -4515,12 +4538,12 @@ msgstr "Нове повідомлення"
 #: src/notify.rs:486
 #, rust-format
 msgid "{sender}: {summary}"
-msgstr ""
+msgstr "{sender}: {summary}"
 
 #: src/notify.rs:494
 #, rust-format
 msgid "{chat_name} · {account}"
-msgstr ""
+msgstr "{chat_name} · {account}"
 
 #: src/settings.rs:60
 msgid "Dark"
@@ -4563,10 +4586,16 @@ msgid ""
 "or NVIDIA). The Microsoft Basic Display Adapter, some virtual machines and "
 "some remote desktop sessions offer no usable OpenGL."
 msgstr ""
+"Не вдалося запустити ZapFast, бо графічний драйвер не підтримує OpenGL 2.1 "
+"або новішої версії, потрібної ZapFast для малювання вікна.\n"
+"\n"
+"Встановіть актуальний драйвер від виробника графічного чипа (Intel, AMD або "
+"NVIDIA). Microsoft Basic Display Adapter, деякі віртуальні машини та деякі "
+"сеанси віддаленого робочого стола не надають придатного OpenGL."
 
 #: src/main.rs:569
 msgid "ZapFast could not start."
-msgstr ""
+msgstr "Не вдалося запустити ZapFast."
 
 #: src/main.rs:576
 #, rust-format
@@ -4577,6 +4606,11 @@ msgid ""
 "\n"
 "The log may say more: {log}"
 msgstr ""
+"{summary}\n"
+"\n"
+"Подробиці: {details}\n"
+"\n"
+"Більше відомостей може бути в журналі: {log}"
 
 #: src/account.rs:428
 #, rust-format
@@ -4595,19 +4629,20 @@ msgstr "Не вдалося показати це зображення в ZapFas
 
 #: src/backend/worker.rs:151 src/backend/worker.rs:19582
 msgid "A pack needs a name"
-msgstr ""
+msgstr "Укажіть назву набору"
 
 #: src/backend/worker.rs:153
 msgid "Missing pack_id. Copy the full signal.art link"
-msgstr ""
+msgstr "Бракує pack_id. Скопіюйте повне посилання signal.art"
 
 #: src/backend/worker.rs:157
 msgid "Missing or invalid pack_key. Copy the full signal.art link"
 msgstr ""
+"Бракує pack_key або він недійсний. Скопіюйте повне посилання signal.art"
 
 #: src/backend/worker.rs:160
 msgid "The sticker data is incomplete"
-msgstr ""
+msgstr "Дані наліпки неповні"
 
 #: src/backend/worker.rs:163
 #, fuzzy
@@ -4616,7 +4651,7 @@ msgstr "Не вдалося отримати посилання-запрошен
 
 #: src/backend/worker.rs:166
 msgid "The key does not match this pack"
-msgstr ""
+msgstr "Ключ не відповідає цьому набору"
 
 #: src/backend/worker.rs:169
 #, fuzzy
@@ -4625,32 +4660,32 @@ msgstr "Не вдалося отримати посилання-запрошен
 
 #: src/backend/worker.rs:172
 msgid "The sticker manifest is incomplete"
-msgstr ""
+msgstr "Маніфест наліпок неповний"
 
 #: src/backend/worker.rs:175
 msgid "The sticker manifest contains an invalid number"
-msgstr ""
+msgstr "Маніфест наліпок містить недійсне число"
 
 #: src/backend/worker.rs:178
 msgid "The sticker manifest contains an unknown field"
-msgstr ""
+msgstr "Маніфест наліпок містить невідоме поле"
 
 #: src/backend/worker.rs:181
 msgid "This pack contains no stickers"
-msgstr ""
+msgstr "Цей набір не містить наліпок"
 
 #: src/backend/worker.rs:184
 msgid "No stickers could be read from this pack"
-msgstr ""
+msgstr "Не вдалося прочитати жодної наліпки з цього набору"
 
 #: src/backend/worker.rs:187
 msgid "Too many sticker packs have this name"
-msgstr ""
+msgstr "Забагато наборів наліпок мають таку назву"
 
 #: src/backend/worker.rs:192 src/backend/worker.rs:19339
 #, rust-format
 msgid "This picture could not be read: {error}"
-msgstr ""
+msgstr "Не вдалося прочитати це зображення: {error}"
 
 #: src/backend/worker.rs:196
 #, fuzzy, rust-format
@@ -4665,17 +4700,17 @@ msgstr "Не вдалося отримати посилання-запрошен
 #: src/backend/worker.rs:204
 #, rust-format
 msgid "This file is not a sticker archive: {error}"
-msgstr ""
+msgstr "Цей файл не є архівом наліпок: {error}"
 
 #: src/backend/worker.rs:208
 #, rust-format
 msgid "This is not a sticker pack: {error}"
-msgstr ""
+msgstr "Це не набір наліпок: {error}"
 
 #: src/backend/worker.rs:212
 #, rust-format
 msgid "Could not write the sticker pack: {error}"
-msgstr ""
+msgstr "Не вдалося записати набір наліпок: {error}"
 
 #: src/backend/worker.rs:216
 #, fuzzy, rust-format
@@ -4685,45 +4720,49 @@ msgstr "Не вдалося створити групу. Спробуйте ще
 #: src/backend/worker.rs:222
 #, rust-format
 msgid "Could not read the Signal certificate: {error}"
-msgstr ""
+msgstr "Не вдалося прочитати сертифікат Signal: {error}"
 
 #: src/backend/worker.rs:227
 #, rust-format
 msgid "signal.art request failed: {error}"
-msgstr ""
+msgstr "Помилка запиту до signal.art: {error}"
 
 #: src/backend/worker.rs:233
 #, rust-format
 msgid "Could not read the signal.art response: {error}"
-msgstr ""
+msgstr "Не вдалося прочитати відповідь signal.art: {error}"
 
 #: src/backend/worker.rs:254
 msgid "Archive has no parent directory"
-msgstr ""
+msgstr "Архів не має батьківської теки"
 
 #: src/backend/worker.rs:258 src/backend/worker.rs:19598
 msgid "The OS keyring could not open ZapFast's archive key"
-msgstr ""
+msgstr "Брелок ключів ОС не зміг відкрити ключ архіву ZapFast"
 
 #: src/backend/worker.rs:262 src/backend/worker.rs:19601
 msgid "Unlock your OS keyring and restart ZapFast"
-msgstr ""
+msgstr "Розблокуйте брелок ключів ОС і перезапустіть ZapFast"
 
 #: src/backend/worker.rs:266
 msgid "The archive key in the OS keyring is invalid"
-msgstr ""
+msgstr "Ключ архіву в брелоку ключів ОС недійсний"
 
 #: src/backend/worker.rs:271
 msgid ""
 "The archive is encrypted but its OS keyring key is missing. Restore the "
 "original keyring; the archive has not been changed"
 msgstr ""
+"Архів зашифровано, але його ключа немає в брелоку ключів ОС. Відновіть "
+"початковий брелок ключів; архів не змінено"
 
 #: src/backend/worker.rs:277
 msgid ""
 "Windows Credential Manager is full. Remove entries you no longer need in "
 "Credential Manager and try again"
 msgstr ""
+"Диспетчер облікових даних Windows заповнений. Видаліть непотрібні записи в "
+"Диспетчері облікових даних і спробуйте ще раз"
 
 #: src/backend/worker.rs:282
 #, fuzzy
@@ -4742,31 +4781,32 @@ msgstr "Не вдалося отримати посилання-запрошен
 
 #: src/backend/worker.rs:294
 msgid "The OS keyring did not retain the archive key"
-msgstr ""
+msgstr "Брелок ключів ОС не зберіг ключ архіву"
 
 #: src/backend/worker.rs:298
 msgid "This build does not support encrypted archives"
-msgstr ""
+msgstr "Ця збірка не підтримує зашифровані архіви"
 
 #: src/backend/worker.rs:302
 msgid "The archive could not be unlocked with its OS keyring key"
-msgstr ""
+msgstr "Не вдалося розблокувати архів ключем із брелока ключів ОС"
 
 #: src/backend/worker.rs:306
 msgid "Close other programs using the archive before migrating it"
 msgstr ""
+"Перш ніж переносити архів, закрийте інші програми, які його використовують"
 
 #: src/backend/worker.rs:309
 msgid "Archive path is not UTF-8"
-msgstr ""
+msgstr "Шлях до архіву не в кодуванні UTF-8"
 
 #: src/backend/worker.rs:313
 msgid "The encrypted archive failed its integrity check"
-msgstr ""
+msgstr "Зашифрований архів не пройшов перевірку цілісності"
 
 #: src/backend/worker.rs:317
 msgid "Could not replace the archive with its encrypted copy"
-msgstr ""
+msgstr "Не вдалося замінити архів його зашифрованою копією"
 
 #: src/backend/worker.rs:321
 #, fuzzy
@@ -4775,7 +4815,7 @@ msgstr "Не вдалося отримати посилання-запрошен
 
 #: src/backend/worker.rs:325
 msgid "The OS keyring did not retain the copied archive key"
-msgstr ""
+msgstr "Брелок ключів ОС не зберіг скопійований ключ архіву"
 
 #: src/backend/worker.rs:343 src/backend/worker.rs:19497
 #, fuzzy
@@ -4790,19 +4830,19 @@ msgstr "Це повідомлення більше недоступне."
 #: src/backend/worker.rs:350
 msgid ""
 "Could not record the downloaded file in the archive. The file has been kept"
-msgstr ""
+msgstr "Не вдалося записати завантажений файл до архіву. Файл збережено"
 
 #: src/backend/worker.rs:354
 msgid "Could not create a unique attachment staging file"
-msgstr ""
+msgstr "Не вдалося створити унікальний тимчасовий файл для вкладення"
 
 #: src/backend/worker.rs:359
 msgid "Upload cancelled"
-msgstr ""
+msgstr "Вивантаження скасовано"
 
 #: src/backend/worker.rs:361
 msgid "The application is shutting down"
-msgstr ""
+msgstr "Програма завершує роботу"
 
 #: src/backend/worker.rs:364
 #, fuzzy
@@ -4811,7 +4851,7 @@ msgstr "Не вдалося створити групу. Спробуйте ще
 
 #: src/backend/worker.rs:367
 msgid "Clipboard image data is invalid"
-msgstr ""
+msgstr "Недійсні дані зображення в буфері обміну"
 
 #: src/backend/worker.rs:370
 #, fuzzy
@@ -4827,20 +4867,20 @@ msgstr "Не вдалося видалити файли вилученого о�
 
 #: src/backend/worker.rs:1163
 msgid "Archive unlock worker failed"
-msgstr ""
+msgstr "Збій процесу розблокування архіву"
 
 #: src/backend/worker.rs:1185
 #, rust-format
 msgid "Could not set the old archive aside: {error}"
-msgstr ""
+msgstr "Не вдалося відкласти старий архів: {error}"
 
 #: src/backend/worker.rs:1656
 msgid "This link was reset or you are not allowed to join."
-msgstr ""
+msgstr "Це посилання скинуто, або вам не дозволено приєднатися."
 
 #: src/backend/worker.rs:1661
 msgid "This invite link is invalid or has been reset."
-msgstr ""
+msgstr "Це посилання-запрошення недійсне або його скинуто."
 
 #: src/backend/worker.rs:1663
 #, fuzzy
@@ -4875,13 +4915,15 @@ msgstr "Не вдалося отримати посилання-запрошен
 #: src/backend/worker.rs:3771
 #, rust-format
 msgid "Could not start WhatsApp: {error}"
-msgstr ""
+msgstr "Не вдалося запустити WhatsApp: {error}"
 
 #: src/backend/worker.rs:4006
 msgid ""
 "Couldn't confirm which chats are locked on your phone yet. Chats locked "
 "there may appear until they sync."
 msgstr ""
+"Ще не вдалося підтвердити, які чати заблоковано на телефоні. Чати, "
+"заблоковані там, можуть показуватися, доки не синхронізуються."
 
 #: src/backend/worker.rs:4112
 #, fuzzy
@@ -4896,16 +4938,16 @@ msgstr "Не вдалося завантажити список медіафай
 #: src/backend/worker.rs:4895
 #, rust-format
 msgid "WhatsApp connection failed ({:?}){detail}"
-msgstr ""
+msgstr "Не вдалося підключитися до WhatsApp ({:?}){detail}"
 
 #: src/backend/worker.rs:4908
 msgid "Another WhatsApp Web session replaced this one"
-msgstr ""
+msgstr "Інший сеанс WhatsApp Web замінив цей"
 
 #: src/backend/worker.rs:4917
 #, rust-format
 msgid "WhatsApp has temporarily blocked this account ({:?})"
-msgstr ""
+msgstr "WhatsApp тимчасово заблокував цей обліковий запис ({:?})"
 
 #: src/backend/worker.rs:4926
 #, fuzzy
@@ -4927,7 +4969,7 @@ msgstr "Не вдалося змінити групу. Спробуйте ще �
 #: src/backend/worker.rs:5337
 #, rust-format
 msgid "Could not change your About: {error}"
-msgstr ""
+msgstr "Не вдалося змінити розділ «Про себе»: {error}"
 
 #: src/backend/worker.rs:7017
 #, fuzzy, rust-format
@@ -4936,7 +4978,7 @@ msgstr "Не вдалося позначити цей чат прочитани�
 
 #: src/backend/worker.rs:7731
 msgid "Your phone did not send older messages. Check that it is online"
-msgstr ""
+msgstr "Телефон не надіслав старіші повідомлення. Перевірте, чи він у мережі"
 
 #: src/backend/worker.rs:7793
 #, fuzzy
@@ -4946,7 +4988,7 @@ msgstr "Це повідомлення більше недоступне."
 #: src/backend/worker.rs:7868
 #, rust-format
 msgid "Could not request older messages from your phone: {error}"
-msgstr ""
+msgstr "Не вдалося запитати старіші повідомлення з телефону: {error}"
 
 #: src/backend/worker.rs:8043 src/backend/worker.rs:11109
 #, fuzzy
@@ -4956,6 +4998,8 @@ msgstr "Ця розмова доступна лише для читання"
 #: src/backend/worker.rs:8443
 msgid "Could not confirm the deletion. It will be retried after reconnecting"
 msgstr ""
+"Не вдалося підтвердити видалення. Спробу буде повторено після повторного "
+"підключення"
 
 #: src/backend/worker.rs:8455
 #, fuzzy
@@ -4969,7 +5013,7 @@ msgstr "Звук сповіщення"
 
 #: src/backend/worker.rs:8621
 msgid "Choose a folder for downloads"
-msgstr ""
+msgstr "Виберіть теку для завантажень"
 
 #: src/backend/worker.rs:8638
 #, fuzzy
@@ -5016,7 +5060,7 @@ msgstr "Зберегти"
 #: src/backend/worker.rs:8884
 #, rust-format
 msgid "Could not save the attachment: {error}"
-msgstr ""
+msgstr "Не вдалося зберегти вкладення: {error}"
 
 #: src/backend/worker.rs:8949
 #, fuzzy
@@ -5026,16 +5070,16 @@ msgstr "Зберегти все…"
 #: src/backend/worker.rs:8967
 #, rust-format
 msgid "Saved {saved} album attachments"
-msgstr ""
+msgstr "Збережено вкладень з альбому: {saved}"
 
 #: src/backend/worker.rs:8975
 #, rust-format
 msgid "{saved} saved; {failed} could not be saved: {names}"
-msgstr ""
+msgstr "Збережено: {saved}; не вдалося зберегти {failed}: {names}"
 
 #: src/backend/worker.rs:9015
 msgid "Pictures"
-msgstr ""
+msgstr "Зображення"
 
 #: src/backend/worker.rs:9083
 #, fuzzy, rust-format
@@ -5065,16 +5109,16 @@ msgstr "Додати контакт"
 #: src/backend/worker.rs:9298 src/backend/worker/stickers.rs:1082
 #, rust-format
 msgid "Added sticker pack \"{name}\""
-msgstr ""
+msgstr "Додано набір наліпок «{name}»"
 
 #: src/backend/worker.rs:9304 src/backend/worker/stickers.rs:1087
 #, rust-format
 msgid "Could not add sticker pack: {error}"
-msgstr ""
+msgstr "Не вдалося додати набір наліпок: {error}"
 
 #: src/backend/worker.rs:9386
 msgid "Could not update privacy settings."
-msgstr ""
+msgstr "Не вдалося оновити налаштування приватності."
 
 #: src/backend/worker.rs:9399 src/backend/worker.rs:9433
 #: src/backend/worker/calls.rs:267 src/backend/worker/calls.rs:342
@@ -5126,7 +5170,7 @@ msgstr "Немає підключення до WhatsApp"
 #: src/backend/worker.rs:9952
 #, rust-format
 msgid "Could not link by phone number: {error}"
-msgstr ""
+msgstr "Не вдалося підключити за номером телефону: {error}"
 
 #: src/backend/worker.rs:10057
 #, fuzzy, rust-format
@@ -5203,7 +5247,7 @@ msgstr "Можна переслати щонайбільше до {count} чат
 #: src/backend/worker.rs:11159
 msgid ""
 "Not connected to WhatsApp: the rest of the forwarded messages were not sent"
-msgstr ""
+msgstr "Немає з'єднання з WhatsApp: решту пересланих повідомлень не надіслано"
 
 #: src/backend/worker.rs:11175 src/backend/worker.rs:12326
 #: src/backend/worker.rs:13464
@@ -5228,11 +5272,11 @@ msgstr "Група заповнена. Не вдалося додати: {names}
 
 #: src/backend/worker.rs:11462
 msgid "Attachment download keys are missing"
-msgstr ""
+msgstr "Бракує ключів для завантаження вкладення"
 
 #: src/backend/worker.rs:11482
 msgid "This card has no downloadable image"
-msgstr ""
+msgstr "Ця картка не має зображення для завантаження"
 
 #: src/backend/worker.rs:11534
 #, fuzzy
@@ -5266,7 +5310,7 @@ msgstr "Не вдалося завантажити список медіафай
 
 #: src/backend/worker.rs:12506
 msgid "Could not read the message's deletion state"
-msgstr ""
+msgstr "Не вдалося прочитати стан видалення повідомлення"
 
 #: src/backend/worker.rs:12515
 #, fuzzy
@@ -5305,21 +5349,24 @@ msgstr "Не вдалося підключитися"
 
 #: src/backend/worker.rs:12636
 msgid "Could not recover confirmed deletions"
-msgstr ""
+msgstr "Не вдалося відновити підтверджені видалення"
 
 #: src/backend/worker.rs:12674
 msgid "Could not identify the account for the confirmed deletion"
-msgstr ""
+msgstr "Не вдалося визначити обліковий запис для підтвердженого видалення"
 
 #: src/backend/worker.rs:12688
 msgid "Could not save the confirmed deletion for local recovery"
-msgstr ""
+msgstr "Не вдалося зберегти підтверджене видалення для локального відновлення"
 
 #: src/backend/worker.rs:12732
 msgid ""
 "WhatsApp accepted the deletion, but ZapFast could not remove its copy. Local "
 "cleanup is saved for restart or reconnect"
 msgstr ""
+"WhatsApp прийняв видалення, але ZapFast не зміг видалити свою копію. "
+"Локальне очищення збережено й буде виконано після перезапуску або повторного "
+"підключення"
 
 #: src/backend/worker.rs:12760
 #, fuzzy, rust-format
@@ -5364,22 +5411,22 @@ msgstr ""
 
 #: src/backend/worker.rs:15367
 msgid "GIF search needs a GIPHY API key."
-msgstr ""
+msgstr "Для пошуку GIF потрібен ключ API GIPHY."
 
 #: src/backend/worker.rs:15390 src/backend/worker.rs:15404
 #, rust-format
 msgid "GIPHY request failed: {error}"
-msgstr ""
+msgstr "Помилка запиту до GIPHY: {error}"
 
 #: src/backend/worker.rs:15397
 #, rust-format
 msgid "GIPHY rejected the API key (error {code})."
-msgstr ""
+msgstr "GIPHY відхилив ключ API (помилка {code})."
 
 #: src/backend/worker.rs:15411
 #, rust-format
 msgid "Invalid GIPHY response: {error}"
-msgstr ""
+msgstr "Недійсна відповідь GIPHY: {error}"
 
 #: src/backend/worker.rs:15421
 #, fuzzy, rust-format
@@ -5388,27 +5435,27 @@ msgstr "Закріпити повідомлення"
 
 #: src/backend/worker/calls.rs:259
 msgid "Calls are one to one only"
-msgstr ""
+msgstr "Дзвінки можливі лише один на один"
 
 #: src/backend/worker/calls.rs:312 src/backend/worker/calls.rs:389
 #, rust-format
 msgid "The call could not be started: {error}"
-msgstr ""
+msgstr "Не вдалося почати дзвінок: {error}"
 
 #: src/backend/worker/calls.rs:464 src/backend/worker/calls.rs:681
 #, rust-format
 msgid "The call link could not be joined: {error}"
-msgstr ""
+msgstr "Не вдалося приєднатися до дзвінка за посиланням: {error}"
 
 #: src/backend/worker/calls.rs:518
 #, rust-format
 msgid "The call could not be answered: {error}"
-msgstr ""
+msgstr "Не вдалося відповісти на дзвінок: {error}"
 
 #: src/backend/worker/calls.rs:1463
 #, rust-format
 msgid "The call could not be started: {detail}"
-msgstr ""
+msgstr "Не вдалося почати дзвінок: {detail}"
 
 #: src/backend/worker/chat_export.rs:13
 #, fuzzy
@@ -5437,15 +5484,15 @@ msgstr "Цей список більше недоступний."
 
 #: src/backend/worker/chat_export.rs:28
 msgid "An archived message could not be read"
-msgstr ""
+msgstr "Не вдалося прочитати архівоване повідомлення"
 
 #: src/backend/worker/chat_export.rs:33
 msgid "An attachment could not be read; try exporting without attachments"
-msgstr ""
+msgstr "Не вдалося прочитати вкладення; спробуйте експортувати без вкладень"
 
 #: src/backend/worker/chat_export.rs:38
 msgid "An attachment is not a regular file"
-msgstr ""
+msgstr "Вкладення не є звичайним файлом"
 
 #: src/backend/worker/chat_export.rs:40 src/backend/worker/chat_export.rs:209
 #, fuzzy
@@ -5454,11 +5501,11 @@ msgstr "Експортувати чат…"
 
 #: src/backend/worker/chat_export.rs:77
 msgid "The export stopped unexpectedly"
-msgstr ""
+msgstr "Експорт несподівано зупинився"
 
 #: src/backend/worker/chat_export.rs:86
 msgid "Export cancellation is pending while storage finishes responding"
-msgstr ""
+msgstr "Скасування експорту очікує, доки сховище завершить відповідь"
 
 #: src/backend/worker/chat_export.rs:132
 #, fuzzy
@@ -5472,7 +5519,7 @@ msgstr "Експортувати чат…"
 
 #: src/backend/worker/chat_export.rs:155
 msgid "Chat with attachments"
-msgstr ""
+msgstr "Чат із вкладеннями"
 
 #: src/backend/worker/chat_export.rs:157
 #, fuzzy
@@ -5481,11 +5528,11 @@ msgstr "Відкрити файл"
 
 #: src/backend/worker/chat_export.rs:233
 msgid "Choose a folder outside ZapFast's application data"
-msgstr ""
+msgstr "Виберіть теку поза даними програми ZapFast"
 
 #: src/backend/worker/device_store.rs:21
 msgid "Device store compatibility task failed"
-msgstr ""
+msgstr "Збій завдання сумісності сховища пристрою"
 
 #: src/backend/worker/device_store.rs:25
 #, fuzzy
@@ -5501,11 +5548,13 @@ msgstr "Відкрийте цей варіант у WhatsApp Web або на т�
 
 #: src/backend/worker/polls.rs:418
 msgid "Polls cannot be sent to this chat."
-msgstr ""
+msgstr "До цього чату не можна надсилати опитування."
 
 #: src/backend/worker/polls.rs:423
 msgid "Poll creation in disappearing-message chats is not supported yet."
 msgstr ""
+"Створення опитувань у чатах із повідомленнями, що зникають, поки не "
+"підтримується."
 
 #: src/backend/worker/polls.rs:458
 #, fuzzy
@@ -5519,15 +5568,17 @@ msgstr "Не вдалося перевірити номер. Спробуйте 
 
 #: src/backend/worker/polls.rs:525
 msgid "The account changed while the poll was being sent."
-msgstr ""
+msgstr "Обліковий запис змінився під час надсилання опитування."
 
 #: src/backend/worker/polls.rs:569
 msgid "The poll was sent, but its voting key could not be saved."
-msgstr ""
+msgstr "Опитування надіслано, але не вдалося зберегти його ключ голосування."
 
 #: src/backend/worker/polls.rs:625
 msgid "This poll is not ready for voting. Reconnect and try again."
 msgstr ""
+"Це опитування ще не готове до голосування. Підключіться знову й спробуйте ще "
+"раз."
 
 #: src/backend/worker/polls.rs:643
 #, fuzzy
@@ -5536,23 +5587,23 @@ msgstr "Не вдалося перевірити номер. Спробуйте 
 
 #: src/backend/worker/polls.rs:702
 msgid "Your vote was sent, but could not be saved locally."
-msgstr ""
+msgstr "Ваш голос надіслано, але не вдалося зберегти його локально."
 
 #: src/backend/worker/statuses.rs:247
 msgid "Your status audience has not reached this device yet"
-msgstr ""
+msgstr "Аудиторія вашого статусу ще не надійшла на цей пристрій"
 
 #: src/backend/worker/statuses.rs:252
 msgid "No contacts to share the status with"
-msgstr ""
+msgstr "Немає контактів, з якими можна поділитися статусом"
 
 #: src/backend/worker/statuses.rs:292
 msgid "Your status audience names someone this device does not know yet"
-msgstr ""
+msgstr "В аудиторії вашого статусу є людина, якої цей пристрій ще не знає"
 
 #: src/backend/worker/statuses.rs:490
 msgid "Choose a picture for your status"
-msgstr ""
+msgstr "Виберіть зображення для статусу"
 
 #: src/backend/worker/stickers.rs:93
 #, fuzzy
@@ -5561,7 +5612,7 @@ msgstr "Створити наліпку"
 
 #: src/backend/worker/stickers.rs:101
 msgid "Could not draw the pack's cover"
-msgstr ""
+msgstr "Не вдалося намалювати обкладинку набору"
 
 #: src/backend/worker/stickers.rs:137
 #, fuzzy
@@ -5586,17 +5637,17 @@ msgstr "Підключіться до WhatsApp, щоб заархівувати 
 #: src/backend/worker/stickers.rs:1033
 #, rust-format
 msgid "Could not download the sticker pack: {error}"
-msgstr ""
+msgstr "Не вдалося завантажити набір наліпок: {error}"
 
 #: src/backend/worker/stickers.rs:1138
 #, rust-format
 msgid "Could not send the sticker pack: {error}"
-msgstr ""
+msgstr "Не вдалося надіслати набір наліпок: {error}"
 
 #: src/opener.rs:83
 #, rust-format
 msgid "Could not open {path}: {error}. Open it from its folder instead."
-msgstr ""
+msgstr "Не вдалося відкрити {path}: {error}. Відкрийте файл із його теки."
 
 #: src/ui/accounts.rs:38
 msgid "Switch account"
@@ -5726,9 +5777,9 @@ msgstr "Адміністратор групи"
 #, rust-format
 msgid "{} group in common"
 msgid_plural "{} groups in common"
-msgstr[0] ""
-msgstr[1] ""
-msgstr[2] ""
+msgstr[0] "{} спільна група"
+msgstr[1] "{} спільні групи"
+msgstr[2] "{} спільних груп"
 
 #: src/ui/info.rs:1300
 #, rust-format
@@ -5929,7 +5980,7 @@ msgstr "Заблоковані"
 
 #: src/ui/rail.rs:420
 msgid "Close settings (Ctrl+,)"
-msgstr ""
+msgstr "Закрити налаштування (Ctrl+,)"
 
 #: src/ui/rail.rs:422
 #, fuzzy
@@ -6405,6 +6456,8 @@ msgid ""
 "Could not change this contact's block. Try again, or use WhatsApp on your "
 "phone."
 msgstr ""
+"Не вдалося змінити блокування цього контакту. Спробуйте ще раз або "
+"скористайтеся WhatsApp на телефоні."
 
 #: src/ui/attachment_preview.rs:151 src/ui/attachment_preview.rs:157
 #, fuzzy
@@ -6433,7 +6486,7 @@ msgstr "Відхилити голосове повідомлення"
 
 #: src/ui/attachment_preview.rs:327
 msgid "Edit picture"
-msgstr ""
+msgstr "Редагувати зображення"
 
 #: src/ui/blocking.rs:13
 #, fuzzy
@@ -6461,11 +6514,15 @@ msgid ""
 "Block {name}? You will no longer receive their direct messages or calls. "
 "This keeps your chat history."
 msgstr ""
+"Заблокувати {name}? Ви більше не отримуватимете від цієї людини особистих "
+"повідомлень і дзвінків. Історію чату буде збережено."
 
 #: src/ui/blocking.rs:82
 #, rust-format
 msgid "Unblock {name}? You will be able to exchange messages and calls again."
 msgstr ""
+"Розблокувати {name}? Ви знову зможете обмінюватися повідомленнями й "
+"дзвінками."
 
 #: src/ui/blocking.rs:85
 #, fuzzy
@@ -6492,14 +6549,17 @@ msgid ""
 "Save all messages stored on this computer. Missing history and attachments "
 "will not be downloaded."
 msgstr ""
+"Зберегти всі повідомлення, що зберігаються на цьому комп'ютері. Відсутню "
+"історію та вкладення не буде завантажено."
 
 #: src/ui/chat_export.rs:23
 msgid "Exported files are not encrypted. Locked chats cannot be exported."
 msgstr ""
+"Експортовані файли не зашифровано. Заблоковані чати експортувати не можна."
 
 #: src/ui/chat_export.rs:32
 msgid "Include downloaded attachments (ZIP)"
-msgstr ""
+msgstr "Додати завантажені вкладення (ZIP)"
 
 #: src/ui/chat_export.rs:45
 #, fuzzy
@@ -6533,7 +6593,7 @@ msgstr "Завантаження ваших наліпок…"
 
 #: src/ui/communities.rs:152
 msgid "Fetching your WhatsApp Communities and subgroups…"
-msgstr ""
+msgstr "Отримання ваших спільнот WhatsApp і підгруп…"
 
 #: src/ui/communities.rs:159
 #, fuzzy
@@ -6542,7 +6602,7 @@ msgstr "Поки нікого"
 
 #: src/ui/communities.rs:162
 msgid "Communities you participate in on WhatsApp appear here."
-msgstr ""
+msgstr "Тут з'являтимуться спільноти WhatsApp, у яких ви берете участь."
 
 #: src/ui/communities.rs:191
 #, fuzzy
@@ -6551,16 +6611,16 @@ msgstr "Відповідних контактів не знайдено"
 
 #: src/ui/communities.rs:192
 msgid "Try another community or group name."
-msgstr ""
+msgstr "Спробуйте іншу назву спільноти або групи."
 
 #: src/ui/communities.rs:379 src/ui/communities.rs:695
 #: src/ui/communities.rs:952 src/ui/communities.rs:1132
 msgid "Community"
-msgstr ""
+msgstr "Спільнота"
 
 #: src/ui/communities.rs:455
 msgid "View all"
-msgstr ""
+msgstr "Переглянути всі"
 
 #: src/ui/communities.rs:526 src/ui/communities.rs:528
 #: src/ui/communities.rs:1074
@@ -6575,11 +6635,11 @@ msgstr "Назад до дзвінків"
 
 #: src/ui/communities.rs:687
 msgid "Choose a community on the left to inspect its announcements and groups."
-msgstr ""
+msgstr "Виберіть спільноту ліворуч, щоб переглянути її оголошення та групи."
 
 #: src/ui/communities.rs:728 src/ui/communities.rs:1177
 msgid "Open Announcements"
-msgstr ""
+msgstr "Відкрити оголошення"
 
 #: src/ui/communities.rs:744
 #, fuzzy
@@ -6588,7 +6648,7 @@ msgstr "Пошук…"
 
 #: src/ui/communities.rs:746
 msgid "Refresh"
-msgstr ""
+msgstr "Оновити"
 
 #: src/ui/communities.rs:797
 #, fuzzy
@@ -6607,7 +6667,7 @@ msgstr "Нова група"
 
 #: src/ui/voice_bar.rs:76
 msgid "Stop"
-msgstr ""
+msgstr "Зупинити"
 
 #: src/ui/voice_bar.rs:136
 #, fuzzy, rust-format
