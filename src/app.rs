@@ -172,6 +172,9 @@ pub const INFO_TOAST_LIFETIME: Duration = Duration::from_millis(3200);
 const MAX_ERROR_TOASTS: usize = 3;
 /// Typing-state timeout when no stop event arrives.
 const TYPING_TIMEOUT: Duration = Duration::from_secs(12);
+/// How fresh a message must be for its whole second to be trusted as newer
+/// than a typing state received before it, in seconds of arrival delay.
+const PROMPT: f64 = 2.0;
 /// How long the chat list's search waits after the last keystroke before it
 /// scans the archive, which takes seconds on a long history.
 const SEARCH_DELAY: Duration = Duration::from_millis(250);
@@ -4101,13 +4104,21 @@ impl App {
     /// `ago` seconds before the message was handled, at wall-clock second
     /// `wall`.
     ///
-    /// The timestamp names a whole second, not a moment: a state inside that
-    /// second may be older or newer than the message, so only one that began
-    /// before the second did is surely older. `ago` keeps the exact instant of
-    /// the state, subsecond included, instead of rebuilding it from truncated
-    /// seconds.
+    /// The timestamp names a whole second, not a moment, so a state inside
+    /// that second is ambiguous: it may have arrived before or after the
+    /// message was sent. `ago` keeps the exact instant of the state,
+    /// subsecond included, instead of rebuilding it from truncated seconds.
+    /// The policy:
+    ///
+    /// - a state from before the message's second began (`ago > age`) is
+    ///   surely older and ends;
+    /// - a message handled within [`PROMPT`] seconds of its second is fresh,
+    ///   and a state that arrived before it is taken as older and ends;
+    /// - a late message keeps a state from its own second, since the contact
+    ///   may have started typing again after sending it.
     fn message_ends_typing(ago: f64, wall: f64, sent_at: i64) -> bool {
-        ago >= wall - sent_at as f64
+        let age = wall - sent_at as f64;
+        ago > age || age < PROMPT
     }
 
     /// Moves typing state saved under a privacy id to the phone number once
@@ -14200,20 +14211,19 @@ mod tests {
         assert!(app.typing_in(chat).is_empty());
     }
 
-    /// The message timestamp is whole seconds, so a typing state in the
-    /// message's own second is left alone, and the exact age of the session
-    /// decides the rest.
+    /// A typing state in the message's own second is ended by a prompt
+    /// message, which arrived after it, and kept for a late one, which may
+    /// have been sent before the contact typed again.
     #[test]
-    fn a_message_ends_only_typing_from_an_earlier_second() {
-        // Typing began at 100.900, the message was sent at 100.950 and is
-        // handled at 101.100: both lie in the message's second, so which is
-        // newer is unknown and the dots stay.
-        assert!(!App::message_ends_typing(0.2, 101.1, 100));
-        // The same with the message sent at 100.2, a new typing at 100.6 and
-        // the cleanup at 100.7.
-        assert!(!App::message_ends_typing(0.1, 100.7, 100));
-        // A state that began before that second is surely older than it.
-        assert!(App::message_ends_typing(1.5, 101.1, 100));
+    fn a_late_message_keeps_typing_from_its_own_second() {
+        // Typing at 100.2, message sent at 100.8, handled at 101.1: prompt,
+        // so the dots end even though both timestamps read 100.
+        assert!(App::message_ends_typing(0.9, 101.1, 100));
+        // The same state, but the message is six seconds old: it may have
+        // been sent before the typing, so the dots stay.
+        assert!(!App::message_ends_typing(0.6, 106.0, 100));
+        // A state from an earlier second is surely older, prompt or not.
+        assert!(App::message_ends_typing(7.0, 106.0, 100));
     }
 
     #[test]
