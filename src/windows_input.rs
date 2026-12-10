@@ -68,7 +68,7 @@ mod tests {
         let mut text = String::new();
         let ctx = egui::Context::default();
         ctx.options_mut(|options| options.quit_shortcuts.clear());
-        let field = egui::Id::new("alt-q-text");
+        let field = egui::Id::unique("alt-q-text");
         ctx.memory_mut(|memory| memory.request_focus(field));
 
         let modifiers = Modifiers::CTRL | Modifiers::ALT | Modifiers::COMMAND;
