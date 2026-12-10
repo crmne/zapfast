@@ -826,7 +826,7 @@ msgstr "Спробуйте інше ім'я, номер або текст пов
 
 #: src/ui/chats.rs:1583
 msgid "Messages"
-msgstr "Messages"
+msgstr "Повідомлення"
 
 #: src/ui/chats.rs:1589
 #, fuzzy

@@ -427,7 +427,11 @@ mod tests {
         assert_eq!(gettext(Locale::Ukrainian, "Follow system"), "Як у системі");
         assert_eq!(gettext(Locale::Ukrainian, "Light"), "Світла");
         assert_eq!(gettext(Locale::Ukrainian, "Dark"), "Темна");
-        assert_eq!(gettext(Locale::Ukrainian, "Messages"), "Messages");
+        assert_eq!(
+            crate::settings::ThemeChoice::Messages.said(Locale::Ukrainian),
+            "Messages"
+        );
+        assert_eq!(gettext(Locale::Ukrainian, "Messages"), "Повідомлення");
     }
 
     #[test]
