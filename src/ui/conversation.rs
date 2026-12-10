@@ -3626,6 +3626,19 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                 .inner_margin(Margin::symmetric(side, 10))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    // Every row lays out in the view's width, never in the
+                    // width a row before it grew the list to: a row wider than
+                    // the view would otherwise carry every row after it to its
+                    // right edge, own messages and voice notes off screen
+                    // (#1368). Both edges come from here, since a wide own
+                    // row moves the left one out too.
+                    let row_width = ui.available_width();
+                    let row_left = ui.max_rect().left();
+                    let view_rect = |ui: &egui::Ui| {
+                        ui.available_rect_before_wrap()
+                            .with_min_x(row_left)
+                            .with_max_x(row_left + row_width)
+                    };
                     ui.spacing_mut().item_spacing.y = 3.0;
                     if under > 0.0 {
                         ui.add_space(under);
@@ -3774,7 +3787,8 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                             ui,
                             message_row_id(&chat.id, &message.id),
                             list_id,
-                        );
+                        )
+                        .max_rect(view_rect(ui));
                         let row = ui.scope_builder(
                             if hidden { builder.invisible() } else { builder },
                             |ui| {
@@ -4355,12 +4369,19 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                         span.extent = row.to_owned();
                     }
                     // A pin made after the newest message keeps its notice at
-                    // the end of the transcript.
+                    // the end of the transcript. Like the rows, these lay out
+                    // in the view's width, not one a row before them grew.
                     for notice in &notices[placed..] {
-                        pin_notice(ui, &palette, view.locale, view.names_or, notice);
+                        let rect = view_rect(ui);
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                            pin_notice(ui, &palette, view.locale, view.names_or, notice);
+                        });
                     }
                     if !typing.is_empty() {
-                        typing_bubble(ui, &view, &typing);
+                        let rect = view_rect(ui);
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                            typing_bubble(ui, &view, &typing);
+                        });
                     }
                     ui.add_space(4.0);
                     // An explicit jump (Ctrl+End, or the return-to-bottom
@@ -11729,7 +11750,7 @@ pub(crate) fn video_controls(
 }
 
 /// Side of a round video message.
-const NOTE_SIDE: f32 = 220.0;
+pub(crate) const NOTE_SIDE: f32 = 220.0;
 
 /// Draws a round video message (PTV) as a circle that plays in place when
 /// clicked, with a ring for the progress. Returns its width.
