@@ -30,6 +30,8 @@ const AVATAR: f32 = 32.0;
 /// the avatar, and beside each (the rail is a plate and twice this wide), so a
 /// plate sits as far from the window's top and bottom as from its side.
 const GAP: f32 = 8.0;
+/// The least room between a destination's count and the rail's right edge.
+const BADGE_MARGIN: f32 = 2.0;
 /// The least height the chats' avatars take. If the rail cannot fit this
 /// and both groups, the whole rail scrolls below the window buttons.
 const MIN_AVATARS: f32 = 64.0;
@@ -58,6 +60,11 @@ pub fn lights_overhang(ctx: &egui::Context) -> f32 {
         return 0.0;
     }
     (theme::traffic_light_inset(ctx) - WIDTH).max(0.0)
+}
+
+/// Where a destination's count was drawn, for layout tests.
+pub(crate) fn badge_rect_id(destination: Destination) -> egui::Id {
+    egui::Id::unique(("nav-rail-badge", destination as u8))
 }
 
 /// A place the rail leads to.
@@ -457,14 +464,17 @@ fn destination_button(
         };
         theme::paint_icon(ui, icon, plate, ICON * scale, tint);
         if badge > 0 {
-            widgets::unread_indicator(
+            // Inside the rail however wide the count.
+            let drawn = widgets::icon_badge(
                 ui,
                 palette,
-                plate.right_top() + vec2(-3.0, 5.0),
+                Rect::from_center_size(plate.center(), Vec2::splat(ICON)),
                 badge,
-                false,
-                false,
+                palette.rail(),
+                cell.right() - BADGE_MARGIN,
             );
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(badge_rect_id(destination), drawn));
         }
     }
     let response = response.on_hover_text(label).tab_stop(stop);
