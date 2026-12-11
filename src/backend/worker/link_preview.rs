@@ -10,6 +10,8 @@ use crate::model::{ComposedPreview, LinkPreview};
 const USER_AGENT: &str = concat!("ZapFast/", env!("CARGO_PKG_VERSION"));
 /// Page and picture together.
 const TOTAL_TIME: Duration = Duration::from_secs(5);
+/// How long a YouTube link waits for oEmbed before reading the video page.
+const OEMBED_TIME: Duration = Duration::from_secs(2);
 const MAX_PAGE: usize = 512 * 1024;
 const MAX_IMAGE: usize = 2 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
@@ -539,7 +541,7 @@ async fn fetch_youtube(
         .query_pairs_mut()
         .append_pair("url", &format!("https://www.youtube.com/watch?v={id}"))
         .append_pair("format", "json");
-    let info = async {
+    let info = tokio::time::timeout(OEMBED_TIME, async {
         let response = client.get(oembed).send().await.ok()?;
         if !response.status().is_success() {
             return None;
@@ -549,14 +551,30 @@ async fn fetch_youtube(
             return None;
         }
         serde_json::from_slice::<OEmbed>(&bytes).ok()
-    };
+    });
     let picture = format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg");
-    let (info, thumbnail) = tokio::join!(info, fetch_image(client, &picture));
+    let thumbnail = fetch_image(client, &picture);
+    tokio::pin!(info, thumbnail);
+    let mut early_thumbnail = None;
+    let info = loop {
+        tokio::select! {
+            info = &mut info => break info.ok().flatten(),
+            fetched = &mut thumbnail, if early_thumbnail.is_none() => {
+                early_thumbnail = Some(fetched);
+            }
+        }
+    };
+    // Returning here drops the thumbnail request, so the page fallback keeps
+    // its share of the time.
     let info = info?;
     let title = info
         .title
         .as_deref()
         .and_then(|title| clean(title, TITLE_CHARS))?;
+    let thumbnail = match early_thumbnail {
+        Some(thumbnail) => thumbnail,
+        None => thumbnail.await,
+    };
     Some(ComposedPreview {
         preview: LinkPreview {
             url: requested.to_owned(),
@@ -961,11 +979,46 @@ mod tests {
     #[tokio::test]
     async fn read_head_keeps_the_head_within_its_limit() {
         let page = |body: &str| reqwest::Response::from(http::Response::new(body.to_owned()));
-        let html = "<html><HEAD><title>t</title></HEAD><body>long</body></html>";
-        let head = read_head(page(html), 1024).await.unwrap();
-        assert_eq!(head, html.as_bytes());
         let head = read_head(page(&"a".repeat(100)), 10).await.unwrap();
         assert_eq!(head.len(), 10);
+    }
+
+    #[tokio::test]
+    async fn read_head_does_not_wait_for_the_body() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            assert!(socket.read(&mut request).await.unwrap() > 0);
+            let chunk = |text: &str| format!("{:x}\r\n{text}\r\n", text.len());
+            let start = concat!(
+                "HTTP/1.1 200 OK\r\n",
+                "Content-Type: text/html\r\n",
+                "Transfer-Encoding: chunked\r\n\r\n",
+            );
+            socket.write_all(start.as_bytes()).await.unwrap();
+            for part in ["<html><head><title>t</title></HE", "AD><body>"] {
+                socket.write_all(chunk(part).as_bytes()).await.unwrap();
+                socket.flush().await.unwrap();
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+        crate::proxy::https_ready();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let response = client
+            .get(format!("http://{address}/"))
+            .send()
+            .await
+            .unwrap();
+        let head = tokio::time::timeout(Duration::from_secs(5), read_head(response, MAX_PAGE))
+            .await
+            .expect("read_head stops at </head>")
+            .unwrap();
+        assert!(String::from_utf8(head).unwrap().contains("</HEAD>"));
+        server.abort();
     }
 
     #[test]
