@@ -95,7 +95,10 @@ protocol. These notes are for coding agents and new contributors.
   chats' avatars fill it between the two (`chats::compact_list`); beside the
   list they would only repeat it. On macOS the traffic lights reach
   past it over the header beside it, which leaves `rail::lights_overhang`
-  free; a narrow window hides the rail with the list. The Calls tab keeps
+  free (their footprint already ends AppKit's gap after them, so headers do
+  not add their own margin again); beside the list the rail's top 60 points
+  take the list's colour, one title bar with the headers, and its
+  destinations start under it; a narrow window hides the rail with the list. The Calls tab keeps
   the open chat beside its history (`App::chat_view`), and a picked call row
   opens its chat there. Our avatar opens the account switcher
   (`src/ui/accounts.rs`): only the accounts (picture, name or number, unread

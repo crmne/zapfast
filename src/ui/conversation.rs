@@ -453,7 +453,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                 // With no chat list beside it, the header clears the traffic
                 // lights itself.
                 if narrow && theme::macos_chrome(ui.ctx()) {
-                    ui.add_space(theme::traffic_light_inset(ui.ctx()));
+                    ui.add_space(super::rail::lights_past(ui.ctx(), 0.0));
                 } else if app.sidebar_mode() == crate::model::SidebarDisplayMode::CollapsedIconsOnly
                     && app.page == crate::model::Page::Chats
                     && !super::macos_title_strip(app, ui.ctx())
