@@ -702,14 +702,17 @@ fn forward(app: &mut App, ui: &mut egui::Ui, messages: &[String]) {
     ui.add_space(4.0);
 
     let needle = crate::util::search_key(app.forward_search.trim());
-    let mut chats: Vec<_> = app
-        .chats
-        .iter()
-        .filter(|chat| forwardable(chat) && !app.blocklist.contains(&chat.id))
-        .filter(|chat| forward_matches(&app.chat_title(chat), chat.phone(), &needle))
-        .cloned()
+    // Positions in `app.chats` only, so a frame copies and titles only the
+    // rows on screen.
+    let mut chats: Vec<usize> = (0..app.chats.len())
+        .filter(|&index| {
+            let chat = &app.chats[index];
+            forwardable(chat)
+                && !app.blocklist.contains(&chat.id)
+                && forward_matches(app, chat, &needle)
+        })
         .collect();
-    chats.sort_by_key(|chat| std::cmp::Reverse(chat.last_activity));
+    chats.sort_by_key(|&index| std::cmp::Reverse(app.chats[index].last_activity));
 
     let row_height = 52.0;
     let max_height = (footer_rect.top() - ui.cursor().top() - 8.0).max(1.0);
@@ -724,7 +727,8 @@ fn forward(app: &mut App, ui: &mut egui::Ui, messages: &[String]) {
         .auto_shrink([false, false])
         .show_rows(ui, row_height, chats.len(), |ui, range| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            for chat in &chats[range] {
+            for &index in &chats[range] {
+                let chat = &app.chats[index].clone();
                 let title = app.chat_title(chat);
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::click());
@@ -927,11 +931,12 @@ fn forward_footer(app: &mut App, ui: &mut egui::Ui) {
 }
 
 /// Whether the forward search `needle` (a `search_key`) finds a chat by
-/// its title, ignoring case and accents, or by its number.
-fn forward_matches(title: &str, phone: Option<&str>, needle: &str) -> bool {
+/// its title, ignoring case and accents, or by its number. The title is built
+/// only while searching, and its key comes from the app's cache.
+fn forward_matches(app: &App, chat: &crate::model::Chat, needle: &str) -> bool {
     needle.is_empty()
-        || crate::util::search_key(title).contains(needle)
-        || phone.is_some_and(|phone| phone.contains(needle))
+        || app.text_matches(&app.chat_title(chat), needle)
+        || chat.phone().is_some_and(|phone| phone.contains(needle))
 }
 
 /// Uses the model's send permissions to reject unavailable forwarding
@@ -2272,25 +2277,94 @@ pub(super) fn danger_button(ui: &mut egui::Ui, app: &mut App, label: &str) -> eg
 
 #[cfg(test)]
 mod tests {
+    /// Frame cost of the forward dialog over an account the size of a busy
+    /// phone: `cargo test --release forward_dialog_frame_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "benchmark"]
+    fn forward_dialog_frame_cost() {
+        use crate::model::{Chat, Dialog};
+        let root = tempfile::tempdir().unwrap();
+        let mut app = crate::app::App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        for index in 0..1500 {
+            let mut chat = Chat::new(
+                format!("5527{index:09}@s.whatsapp.net"),
+                format!("Contato Simões {index}"),
+            );
+            chat.last_activity = index;
+            app.chats.push(chat);
+        }
+        for index in 0..500 {
+            let name = if index % 5 == 0 {
+                String::new()
+            } else {
+                format!("Grupo 🚗 {index}")
+            };
+            let mut chat = Chat::new(format!("1203630{index:09}@g.us"), name);
+            chat.participants = (0..256)
+                .map(|member| format!("5511{:09}@s.whatsapp.net", index * 1000 + member))
+                .collect();
+            chat.last_activity = 2000 + index;
+            app.chats.push(chat);
+        }
+        app.dialog = Some(Dialog::Forward {
+            chat: "source".into(),
+            messages: vec!["m".into()],
+        });
+        let ctx = egui::Context::default();
+        for search in ["", "sim"] {
+            app.forward_search = search.into();
+            let mut times = Vec::new();
+            for _ in 0..30 {
+                let start = std::time::Instant::now();
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1400.0, 900.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| super::show(&mut app, ui.ctx()),
+                );
+                output.textures_delta.clear();
+                times.push(start.elapsed());
+            }
+            times.sort();
+            println!(
+                "forward frame search={search:?} median={:?} min={:?} max={:?} (30 frames)",
+                times[15], times[0], times[29]
+            );
+        }
+    }
+
     #[test]
     fn forward_search_ignores_case_and_accents() {
+        let root = tempfile::tempdir().unwrap();
+        let app = crate::app::App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        let debora = crate::model::Chat::new("1@g.us".into(), "Débora".into());
+        let decomposed = crate::model::Chat::new("2@g.us".into(), "De\u{301}bora".into());
+        let ada = crate::model::Chat::new("5511999990000@s.whatsapp.net".into(), "Ada".into());
         for query in ["debora", "DÉB", "De\u{301}bora"] {
             let needle = crate::util::search_key(query);
-            assert!(super::forward_matches("Débora", None, &needle), "{query}");
+            assert!(super::forward_matches(&app, &debora, &needle), "{query}");
             assert!(
-                super::forward_matches("De\u{301}bora", None, &needle),
+                super::forward_matches(&app, &decomposed, &needle),
                 "{query}"
             );
         }
         let needle = crate::util::search_key("5511");
-        assert!(super::forward_matches(
-            "Ada",
-            Some("5511999990000"),
-            &needle
-        ));
+        assert!(super::forward_matches(&app, &ada, &needle));
         assert!(!super::forward_matches(
-            "Ada",
-            None,
+            &app,
+            &ada,
             &crate::util::search_key("bob")
         ));
     }

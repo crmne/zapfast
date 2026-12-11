@@ -6350,7 +6350,7 @@ impl App {
 
     /// Whether `text` holds `needle` once both are normalized, remembering
     /// the normalized form so the next frame does not pay for it again.
-    fn text_matches(&self, text: &str, needle: &str) -> bool {
+    pub(crate) fn text_matches(&self, text: &str, needle: &str) -> bool {
         self.cached_key(text, |key| key.contains(needle))
     }
 
