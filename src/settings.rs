@@ -493,6 +493,8 @@ pub enum NotificationSound {
     None,
     /// An audio file ZapFast plays itself.
     Custom(std::path::PathBuf),
+    /// One of ZapFast's own synthesised sounds.
+    Tone(crate::notification_tones::Tone),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
