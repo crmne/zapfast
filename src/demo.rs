@@ -29203,7 +29203,9 @@ mod rail_tests {
                 );
                 // The lights reach over the list header, whose title starts
                 // where their footprint ends, not a margin further on.
-                let title = header.left() + crate::ui::rail::lights_overhang(&ctx);
+                let title = recorded(&ctx, crate::ui::chats::header_title_id())
+                    .expect("the list's title")
+                    .left();
                 let lights = crate::theme::traffic_light_inset(&ctx);
                 assert!(
                     (title - lights).abs() < 0.5,
