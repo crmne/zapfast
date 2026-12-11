@@ -7001,11 +7001,18 @@ const FOOTER_STAR: Color32 = Color32::from_rgb(0xEA, 0xB3, 0x08);
 
 /// The clock's own width at the footer's size: the floor a footer starts from,
 /// and the one part of it that depends on the reader's clock format.
+/// Whether a sticker or GIF in the transcript plays: only in a focused
+/// window, and then on its own with autoplay on, or while `held` (hovered,
+/// or an audio sticker's sound playing).
+fn media_moves(view: &View<'_>, held: bool) -> bool {
+    view.animate && (view.autoplay || held)
+}
+
 fn clock_width(ui: &egui::Ui, message: &Message) -> f32 {
     ui.painter()
         .layout_no_wrap(
             crate::util::clock(message.timestamp),
-            theme::regular(11.0),
+            theme::regular(FOOTER_TEXT),
             Color32::WHITE,
         )
         .size()
@@ -11058,7 +11065,7 @@ fn picture(
                         path,
                         view.player.status(&message.id).state,
                     );
-                let moving = view.animate && (sounding || view.autoplay || response.hovered());
+                let moving = media_moves(view, sounding || response.hovered());
                 match animation::frame(ui, path, rect, moving) {
                     animation::Frame::Ready(texture) => {
                         ui.painter().image(
@@ -11552,7 +11559,7 @@ fn video(
             ui,
             path,
             rect,
-            view.animate && (view.autoplay || response.hovered()),
+            media_moves(view, response.hovered()),
         )),
         _ => None,
     };
@@ -14546,6 +14553,47 @@ END:VCARD"
             pin_notices: &[],
         };
         check(&view);
+    }
+
+    #[test]
+    fn stickers_and_gifs_play_as_the_autoplay_setting_says() {
+        with_still_view(|view| {
+            let moves = |animate: bool, autoplay: bool, held: bool| {
+                let view = View {
+                    animate,
+                    autoplay,
+                    ..*view
+                };
+                media_moves(&view, held)
+            };
+            // Autoplay on: everything visible in a focused window plays.
+            assert!(moves(true, true, false));
+            // Autoplay off: only a hover, or an audio sticker's sound.
+            assert!(!moves(true, false, false));
+            assert!(moves(true, false, true));
+            // An unfocused window plays nothing either way.
+            assert!(!moves(false, true, true));
+        });
+    }
+
+    #[test]
+    fn the_clock_is_measured_at_the_size_it_is_painted() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let message = crate::archive::tests::message("1@s.whatsapp.net", "m1", 0, false);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painted = ui
+                .painter()
+                .layout_no_wrap(
+                    crate::util::clock(message.timestamp),
+                    theme::regular(FOOTER_TEXT),
+                    Color32::WHITE,
+                )
+                .size()
+                .x;
+            assert_eq!(clock_width(ui, &message), painted);
+        });
+        output.textures_delta.clear();
     }
 
     #[test]

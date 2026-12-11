@@ -129,8 +129,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 });
         });
     // Close on outside clicks, except on the toggle button, a sticker menu, or
-    // a dialog the picker opened.
-    let rect = area.response.rect;
+    // a dialog the picker opened. The rect is where the opening picker is
+    // drawn, not where it will settle.
+    let rect = on_screen(ctx, &area.response);
     let clicked_outside = !egui::Popup::is_any_open(ctx)
         && app.dialog.is_none()
         && ctx.input(|input| {
@@ -606,7 +607,7 @@ fn reaction_picker(app: &mut App, ctx: &egui::Context) {
                 },
             );
         });
-    let rect = area.response.rect;
+    let rect = on_screen(ctx, &area.response);
     ctx.data_mut(|data| data.insert_temp(egui::Id::unique("reaction-picker-rect"), rect));
     let clicked_outside = ctx.input(|input| {
         input.pointer.any_pressed()
@@ -1160,6 +1161,7 @@ mod emoji_tests {
 // --- GIFs ---------------------------------------------------------------
 
 fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
+    let autoplay = app.settings.autoplay_stickers;
     // Ask for a key when none is set or GIPHY rejects it.
     let bad_key = app.gif_error.as_ref().is_some_and(|error| error.bad_key);
     if app.settings.effective_giphy_key().is_none() || bad_key {
@@ -1294,15 +1296,16 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                                     extension: extension.clone(),
                                 });
                             }
-                            // Visible tiles play; the animation player pauses
-                            // tiles that are off screen. The still stays
-                            // underneath while a preview decodes or fails.
+                            // Visible tiles play, or only the hovered one with
+                            // autoplay off; the animation player pauses tiles
+                            // that are off screen. The still stays underneath
+                            // while a preview decodes or fails.
                             let playing = gif.animated.as_ref().and_then(|path| {
                                 match crate::animation::frame_with_cache(
                                     ui,
                                     path,
                                     rect,
-                                    true,
+                                    autoplay || response.hovered(),
                                     gif_animations(),
                                 ) {
                                     crate::animation::Frame::Ready(texture) => Some(texture),
@@ -1527,6 +1530,7 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     let grid = GridContext {
         locale,
         animate: app.window_focused,
+        autoplay: app.settings.autoplay_stickers,
         local: &local,
     };
     let mut choices = StickerChoices::default();
@@ -1876,6 +1880,12 @@ fn remove_pack_id() -> egui::Id {
     egui::Id::unique("remove-pack-button")
 }
 
+/// `response`'s rect as its layer's transform shows it on screen.
+fn on_screen(ctx: &egui::Context, response: &egui::Response) -> Rect {
+    ctx.layer_transform_to_global(response.layer_id)
+        .map_or(response.rect, |transform| transform * response.rect)
+}
+
 /// Where the first tile of the last grid was drawn, so interaction tests and
 /// the demo tour can click it.
 pub fn first_tile_id() -> egui::Id {
@@ -1887,6 +1897,8 @@ struct GridContext<'a> {
     locale: crate::i18n::Locale,
     /// Play animated stickers on hover.
     animate: bool,
+    /// Play them without a hover too.
+    autoplay: bool,
     /// Local packs a sticker can be filed into.
     local: &'a [StickerPack],
 }
@@ -1917,7 +1929,8 @@ fn sticker_grid(
                     ui.ctx()
                         .data_mut(|data| data.insert_temp(first_tile_id(), rect));
                 }
-                paint_tile(ui, palette, path, rect, response.hovered(), animate);
+                let play = response.hovered() || grid.autoplay;
+                paint_tile(ui, palette, path, rect, response.hovered(), animate && play);
                 fastframe_ui::Menu::new().show_context(&response, |ui| {
                     // Lottie is receive-only; picker send/favorite/pack
                     // actions currently assume raw WebP bytes.
@@ -1963,7 +1976,7 @@ fn sticker_grid(
 }
 
 /// Draws one sticker tile. Only visible animated stickers decode, and they
-/// keep a still first frame until the focused pointer hovers the tile.
+/// keep a still first frame unless `animate` says to play.
 fn paint_tile(
     ui: &mut egui::Ui,
     palette: &Palette,
@@ -1981,7 +1994,7 @@ fn paint_tile(
     let shown = rect.shrink(4.0);
     let animated = moves(ui.ctx(), path);
     let played = animated
-        && match crate::animation::frame(ui, path, rect, animate && hovered) {
+        && match crate::animation::frame(ui, path, rect, animate) {
             crate::animation::Frame::Ready(texture) => {
                 let size = texture.resolution_vec2();
                 let scale = (shown.width() / size.x).min(shown.height() / size.y);
@@ -2021,7 +2034,8 @@ pub fn sticker_preview_grid(
         ui.horizontal(|ui| {
             for path in row {
                 let (rect, response) = ui.allocate_exact_size(Vec2::splat(cell), Sense::hover());
-                paint_tile(ui, palette, path, rect, response.hovered(), animate);
+                let hovered = response.hovered();
+                paint_tile(ui, palette, path, rect, hovered, animate && hovered);
             }
         });
     }

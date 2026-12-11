@@ -216,8 +216,10 @@ The sticker tab works like WhatsApp's: a row of tabs holds **Recent**
 (the clock), **Favorites** (the star), each of your packs, and **+** for
 adding more. ZapFast adds **Received** (the speech bubble) after Favorites.
 Click a WebP sticker to send it; the picker stays open for the next one.
-Animated stickers and GIFs play on their own while on screen; turn off
-**Play stickers and GIFs automatically** in Settings to play them only on hover. Lottie (`.was`) stickers received from
+Animated stickers and GIFs, in chats and in the picker, play on their own
+while on screen and the window is focused; turn off
+**Play stickers and GIFs automatically** in Settings to play them only on
+hover (an audio sticker still moves while its sound plays). Lottie (`.was`) stickers received from
 WhatsApp also play here; sending and favoriting `.was` require native
 wire-format support and are not offered.
 
