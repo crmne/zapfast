@@ -1798,6 +1798,52 @@ fn statuses_sample(app: &mut App) {
     app.statuses_loaded = true;
 }
 
+/// An Arabic text status and an Arabic caption under a picture, for the
+/// `updates-rtl` page: both read right to left (#1409).
+const RTL_STATUS: &str = "صباح الخير من الميناء";
+const RTL_STATUS_CAPTION: &str = "غروب الشمس فوق البحر";
+
+/// Katherine's posts on the `updates-rtl` page: an Arabic text status, then
+/// a picture with an Arabic caption.
+fn rtl_statuses_sample(app: &mut App) {
+    use crate::model::StatusUpdate;
+    let now = crate::util::now();
+    let dir = app.dirs.media_cache_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let mut media = media(
+        "image/jpeg",
+        stock::DUSK.bytes.len() as u64,
+        Some(stock::DUSK.width),
+        Some(stock::DUSK.height),
+    );
+    media.path = Some(stock::save_photo(&dir, stock::DUSK));
+    let post = |id: &str, minutes: i64, content: Content| StatusUpdate {
+        id: id.into(),
+        sender: SAMPLES[3].id.into(),
+        sender_name: Some(SAMPLES[3].name.to_owned()),
+        timestamp: now - minutes * 60,
+        from_me: false,
+        content,
+        background: Some(crate::ui::updates::BACKGROUNDS[2]),
+        viewed: false,
+        download_failed: false,
+    };
+    app.statuses.retain(|status| status.sender != SAMPLES[3].id);
+    app.statuses
+        .push(post("status-rtl-text", 8, Content::text(RTL_STATUS)));
+    app.statuses.push(post(
+        "status-rtl-caption",
+        6,
+        Content::Image {
+            caption: Some(RTL_STATUS_CAPTION.into()),
+            media,
+            motion: None,
+        },
+    ));
+    app.status_viewer = Some(SAMPLES[3].id.to_owned());
+    app.status_index = 0;
+}
+
 /// Pictures with and without captions, forwarded or not, from both sides,
 /// so the forwarded label and the time over a picture can be checked.
 fn photos_sample(app: &mut App) {
@@ -3071,7 +3117,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             // post, a picture, a picture that failed to download and a video,
             // and the composer for a new status.
             "updates" | "updates-viewer" | "updates-picture" | "updates-retry"
-            | "updates-video" | "updates-composer" => {
+            | "updates-video" | "updates-composer" | "updates-rtl" => {
                 statuses_sample(app);
                 match part {
                     "updates-viewer" => {
@@ -3080,6 +3126,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     }
                     "updates-picture" => app.status_viewer = Some(SAMPLES[2].id.to_owned()),
                     "updates-retry" => app.status_viewer = Some(SAMPLES[3].id.to_owned()),
+                    "updates-rtl" => rtl_statuses_sample(app),
                     "updates-video" => {
                         app.status_viewer = Some(SAMPLES[7].id.to_owned());
                         // Screenshots and layout tests stay quiet.
@@ -10610,6 +10657,7 @@ mod tests {
             "updates-retry",
             "updates-video",
             "updates-composer",
+            "updates-rtl",
             "pinned",
         ] {
             let mut app = self::app();
@@ -12226,6 +12274,7 @@ mod tests {
             "updates-retry",
             "updates-video",
             "updates-composer",
+            "updates-rtl",
             "updates-viewer,light",
         ] {
             let ctx = header_of(page);
@@ -12303,6 +12352,74 @@ mod tests {
         // Ours come first, as "My status".
         let mine = find("My status");
         assert!(mine.top() < name.top());
+    }
+
+    /// #1409: an Arabic text status, and an Arabic caption under a picture,
+    /// read right to left: the first word is drawn rightmost, every row
+    /// follows the bidi algorithm, and the text stays centred on the card.
+    #[test]
+    fn arabic_statuses_read_right_to_left() {
+        fn galleys(
+            shape: &egui::Shape,
+            wanted: &str,
+            out: &mut Vec<(egui::Pos2, std::sync::Arc<egui::Galley>)>,
+        ) {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == wanted => {
+                    out.push((text.pos, text.galley.clone()));
+                }
+                egui::Shape::Vec(shapes) => {
+                    shapes.iter().for_each(|shape| galleys(shape, wanted, out));
+                }
+                _ => {}
+            }
+        }
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("updates-rtl"));
+        for (index, wanted) in [RTL_STATUS, RTL_STATUS_CAPTION].into_iter().enumerate() {
+            app.status_index = index;
+            render(&mut app, &ctx);
+            let shapes = frame_sized(&mut app, &ctx, 780.0, Vec::new());
+            let mut found = Vec::new();
+            for shape in &shapes {
+                galleys(&shape.shape, wanted, &mut found);
+            }
+            let (pos, galley) = found
+                .first()
+                .unwrap_or_else(|| panic!("{wanted:?} is painted"));
+            let atlas = ctx.fonts(|fonts| fonts.image());
+            crate::bidi::assert_rows_follow_uba(galley, &atlas);
+            // Each word's middle, from the glyphs drawn for its bytes.
+            let mut words = Vec::new();
+            let mut start = 0;
+            for word in wanted.split(' ') {
+                let bytes = start..start + word.len();
+                start = bytes.end + 1;
+                let xs: Vec<f32> = galley
+                    .rows
+                    .iter()
+                    .flat_map(|placed| placed.row.glyphs.iter())
+                    .filter(|glyph| bytes.contains(&(glyph.cluster as usize)))
+                    .map(|glyph| glyph.pos.x + glyph.advance_width / 2.0)
+                    .collect();
+                assert!(!xs.is_empty(), "{word:?} is drawn");
+                words.push(xs.iter().sum::<f32>() / xs.len() as f32);
+            }
+            assert!(
+                words.windows(2).all(|pair| pair[0] > pair[1]),
+                "{wanted:?}: words drawn right to left, not {words:?}"
+            );
+            let card = ctx
+                .data(|data| data.get_temp::<egui::Rect>(crate::ui::updates::card_rect_id()))
+                .expect("the card is laid out");
+            let drawn = galley.rect.translate(pos.to_vec2());
+            assert!(
+                (drawn.center().x - card.center().x).abs() < 2.0,
+                "{wanted:?} centred: {drawn:?} on {card:?}"
+            );
+        }
     }
 
     /// Every text a frame of `page` paints, with where it painted it.

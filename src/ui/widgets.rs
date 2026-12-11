@@ -39,6 +39,47 @@ impl Line {
         ui.painter().galley(pos, self.galley.clone(), fallback);
         emoji::paint(ui, &self.galley, pos, &self.placements);
     }
+
+    /// Takes the text's room in `ui`, placed as `ui`'s layout places a
+    /// widget, and paints it there. Unlike [`Line::paint`] it takes a galley
+    /// whose rows egui centred or right-aligned, which sit about its origin
+    /// rather than to its right.
+    pub fn show(&self, ui: &mut Ui, fallback: Color32) -> egui::Response {
+        let (rect, response) = ui.allocate_exact_size(self.size(), Sense::hover());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), &self.accessible_text)
+        });
+        if ui.is_rect_visible(rect) {
+            let origin = rect.min - self.galley.rect.min.to_vec2();
+            ui.painter().galley(origin, self.galley.clone(), fallback);
+            emoji::paint(ui, &self.galley, origin, &self.placements);
+        }
+        response
+    }
+}
+
+/// Text wrapped at words within `width`, each row aligned by `halign`, with
+/// colour emoji and right-to-left runs in reading order, as a message body
+/// is laid out. For user text that is not a message, such as a status.
+pub fn paragraph(
+    ui: &Ui,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    width: f32,
+    halign: Align,
+) -> Line {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = width;
+    job.halign = halign;
+    let mut placements = Vec::new();
+    let format = egui::TextFormat::simple(font, color);
+    emoji::append(ui, &mut job, &mut placements, text, &format);
+    Line {
+        galley: bidi::layout_job(ui, job),
+        placements,
+        accessible_text: text.to_owned(),
+    }
 }
 
 /// Lays out text within `width` and `max_rows`, with an ellipsis and color emoji.
