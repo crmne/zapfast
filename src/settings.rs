@@ -105,8 +105,6 @@ pub enum AccentColor {
     /// The theme's own accent.
     #[default]
     Theme,
-    Green,
-    Teal,
     Blue,
     Purple,
     Pink,
@@ -121,8 +119,6 @@ impl AccentColor {
     /// The choices Settings offers, in its order.
     pub const ALL: &[AccentColor] = &[
         Self::Theme,
-        Self::Green,
-        Self::Teal,
         Self::Blue,
         Self::Purple,
         Self::Pink,
@@ -138,8 +134,6 @@ impl AccentColor {
         use egui::Color32;
         Some(match self {
             Self::Theme | Self::Custom => return None,
-            Self::Green => Color32::from_rgb(0x00, 0xe6, 0x76),
-            Self::Teal => Color32::from_rgb(0x00, 0xe0, 0xc6),
             Self::Blue => Color32::from_rgb(0x29, 0x79, 0xff),
             Self::Purple => Color32::from_rgb(0x8b, 0x5c, 0xff),
             Self::Pink => Color32::from_rgb(0xff, 0x2e, 0x93),
@@ -154,8 +148,6 @@ impl AccentColor {
         use crate::i18n::pgettext;
         match self {
             Self::Theme => pgettext(locale, "accent colour", "Theme"),
-            Self::Green => pgettext(locale, "accent colour", "Green"),
-            Self::Teal => pgettext(locale, "accent colour", "Teal"),
             Self::Blue => pgettext(locale, "accent colour", "Blue"),
             Self::Purple => pgettext(locale, "accent colour", "Purple"),
             Self::Pink => pgettext(locale, "accent colour", "Pink"),
@@ -511,6 +503,8 @@ pub struct Settings {
     pub accent_custom: Option<[u8; 3]>,
     /// How WhatsApp-style message bubbles are drawn.
     pub bubble_shape: crate::theme::BubbleShape,
+    /// The size of the text inside message bubbles, in percent.
+    pub bubble_text_percent: u8,
     /// Whether a `"system"` theme is really Messages. The file says
     /// `"system"` for Messages, which releases before it read as Follow
     /// system instead of rejecting the whole file; this marks the rest.
@@ -658,6 +652,7 @@ impl Default for Settings {
             accent: AccentColor::Theme,
             accent_custom: None,
             bubble_shape: crate::theme::BubbleShape::Classic,
+            bubble_text_percent: 100,
             messages_theme: false,
             font: FontChoice::System,
             custom_titlebar: false,
@@ -729,6 +724,10 @@ pub const BUILT_IN_GIPHY_KEY: Option<&str> = match option_env!("ZAPFAST_GIPHY_KE
 impl Settings {
     /// The accent chosen over the theme's own, if any.
     pub fn accent_color(&self) -> Option<egui::Color32> {
+        // Only AMOLED offers the setting, so only AMOLED takes it.
+        if self.theme != ThemeChoice::Amoled {
+            return None;
+        }
         match self.accent {
             AccentColor::Custom => self
                 .accent_custom
@@ -1208,9 +1207,10 @@ mod tests {
         assert_eq!(parsed.accent, AccentColor::Theme);
         let parsed: Settings = serde_json::from_str(r#"{"accent":"purple"}"#).expect("parses");
         assert_eq!(parsed.accent, AccentColor::Purple);
-        let parsed: Settings =
-            serde_json::from_str(r#"{"accent":"custom","accent_custom":[255,0,128]}"#)
-                .expect("parses");
+        let parsed: Settings = serde_json::from_str(
+            r#"{"theme":"amoled","accent":"custom","accent_custom":[255,0,128]}"#,
+        )
+        .expect("parses");
         assert_eq!(
             parsed.accent_color(),
             Some(egui::Color32::from_rgb(255, 0, 128))

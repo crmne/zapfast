@@ -4894,7 +4894,8 @@ fn typing_bubble(ui: &mut egui::Ui, view: &View<'_>, typers: &[(String, String, 
         }
         let backdrop = ui.painter().add(egui::Shape::Noop);
         // A one-line message's size: its margins around a line of its text.
-        let line = ui.fonts_mut(|fonts| fonts.row_height(&theme::regular(BODY_SIZE)));
+        let line =
+            ui.fonts_mut(|fonts| fonts.row_height(&theme::regular(widgets::bubble_text_size())));
         let rect = Frame::new()
             .inner_margin(text_margin(&palette))
             .show(ui, |ui| {
@@ -6614,7 +6615,7 @@ fn natural_text_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f3
         _ => return None,
     };
     let style = markup::Style {
-        size: BODY_SIZE,
+        size: widgets::bubble_text_size(),
         color: palette.text,
         secondary: palette.secondary,
         link: palette.link,
@@ -10442,7 +10443,7 @@ fn rich_body(
     let palette = view.palette;
     let mentions = mentions_of(view, message);
     let style = markup::Style {
-        size: BODY_SIZE,
+        size: widgets::bubble_text_size(),
         color: palette.text,
         secondary: palette.secondary,
         link: palette.link,

@@ -10700,6 +10700,10 @@ impl App {
                 self.mark_settings_dirty();
                 self.apply_theme(ctx);
             }
+            Action::SetBubbleTextSize(percent) => {
+                self.settings.bubble_text_percent = percent;
+                self.mark_settings_dirty();
+            }
             Action::SetBubbleShape(shape) => {
                 self.settings.bubble_shape = shape;
                 self.mark_settings_dirty();

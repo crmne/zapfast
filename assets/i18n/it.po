@@ -4098,6 +4098,104 @@ msgstr "Riprodotto"
 msgid "not sent"
 msgstr "Invio invia"
 
+msgctxt "accent colour"
+msgid "Theme"
+msgstr "Tema"
+
+msgctxt "accent colour"
+msgid "Blue"
+msgstr "Blu"
+
+msgctxt "accent colour"
+msgid "Purple"
+msgstr "Viola"
+
+msgctxt "accent colour"
+msgid "Pink"
+msgstr "Rosa"
+
+msgctxt "accent colour"
+msgid "Red"
+msgstr "Rosso"
+
+msgctxt "accent colour"
+msgid "Orange"
+msgstr "Arancione"
+
+msgctxt "accent colour"
+msgid "Yellow"
+msgstr "Giallo"
+
+msgctxt "accent colour"
+msgid "Your own colour"
+msgstr "Il tuo colore"
+
+msgid "Accent colour"
+msgstr "Colore di accento"
+
+msgid "Buttons, highlights and your own message bubbles take it."
+msgstr "Lo prendono i pulsanti, le evidenziazioni e le tue bolle dei messaggi."
+
+msgctxt "notification sound"
+msgid "Glass"
+msgstr "Vetro"
+
+msgctxt "notification sound"
+msgid "Marimba"
+msgstr "Marimba"
+
+msgctxt "notification sound"
+msgid "Kalimba"
+msgstr "Kalimba"
+
+msgctxt "notification sound"
+msgid "Harp"
+msgstr "Arpa"
+
+msgctxt "notification sound"
+msgid "Crystal"
+msgstr "Cristallo"
+
+msgctxt "notification sound"
+msgid "Vibraphone"
+msgstr "Vibrafono"
+
+msgctxt "notification sound"
+msgid "Steel drum"
+msgstr "Steel drum"
+
+msgctxt "notification sound"
+msgid "Echo"
+msgstr "Eco"
+
+msgctxt "bubble shape"
+msgid "Classic"
+msgstr "Classica"
+
+msgctxt "bubble shape"
+msgid "Soft"
+msgstr "Morbida"
+
+msgctxt "bubble shape"
+msgid "Flat"
+msgstr "Piatta"
+
+msgctxt "bubble shape"
+msgid "Pill"
+msgstr "Pillola"
+
+msgid "Bubble shape"
+msgstr "Forma delle bolle"
+
+msgid "The Messages theme keeps its own balloons."
+msgstr "Il tema Messages mantiene le sue bolle."
+
+msgid "Message text size"
+msgstr "Dimensione del testo dei messaggi"
+
+msgid "Only the text inside message bubbles."
+msgstr "Solo il testo all’interno delle bolle dei messaggi."
+
 #~ msgid "Back to the chats"
 #~ msgstr "Torna alle chat"
 
