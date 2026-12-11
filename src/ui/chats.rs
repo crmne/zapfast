@@ -1932,7 +1932,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             widgets::line(
                 ui,
                 &who,
-                theme::medium(13.0),
+                theme::medium(15.0),
                 palette.accent,
                 badge_right - x,
                 1,
@@ -1943,7 +1943,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             let label = widgets::line(
                 ui,
                 &label,
-                theme::medium(13.0),
+                theme::medium(15.0),
                 palette.accent,
                 (badge_right - x) * 0.5,
                 1,
@@ -1954,7 +1954,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             widgets::line(
                 ui,
                 &draft,
-                theme::regular(13.0),
+                theme::regular(15.0),
                 preview_color,
                 (badge_right - x).max(0.0),
                 1,
@@ -1963,7 +1963,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             let mut prefix = String::new();
             if last.from_me {
                 let tick_rect =
-                    Rect::from_center_size(pos2(x + 8.0, line_y + 8.0), Vec2::splat(16.0));
+                    Rect::from_center_size(pos2(x + 9.0, line_y + 9.5), Vec2::splat(18.0));
                 widgets::ticks(
                     ui,
                     &palette,
@@ -1975,7 +1975,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
                         app.account_receipts_off,
                     ),
                 );
-                x += 20.0;
+                x += 22.0;
             } else if chat.is_group() {
                 let sender = app.display_name_or(&last.sender, last.sender_name.as_deref());
                 let first = app.short_name(&last.sender, &sender);
@@ -1983,7 +1983,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
                 let sender = widgets::line(
                     ui,
                     &prefix,
-                    theme::regular(13.0),
+                    theme::regular(15.0),
                     preview_color,
                     (badge_right - x) * 0.5,
                     1,
@@ -2000,7 +2000,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             let words = widgets::line(
                 ui,
                 &text.split_whitespace().collect::<Vec<_>>().join(" "),
-                theme::regular(13.0),
+                theme::regular(15.0),
                 preview_color,
                 (badge_right - x).max(0.0),
                 1,
@@ -2016,7 +2016,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             }
             words
         } else {
-            widgets::line(ui, "", theme::regular(13.0), preview_color, 1.0, 1)
+            widgets::line(ui, "", theme::regular(15.0), preview_color, 1.0, 1)
         };
         preview.paint(ui, pos2(x, line_y), preview_color);
     }
