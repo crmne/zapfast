@@ -1915,13 +1915,28 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                 let mut layouter = |ui: &egui::Ui,
                                                     text: &dyn egui::TextBuffer,
                                                     wrap: f32| {
-                                    let (galley, found) = crate::bidi::layout_editor(
+                                    let (mut galley, found) = crate::bidi::layout_editor(
                                         ui,
                                         text.as_str(),
                                         &format,
                                         wrap,
                                         true,
                                     );
+                                    if composer_rtl {
+                                        let g = std::sync::Arc::make_mut(&mut galley);
+                                        let right_edge = g
+                                            .rows
+                                            .iter()
+                                            .map(|placed| placed.pos.x + placed.row.size.x)
+                                            .fold(0.0_f32, f32::max);
+                                        if right_edge > 0.0 {
+                                            for placed in &mut g.rows {
+                                                if placed.row.glyphs.is_empty() {
+                                                    placed.pos.x = right_edge;
+                                                }
+                                            }
+                                        }
+                                    }
                                     clusters = found;
                                     galley
                                 };

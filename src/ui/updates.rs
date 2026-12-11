@@ -240,8 +240,11 @@ fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action
     } else if response.hovered() {
         widgets::row_highlight(ui, &palette, rect, palette.surface_hover);
     }
-    let avatar_rect = Rect::from_center_size(
-        pos2(rect.left() + layout::AVATAR_CENTER, rect.center().y),
+  let avatar_rect = Rect::from_center_size(
+        pos2(
+            crate::rtl::ahead(ui, crate::rtl::start_edge(ui, rect), layout::AVATAR_CENTER),
+            rect.center().y,
+        ),
         Vec2::splat(layout::AVATAR),
     );
     let picture = app.avatar(&group.sender);
@@ -266,8 +269,8 @@ fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action
             },
         ),
     );
-    let left = rect.left() + layout::TEXT_LEFT;
-    let right = rect.right() - layout::RIGHT_INSET;
+    let left = crate::rtl::ahead(ui, crate::rtl::start_edge(ui, rect), layout::TEXT_LEFT);
+    let right = crate::rtl::behind(ui, crate::rtl::end_edge(ui, rect), layout::RIGHT_INSET);
     let (stamp_color, line_color) = if unseen {
         (palette.accent, palette.secondary)
     } else {
@@ -277,8 +280,10 @@ fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action
         .painter()
         .layout_no_wrap(stamp, theme::regular(layout::STAMP_SIZE), stamp_color);
     let name_top = rect.top() + layout::NAME_TOP;
+    let stamp_width = stamp.size().x;
+    let stamp_x = crate::rtl::text_at_end(ui, right, stamp_width);
     ui.painter().galley(
-        pos2(right - stamp.size().x, name_top + 1.0),
+        pos2(stamp_x, name_top + 1.0),
         stamp.clone(),
         stamp_color,
     );
@@ -287,21 +292,29 @@ fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action
     } else {
         theme::medium(layout::NAME_SIZE)
     };
-    let name_width = (right - stamp.size().x - 8.0 - left).max(0.0);
-    widgets::line(ui, &name, name_font, palette.text, name_width, 1).paint(
+    let name_width = crate::rtl::name_width_before_stamp(ui, left, right, stamp_width);
+    let name_line = widgets::line(ui, &name, name_font, palette.text, name_width, 1);
+    name_line.paint(
         ui,
-        pos2(left, name_top),
+        pos2(crate::rtl::text_left(ui, left, name_line.size().x), name_top),
         palette.text,
     );
-    widgets::line(
+    let summary_line = widgets::line(
         ui,
         &summary,
         theme::regular(layout::LINE_SIZE),
         line_color,
-        (right - left).max(0.0),
+        crate::rtl::room(ui, left, right),
         1,
-    )
-    .paint(ui, pos2(left, rect.top() + layout::LINE_TOP), line_color);
+    );
+    summary_line.paint(
+        ui,
+        pos2(
+            crate::rtl::text_left(ui, left, summary_line.size().x),
+            rect.top() + layout::LINE_TOP,
+        ),
+        line_color,
+    );
 }
 
 /// The ring around a poster's picture: its width, and its gap to the picture.
@@ -355,11 +368,12 @@ fn header(
         .inner_margin(Margin::symmetric(14, 8))
         .show(ui, |ui| {
             let room = super::pane::caption_header(ui, vec2(14.0, 8.0));
-            ui.horizontal(|ui| {
+            let (start_room, end_room) = crate::rtl::pair(ui, room.left, room.right);
+            crate::rtl::row(ui, |ui| {
                 ui.set_min_height(super::conversation::HEADER_ROW);
-                ui.add_space(room.left);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(room.right);
+                ui.add_space(start_room);
+                ui.with_layout(crate::rtl::end(ui), |ui| {
+                    ui.add_space(end_room);
                     close = theme::icon_button(
                         ui,
                         Icon::X,
@@ -369,7 +383,7 @@ fn header(
                         gettext(app.locale, "Close").as_ref(),
                     )
                     .clicked();
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.with_layout(crate::rtl::start(ui, Align::Center), |ui| {
                         if let Some((name, id)) = person {
                             let picture = app.avatar(id);
                             widgets::avatar(ui, &palette, name, id, 40.0, picture.as_deref());
@@ -381,8 +395,8 @@ fn header(
                             match subtitle {
                                 // The name and the line under it align with
                                 // the picture's edges, as the chat header's.
-                                Some(_) => Layout::top_down(Align::Min),
-                                None => Layout::left_to_right(Align::Center),
+                                Some(_) => Layout::top_down(crate::rtl::align(ui)),
+                                None => crate::rtl::start(ui, Align::Center),
                             },
                             |ui| match subtitle {
                                 Some(subtitle) => {
@@ -392,14 +406,17 @@ fn header(
                                         theme::semibold(15.0),
                                         palette.text,
                                     );
-                                    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                                        widgets::rich_text(
-                                            ui,
-                                            subtitle,
-                                            theme::regular(12.5),
-                                            palette.secondary,
-                                        );
-                                    });
+                                    ui.with_layout(
+                                        Layout::bottom_up(crate::rtl::align(ui)),
+                                        |ui| {
+                                            widgets::rich_text(
+                                                ui,
+                                                subtitle,
+                                                theme::regular(12.5),
+                                                palette.secondary,
+                                            );
+                                        },
+                                    );
                                 }
                                 None => {
                                     widgets::rich_text(
@@ -417,7 +434,7 @@ fn header(
         })
         .response
         .rect;
-    ui.ctx()
+        ui.ctx()
         .data_mut(|data| data.insert_temp(header_rect_id(), rect));
     // The hairline sits inside the header, as the chat header's does. A
     // vibrant chat header has none, so this one has none either.
@@ -518,8 +535,11 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
         if index > 0
             && arrow(
                 ui,
-                pos2(card.left() + inset, card.center().y),
-                Icon::ChevronLeft,
+                pos2(
+                    crate::rtl::ahead(ui, crate::rtl::start_edge(ui, card), inset),
+                    card.center().y,
+                ),
+                crate::rtl::pick(ui, Icon::ChevronLeft, Icon::ChevronRight),
                 gettext(locale, "Previous").as_ref(),
             )
         {
@@ -528,8 +548,11 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
         if index + 1 < group.statuses.len()
             && arrow(
                 ui,
-                pos2(card.right() - inset, card.center().y),
-                Icon::ChevronRight,
+                pos2(
+                    crate::rtl::behind(ui, crate::rtl::end_edge(ui, card), inset),
+                    card.center().y,
+                ),
+                crate::rtl::pick(ui, Icon::ChevronRight, Icon::ChevronLeft),
                 gettext(locale, "Next").as_ref(),
             )
         {
