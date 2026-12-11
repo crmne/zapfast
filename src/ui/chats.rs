@@ -202,7 +202,7 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
                     } else if app.page != Page::Calls && app.show_starred {
                         if theme::icon_button(
                             ui,
-                            Icon::ArrowLeft,
+                            crate::rtl::back_icon(ui),
                             18.0,
                             palette.secondary,
                             palette.text,
@@ -640,7 +640,7 @@ fn macos_header(app: &mut App, ui: &mut egui::Ui) {
                 } else if app.page != Page::Calls && app.show_starred {
                     if theme::icon_button(
                         ui,
-                        Icon::ArrowLeft,
+                        crate::rtl::back_icon(ui),
                         18.0,
                         palette.secondary,
                         palette.text,

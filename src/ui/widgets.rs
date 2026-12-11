@@ -1477,7 +1477,7 @@ fn shadow_mesh(palette: &Palette, rect: Rect, dark: [bool; 4]) -> egui::Shape {
 pub use fastframe_ui::paint::Side;
 
 /// Corner radius of a message bubble.
-pub const BUBBLE_RADIUS: u8 = 18;
+pub const BUBBLE_RADIUS: u8 = 10;
 /// How far a bubble's tail reaches out from its side, and down from its top.
 pub const TAIL_WIDTH: f32 = 8.0;
 const TAIL_HEIGHT: f32 = 11.0;

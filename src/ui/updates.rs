@@ -560,13 +560,19 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
         }
     });
     // Arrow keys step through the run while no field holds the keyboard.
+    // Each key takes the side of the arrow it points at, so in a run that
+    // reads right to left ArrowRight steps back and ArrowLeft steps on.
     if !ui.memory(|memory| memory.focused().is_some()) {
-        if ui.input(|input| input.key_pressed(Key::ArrowRight)) && index + 1 < group.statuses.len()
-        {
-            actions.push(Action::NextStatus);
+        let (left, right) = crate::rtl::pair(
+            ui,
+            (Action::PreviousStatus, index > 0),
+            (Action::NextStatus, index + 1 < group.statuses.len()),
+        );
+        if ui.input(|input| input.key_pressed(Key::ArrowLeft)) && left.1 {
+            actions.push(left.0);
         }
-        if ui.input(|input| input.key_pressed(Key::ArrowLeft)) && index > 0 {
-            actions.push(Action::PreviousStatus);
+        if ui.input(|input| input.key_pressed(Key::ArrowRight)) && right.1 {
+            actions.push(right.0);
         }
     }
     app.actions.extend(actions);

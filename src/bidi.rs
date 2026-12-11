@@ -55,8 +55,68 @@ pub fn layout_editor(
 /// Places each line of `galley` in visual order and records logical caret
 /// direction: fastframe-ui's `bidi::reorder`, for a galley held by value.
 pub fn reorder_rtl_runs(galley: &mut Galley) {
+    let min_x = |row: &egui::epaint::text::Row| {
+        row.glyphs
+            .iter()
+            .map(|glyph| glyph.pos.x)
+            .fold(f32::INFINITY, f32::min)
+    };
+    let origins: Vec<f32> = galley
+        .rows
+        .iter()
+        .map(|placed| {
+            let x = min_x(&placed.row);
+            if x.is_finite() && x > 0.01 { x } else { 0.0 }
+        })
+        .collect();
+    for (placed, &orig) in galley.rows.iter_mut().zip(&origins) {
+        if orig > 0.0 {
+            let row = Arc::make_mut(&mut placed.row);
+            shift_row(row, -orig);
+            row.size.x = (row.size.x - orig).max(0.0);
+        }
+    }
     let reordered = fastframe_ui::bidi::reorder(Arc::new(galley.clone()));
     *galley = Arc::unwrap_or_clone(reordered);
+    let mut restored = false;
+    for (placed, &orig) in galley.rows.iter_mut().zip(&origins) {
+        if orig > 0.0 {
+            let now = min_x(&placed.row);
+            let delta = if now.is_finite() { orig - now } else { orig };
+            let row = Arc::make_mut(&mut placed.row);
+            shift_row(row, delta);
+            row.size.x += orig;
+            restored = true;
+        }
+    }
+    if restored {
+        let mut mesh_bounds: Option<egui::Rect> = None;
+        for placed in &galley.rows {
+            let moved = placed
+                .row
+                .visuals
+                .mesh_bounds
+                .translate(placed.pos.to_vec2());
+            mesh_bounds = Some(match mesh_bounds {
+                Some(bounds) => bounds.union(moved),
+                None => moved,
+            });
+        }
+        if let Some(bounds) = mesh_bounds {
+            galley.mesh_bounds = bounds;
+        }
+    }
+}
+
+/// Moves a row, its glyphs and the mesh that paints them, sideways.
+fn shift_row(row: &mut egui::epaint::text::Row, delta: f32) {
+    for glyph in &mut row.glyphs {
+        glyph.pos.x += delta;
+    }
+    for vertex in &mut row.visuals.mesh.vertices {
+        vertex.pos.x += delta;
+    }
+    row.visuals.mesh_bounds = row.visuals.mesh_bounds.translate(egui::vec2(delta, 0.0));
 }
 
 /// Reorders the text shapes the app did not lay out itself.
@@ -804,10 +864,19 @@ mod tests {
             "ellipsis at {} should retain the row origin {offset}",
             ellipsis.pos.x
         );
+        // epaint snaps each run's pen to whole pixels and the overflow
+        // glyph's advance carries its side bearing, so the runs can begin
+        // just inside the ellipsis's advance and still follow it.
         assert!(
-            (text_left - ellipsis.max_x()).abs() < 1.0,
+            (text_left - ellipsis.max_x()).abs() < 1.5,
             "text at {text_left} should follow the ellipsis ending at {}",
             ellipsis.max_x()
+        );
+        let painted = galley.rows[0].row.visuals.mesh.calc_bounds();
+        assert!(
+            (painted.min.x - offset).abs() < 2.0,
+            "the painted ellipsis at {} should keep the row origin {offset}",
+            painted.min.x
         );
     }
 

@@ -14035,12 +14035,13 @@ mod tests {
             let mut app = app();
             apply_flags(&mut app, Some("transfers"));
             app.locale = locale;
+            let upload = app.uploads.first().expect("the sample upload").id;
             let ctx = egui::Context::default();
             app.attach(&ctx);
             render(&mut app, &ctx);
             let progress = ctx
                 .data(|data| {
-                    data.get_temp::<egui::Rect>(egui::Id::unique(("upload-progress", 1_u64)))
+                    data.get_temp::<egui::Rect>(egui::Id::unique(("upload-progress", upload)))
                 })
                 .expect("the progress marker");
             let cancel = ctx

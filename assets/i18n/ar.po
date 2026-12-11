@@ -568,7 +568,7 @@ msgstr "اختر محادثة."
 
 #: src/ui/conversation.rs:320
 msgid "Ctrl+K to search · ? for keyboard shortcuts"
-msgstr "Ctrl+K للبحث · ؟ لاختصارات لوحة المفاتيح"
+msgstr "Ctrl+K للبحث · ? لاختصارات لوحة المفاتيح"
 
 #: src/ui/conversation.rs:650
 msgid "Select messages"
@@ -5423,7 +5423,7 @@ msgstr "فشل عامل فتح الأرشيف"
 #: src/backend/worker.rs:1182
 #, rust-format
 msgid "Could not set the old archive aside: {error}"
-msgstr "تعذّر جانِب الأرشيف القديم: {error}"
+msgstr "تعذّر نقل الأرشيف القديم جانبًا: {error}"
 # Translated ahead of the template
 #: src/backend/worker.rs:1651
 msgid "This link was reset or you are not allowed to join."

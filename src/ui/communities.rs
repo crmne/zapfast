@@ -118,9 +118,13 @@ pub fn paint_card_badge(
         1,
     );
     let width = text.size().x + 2.0 * PAD;
+    // The badge's reading end sits at `right`: its right edge in a
+    // left-to-right row, its left edge in a right-to-left one, where the
+    // name and timestamp trade sides.
+    let left = crate::rtl::text_at_end(ui, right, width);
     let pill = Rect::from_min_max(
-        pos2(right - width, center_y - PILL_HEIGHT / 2.0),
-        pos2(right, center_y + PILL_HEIGHT / 2.0),
+        pos2(left, center_y - PILL_HEIGHT / 2.0),
+        pos2(left + width, center_y + PILL_HEIGHT / 2.0),
     );
     let painter = ui.painter();
     painter.rect_filled(pill, PILL_HEIGHT / 2.0, color.gamma_multiply(0.16));

@@ -1854,12 +1854,19 @@ fn account(app: &mut App, ui: &mut egui::Ui) {
         // Too narrow for the buttons beside the profile: a row of their own
         // under the name, which wraps when even that is too narrow.
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
+        crate::rtl::row(ui, |ui| {
             ui.add_space(ACCOUNT_AVATAR + ACCOUNT_GAP);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(ACCOUNT_GAP, 8.0);
                 for (icon, label, action) in &buttons {
-                    if theme::soft_button(ui, &palette, Some(*icon), label, false).clicked() {
+                    let button = theme::soft_button(ui, &palette, Some(*icon), label, false);
+                    #[cfg(test)]
+                    if *icon == Icon::Plus {
+                        ui.ctx().data_mut(|data| {
+                            data.insert_temp(egui::Id::unique("settings-account-add"), button.rect)
+                        });
+                    }
+                    if button.clicked() {
                         app.actions.push(action.clone());
                     }
                 }

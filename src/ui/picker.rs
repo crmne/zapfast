@@ -341,7 +341,9 @@ fn rows_for(
                 let by_name = words.iter().all(|(word, _)| named(word));
                 let found = by_name
                     || words.iter().all(|(word, ar_word)| {
-                        named(word) || keywords.contains(word) || keywords_ar.contains(ar_word)
+                        named(word)
+                            || keywords.contains(word)
+                            || (!ar_word.is_empty() && keywords_ar.contains(ar_word))
                     });
                 found.then_some((by_name, emoji.as_str()))
             })

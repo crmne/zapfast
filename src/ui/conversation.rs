@@ -130,7 +130,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         widgets::paint_shadow_beside(
             ui,
             &app.palette,
-            header.left(),
+            crate::rtl::start_edge(ui, header),
             header.bottom(),
             ui.max_rect().bottom(),
         );
@@ -451,8 +451,14 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                 // Give both rows a fixed height so their contents align.
                 ui.set_min_height(HEADER_ROW);
                 // With no chat list beside it, the header clears the traffic
-                // lights itself.
-                if narrow && theme::macos_chrome(ui.ctx()) {
+                // lights itself. Reading right to left, the chat list stands
+                // on the right, so the header reaches the window's left edge
+                // beside an expanded list too.
+                if theme::macos_chrome(ui.ctx())
+                    && (narrow
+                        || (crate::rtl::enabled(ui)
+                            && app.sidebar_mode() == crate::model::SidebarDisplayMode::Expanded))
+                {
                     ui.add_space(theme::traffic_light_inset(ui.ctx()));
                 } else if app.sidebar_mode() == crate::model::SidebarDisplayMode::CollapsedIconsOnly
                     && app.page == crate::model::Page::Chats
@@ -2588,9 +2594,16 @@ fn upload_strips(app: &mut App, ui: &mut egui::Ui, chat: &str) {
         let fraction = (upload.percent > 0).then(|| f32::from(upload.percent) / 100.0);
         let _strip = widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                theme::progress(ui, 16.0, fraction, palette.accent);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            crate::rtl::row(ui, |ui| {
+                let _progress = theme::progress(ui, 16.0, fraction, palette.accent);
+                #[cfg(test)]
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(
+                        egui::Id::unique(("upload-progress", upload.id)),
+                        _progress.rect,
+                    )
+                });
+                ui.with_layout(crate::rtl::end(ui), |ui| {
                     let button = theme::icon_button(
                         ui,
                         Icon::X,
@@ -2615,7 +2628,7 @@ fn upload_strips(app: &mut App, ui: &mut egui::Ui, chat: &str) {
                         theme::tabular(fastframe_fonts::Weight::Regular, 12.5),
                         palette.secondary,
                     );
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.with_layout(crate::rtl::start(ui, Align::Center), |ui| {
                         theme::text(ui, &label, theme::semibold(12.5), palette.text);
                     });
                 });
