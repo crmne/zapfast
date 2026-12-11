@@ -54,3 +54,5 @@ src/ui/chat_export.rs
 src/ui/communities.rs
 src/ui/voice_bar.rs
 src/ui/viewfinder.rs
+src/notification_tones.rs
+src/theme.rs
