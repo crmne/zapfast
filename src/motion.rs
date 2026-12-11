@@ -42,6 +42,12 @@ impl CursorActivity {
         }
         now - self.last_input.unwrap_or(now) < CURSOR_BLINK_IDLE
     }
+
+    /// How long the idle pause has left, if it is still running.
+    fn idle_in(&self, now: f64) -> Option<f64> {
+        let left = self.last_input? + CURSOR_BLINK_IDLE - now;
+        (left > 0.0).then_some(left)
+    }
 }
 
 /// Restores the context style after the frame, including on early returns.
@@ -71,8 +77,16 @@ pub fn idle_text_cursor(ui: &mut egui::Ui, user_input: bool) -> Option<CursorSty
     let id = egui::Id::unique("idle-text-cursor");
     let mut activity = ctx.data_mut(|data| data.get_temp::<CursorActivity>(id).unwrap_or_default());
     let blink = activity.blinking(now, focus, user_input);
+    let idle_in = activity.idle_in(now);
     ctx.data_mut(|data| data.insert_temp(id, activity));
     ui.style_mut().visuals.text_cursor.blink = blink;
+    if blink {
+        // A system cursor can stay hidden longer than the pause. Ask for the
+        // frame that lands the steady cursor when the pause ends.
+        if let Some(left) = idle_in {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        }
+    }
     if !blink && ctx.global_style().visuals.text_cursor.blink {
         ctx.global_style_mut(|style| style.visuals.text_cursor.blink = false);
         Some(CursorStyleGuard(ctx))

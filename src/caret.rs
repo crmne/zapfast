@@ -3,7 +3,8 @@
 //! egui blinks every text cursor half a second on and half a second off.
 //! Each platform lets people change that rate or stop the blink, often for
 //! comfort or accessibility, and native text fields follow the choice. So
-//! ZapFast reads it once, the first time the theme is applied:
+//! ZapFast reads it once, on a thread of its own, the first time the theme
+//! is applied, and leaves egui's rate until the answer arrives:
 //!
 //! - Windows: `GetCaretBlinkTime`, how long each phase lasts; `INFINITE`
 //!   means the cursor does not blink.
@@ -20,6 +21,7 @@
 //! way.
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// How the system blinks a text cursor.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,10 +57,40 @@ impl Blink {
     }
 }
 
-/// Sets `cursor` to blink as the system does, or leaves egui's rate when the
-/// system says nothing.
-pub fn follow_system(cursor: &mut egui::style::TextCursorStyle) {
-    apply(cursor, system());
+/// Sets the context's text cursor to blink as the system does, or leaves
+/// egui's rate when the system says nothing.
+///
+/// The first call reads the setting on a thread of its own and applies it
+/// when the answer arrives, so a slow portal cannot hold up the first frame.
+/// Tests keep egui's rate, so the machine running them does not decide it.
+pub fn follow_system(ctx: &egui::Context) {
+    static SYSTEM: OnceLock<Option<Blink>> = OnceLock::new();
+    static READING: AtomicBool = AtomicBool::new(false);
+
+    if let Some(blink) = SYSTEM.get().copied() {
+        apply_to(ctx, blink);
+        return;
+    }
+    if cfg!(test) || READING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let ctx = ctx.clone();
+    let spawned = std::thread::Builder::new()
+        .name("cursor-blink".to_owned())
+        .spawn(move || {
+            let blink = read();
+            log::debug!("the system's text cursor blink: {blink:?}");
+            let _ = SYSTEM.set(blink);
+            apply_to(&ctx, blink);
+            ctx.request_repaint();
+        });
+    if spawned.is_err() {
+        READING.store(false, Ordering::Release);
+    }
+}
+
+fn apply_to(ctx: &egui::Context, blink: Option<Blink>) {
+    ctx.global_style_mut(|style| apply(&mut style.visuals.text_cursor, blink));
 }
 
 fn apply(cursor: &mut egui::style::TextCursorStyle, blink: Option<Blink>) {
@@ -71,20 +103,6 @@ fn apply(cursor: &mut egui::style::TextCursorStyle, blink: Option<Blink>) {
             cursor.off_duration = off;
         }
     }
-}
-
-/// The system's blink, read once. Tests keep egui's, so the machine running
-/// them does not decide it.
-pub fn system() -> Option<Blink> {
-    static SYSTEM: OnceLock<Option<Blink>> = OnceLock::new();
-    *SYSTEM.get_or_init(|| {
-        if cfg!(test) {
-            return None;
-        }
-        let blink = read();
-        log::debug!("the system's text cursor blink: {blink:?}");
-        blink
-    })
 }
 
 #[cfg(windows)]
@@ -167,7 +185,7 @@ mod portal {
 
     pub(super) fn read() -> Option<super::Blink> {
         // Half a second per call, so a portal that is still starting cannot
-        // hold the first frame up for long.
+        // hold the reading thread for long.
         let connection = connection::Builder::session()
             .ok()?
             .method_timeout(Duration::from_millis(500))
@@ -181,12 +199,15 @@ mod portal {
         )
         .ok()?;
         let blink = setting(&proxy, GNOME, "cursor-blink")?;
+        let blink = blink.as_deref().and_then(boolean);
+        // A disabled blink is the whole answer; do not let a cycle that is
+        // missing or slow to answer lose it.
+        if blink == Some(false) {
+            return Some(super::Blink::Steady);
+        }
         let cycle = setting(&proxy, GNOME, "cursor-blink-time")?;
         if blink.is_some() || cycle.is_some() {
-            return super::gnome(
-                blink.as_deref().and_then(boolean),
-                cycle.as_deref().and_then(integer),
-            );
+            return super::gnome(blink, cycle.as_deref().and_then(integer));
         }
         let rate = setting(&proxy, KDE, "CursorBlinkRate")?;
         super::kde(rate.as_deref().and_then(integer))
@@ -312,10 +333,12 @@ mod tests {
 
     #[test]
     fn tests_keep_egui_s_rate_whatever_the_machine_says() {
-        assert_eq!(system(), None);
-        let mut cursor = egui::style::TextCursorStyle::default();
-        follow_system(&mut cursor);
-        assert_eq!(cursor, egui::style::TextCursorStyle::default());
+        let ctx = egui::Context::default();
+        follow_system(&ctx);
+        assert_eq!(
+            ctx.global_style().visuals.text_cursor,
+            egui::style::TextCursorStyle::default()
+        );
     }
 
     /// Draws a focused text field at `time` with the composer's idle pause
@@ -406,6 +429,24 @@ mod tests {
         let cursor = ctx.global_style().visuals.text_cursor;
         assert!(cursor.blink);
         assert_eq!((cursor.on_duration, cursor.off_duration), (1.6, 0.4));
+    }
+
+    #[test]
+    fn the_idle_pause_wakes_the_cursor_even_when_a_phase_outlasts_it() {
+        let ctx = context_with(Blink::Period { on: 0.5, off: 9.0 });
+        let field = egui::Id::unique("long-off-caret-field");
+        settle_field(&ctx, field);
+        // The pause began at 0.1 s; 1.0 s is inside the hidden phase, which
+        // egui alone would end 8.5 s later.
+        let delay = field_frame(&ctx, field, 1.0, false);
+        assert!(
+            delay > std::time::Duration::from_millis(3900)
+                && delay <= std::time::Duration::from_millis(4200),
+            "idle pause asked for in {delay:?}"
+        );
+        // The frame the pause asks for lands the steady cursor.
+        let idle = field_frame(&ctx, field, 5.1, false);
+        assert!(idle > std::time::Duration::from_secs(1), "idle in {idle:?}");
     }
 
     #[cfg(target_os = "linux")]

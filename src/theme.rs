@@ -706,8 +706,6 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
     visuals.widgets.open.bg_fill = palette.surface_hover;
     visuals.widgets.open.weak_bg_fill = palette.surface_hover;
     visuals.text_cursor.stroke = Stroke::new(2.0, palette.accent);
-    // Blink at the system's rate, or not at all where it says so.
-    crate::caret::follow_system(&mut visuals.text_cursor);
     visuals.grid.striped = false;
     visuals.table.striped = false;
     visuals.slider_trailing_fill = true;
@@ -748,6 +746,9 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
     style.animation_time = 0.12;
     style.url_in_tooltip = false;
     ctx.set_global_style(style);
+    // Blink at the system's rate, or not at all where it says so, after the
+    // style is in place so its answer cannot be overwritten by it.
+    crate::caret::follow_system(ctx);
     crate::ui::look::install(ctx, palette);
 }
 
