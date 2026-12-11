@@ -6988,6 +6988,10 @@ fn paint_forwarded_label(
 const FOOTER_MARK: f32 = 13.0;
 /// One gap: time to the mark.
 const FOOTER_MARK_GAP: f32 = 8.0;
+/// The size of a bubble's time and "edited".
+const FOOTER_TEXT: f32 = 9.0;
+/// How far a text bubble's time sits right of and below its slot.
+const FOOTER_TUCK: Vec2 = vec2(3.0, 3.0);
 /// Room one visible mark keeps next to the clock.
 const FOOTER_MARK_SLOT: f32 = FOOTER_MARK + FOOTER_MARK_GAP;
 const FOOTER_STAR: Color32 = Color32::from_rgb(0xEA, 0xB3, 0x08);
@@ -7013,7 +7017,7 @@ fn footer_width(
     starred: bool,
     pinned: bool,
 ) -> f32 {
-    let font = theme::regular(11.0);
+    let font = theme::regular(FOOTER_TEXT);
     let time = clock_width(ui, message);
     let edited = if message.edited {
         ui.painter()
@@ -7119,7 +7123,7 @@ fn footer_over_picture(
     actions: &mut Vec<Action>,
 ) {
     let palette = &view.palette;
-    let font = theme::regular(11.0);
+    let font = theme::regular(FOOTER_TEXT);
     let time =
         ui.painter()
             .layout_no_wrap(crate::util::clock(message.timestamp), font, Color32::WHITE);
@@ -7280,7 +7284,7 @@ fn footer(
     actions: &mut Vec<Action>,
 ) {
     let palette = &view.palette;
-    let font = theme::regular(11.0);
+    let font = theme::regular(FOOTER_TEXT);
     let time = ui.painter().layout_no_wrap(
         crate::util::clock(message.timestamp),
         font.clone(),
@@ -7315,6 +7319,13 @@ fn footer(
             let (rect, _) = ui.allocate_exact_size(vec2(row_width, 15.0), Sense::hover());
             rect
         }
+    };
+    // Tucked toward the bubble's corner, into its margin, as WhatsApp sets it.
+    // A call entry keeps its time level with its detail line.
+    let rect = if slot.is_some() && !matches!(message.content, Content::Call { .. }) {
+        rect.translate(FOOTER_TUCK)
+    } else {
+        rect
     };
     ui.ctx().data_mut(|data| {
         data.insert_temp(
