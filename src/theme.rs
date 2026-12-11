@@ -250,7 +250,7 @@ impl Palette {
             chat: Color32::BLACK,
             bubble_in: Color32::from_rgb(0x17, 0x17, 0x1b),
             bubble_out: Color32::from_rgb(0x2e, 0x25, 0x58),
-            link: Color32::from_rgb(0x9f, 0xc0, 0xff),
+            link: Color32::WHITE,
             read: Color32::from_rgb(0x7f, 0xd1, 0xff),
             bubbles: BubbleStyle::WhatsApp,
             borderless: true,
