@@ -468,16 +468,20 @@ pub fn tick_status(status: Delivery) -> Option<MessageStatus> {
     })
 }
 
-/// Chat-row unread badge.
-pub fn badge(ui: &Ui, palette: &Palette, at: egui::Pos2, count: u32, muted: bool) -> f32 {
-    let label = if count > 99 {
+/// A badge's count, capped at "99+".
+fn badge_label(count: u32) -> String {
+    if count > 99 {
         "99+".to_owned()
     } else {
         count.to_string()
-    };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label, theme::semibold(11.0), palette.on_accent);
+    }
+}
+
+/// Chat-row unread badge.
+pub fn badge(ui: &Ui, palette: &Palette, at: egui::Pos2, count: u32, muted: bool) -> f32 {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(badge_label(count), theme::semibold(11.0), palette.on_accent);
     let width = (galley.size().x + 12.0).max(20.0);
     let rect = Rect::from_center_size(at, vec2(width, 20.0));
     let fill = if muted { palette.dim } else { palette.accent };
@@ -488,6 +492,45 @@ pub fn badge(ui: &Ui, palette: &Palette, at: egui::Pos2, count: u32, muted: bool
         palette.on_accent,
     );
     width
+}
+
+/// Height of [`icon_badge`], without its ring.
+pub const ICON_BADGE_HEIGHT: f32 = 14.0;
+/// The ring around [`icon_badge`], in the colour behind it.
+pub const ICON_BADGE_RING: f32 = 1.5;
+
+/// A count on an icon's top-right corner, as a rail destination carries:
+/// smaller than a chat row's badge, so most of the icon shows, and ringed in
+/// `ring`, the colour behind it. A wide count ("99+") moves left rather than
+/// past `max_right`. Returns the badge's rectangle, ring included.
+pub fn icon_badge(
+    ui: &Ui,
+    palette: &Palette,
+    icon: Rect,
+    count: u32,
+    ring: Color32,
+    max_right: f32,
+) -> Rect {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(badge_label(count), theme::semibold(9.0), palette.on_accent);
+    let size = vec2(
+        (galley.size().x + 8.0).max(ICON_BADGE_HEIGHT),
+        ICON_BADGE_HEIGHT,
+    );
+    let mut center = pos2(icon.right(), icon.top() - 1.0);
+    center.x = center.x.min(max_right - ICON_BADGE_RING - size.x / 2.0);
+    let rect = Rect::from_center_size(center, size);
+    let outer = rect.expand(ICON_BADGE_RING);
+    let painter = ui.painter();
+    painter.rect_filled(outer, outer.height() / 2.0, ring);
+    painter.rect_filled(rect, rect.height() / 2.0, palette.accent);
+    painter.galley(
+        rect.center() - galley.size() / 2.0,
+        galley,
+        palette.on_accent,
+    );
+    outer
 }
 
 /// "@" in the round of a count badge: an unread message mentions us.

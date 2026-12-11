@@ -1413,6 +1413,21 @@ fn interactive_sample(app: &mut App, with_image: bool) {
     app.scroll_to_bottom = true;
 }
 
+/// `count` archived chats with an unread message each, besides the sample's
+/// own archived chat.
+fn archived_unread_sample(app: &mut App, count: u32) {
+    for index in 1..=count {
+        let mut chat = crate::model::Chat::new(
+            format!("archived-sample-{index}@g.us"),
+            format!("Archived group {index}"),
+        );
+        chat.archived = true;
+        chat.unread = 1;
+        chat.last_activity = 1;
+        app.chats.push(chat);
+    }
+}
+
 /// The first chat with only its last two messages: a conversation shorter
 /// than the view, which sits at its bottom.
 fn short_chat_sample(app: &mut App) {
@@ -4520,6 +4535,15 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     chat.unread = 0;
                 }
                 app.scroll_to_bottom = true;
+            }
+            // `archived-unread-120`: that many archived chats unread, for the
+            // rail's count ("99+" past 99).
+            other
+                if let Some(count) = other
+                    .strip_prefix("archived-unread-")
+                    .and_then(|count| count.parse().ok()) =>
+            {
+                archived_unread_sample(app, count);
             }
             other => {
                 if app.chat(other).is_some() {
@@ -29105,6 +29129,43 @@ mod rail_tests {
             );
         }
         frame(app, ctx, width, Vec::new());
+    }
+
+    /// A rail count stays inside the rail, on its icon's top-right corner,
+    /// for one, two and three characters ("99+" included).
+    #[test]
+    fn the_rails_count_badge_stays_inside_the_rail() {
+        use crate::ui::widgets::{ICON_BADGE_HEIGHT, ICON_BADGE_RING};
+        for macos in [false, true] {
+            let mut widths = Vec::new();
+            for count in [7, 42, 120] {
+                let (_app, ctx) = open(&format!("chat,archived-unread-{count}"), macos);
+                let rail = rail_rect(&ctx).expect("the rail is drawn");
+                let plate = destination_rect(&ctx, Destination::Archived);
+                let badge = recorded(&ctx, rail::badge_rect_id(Destination::Archived))
+                    .expect("the Archived count is drawn");
+                let at = format!("macOS={macos}, {count}: {badge:?}");
+                assert!(
+                    badge.left() >= rail.left() && badge.right() <= rail.right(),
+                    "{at} inside {rail:?}"
+                );
+                assert!(
+                    badge.height() <= ICON_BADGE_HEIGHT + 2.0 * ICON_BADGE_RING + 0.5,
+                    "{at} in proportion to the icon"
+                );
+                assert!(
+                    badge.center().x > plate.center().x
+                        && badge.center().y < plate.center().y
+                        && badge.bottom() <= plate.center().y,
+                    "{at} on the icon's corner: {plate:?}"
+                );
+                widths.push(badge.width());
+            }
+            assert!(
+                widths[0] < widths[1] && widths[1] < widths[2],
+                "macOS={macos}: as wide as its count: {widths:?}"
+            );
+        }
     }
 
     /// Ctrl+Shift (Cmd+Shift on macOS) and the digit at `physical`, which
