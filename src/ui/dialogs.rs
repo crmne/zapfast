@@ -584,6 +584,18 @@ fn new_chat(app: &mut App, ui: &mut egui::Ui) {
                     vec2(ui.available_width(), theme::ROW_HEIGHT),
                 );
                 if !selected && !near.intersects(row) {
+                    // A skipped row still lets go of the scroll it was given
+                    // as the first match, as a drawn one does, so the same
+                    // search again brings it back into view.
+                    let revealed = super::chats::revealed_row_id();
+                    if ui
+                        .ctx()
+                        .data(|data| data.get_temp::<String>(revealed))
+                        .as_deref()
+                        == Some(contact.id.as_str())
+                    {
+                        ui.ctx().data_mut(|data| data.remove::<String>(revealed));
+                    }
                     ui.allocate_space(row.size());
                     continue;
                 }
