@@ -90,10 +90,18 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .left()
         .clamp(screen.left() + 8.0, (screen.right() - WIDTH - 8.0).max(8.0));
     let y = (anchor.top() - HEIGHT - 10.0).max(screen.top() + 8.0);
+    let opened = super::anim::appear(ctx, area_id(), super::anim::OPEN);
+    super::anim::grow_layer(
+        ctx,
+        egui::LayerId::new(egui::Order::Foreground, area_id()),
+        pos2(x, y + HEIGHT),
+        opened,
+    );
     let area = egui::Area::new(area_id())
         .fixed_pos(pos2(x, y))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
+            ui.multiply_opacity(opened);
             Frame::new()
                 .fill(palette.overlay)
                 .stroke(palette.edge())
@@ -504,10 +512,18 @@ fn reaction_picker(app: &mut App, ctx: &egui::Context) {
     } else {
         place_picker(screen, menu, outer_width, outer_height)
     };
+    let opened = super::anim::appear(ctx, reaction_area_id(), super::anim::OPEN);
+    super::anim::grow_layer(
+        ctx,
+        egui::LayerId::new(egui::Order::Foreground, reaction_area_id()),
+        pos + vec2(outer_width / 2.0, outer_height / 2.0),
+        opened,
+    );
     let area = egui::Area::new(reaction_area_id())
         .fixed_pos(pos)
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
+            ui.multiply_opacity(opened);
             // Picker chrome stays LTR even in RTL chats, matching WhatsApp.
             ui.allocate_ui_with_layout(
                 vec2(outer_width, outer_height),

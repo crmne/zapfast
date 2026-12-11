@@ -26,10 +26,12 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             22
         }))
         .shadow(palette.modal_shadow());
+    let opened = super::anim::appear(ctx, modal_id(), super::anim::OPEN);
     let response = egui::Modal::new(modal_id())
-        .frame(frame)
-        .backdrop_color(palette.shadow)
+        .frame(super::anim::rising_frame(frame, opened))
+        .backdrop_color(palette.shadow.gamma_multiply(opened))
         .show(ctx, |ui| {
+            ui.multiply_opacity(opened);
             ui.set_width(match dialog {
                 Dialog::Shortcuts => shortcuts_width(ui.ctx().content_rect().width()),
                 Dialog::About => 380.0,
