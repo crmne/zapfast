@@ -892,7 +892,7 @@ fn emoji_grid(
                                     ui.painter().rect_stroke(
                                         rect.shrink(2.0),
                                         6.0,
-                                        Stroke::new(1.0, palette.accent),
+                                        palette.decor(Stroke::new(1.0, palette.accent)),
                                         egui::StrokeKind::Inside,
                                     );
                                 } else if response.hovered() {
