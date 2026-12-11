@@ -2,7 +2,7 @@
 //! refuse hosts that point at the reader's own machine or network.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::model::{ComposedPreview, LinkPreview};
@@ -421,6 +421,24 @@ async fn read_body(mut response: reqwest::Response, limit: usize) -> Option<(Vec
     Some((body, false))
 }
 
+/// The page up to the end of its head, where the description tags are, or
+/// `limit` bytes.
+async fn read_head(mut response: reqwest::Response, limit: usize) -> Option<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        let from = body.len().saturating_sub(6);
+        body.extend_from_slice(&chunk);
+        let head_ends = body[from..]
+            .windows(7)
+            .any(|window| window.eq_ignore_ascii_case(b"</head>"));
+        if head_ends || body.len() >= limit {
+            body.truncate(limit);
+            break;
+        }
+    }
+    Some(body)
+}
+
 /// Makes SOCKS proxies resolve the target name themselves, so it is never
 /// looked up on this computer. Credentials and other schemes are unchanged.
 fn proxy_url_for_preview(url: &str) -> String {
@@ -433,9 +451,32 @@ fn proxy_url_for_preview(url: &str) -> String {
     }
 }
 
-fn client(url: &reqwest::Url) -> Option<reqwest::Client> {
+/// One account's preview client, kept so later previews reuse its
+/// connections, and rebuilt when the proxy changes.
+#[derive(Clone, Default)]
+pub(super) struct Clients(Arc<Mutex<Option<ProxiedClient>>>);
+
+/// A client and the proxy it was built for.
+type ProxiedClient = (Option<String>, reqwest::Client);
+
+fn client(clients: &Clients, url: &reqwest::Url) -> Option<reqwest::Client> {
     crate::proxy::https_ready();
-    let mut builder = reqwest::Client::builder()
+    let proxy = crate::proxy::from_settings()
+        .or_else(|| url.host_str().and_then(crate::proxy::from_env))
+        .map(|proxy| proxy_url_for_preview(proxy.url()));
+    let mut cached = clients.0.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((key, client)) = cached.as_ref()
+        && *key == proxy
+    {
+        return Some(client.clone());
+    }
+    let client = build_client(proxy.as_deref())?;
+    *cached = Some((proxy, client.clone()));
+    Some(client)
+}
+
+fn build_client(proxy: Option<&str>) -> Option<reqwest::Client> {
+    let builder = reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() > MAX_REDIRECTS || !literal_host_allowed(attempt.url()) {
@@ -445,39 +486,114 @@ fn client(url: &reqwest::Url) -> Option<reqwest::Client> {
             }
         }))
         .no_proxy();
-    let proxied = if let Some(proxy) = crate::proxy::from_settings() {
-        builder = builder.proxy(reqwest::Proxy::all(proxy_url_for_preview(proxy.url())).ok()?);
-        true
-    } else if let Some(proxy) = url.host_str().and_then(crate::proxy::from_env) {
-        builder = builder.proxy(reqwest::Proxy::all(proxy_url_for_preview(proxy.url())).ok()?);
-        true
-    } else {
-        false
+    let builder = match proxy {
+        Some(proxy) => builder.proxy(reqwest::Proxy::all(proxy).ok()?),
+        None => builder.dns_resolver(Arc::new(GuardedResolver)),
     };
-    if !proxied {
-        builder = builder.dns_resolver(Arc::new(GuardedResolver));
-    }
     builder.build().ok()
 }
 
+/// The video a YouTube link plays.
+fn youtube_id(url: &reqwest::Url) -> Option<String> {
+    let host = url.host_str()?;
+    let host = ["www.", "m.", "music."]
+        .iter()
+        .find_map(|prefix| host.strip_prefix(prefix))
+        .unwrap_or(host);
+    let mut segments = url.path_segments()?;
+    let id = match host {
+        "youtu.be" => segments.next()?.to_owned(),
+        "youtube.com" | "youtube-nocookie.com" => match segments.next()? {
+            "watch" => url
+                .query_pairs()
+                .find(|(key, _)| key == "v")?
+                .1
+                .into_owned(),
+            "shorts" | "live" | "embed" | "v" => segments.next()?.to_owned(),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    (id.len() == 11
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
+    .then_some(id)
+}
+
+#[derive(serde::Deserialize)]
+struct OEmbed {
+    title: Option<String>,
+    author_name: Option<String>,
+}
+
+/// A YouTube video's title, channel and thumbnail, read from YouTube's small
+/// oEmbed answer and its thumbnail together instead of the watch page.
+async fn fetch_youtube(
+    client: &reqwest::Client,
+    requested: &str,
+    id: &str,
+) -> Option<ComposedPreview> {
+    let mut oembed = reqwest::Url::parse("https://www.youtube.com/oembed").ok()?;
+    oembed
+        .query_pairs_mut()
+        .append_pair("url", &format!("https://www.youtube.com/watch?v={id}"))
+        .append_pair("format", "json");
+    let info = async {
+        let response = client.get(oembed).send().await.ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let (bytes, truncated) = read_body(response, 64 * 1024).await?;
+        if truncated {
+            return None;
+        }
+        serde_json::from_slice::<OEmbed>(&bytes).ok()
+    };
+    let picture = format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg");
+    let (info, thumbnail) = tokio::join!(info, fetch_image(client, &picture));
+    let info = info?;
+    let title = info
+        .title
+        .as_deref()
+        .and_then(|title| clean(title, TITLE_CHARS))?;
+    Some(ComposedPreview {
+        preview: LinkPreview {
+            url: requested.to_owned(),
+            title: Some(title),
+            description: info
+                .author_name
+                .as_deref()
+                .and_then(|author| clean(author, DESCRIPTION_CHARS)),
+        },
+        thumbnail,
+    })
+}
+
 /// Read the page at `url` and, if it describes itself, its picture. Only the
-/// linked site is contacted. Gives `None` on any failure or when the page says
+/// linked site is contacted, and for a YouTube video YouTube's oEmbed answer
+/// and thumbnail host. Gives `None` on any failure or when the page says
 /// nothing; nothing about the link is logged.
-pub(super) async fn fetch(url: String) -> Option<ComposedPreview> {
-    tokio::time::timeout(TOTAL_TIME, fetch_inner(url))
+pub(super) async fn fetch(url: String, clients: Clients) -> Option<ComposedPreview> {
+    tokio::time::timeout(TOTAL_TIME, fetch_inner(url, &clients))
         .await
         .ok()
         .flatten()
 }
 
-async fn fetch_inner(url: String) -> Option<ComposedPreview> {
+async fn fetch_inner(url: String, clients: &Clients) -> Option<ComposedPreview> {
     // The preview names the address that was asked for, not where it led.
     let requested = crate::safety::preview_url(&url)?;
     let parsed = reqwest::Url::parse(&requested).ok()?;
     if !literal_host_allowed(&parsed) {
         return None;
     }
-    let client = client(&parsed)?;
+    let client = client(clients, &parsed)?;
+    if let Some(id) = youtube_id(&parsed)
+        && let Some(preview) = fetch_youtube(&client, &requested, &id).await
+    {
+        return Some(preview);
+    }
 
     let response = client.get(parsed).send().await.ok()?;
     if !response.status().is_success() {
@@ -497,7 +613,7 @@ async fn fetch_inner(url: String) -> Option<ComposedPreview> {
         return None;
     }
     let base = response.url().clone();
-    let (bytes, _) = read_body(response, MAX_PAGE).await?;
+    let bytes = read_head(response, MAX_PAGE).await?;
     // Parsing a large page is CPU work no timeout or abort can interrupt.
     let meta =
         tokio::task::spawn_blocking(move || parse_page(&String::from_utf8_lossy(&bytes), &base))
@@ -832,11 +948,44 @@ mod tests {
     #[tokio::test]
     async fn fetch_refuses_local_without_network() {
         for url in ["http://127.0.0.1:9/", "http://printer.local/"] {
-            let result =
-                tokio::time::timeout(std::time::Duration::from_millis(100), fetch(url.into()))
-                    .await
-                    .expect("refused before any connection");
+            let result = tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                fetch(url.into(), Clients::default()),
+            )
+            .await
+            .expect("refused before any connection");
             assert!(result.is_none(), "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn read_head_keeps_the_head_within_its_limit() {
+        let page = |body: &str| reqwest::Response::from(http::Response::new(body.to_owned()));
+        let html = "<html><HEAD><title>t</title></HEAD><body>long</body></html>";
+        let head = read_head(page(html), 1024).await.unwrap();
+        assert_eq!(head, html.as_bytes());
+        let head = read_head(page(&"a".repeat(100)), 10).await.unwrap();
+        assert_eq!(head.len(), 10);
+    }
+
+    #[test]
+    fn youtube_links_name_their_video() {
+        let id = |url: &str| youtube_id(&reqwest::Url::parse(url).unwrap());
+        for url in [
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://m.youtube.com/watch?feature=share&v=dQw4w9WgXcQ",
+            "https://youtu.be/dQw4w9WgXcQ?t=42",
+            "https://www.youtube.com/shorts/dQw4w9WgXcQ",
+            "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+        ] {
+            assert_eq!(id(url).as_deref(), Some("dQw4w9WgXcQ"), "{url}");
+        }
+        for url in [
+            "https://www.youtube.com/@channel",
+            "https://www.youtube.com/watch?v=short",
+            "https://example.com/watch?v=dQw4w9WgXcQ",
+        ] {
+            assert_eq!(id(url), None, "{url}");
         }
     }
 
