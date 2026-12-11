@@ -6002,12 +6002,13 @@ fn text_margin(palette: &Palette) -> Margin {
         // As much room below the text as above it. WhatsApp's point more on
         // top read as top-heavy: with equal room a capital sits in the middle
         // of the bubble in Segoe UI and half a point low in Inter, where 6
-        // above and 5 below left it a point low (#947).
+        // above and 5 below left it a point low (#947). Roomy, as WhatsApp
+        // Desktop's bubbles are: the words never crowd the bubble's edges.
         Margin {
-            left: 10,
-            right: 10,
-            top: 5,
-            bottom: 5,
+            left: 12,
+            right: 12,
+            top: 8,
+            bottom: 8,
         }
     }
 }
