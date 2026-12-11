@@ -407,12 +407,28 @@ pub fn paint_avatar(
         let image = scaled_image(ui, picture, Vec2::splat(size))
             .fit_to_exact_size(Vec2::splat(size))
             .corner_radius(size / 2.0);
+        // The last texture this picture had at any size, so a size still
+        // decoding (the header's, when a chat opens) shows the picture
+        // scaled rather than flashing the initials.
+        let shown = egui::Id::unique(("avatar-shown", picture));
         match image.load_for_size(ui.ctx(), Vec2::splat(size)) {
-            Ok(egui::load::TexturePoll::Ready { .. }) => {
+            Ok(egui::load::TexturePoll::Ready { texture }) => {
                 image.paint_at(ui, rect);
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(shown, texture.id));
                 painted = true;
             }
-            Ok(egui::load::TexturePoll::Pending { .. }) => {}
+            Ok(egui::load::TexturePoll::Pending { .. }) => {
+                if let Some(texture) = ui
+                    .ctx()
+                    .data(|data| data.get_temp::<egui::TextureId>(shown))
+                {
+                    egui::Image::new((texture, Vec2::splat(size)))
+                        .corner_radius(size / 2.0)
+                        .paint_at(ui, rect);
+                    painted = true;
+                }
+            }
             // The file may be gone from the cache folder: wake once the app
             // next checks pictures against the disk, so it fetches it again.
             // A file that is there but unreadable has nothing to wait for.
