@@ -2234,13 +2234,19 @@ fn sound_control(ui: &mut egui::Ui, app: &mut App, mention: bool) {
     } else {
         app.settings.message_sound.clone()
     };
-    let choices = [
+    let mut choices = vec![
         (NotificationSound::Receive, "Pidgin".into()),
         (NotificationSound::Alert, gettext(locale, "Pidgin alert")),
+    ];
+    choices.extend(
+        crate::notification_tones::Tone::ALL
+            .map(|tone| (NotificationSound::Tone(tone), tone.said(locale))),
+    );
+    choices.extend([
         (NotificationSound::System, gettext(locale, "System default")),
         // Translators: no notification sound.
         (NotificationSound::None, pgettext(locale, "sound", "None")),
-    ];
+    ]);
     let selected = match &current {
         NotificationSound::Custom(path) => path.file_name().map_or_else(
             || crate::i18n::gettext(locale, "Custom").into_owned(),

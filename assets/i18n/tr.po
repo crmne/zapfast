@@ -4089,6 +4089,38 @@ msgctxt "accent colour"
 msgid "Your own colour"
 msgstr "Kendi renginiz"
 
+msgctxt "notification sound"
+msgid "Glass"
+msgstr "Cam"
+
+msgctxt "notification sound"
+msgid "Marimba"
+msgstr "Marimba"
+
+msgctxt "notification sound"
+msgid "Kalimba"
+msgstr "Kalimba"
+
+msgctxt "notification sound"
+msgid "Harp"
+msgstr "Arp"
+
+msgctxt "notification sound"
+msgid "Crystal"
+msgstr "Kristal"
+
+msgctxt "notification sound"
+msgid "Vibraphone"
+msgstr "Vibrafon"
+
+msgctxt "notification sound"
+msgid "Steel drum"
+msgstr "Çelik davul"
+
+msgctxt "notification sound"
+msgid "Echo"
+msgstr "Yankı"
+
 msgid "Accent colour"
 msgstr "Vurgu rengi"
 

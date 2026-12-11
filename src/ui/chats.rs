@@ -2749,13 +2749,19 @@ fn sound_menu(app: &mut App, ui: &mut fastframe_ui::MenuUi<'_>, chat: &Chat) {
     let default_label = crate::i18n::gettext(locale, "Default");
     let system_label = crate::i18n::gettext(locale, "System sound");
     let none_label = crate::i18n::gettext(locale, "No sound");
-    let sounds: [(Option<NotificationSound>, std::borrow::Cow<'static, str>); 5] = [
+    let mut sounds: Vec<(Option<NotificationSound>, std::borrow::Cow<'static, str>)> = vec![
         (None, default_label),
         (Some(NotificationSound::Receive), "Pidgin".into()),
         (Some(NotificationSound::Alert), "Pidgin alert".into()),
+    ];
+    sounds.extend(
+        crate::notification_tones::Tone::ALL
+            .map(|tone| (Some(NotificationSound::Tone(tone)), tone.said(locale))),
+    );
+    sounds.extend([
         (Some(NotificationSound::System), system_label),
         (Some(NotificationSound::None), none_label),
-    ];
+    ]);
     let custom = match &current {
         Some(NotificationSound::Custom(path)) => Some(path.file_name().map_or_else(
             || crate::i18n::gettext(locale, "Custom").into_owned(),
