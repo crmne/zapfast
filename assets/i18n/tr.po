@@ -4089,6 +4089,28 @@ msgctxt "accent colour"
 msgid "Your own colour"
 msgstr "Kendi renginiz"
 
+msgctxt "bubble shape"
+msgid "Classic"
+msgstr "Klasik"
+
+msgctxt "bubble shape"
+msgid "Soft"
+msgstr "Yumuşak"
+
+msgctxt "bubble shape"
+msgid "Flat"
+msgstr "Düz"
+
+msgctxt "bubble shape"
+msgid "Pill"
+msgstr "Hap"
+
+msgid "Bubble shape"
+msgstr "Baloncuk şekli"
+
+msgid "The Messages theme keeps its own balloons."
+msgstr "Messages teması kendi baloncuklarını korur."
+
 msgctxt "notification sound"
 msgid "Glass"
 msgstr "Cam"

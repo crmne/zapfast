@@ -396,6 +396,11 @@ fn sections(app: &App) -> Vec<Section> {
         accent_picker,
     );
     appearance.row(
+        translated(locale, "Bubble shape"),
+        translated(locale, "The Messages theme keeps its own balloons."),
+        bubble_shape_picker,
+    );
+    appearance.row(
         translated(locale, "Font"),
         translated(
             locale,
@@ -1282,6 +1287,69 @@ fn accent_picker(ui: &mut egui::Ui, app: &mut App) {
                 .clicked()
             {
                 app.actions.push(Action::SetAccent(accent));
+            }
+        }
+    });
+}
+
+/// A tile for each bubble shape, each drawing a small pair of bubbles in it.
+fn bubble_shape_picker(ui: &mut egui::Ui, app: &mut App) {
+    use crate::theme::BubbleShape;
+    const TILE: Vec2 = vec2(58.0, 44.0);
+    let palette = app.palette;
+    let selected = app.settings.bubble_shape;
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for &shape in BubbleShape::ALL.iter().rev() {
+            let name = shape.said(app.locale);
+            let (rect, response) = ui.allocate_exact_size(TILE, Sense::click());
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::Button,
+                    ui.is_enabled(),
+                    shape == selected,
+                    name.as_ref(),
+                )
+            });
+            theme::reveal_focus(&response);
+            theme::focus_outline(ui, response.id, rect, 10.0);
+            if ui.is_rect_visible(rect) {
+                let back = if shape == selected {
+                    palette.accent.gamma_multiply(0.25)
+                } else if response.hovered() {
+                    palette.surface_hover
+                } else {
+                    palette.surface
+                };
+                ui.painter().rect_filled(rect, 10.0, back);
+                let preview = palette.with_bubble_shape(shape);
+                let screen = egui::Rangef::new(rect.top(), rect.bottom());
+                let ppp = ui.ctx().pixels_per_point();
+                let incoming = Rect::from_min_size(rect.min + vec2(10.0, 8.0), vec2(26.0, 12.0));
+                let outgoing = Rect::from_min_size(rect.min + vec2(22.0, 24.0), vec2(26.0, 12.0));
+                ui.painter().add(widgets::bubble_shape(
+                    &preview,
+                    incoming,
+                    preview.bubble_in,
+                    Some(widgets::Side::Left),
+                    ppp,
+                    screen,
+                ));
+                ui.painter().add(widgets::bubble_shape(
+                    &preview,
+                    outgoing,
+                    preview.bubble_out,
+                    Some(widgets::Side::Right),
+                    ppp,
+                    screen,
+                ));
+            }
+            if response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(name.as_ref())
+                .clicked()
+            {
+                app.actions.push(Action::SetBubbleShape(shape));
             }
         }
     });

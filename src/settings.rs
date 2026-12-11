@@ -509,6 +509,8 @@ pub struct Settings {
     /// The colour last picked as the person's own accent, kept while a
     /// preset is chosen so it can be picked again.
     pub accent_custom: Option<[u8; 3]>,
+    /// How WhatsApp-style message bubbles are drawn.
+    pub bubble_shape: crate::theme::BubbleShape,
     /// Whether a `"system"` theme is really Messages. The file says
     /// `"system"` for Messages, which releases before it read as Follow
     /// system instead of rejecting the whole file; this marks the rest.
@@ -655,6 +657,7 @@ impl Default for Settings {
             theme: ThemeChoice::System,
             accent: AccentColor::Theme,
             accent_custom: None,
+            bubble_shape: crate::theme::BubbleShape::Classic,
             messages_theme: false,
             font: FontChoice::System,
             custom_titlebar: false,

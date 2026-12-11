@@ -1649,7 +1649,8 @@ impl App {
                 ThemeChoice::Amoled => Palette::amoled(),
                 _ => Palette::dark(),
             })
-            .with_accent(settings.accent_color());
+            .with_accent(settings.accent_color())
+            .with_bubble_shape(settings.bubble_shape);
         let locale = crate::i18n::resolve(settings.interface_language);
         // With a password set, ZapFast starts locked.
         let app_lock = crate::app_lock::AppLock::new(settings.app_lock_hash.is_some());
@@ -8064,7 +8065,9 @@ impl App {
                 Palette::light()
             }
         });
-        let palette = palette.with_accent(self.settings.accent_color());
+        let palette = palette
+            .with_accent(self.settings.accent_color())
+            .with_bubble_shape(self.settings.bubble_shape);
         if crate::theme::apply_text_rendering_change(ctx) {
             self.applied_dark = None;
         }
@@ -10694,6 +10697,11 @@ impl App {
             }
             Action::SetAccent(accent) => {
                 self.settings.accent = accent;
+                self.mark_settings_dirty();
+                self.apply_theme(ctx);
+            }
+            Action::SetBubbleShape(shape) => {
+                self.settings.bubble_shape = shape;
                 self.mark_settings_dirty();
                 self.apply_theme(ctx);
             }

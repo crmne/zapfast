@@ -69,6 +69,41 @@ pub struct Palette {
     /// chooses it.
     #[serde(skip)]
     pub borderless: bool,
+    /// The shape chosen in Settings for WhatsApp-style bubbles
+    /// ([`Palette::with_bubble_shape`]). Messages balloons keep their own.
+    #[serde(skip)]
+    pub bubble_shape: BubbleShape,
+}
+
+/// The shapes Settings offers for WhatsApp-style bubbles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BubbleShape {
+    /// Rounded corners, a shadow, and a tail at the top of a run.
+    #[default]
+    Classic,
+    /// Rounder, with no tail: the first of a run tucks in its top corner
+    /// toward the sender instead.
+    Soft,
+    /// Flat: no tail, shadow or raised edge.
+    Flat,
+    /// As round as a line of text, with no tail or shadow.
+    Pill,
+}
+
+impl BubbleShape {
+    pub const ALL: [BubbleShape; 4] = [Self::Classic, Self::Soft, Self::Flat, Self::Pill];
+
+    /// The shape's name in the interface's language.
+    pub fn said(self, locale: crate::i18n::Locale) -> std::borrow::Cow<'static, str> {
+        use crate::i18n::pgettext;
+        match self {
+            Self::Classic => pgettext(locale, "bubble shape", "Classic"),
+            Self::Soft => pgettext(locale, "bubble shape", "Soft"),
+            Self::Flat => pgettext(locale, "bubble shape", "Flat"),
+            Self::Pill => pgettext(locale, "bubble shape", "Pill"),
+        }
+    }
 }
 
 /// The shape of message bubbles.
@@ -112,6 +147,7 @@ impl Palette {
             read: Color32::from_rgb(0x53, 0xbd, 0xeb),
             bubbles: BubbleStyle::WhatsApp,
             borderless: false,
+            bubble_shape: BubbleShape::Classic,
         }
     }
 
@@ -147,6 +183,7 @@ impl Palette {
             read: Color32::from_rgb(0x64, 0xd2, 0xff),
             bubbles: BubbleStyle::Messages,
             borderless: false,
+            bubble_shape: BubbleShape::Classic,
         }
     }
 
@@ -180,6 +217,7 @@ impl Palette {
             read: Color32::from_rgb(0x00, 0x66, 0xcc),
             bubbles: BubbleStyle::Messages,
             borderless: false,
+            bubble_shape: BubbleShape::Classic,
         }
     }
 
@@ -216,6 +254,7 @@ impl Palette {
             read: Color32::from_rgb(0x7f, 0xd1, 0xff),
             bubbles: BubbleStyle::WhatsApp,
             borderless: true,
+            bubble_shape: BubbleShape::Classic,
         }
     }
 
@@ -250,6 +289,7 @@ impl Palette {
             read: Color32::from_rgb(0x02, 0x7e, 0xb5),
             bubbles: BubbleStyle::WhatsApp,
             borderless: false,
+            bubble_shape: BubbleShape::Classic,
         }
     }
 
@@ -356,6 +396,13 @@ impl Palette {
     /// what is drawn on it, whichever reads better, and tints your own
     /// bubbles: deep in a dark palette, pale in a light one. The Messages
     /// bubbles keep iMessage's blue, which their white text is made for.
+    /// This palette with its WhatsApp-style bubbles drawn in `shape`.
+    #[must_use]
+    pub fn with_bubble_shape(mut self, shape: BubbleShape) -> Self {
+        self.bubble_shape = shape;
+        self
+    }
+
     #[must_use]
     pub fn with_accent(mut self, color: Option<Color32>) -> Self {
         let Some(color) = color else {

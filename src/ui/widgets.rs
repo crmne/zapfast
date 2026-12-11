@@ -1538,6 +1538,10 @@ pub fn bubble_shape(
         let outline = messages_balloon(rect, tail, MESSAGES_SCALE);
         return egui::Shape::mesh(fill_outline(&outline, color, 1.0 / pixels_per_point));
     }
+    let shape = palette.bubble_shape;
+    if shape != theme::BubbleShape::Classic {
+        return shaped_bubble(palette, rect, fill, tail, shape);
+    }
     let corners = bubble_corners(tail);
     let shadow = palette.bubble_shadow();
     let mut shapes = vec![egui::Shape::Rect(shadow.as_shape(rect, corners))];
@@ -1586,6 +1590,43 @@ pub fn bubble_shape(
     if let Some(points) = tail_points {
         shapes.push(egui::Shape::convex_polygon(points, fill, Stroke::NONE));
     }
+    egui::Shape::Vec(shapes)
+}
+
+/// A bubble in one of the tailless shapes Settings offers.
+fn shaped_bubble(
+    palette: &Palette,
+    rect: Rect,
+    fill: Color32,
+    tail: Option<Side>,
+    shape: theme::BubbleShape,
+) -> egui::Shape {
+    use theme::BubbleShape;
+    let corners = match shape {
+        BubbleShape::Soft => {
+            let mut corners = CornerRadius::same(18);
+            // The first of a run points at its sender with a tucked corner.
+            match tail {
+                Some(Side::Left) => corners.nw = 4,
+                Some(Side::Right) => corners.ne = 4,
+                None => {}
+            }
+            corners
+        }
+        BubbleShape::Pill => CornerRadius::from((rect.height() / 2.0).min(22.0)),
+        BubbleShape::Flat | BubbleShape::Classic => CornerRadius::same(BUBBLE_RADIUS),
+    };
+    let mut shapes = Vec::new();
+    if shape == BubbleShape::Soft {
+        let shadow = palette.bubble_shadow();
+        shapes.push(egui::Shape::Rect(shadow.as_shape(rect, corners)));
+        shapes.push(egui::Shape::rect_filled(
+            rect.translate(vec2(0.0, -theme::RAISED_EDGE)),
+            corners,
+            palette.raised_edge(fill),
+        ));
+    }
+    shapes.push(egui::Shape::rect_filled(rect, corners, fill));
     egui::Shape::Vec(shapes)
 }
 
