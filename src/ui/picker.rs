@@ -504,16 +504,6 @@ fn reaction_picker(app: &mut App, ctx: &egui::Context) {
     } else {
         place_picker(screen, menu, outer_width, outer_height)
     };
-    let preview = app
-        .conversations
-        .get(&chat)
-        .and_then(|conversation| conversation.message(&message))
-        .map(|message| {
-            (
-                app.display_name(&message.sender),
-                message.content.summary_in(app.locale),
-            )
-        });
     let area = egui::Area::new(reaction_area_id())
         .fixed_pos(pos)
         .order(egui::Order::Foreground)
@@ -555,22 +545,7 @@ fn reaction_picker(app: &mut App, ctx: &egui::Context) {
                                     }
                                 });
                             });
-                            if let Some((name, summary)) = &preview {
-                                let line = widgets::line(
-                                    ui,
-                                    &format!("{name}: {summary}"),
-                                    theme::regular(12.0),
-                                    palette.secondary,
-                                    width,
-                                    1,
-                                );
-                                let (rect, _) = ui.allocate_exact_size(
-                                    vec2(width, line.size().y),
-                                    Sense::hover(),
-                                );
-                                line.paint(ui, rect.min, palette.secondary);
-                            }
-                            let body_height = HEIGHT - 100.0;
+                            let body_height = HEIGHT - 80.0;
                             ui.allocate_ui_with_layout(
                                 vec2(width, body_height),
                                 Layout::top_down(Align::Min),
