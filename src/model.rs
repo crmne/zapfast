@@ -3657,6 +3657,7 @@ pub enum Action {
     SetAccent(crate::settings::AccentColor),
     /// The person's own accent colour, as sRGB.
     SetCustomAccent([u8; 3]),
+    SetBubbleShape(crate::theme::BubbleShape),
     SetWallpaperDoodles(bool),
     /// Asks for an image to use as the chat wallpaper.
     PickWallpaperImage,
