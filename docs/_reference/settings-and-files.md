@@ -264,9 +264,11 @@ name or description, in the interface language or in English.
   authority, the connection fails with "TLS failure". Start ZapFast with
   `ZAPFAST_CA_BUNDLE` set to a PEM file, such as
   `/etc/ssl/certs/ca-certificates.crt` on Debian and Ubuntu, and its
-  certificates replace the built-in roots for the WhatsApp connection and for
-  downloads that use the proxy. Signal sticker imports keep their pinned
-  authority.
+  certificates replace the built-in roots for the WhatsApp connection, for
+  media requested through a proxy, and for profile pictures and GIFs. A file
+  that cannot be read or holds no usable certificate leaves the built-in roots
+  in use. Signal sticker imports keep their pinned authority, and link previews
+  and update checks do not use `ZAPFAST_CA_BUNDLE`.
 - **GIPHY API key**: for GIF search, unless the build includes one. Set
   `ZAPFAST_GIPHY_KEY` at compile time to include a default key. The earlier
   `FASTSAPP_GIPHY_KEY` remains a fallback for existing builds.
