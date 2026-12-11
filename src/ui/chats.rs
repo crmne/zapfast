@@ -1738,7 +1738,7 @@ pub(super) fn self_row(app: &mut App, ui: &mut egui::Ui) {
 }
 
 /// The contact whose row New chat last scrolled into view as its first match.
-pub(super) fn revealed_row_id() -> egui::Id {
+pub(crate) fn revealed_row_id() -> egui::Id {
     egui::Id::unique("person-row-revealed")
 }
 
