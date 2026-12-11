@@ -464,13 +464,25 @@ fn destination_button(
         };
         theme::paint_icon(ui, icon, plate, ICON * scale, tint);
         if badge > 0 {
+            // Ringed in what lies behind it, mostly the plate when it is
+            // lit. A vibrant window's tint, or a translucent rail, would
+            // paint that colour a second time, so the badge has no ring there.
+            let behind = if lit {
+                palette.surface_active
+            } else if hovered {
+                palette.surface_hover
+            } else {
+                palette.rail()
+            };
+            let ring =
+                (behind.is_opaque() && !(palette.vibrant() && (lit || hovered))).then_some(behind);
             // Inside the rail however wide the count.
             let drawn = widgets::icon_badge(
                 ui,
                 palette,
                 Rect::from_center_size(plate.center(), Vec2::splat(ICON)),
                 badge,
-                palette.rail(),
+                ring,
                 cell.right() - BADGE_MARGIN,
             );
             ui.ctx()

@@ -542,14 +542,15 @@ pub const ICON_BADGE_RING: f32 = 1.5;
 
 /// A count on an icon's top-right corner, as a rail destination carries:
 /// smaller than a chat row's badge, so most of the icon shows, and ringed in
-/// `ring`, the colour behind it. A wide count ("99+") moves left rather than
-/// past `max_right`. Returns the badge's rectangle, ring included.
+/// `ring`, the colour behind it (no ring where that colour cannot be painted
+/// twice). A wide count ("99+") moves left rather than past `max_right`.
+/// Returns the badge's rectangle, room for the ring included.
 pub fn icon_badge(
     ui: &Ui,
     palette: &Palette,
     icon: Rect,
     count: u32,
-    ring: Color32,
+    ring: Option<Color32>,
     max_right: f32,
 ) -> Rect {
     let galley =
@@ -564,7 +565,9 @@ pub fn icon_badge(
     let rect = Rect::from_center_size(center, size);
     let outer = rect.expand(ICON_BADGE_RING);
     let painter = ui.painter();
-    painter.rect_filled(outer, outer.height() / 2.0, ring);
+    if let Some(ring) = ring {
+        painter.rect_filled(outer, outer.height() / 2.0, ring);
+    }
     painter.rect_filled(rect, rect.height() / 2.0, palette.accent);
     painter.galley(
         rect.center() - galley.size() / 2.0,
