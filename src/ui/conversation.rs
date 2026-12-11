@@ -6989,7 +6989,7 @@ const FOOTER_MARK: f32 = 13.0;
 /// One gap: time to the mark.
 const FOOTER_MARK_GAP: f32 = 8.0;
 /// The size of a bubble's time and "edited".
-const FOOTER_TEXT: f32 = 10.0;
+const FOOTER_TEXT: f32 = 12.0;
 /// How far a text bubble's time sits right of and below its slot.
 const FOOTER_TUCK: Vec2 = vec2(3.0, 5.0);
 /// Room one visible mark keeps next to the clock.

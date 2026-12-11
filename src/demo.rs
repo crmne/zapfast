@@ -25550,8 +25550,11 @@ mod tests {
                         message.id
                     );
                     assert!(
-                        footer.left() >= detail.right() + 8.0,
-                        "{}: the time follows the detail",
+                        // 8 points of layout between them; the detail is
+                        // measured by its ink, whose last glyph's side
+                        // bearing and the 12-point clock's take a few.
+                        footer.left() >= detail.right() + 4.0,
+                        "{}: the time follows the detail {footer:?} {detail:?}",
                         message.id
                     );
                 }
