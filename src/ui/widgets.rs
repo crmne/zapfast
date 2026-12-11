@@ -419,9 +419,12 @@ pub fn paint_avatar(
                 painted = true;
             }
             Ok(egui::load::TexturePoll::Pending { .. }) => {
+                // The cache may have freed that texture since: only one
+                // still held is painted, or the initials stand in.
                 if let Some(texture) = ui
                     .ctx()
                     .data(|data| data.get_temp::<egui::TextureId>(shown))
+                    .filter(|&texture| texture_alive(ui.ctx(), texture))
                 {
                     egui::Image::new((texture, Vec2::splat(size)))
                         .corner_radius(size / 2.0)
@@ -1664,8 +1667,12 @@ pub fn set_bubble_text_percent(percent: u8) {
 
 /// The size of a message's text inside its bubble, as Settings scales it.
 pub fn bubble_text_size() -> f32 {
-    MESSAGE_TEXT_SIZE * f32::from(BUBBLE_TEXT_PERCENT.load(std::sync::atomic::Ordering::Relaxed))
-        / 100.0
+    text_size_at(BUBBLE_TEXT_PERCENT.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// A bubble's text size at `percent` of the usual, held to 80–120%.
+fn text_size_at(percent: u8) -> f32 {
+    MESSAGE_TEXT_SIZE * f32::from(percent.clamp(80, 120)) / 100.0
 }
 /// How much larger than Messages' own a ZapFast balloon is drawn: its
 /// geometry keeps Apple's proportions to the text it holds.
@@ -1893,8 +1900,26 @@ fn unread_chats_label(locale: crate::i18n::Locale, label: &str, count: usize) ->
     format!("{label}, {unread}")
 }
 
+/// Whether egui still holds `texture`, so painting it draws something.
+fn texture_alive(ctx: &egui::Context, texture: egui::TextureId) -> bool {
+    match texture {
+        egui::TextureId::Managed(_) => ctx.tex_manager().read().meta(texture).is_some(),
+        egui::TextureId::User(_) => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn bubble_text_scales_in_steps_between_80_and_120_percent() {
+        assert_eq!(text_size_at(100), MESSAGE_TEXT_SIZE);
+        assert!((text_size_at(80) - MESSAGE_TEXT_SIZE * 0.8).abs() < 1e-4);
+        assert!((text_size_at(120) - MESSAGE_TEXT_SIZE * 1.2).abs() < 1e-4);
+        // Out of range values are held to the ends.
+        assert_eq!(text_size_at(50), text_size_at(80));
+        assert_eq!(text_size_at(200), text_size_at(120));
+    }
     use super::*;
 
     /// A person known only by their number gets the person icon, never two
