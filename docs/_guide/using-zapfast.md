@@ -1332,6 +1332,11 @@ account's archive; the refresh button in the list's header reads them again.
 - Click **Announcements** or a group to open its chat beside the list, or a
   group you have not joined to join it. Click a community to see its
   description and every group, with **Join** beside the ones you are not in.
+- Announcements appear in the centre of the chat with more room for pictures
+  and captions. Click the reply count below a post to read its replies in a
+  popup, or reach the count with Tab and press Enter. If the original post is
+  unavailable, **Earlier announcement** opens the replies you have. Home and
+  the page keys scroll the transcript when it contains only these controls.
 - Communities are listed by the latest activity in their groups. Right-click
   one, or press `Shift+F10` on its row, and choose **Pin community** to keep it
   at the top with a pin on its row. **Move up** and **Move down** in the same
@@ -1468,10 +1473,10 @@ These keys wait while the chat selects messages. A call in the chat has only a
 menu to call back, which Space and Enter open too.
 
 In the chat view, Tab moves through the message input and its buttons, phone
-numbers in messages, chat search, the chat info panel, the message list, the
-rail, the chat list's header, search and the chat filters, then returns to the
-input. Shift+Tab goes back; hidden controls are skipped. Single messages,
-reactions and chat rows are not stops. The React, Reply and Forward buttons
-that appear beside a hovered message are for the pointer only; keyboard and
+numbers in messages, chat search, the chat info panel, the message list,
+announcement reply counts, the rail, the chat list's header, search and the chat
+filters, then returns to the input. Shift+Tab goes back and skips hidden
+controls. The list itself is the stop for messages. The React, Reply and Forward
+buttons beside a hovered message are pointer controls. Keyboard and
 screen-reader users reach them from the message menu. Alt+Up/Down switches
 conversations.

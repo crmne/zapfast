@@ -4070,6 +4070,8 @@ mod tests {
         let mut context = wa::ContextInfo::default();
         context.stanza_id = Some("quoted".into());
         let quote = Quoted {
+            announcement_reply: false,
+            announcement_parent: None,
             chat: None,
             id: "quoted".into(),
             sender: String::new(),

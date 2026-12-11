@@ -25,6 +25,10 @@ use crate::wallpaper;
 use super::focus::{self, Stop, TabStop};
 use super::widgets;
 
+mod announcements;
+pub(super) use announcements::show as announcement_replies;
+pub(crate) use announcements::{AnnouncementReplies, scroll_on_open_id as announcement_scroll_id};
+
 /// Group-message avatar size.
 const SENDER_AVATAR: f32 = 28.0;
 const BODY_SIZE: f32 = widgets::MESSAGE_TEXT_SIZE;
@@ -38,6 +42,9 @@ const RUN_GAP: f32 = 5.0;
 /// style (`CKUIBehaviorMac.balloonMaxWidthPercent`), and in WhatsApp's.
 const MESSAGES_WIDTH_SHARE: f32 = 0.65;
 const WHATSAPP_WIDTH_SHARE: f32 = 0.72;
+const ANNOUNCEMENT_WIDTH_SHARE: f32 = 0.92;
+const ANNOUNCEMENT_WIDTH: f32 = 620.0;
+const ANNOUNCEMENT_PICTURE_HEIGHT: f32 = 400.0;
 /// The transcript's side margin in the Messages style: Messages' 11 points
 /// (`CKUIBehaviorMac.minTranscriptMarginInsets`) plus the 5 points beside
 /// each balloon's body that its tail curls into, at ZapFast's text size.
@@ -2995,6 +3002,9 @@ struct View<'a> {
     palette: Palette,
     locale: crate::i18n::Locale,
     chat: &'a Chat,
+    announcements: Option<&'a AnnouncementReplies<'a>>,
+    reply_popup: bool,
+    announcement_chat: bool,
     me: Option<&'a str>,
     auto_download: bool,
     /// Whether the phone is asked for history without the reader asking.
@@ -3045,6 +3055,79 @@ struct View<'a> {
     download_progress: Option<&'a HashMap<String, u8>>,
 }
 
+impl<'a> View<'a> {
+    fn new(
+        app: &'a App,
+        chat: &'a Chat,
+        keyboard_navigation: &'a std::cell::Cell<bool>,
+        names_or: &'a dyn Fn(&str, Option<&str>) -> String,
+        mention_names: &'a dyn Fn(&str) -> String,
+        quoted: &'a dyn Fn(&crate::model::Quoted) -> Option<&'a Message>,
+        avatars: &'a HashMap<String, Option<PathBuf>>,
+    ) -> Self {
+        Self {
+            palette: app.palette,
+            locale: app.locale,
+            chat,
+            announcements: None,
+            reply_popup: false,
+            announcement_chat: app.is_community_announcements(chat),
+            me: app.me.as_deref(),
+            auto_download: app.account().settings.auto_download,
+            history_prefetch: app.account().settings.history_prefetch,
+            connected: app.link.is_connected(),
+            account_receipts_off: app.account_receipts_off,
+            poll_voting: &app.poll_voting,
+            interactive_pending: &app.interactive_sending,
+            selecting: app
+                .selection
+                .as_ref()
+                .is_some_and(|(selected_chat, _)| *selected_chat == chat.id),
+            anchor: None,
+            open_menu: app
+                .open_message_menu
+                .as_ref()
+                .filter(|(menu_chat, _)| *menu_chat == chat.id)
+                .map(|(_, message)| message.as_str()),
+            starred: app.stars.get(&chat.id),
+            pins: app.pins.get(&chat.id),
+            pin_notices: app
+                .chat_pins
+                .get(&chat.id)
+                .map_or(&[][..], |rows| rows.as_slice()),
+            reaction: app
+                .reaction_target
+                .as_ref()
+                .filter(|(id, _)| id == &chat.id)
+                .map(|(_, message)| message.as_str()),
+            reaction_menu: app.reaction_beside_menu,
+            reaction_emoji: &app.settings.reaction_emoji,
+            keyboard_navigation,
+            names_or,
+            mention_names,
+            quoted,
+            avatars,
+            contacts: &app.contacts,
+            now: crate::util::now(),
+            animate: app.window_focused,
+            hover_plays: true,
+            motion_playing: app
+                .motion_playing
+                .as_ref()
+                .filter(|(playing, _)| *playing == chat.id)
+                .map(|(_, message)| message.as_str()),
+            player: &app.player,
+            voice_speed: app.voice_speed_in(Some(&chat.id)),
+            video: &app.video,
+            // Whole-message exports are already formatted. Do not let the
+            // text-selection annotator reinterpret them as drawn body text.
+            copy_rows: (!app.selection.as_ref().is_some_and(|(id, _)| *id == chat.id))
+                .then_some(app.copy_rows.as_ref()),
+            download_progress: app.download_progress.get(&chat.id),
+        }
+    }
+}
+
 /// How far `message`'s attachment download has got, once the worker has said.
 fn download_fraction(view: &View<'_>, message: &Message) -> Option<f32> {
     let percent = view.download_progress?.get(&message.id)?;
@@ -3053,6 +3136,9 @@ fn download_fraction(view: &View<'_>, message: &Message) -> Option<f32> {
 
 /// Protocol album parent carried by pictures and ordinary videos.
 fn album_id(message: &Message) -> Option<&str> {
+    if message.announcement_parent().is_some() {
+        return None;
+    }
     match &message.content {
         Content::Image { media, .. }
         | Content::Video {
@@ -3077,7 +3163,8 @@ fn loose_picture(message: &Message) -> bool {
     matches!(
         &message.content,
         Content::Image { caption: None, media, .. } if media.album.is_none()
-    ) && message.quoted.is_none()
+    ) && message.quote().is_none()
+        && message.announcement_parent().is_none()
 }
 
 /// The run of at least [`LOOSE_ALBUM_MIN`] loose pictures holding `index`:
@@ -3135,10 +3222,34 @@ fn album_continues(messages: &[Message], index: usize) -> bool {
 /// list's items, which its cursor steps through. Every message has its own
 /// row, except an album's items outside a selection, which share their
 /// first item's.
-pub fn row_starts(messages: &[Message], selecting: bool) -> Vec<usize> {
+pub(crate) fn row_starts(
+    messages: &[Message],
+    selecting: bool,
+    replies: Option<&AnnouncementReplies<'_>>,
+) -> Vec<usize> {
     (0..messages.len())
-        .filter(|&index| selecting || !album_continues(messages, index))
+        .filter(|&index| {
+            replies
+                .and_then(|replies| replies.parent(&messages[index]))
+                .is_none()
+                && (selecting || !album_continues(messages, index))
+        })
         .collect()
+}
+
+/// A reply reached by the cursor stands on its announcement's row.
+pub(crate) fn message_index(
+    messages: &[Message],
+    id: &str,
+    replies: Option<&AnnouncementReplies<'_>>,
+) -> Option<usize> {
+    let index = messages.iter().position(|message| message.id == id)?;
+    let Some(parent) = replies.and_then(|replies| replies.parent(&messages[index])) else {
+        return Some(index);
+    };
+    messages
+        .iter()
+        .position(|message| message.id == parent && message.announcement_parent().is_none())
 }
 
 /// Which of `starts`' rows draws the message at `index`.
@@ -3424,8 +3535,15 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     // whether that page is still on its way.
     let keep_place = conversation.keep_place.clone();
     let awaiting_older = conversation.loading_older || conversation.fetching_phone;
+    let announcements = app
+        .is_community_announcements(chat)
+        .then(|| AnnouncementReplies::new(&conversation.messages));
     // The list's items are its rows: an album is one.
-    let starts = row_starts(&conversation.messages, app.selecting_in(&chat.id));
+    let starts = row_starts(
+        &conversation.messages,
+        app.selecting_in(&chat.id),
+        announcements.as_ref(),
+    );
     let total = starts.len();
     // The current message: the one the cursor names, or the newest when it
     // names none, or a message that is gone. An album's item stands for its
@@ -3433,13 +3551,8 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     let cursor = app
         .message_cursor
         .get(&chat.id)
-        .and_then(|id| {
-            conversation
-                .messages
-                .iter()
-                .position(|message| &message.id == id)
-        })
-        .map(|index| starts[row_of(&starts, index)])
+        .and_then(|id| message_index(&conversation.messages, id, announcements.as_ref()))
+        .and_then(|index| starts.get(row_of(&starts, index)).copied())
         .or(starts.last().copied());
     let cursor_id = cursor.map(|index| conversation.messages[index].id.clone());
     let typing = app.typing_in(&chat.id);
@@ -3496,68 +3609,31 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     let list_label =
         || crate::a11y::messages_list_label(app.locale, &app.chat_title(chat), chat.is_group());
     let view = View {
-        palette,
-        locale: app.locale,
-        chat,
-        me: app.me.as_deref(),
-        auto_download: app.account().settings.auto_download,
-        history_prefetch: app.account().settings.history_prefetch,
-        connected: app.link.is_connected(),
-        account_receipts_off: app.account_receipts_off,
-        poll_voting: &app.poll_voting,
-        interactive_pending: &app.interactive_sending,
-        selecting: app
-            .selection
-            .as_ref()
-            .is_some_and(|(selected_chat, _)| *selected_chat == chat.id),
-        anchor: if conversation.loading_older || conversation.fetching_phone {
+        announcements: announcements.as_ref(),
+        anchor: if awaiting_older {
             None
         } else {
             app.scroll_anchor.as_deref()
         },
-        open_menu: app
-            .open_message_menu
-            .as_ref()
-            .filter(|(menu_chat, _)| *menu_chat == chat.id)
-            .map(|(_, message)| message.as_str()),
-        starred: app.stars.get(&chat.id),
-        pins: app.pins.get(&chat.id),
-        pin_notices: app
-            .chat_pins
-            .get(&chat.id)
-            .map_or(&[][..], |rows| rows.as_slice()),
-        reaction: app
-            .reaction_target
-            .as_ref()
-            .filter(|(id, _)| id == &chat.id)
-            .map(|(_, message)| message.as_str()),
-        reaction_menu: app.reaction_beside_menu,
-        reaction_emoji: &app.settings.reaction_emoji,
-        keyboard_navigation: &keyboard_navigation,
-        names_or: &names_or,
-        mention_names: &mention_names,
-        quoted: &quoted,
-        avatars: &avatars,
-        contacts: &app.contacts,
-        now: crate::util::now(),
-        animate: app.window_focused,
-        hover_plays: true,
-        motion_playing: app
-            .motion_playing
-            .as_ref()
-            .filter(|(playing, _)| *playing == chat.id)
-            .map(|(_, message)| message.as_str()),
-        player: &app.player,
-        voice_speed: app.voice_speed_in(Some(&chat.id)),
-        video: &app.video,
-        // Whole-message exports are already formatted. Do not let the
-        // text-selection annotator reinterpret them as drawn body text.
-        copy_rows: (!app.selection.as_ref().is_some_and(|(id, _)| *id == chat.id))
-            .then_some(app.copy_rows.as_ref()),
-        download_progress: app.download_progress.get(&chat.id),
+        ..View::new(
+            app,
+            chat,
+            &keyboard_navigation,
+            &names_or,
+            &mention_names,
+            &quoted,
+            &avatars,
+        )
     };
     let mut actions = Vec::new();
     let mut anchored = false;
+    let reply_anchor = view.anchor.and_then(|id| {
+        let message = conversation
+            .messages
+            .iter()
+            .find(|message| message.id == id)?;
+        announcements.as_ref()?.parent(message)
+    });
     // The first unread message is the count-th incoming one from the end.
     let divider = app
         .unread_divider
@@ -3912,6 +3988,28 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                         ui.add_space(under);
                     }
                     top_of_history(ui, &view, &conversation, &mut actions);
+                    if let Some(replies) = view.announcements.filter(|_| !view.selecting) {
+                        for post in replies.missing_posts() {
+                            let button = ui
+                                .vertical_centered(|ui| {
+                                    announcements::replies_button(
+                                        ui,
+                                        &view,
+                                        post,
+                                        replies.for_post(post).len(),
+                                        true,
+                                    )
+                                })
+                                .inner;
+                            if reply_anchor == Some(*post) {
+                                button.scroll_to_me(Some(Align::Center));
+                                anchored = true;
+                                actions.push(announcements::open(&chat.id, post, view.anchor));
+                            } else if button.clicked() {
+                                actions.push(announcements::open(&chat.id, post, None));
+                            }
+                        }
+                    }
                     let mut previous: Option<&Message> = None;
                     let mut day_separator_top = f32::NEG_INFINITY;
                     // The pin notices still to place, in time order. Each one
@@ -3925,6 +4023,13 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                     let margin = (viewport.height() * 3.0).max(600.0);
                     for (message_index, message) in conversation.messages.iter().enumerate() {
                         let index = message_index;
+                        if announcements
+                            .as_ref()
+                            .and_then(|rows| rows.parent(message))
+                            .is_some()
+                        {
+                            continue;
+                        }
                         // WhatsApp marks every item in a media album with the
                         // same parent id. Only its first item owns a row; the
                         // remaining consecutive items are painted in that row.
@@ -3946,8 +4051,18 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                             .then(|| album_run(&conversation.messages, message_index))
                             .flatten();
                         let row_contains = |id: &str| {
-                            message.id == id
-                                || album.is_some_and(|items| items.iter().any(|item| item.id == id))
+                            album
+                                .unwrap_or(std::slice::from_ref(message))
+                                .iter()
+                                .any(|item| {
+                                    item.id == id
+                                        || announcements.as_ref().is_some_and(|replies| {
+                                            replies
+                                                .for_post(&item.id)
+                                                .iter()
+                                                .any(|reply| reply.id == id)
+                                        })
+                                })
                         };
                         let row_is_anchor = view.anchor.is_some_and(row_contains);
                         let before = ui.cursor().top();
@@ -4456,6 +4571,13 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                 {
                                     response.scroll_to_me(Some(Align::Center));
                                     anchored = true;
+                                    if let Some(parent) = reply_anchor {
+                                        actions.push(announcements::open(
+                                            &chat.id,
+                                            parent,
+                                            view.anchor,
+                                        ));
+                                    }
                                 }
                                 ui.unique_id()
                             },
@@ -4517,7 +4639,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                 })
                                 .collect();
                             let unread = divider.as_ref().is_some_and(|(id, ..)| row_contains(id));
-                            let quoted = members.iter().find_map(|member| member.quoted.as_ref());
+                            let quoted = members.iter().find_map(|member| member.quote());
                             let reply = quoted.map(|quoted| {
                                 (
                                     quoted_sender_name(
@@ -5481,7 +5603,8 @@ fn reaction_affordance(
     // Acquire under the same layer as the bubble so the row strip keeps clicks.
     let response = ui.interact(rect, bubble.id.with("react"), Sense::CLICK);
     // Reply sits one step further out, where the chat accepts messages.
-    let can_reply = view.chat.can_send()
+    let can_reply = !view.announcement_chat
+        && view.chat.can_send()
         && !matches!(
             message.content,
             Content::Revoked | Content::PhoneOnly { .. }
@@ -5683,32 +5806,62 @@ fn bubble(
     let chat_palette = view.palette;
     // Greys that read on the panel can vanish on the bubble; use its own.
     let view = &View {
-        palette: view.palette.on_bubble(own),
+        palette: if view.reply_popup {
+            view.palette
+        } else {
+            view.palette.on_bubble(own)
+        },
         ..*view
     };
-    let with_avatar = !own && shows_sender_pictures(view.chat);
+    let announcement = view.announcements.is_some();
+    let with_avatar =
+        view.reply_popup || (!announcement && !own && shows_sender_pictures(view.chat));
     let carousel = matches!(&message.content, Content::Interactive { card: Some(card), .. } if !card.carousel.is_empty());
-    let share = if carousel {
+    let share = if view.reply_popup {
+        1.0
+    } else if announcement {
+        ANNOUNCEMENT_WIDTH_SHARE
+    } else if carousel {
         0.95
     } else if view.palette.bubbles == theme::BubbleStyle::Messages {
         MESSAGES_WIDTH_SHARE
     } else {
         WHATSAPP_WIDTH_SHARE
     };
-    let max_width = ((ui.available_width() * share).min(if carousel { 920.0 } else { 560.0 })
+    let width_limit = if announcement {
+        ANNOUNCEMENT_WIDTH
+    } else if carousel {
+        920.0
+    } else {
+        560.0
+    };
+    let mut max_width = ((ui.available_width() * share).min(width_limit)
         - if with_avatar {
             SENDER_AVATAR + 8.0
         } else {
             0.0
         })
     .max(0.0);
+    if announcement {
+        let margin = bubble_margin(
+            &view.palette,
+            message,
+            album.is_none() && time_over_picture(message),
+        );
+        let cap = (max_width - margin.sum().x).max(0.0);
+        max_width = if album.is_some() {
+            cap
+        } else {
+            announcement_body_width(ui, view, message, cap)
+        };
+    }
     // Register the empty strip beside the bubble from its previous rect, before
     // the row, so the avatar, the bubble, and the reactions win clicks, and the
     // text wins drags. A drag that starts here, off the text, sweeps messages
     // into a selection (#246).
     let id = bubble_id(&view.chat.id, &message.id);
     let previous = ui.ctx().data(|data| data.get_temp::<Rect>(id.with("rect")));
-    if let Some(rect) = previous {
+    if let Some(rect) = previous.filter(|_| !view.reply_popup) {
         let strip = Rect::from_x_y_ranges(ui.max_rect().x_range(), rect.y_range());
         let strip = ui.interact(strip, id.with("row"), Sense::click_and_drag());
         if strip.clicked() {
@@ -5720,14 +5873,20 @@ fn bubble(
                 to: message.id.clone(),
             });
         }
-        reply_on_double_click(&strip, message, actions);
+        reply_on_double_click(&strip, view, message, actions);
     }
     let mut response = None;
     // A mirrored interface puts the messages received on the right and the
     // ones sent on the left.
-    let end = own != view.locale.rtl();
+    let end = (own && !view.reply_popup) != view.locale.rtl();
     ui.with_layout(
-        Layout::top_down(if end { Align::Max } else { Align::Min }),
+        Layout::top_down(if announcement {
+            Align::Center
+        } else if end {
+            Align::Max
+        } else {
+            Align::Min
+        }),
         |ui| {
             if with_avatar {
                 let row = if view.locale.rtl() {
@@ -5760,7 +5919,10 @@ fn bubble(
                     // level with its bottom; WhatsApp beside the first, at
                     // its top.
                     let rect = match &response {
-                        Some(bubble) if view.palette.bubbles == theme::BubbleStyle::Messages => {
+                        Some(bubble)
+                            if !view.reply_popup
+                                && view.palette.bubbles == theme::BubbleStyle::Messages =>
+                        {
                             Rect::from_min_size(
                                 pos2(
                                     space.left(),
@@ -5800,8 +5962,8 @@ fn bubble(
                     &chat_palette,
                     message,
                     album,
-                    show_sender,
-                    tailed,
+                    show_sender || (announcement && !own),
+                    tailed && !announcement,
                     max_width,
                     actions,
                 ));
@@ -6039,7 +6201,7 @@ fn message_copy_row(
             .collect();
         format!(" ({})", listed.join(", "))
     };
-    let quote = message.quoted.as_ref().map(|quoted| {
+    let quote = message.quote().map(|quoted| {
         let name = quoted
             .sender_name
             .clone()
@@ -6178,10 +6340,13 @@ fn call_menu(
 }
 
 /// Starts a reply when the response was double-clicked, as the menu's "Reply".
-fn reply_on_double_click(response: &egui::Response, message: &Message, actions: &mut Vec<Action>) {
-    if response.double_clicked()
-        && !matches!(message.content, Content::Revoked | Content::Call { .. })
-    {
+fn reply_on_double_click(
+    response: &egui::Response,
+    view: &View<'_>,
+    message: &Message,
+    actions: &mut Vec<Action>,
+) {
+    if !view.announcement_chat && response.double_clicked() && can_reply(&message.content) {
         actions.push(Action::Reply(message.id.clone()));
     }
 }
@@ -6418,7 +6583,7 @@ fn bubble_margin(palette: &Palette, message: &Message, over_picture: bool) -> Ma
 /// Whether a bubble's contents begin with a box of their own: a quote, a
 /// link's card, or the picture at the head of a card.
 fn opens_with_box(message: &Message) -> bool {
-    message.quoted.is_some()
+    message.quote().is_some()
         || match &message.content {
             Content::Text { preview, .. } => preview.is_some(),
             Content::Document { .. }
@@ -6475,7 +6640,7 @@ fn bubble_frame(
     let asked_before = actions.len();
     let palette = view.palette;
     let own = message.from_me;
-    let fill = if bubbleless(&palette, message) {
+    let fill = if view.reply_popup || bubbleless(&palette, message) {
         Color32::TRANSPARENT
     } else if own {
         palette.bubble_out
@@ -6511,17 +6676,20 @@ fn bubble_frame(
     {
         margin.top = margin.left;
     }
+    if view.reply_popup {
+        margin = Margin::symmetric(0, 3);
+    }
     let inner = Frame::new().inner_margin(margin).show(ui, |ui| {
         ui.set_max_width(max_width);
         ui.spacing_mut().item_spacing.y = 4.0;
         if show_sender && view.chat.is_group() {
             let name = (view.names_or)(&message.sender, message.sender_name.as_deref());
-            let response = widgets::rich_text(
-                ui,
-                &name,
-                theme::semibold(13.0),
-                palette.sender(crate::util::hue(&message.sender)),
-            );
+            let color = if view.reply_popup {
+                palette.text
+            } else {
+                palette.sender(crate::util::hue(&message.sender))
+            };
+            let response = widgets::rich_text(ui, &name, theme::semibold(13.0), color);
             let response = ui
                 .interact(
                     response.rect,
@@ -6549,7 +6717,9 @@ fn bubble_frame(
         // Cards share the bubble's settled width: at least CARD_WIDTH and
         // no more than the cap. Text spans that width and stays left-aligned.
         // Bubbles without cards use the natural text width.
-        let inset = if palette.bubbles == theme::BubbleStyle::Messages
+        let inset = if view.reply_popup || view.announcements.is_some() {
+            0.0
+        } else if palette.bubbles == theme::BubbleStyle::Messages
             && !bare_picture(&palette, message)
         {
             MESSAGES_BUBBLE_MARGIN.sum().x
@@ -6564,9 +6734,19 @@ fn bubble_frame(
         let starred = view.starred.is_some_and(|ids| ids.contains(&last.id));
         let pinned = view.pins.is_some_and(|ids| ids.contains(&last.id));
         let reserve = footer_width(ui, view.locale, last, starred, pinned);
-        let settled = album
-            .map(|_| CARD_WIDTH.min(cap))
-            .or_else(|| settled_width(ui, view, message, cap));
+        let settled = if view.reply_popup {
+            Some(cap)
+        } else {
+            album
+                .map(|_| {
+                    if view.announcements.is_some() {
+                        cap
+                    } else {
+                        CARD_WIDTH.min(cap)
+                    }
+                })
+                .or_else(|| settled_width(ui, view, message, cap))
+        };
         if ui.input(|input| input.pointer.secondary_clicked()) {
             ui.ctx()
                 .data_mut(|data| data.remove::<String>(right_clicked_link_id()));
@@ -6575,7 +6755,7 @@ fn bubble_frame(
             let mut quoted_targets = HashMap::new();
             let mut quotes: Vec<(&Message, &crate::model::Quoted)> = Vec::new();
             for member in messages {
-                if let Some(quoted) = &member.quoted {
+                if let Some(quoted) = member.quote() {
                     // WhatsApp can repeat the same reply on every album
                     // item. Show each target once, keeping distinct replies.
                     let target = (
@@ -6607,7 +6787,7 @@ fn bubble_frame(
         } else {
             match settled {
                 Some(width) if loose_reply(message) => {
-                    if let Some(quoted) = &message.quoted {
+                    if let Some(quoted) = message.quote() {
                         reply_card(ui, view, message, quoted, width, actions);
                     }
                     let media = ui
@@ -6624,7 +6804,7 @@ fn bubble_frame(
                     Some(Rect::from_x_y_ranges(row.left()..=right, row.y_range()))
                 }
                 Some(width) => {
-                    if let Some(quoted) = &message.quoted {
+                    if let Some(quoted) = message.quote() {
                         quote_block(ui, view, message, quoted, width, actions);
                     }
                     content(ui, view, message, width, reserve, actions)
@@ -6656,6 +6836,16 @@ fn bubble_frame(
         } = &message.content
         {
             interactive_buttons(ui, view, message, card, settled.unwrap_or(cap), actions);
+        }
+        if let Some(threads) = view.announcements.filter(|_| !view.selecting) {
+            for post in album.unwrap_or(std::slice::from_ref(message)) {
+                let count = threads.for_post(&post.id).len();
+                if count > 0
+                    && announcements::replies_button(ui, view, &post.id, count, false).clicked()
+                {
+                    actions.push(announcements::open(&view.chat.id, &post.id, None));
+                }
+            }
         }
         if let Some((reserved, galley)) = forwarded {
             let at = pos2(ui.min_rect().left(), reserved.top());
@@ -6709,7 +6899,7 @@ fn bubble_frame(
     let reacting = view.reaction_menu && view.reaction == Some(message.id.as_str());
     // Inner widgets own their clicks, so this fires only on the bubble's padding
     // and footer. Double-click on the body keeps selecting the word.
-    reply_on_double_click(&bubble, message, actions);
+    reply_on_double_click(&bubble, view, message, actions);
     // A click on the message makes it the list's current message, so the
     // arrows go on from it (#892). Read from input, as the right-click is
     // below, since the text inside owns its clicks; but a click that a
@@ -6728,14 +6918,16 @@ fn bubble_frame(
         actions.push(Action::PointMessage(message.id.clone()));
     }
 
-    // The hover controls float over the chat beside the bubble, so they take
-    // the chat's colours: the bubble's would draw them white on their white
-    // circles beside your own light Messages bubble (#1386).
-    let beside = &View {
-        palette: *chat_palette,
-        ..*view
-    };
-    reaction_affordance(ui, beside, message, album, &bubble, &tiles, actions);
+    if !view.reply_popup {
+        // The hover controls float over the chat beside the bubble, so they take
+        // the chat's colours: the bubble's would draw them white on their white
+        // circles beside your own light Messages bubble (#1386).
+        let beside = &View {
+            palette: *chat_palette,
+            ..*view
+        };
+        reaction_affordance(ui, beside, message, album, &bubble, &tiles, actions);
+    }
     // Read right-click from input because inner widgets own their responses.
     // The whole row counts, the empty strip beside the bubble included, as in
     // other messaging apps (#240). Count only the part inside the transcript's
@@ -7087,7 +7279,7 @@ const CAROUSEL_GAP: f32 = 8.0;
 /// Returns the shared card width, bounded by [`CARD_WIDTH`] and `cap`. A
 /// sticker's or round video's reply settles on its quote card's width.
 fn settled_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f32) -> Option<f32> {
-    if let Some(quoted) = &message.quoted
+    if let Some(quoted) = message.quote()
         && let Some(media) = loose_media_width(message)
     {
         return Some(reply_card_width(ui, view, quoted, media, cap));
@@ -7123,7 +7315,7 @@ fn settled_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f32) ->
     {
         return Some(CARD_WIDTH.min(cap));
     }
-    let card = message.quoted.is_some()
+    let card = message.quote().is_some()
         || match &message.content {
             Content::Text { preview, .. } => preview.is_some(),
             Content::Document { .. } | Content::Audio { .. } | Content::Poll { .. } => true,
@@ -7183,6 +7375,31 @@ fn natural_text_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f3
     })
 }
 
+/// Sizes the card before centring it. An image and its caption share the
+/// image's width even when the chat leaves room for a wider landscape photo.
+fn announcement_body_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f32) -> f32 {
+    let width = match &message.content {
+        Content::Image { media, .. } => {
+            let pixels = media.path.as_ref().and_then(|path| {
+                ui.ctx()
+                    .data(|data| data.get_temp::<Vec2>(egui::Id::unique(("picture-pixels", path))))
+            });
+            pixels
+                .map_or_else(
+                    || frame_size(media, None, cap, ANNOUNCEMENT_PICTURE_HEIGHT),
+                    |size| fit_picture(size.x, size.y, cap, ANNOUNCEMENT_PICTURE_HEIGHT),
+                )
+                .x
+        }
+        Content::Sticker { .. } => STICKER_SIDE,
+        _ => settled_width(ui, view, message, cap)
+            .or_else(|| natural_text_width(ui, view, message, cap))
+            .unwrap_or(CARD_WIDTH),
+    };
+    // Keep a short post wide enough for a sender name and a reply count.
+    width.max(144.0).min(cap)
+}
+
 /// Width of the media a message draws loose, without a bubble around it,
 /// even when it replies: a sticker or a round video.
 fn loose_media_width(message: &Message) -> Option<f32> {
@@ -7203,7 +7420,7 @@ fn loose_media_width(message: &Message) -> Option<f32> {
 /// in WhatsApp, the media stays loose and only its quote sits on a card in
 /// the bubble's colour, above it.
 fn loose_reply(message: &Message) -> bool {
-    message.quoted.is_some() && loose_media_width(message).is_some()
+    message.quote().is_some() && loose_media_width(message).is_some()
 }
 
 /// Room between a loose reply's card and the quote inside it.
@@ -7775,7 +7992,7 @@ pub(super) fn display_delivery(
 fn bare_picture(palette: &Palette, message: &Message) -> bool {
     palette.bubbles == theme::BubbleStyle::Messages
         && time_over_picture(message)
-        && message.quoted.is_none()
+        && message.quote().is_none()
         && !message.forwarded
 }
 
@@ -8541,6 +8758,9 @@ pub(crate) fn list_menu(
         palette: app.palette,
         locale: app.locale,
         chat,
+        announcements: None,
+        reply_popup: false,
+        announcement_chat: app.is_community_announcements(chat),
         me: app.me.as_deref(),
         auto_download: app.settings.auto_download,
         history_prefetch: app.account().settings.history_prefetch,
@@ -8804,7 +9024,8 @@ fn context_menu(
         first.get_or_insert(response.id);
         response.clicked()
     };
-    if can_reply(&message.content)
+    if !view.announcement_chat
+        && can_reply(&message.content)
         && item(ui, Icon::Reply, &crate::i18n::gettext(view.locale, "Reply"))
     {
         if matches!(origin, MenuOrigin::List) {
@@ -8921,7 +9142,7 @@ fn context_menu(
             card: None,
         });
     }
-    if crate::app::can_select(&message.content)
+    if crate::app::selectable_row(message, view.announcement_chat)
         && item(
             ui,
             Icon::Check,
@@ -9295,7 +9516,7 @@ fn inner_entries(view: &View<'_>, message: &Message) -> Vec<InnerEntry> {
             hint: None,
         });
     }
-    if let Some(quoted) = &message.quoted {
+    if let Some(quoted) = message.quote() {
         entries.push(InnerEntry {
             label: crate::i18n::gettext(view.locale, "Go to replied message").into_owned(),
             icon: Icon::Reply,
@@ -9808,10 +10029,11 @@ fn content(
             .unwrap_or_else(|p| p.into_inner())
             .push(transcript_row(view, message, String::new(), Vec::new()));
     }
+    let full_width = view.reply_popup || message.quote().is_some();
     match &message.content {
         Content::Interactive { text, card } => {
             let Some(card) = card else {
-                let span = message.quoted.is_some().then_some(width);
+                let span = full_width.then_some(width);
                 return rich_body(ui, view, message, text, width, Some(reserve), span, actions);
             };
             if !card.carousel.is_empty() {
@@ -9864,7 +10086,7 @@ fn content(
             if let Some(preview) = preview {
                 preview_card(ui, view, message, preview, width, actions);
             }
-            let span = (message.quoted.is_some() || preview.is_some()).then_some(width);
+            let span = (full_width || preview.is_some()).then_some(width);
             rich_body(ui, view, message, text, width, Some(reserve), span, actions)
         }
         Content::Image {
@@ -9886,11 +10108,7 @@ fn content(
             let drawn = drawn.width();
             {
                 // Wrap the caption to the settled image or quote width.
-                let wrap = if message.quoted.is_some() {
-                    width.max(drawn)
-                } else {
-                    drawn
-                };
+                let wrap = if full_width { width.max(drawn) } else { drawn };
                 rich_body(
                     ui,
                     view,
@@ -9927,11 +10145,7 @@ fn content(
                 video(ui, view, message, media, *seconds, *gif, width, actions)
             };
             caption.as_ref().and_then(|caption| {
-                let wrap = if message.quoted.is_some() {
-                    width.max(drawn)
-                } else {
-                    drawn
-                };
+                let wrap = if full_width { width.max(drawn) } else { drawn };
                 rich_body(
                     ui,
                     view,
@@ -11394,7 +11608,7 @@ fn rich_body(
                 // rectangles outside this later, enlarged input target.
                 for kind in ["quote", "preview"] {
                     let present = if kind == "quote" {
-                        message.quoted.is_some()
+                        message.quote().is_some()
                     } else {
                         matches!(
                             message.content,
@@ -11436,8 +11650,8 @@ fn rich_body(
     let padding = response
         .interact_pointer_pos()
         .is_some_and(|pointer| !rect.contains(pointer));
-    if padding {
-        reply_on_double_click(&response, message, actions);
+    if padding && !view.reply_popup {
+        reply_on_double_click(&response, view, message, actions);
         if response.clicked() && !response.double_clicked() {
             let modifiers = ui.input(|input| input.modifiers);
             if view.selecting {
@@ -12473,9 +12687,14 @@ fn picture(
 ) -> Rect {
     let palette = view.palette;
     let radius = picture_radius(&palette, message);
+    let picture_limit = if view.announcements.is_some() {
+        vec2(ANNOUNCEMENT_WIDTH, ANNOUNCEMENT_PICTURE_HEIGHT)
+    } else {
+        vec2(PICTURE_WIDTH, PICTURE_HEIGHT)
+    };
     let (max_width, max_height) = match sticker {
         Some(_) => (STICKER_SIDE, STICKER_SIDE),
-        None => (width.min(PICTURE_WIDTH), PICTURE_HEIGHT),
+        None => (width.min(picture_limit.x), picture_limit.y),
     };
     if let Some(path) = &media.path {
         // Phones often leave a sticker's animated flag out, so a downloaded
@@ -12552,7 +12771,7 @@ fn picture(
         // width, so a resize keeps its texture; a sticker keeps its own.
         let image = match sticker {
             Some(_) => widgets::file_image(ui, path),
-            None => widgets::scaled_image(ui, path, vec2(PICTURE_WIDTH, PICTURE_HEIGHT)),
+            None => widgets::scaled_image(ui, path, picture_limit),
         };
         return match image.load_for_size(ui.ctx(), vec2(max_width, max_height)) {
             Ok(egui::load::TexturePoll::Ready { texture }) => {
@@ -15288,15 +15507,41 @@ END:VCARD"
         assert!(album_run(&messages, 1).is_none(), "drawn with the first");
         assert!(album_continues(&messages, 3));
         assert!(!album_continues(&messages, 0));
-        assert_eq!(row_starts(&messages, false), [0]);
-        assert_eq!(row_starts(&messages, true).len(), 5);
+        assert_eq!(row_starts(&messages, false, None), [0]);
+        assert_eq!(row_starts(&messages, true, None).len(), 5);
         // Three are not enough, and a caption stands alone.
         assert!(album_run(&messages[..3], 0).is_none());
         if let Content::Image { caption, .. } = &mut messages[2].content {
             *caption = Some("Look".into());
         }
         assert!(album_run(&messages, 0).is_none());
-        assert_eq!(row_starts(&messages, false).len(), 5);
+        assert_eq!(row_starts(&messages, false, None).len(), 5);
+    }
+
+    #[test]
+    fn announcement_photo_replies_do_not_hide_the_next_post_in_an_album() {
+        let mut messages: Vec<_> = ["reply-one", "reply-two", "reply-three", "post"]
+            .iter()
+            .map(|id| album_picture(id, None, "alice"))
+            .collect();
+        let parent = crate::model::Quoted {
+            chat: None,
+            announcement_reply: true,
+            announcement_parent: None,
+            id: "earlier-post".into(),
+            sender: "alice".into(),
+            sender_name: None,
+            summary: String::new(),
+            labelled: None,
+            mentions: Vec::new(),
+        };
+        for reply in &mut messages[..3] {
+            reply.quoted = Some(parent.clone());
+        }
+
+        let replies = AnnouncementReplies::new(&messages);
+        assert_eq!(row_starts(&messages, false, Some(&replies)), [3]);
+        assert!(album_run(&messages, 3).is_none());
     }
 
     /// A pause between batches of loose pictures keeps them apart (#1068),
@@ -15316,7 +15561,7 @@ END:VCARD"
         assert_eq!(album_run(&messages, 0).map(<[Message]>::len), Some(4));
         assert_eq!(album_run(&messages, 4).map(<[Message]>::len), Some(4));
         assert!(album_run(&messages, 3).is_none());
-        assert_eq!(row_starts(&messages, false), [0, 4]);
+        assert_eq!(row_starts(&messages, false, None), [0, 4]);
         assert!(album_continues(&messages, 5));
         assert!(!album_continues(&messages, 4));
     }
@@ -15333,7 +15578,7 @@ END:VCARD"
             message.timestamp = base + index as i64 * (LOOSE_ALBUM_GAP - 1);
         }
         assert_eq!(album_run(&messages, 0).map(<[Message]>::len), Some(5));
-        assert_eq!(row_starts(&messages, false), [0]);
+        assert_eq!(row_starts(&messages, false, None), [0]);
     }
 
     /// Checks that grouping never combines unrelated pictures or messages from different senders.
@@ -15815,6 +16060,8 @@ END:VCARD"
             crate::theme::install(&ctx);
             let quoted = |summary: &str| crate::model::Quoted {
                 labelled: None,
+                announcement_reply: false,
+                announcement_parent: None,
                 chat: None,
                 id: "original".into(),
                 sender: "1@s.whatsapp.net".into(),
@@ -15858,6 +16105,8 @@ END:VCARD"
         assert!(!loose_reply(&message), "a sticker without a quote");
         message.quoted = Some(crate::model::Quoted {
             labelled: None,
+            announcement_reply: false,
+            announcement_parent: None,
             chat: None,
             id: "original".into(),
             sender: "1@s.whatsapp.net".into(),
@@ -16638,6 +16887,9 @@ END:VCARD"
             palette: Palette::dark(),
             locale: app.locale,
             chat: &chat,
+            announcements: None,
+            reply_popup: false,
+            announcement_chat: false,
             me: None,
             auto_download: app.settings.auto_download,
             history_prefetch: false,
@@ -17340,6 +17592,8 @@ mod reaction_tests {
         assert!(!bare_picture(&messages, &forwarded));
         let mut quoting = photo(None);
         quoting.quoted = Some(crate::model::Quoted {
+            announcement_reply: false,
+            announcement_parent: None,
             labelled: None,
             chat: None,
             id: "q".into(),
@@ -17407,7 +17661,7 @@ mod reaction_tests {
 
     /// The accessible labels of the message menu for `row`, drawn in
     /// `locale` the way a right-click draws it.
-    fn drawn_menu_labels(locale: crate::i18n::Locale, row: &MenuRow) -> Vec<String> {
+    fn drawn_menu_labels(locale: crate::i18n::Locale, row: &MenuRow, chat: &Chat) -> Vec<String> {
         let message = &row.message;
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _) = App::headless(
@@ -17419,13 +17673,12 @@ mod reaction_tests {
             app.pins
                 .insert(message.chat.clone(), HashSet::from([message.id.clone()]));
         }
-        let chat = Chat::new(message.chat.clone(), "Ada".into());
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         crate::theme::install(&ctx);
         let mut actions = Vec::new();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            list_menu(&app, ui, &chat, message, row.marks, &mut actions);
+            list_menu(&app, ui, chat, message, row.marks, &mut actions);
         });
         output.textures_delta.clear();
         let tree = output
@@ -17440,10 +17693,41 @@ mod reaction_tests {
 
     /// The labels of the message menu made of words: quick reactions are emoji.
     fn drawn_menu_words(locale: crate::i18n::Locale, row: &MenuRow) -> Vec<String> {
-        drawn_menu_labels(locale, row)
+        let chat = Chat::new(row.message.chat.clone(), "Ada".into());
+        drawn_menu_labels(locale, row, &chat)
             .into_iter()
             .filter(|label| label.chars().any(|c| c.is_alphabetic()))
             .collect()
+    }
+
+    #[test]
+    fn starred_menu_offers_select_for_announcement_posts_but_not_hidden_replies() {
+        let mut chat = Chat::new("12345@g.us".into(), "Announcements".into());
+        chat.is_default_sub_group = true;
+        let mut row = MenuRow {
+            message: with_reactions(Vec::new()),
+            marks: Marks { starred: true },
+            pinned: false,
+        };
+        row.message.chat.clone_from(&chat.id);
+        let offers_select = |row: &MenuRow| {
+            drawn_menu_labels(crate::i18n::Locale::English, row, &chat)
+                .iter()
+                .any(|label| label == "Select")
+        };
+        assert!(offers_select(&row));
+        row.message.quoted = Some(crate::model::Quoted {
+            chat: None,
+            announcement_reply: true,
+            announcement_parent: None,
+            id: "post".into(),
+            sender: row.message.sender.clone(),
+            sender_name: None,
+            summary: String::new(),
+            labelled: None,
+            mentions: Vec::new(),
+        });
+        assert!(!offers_select(&row));
     }
 
     /// Rows whose menus between them show every entry a list row can: our
@@ -17661,6 +17945,9 @@ mod reaction_tests {
             palette: Palette::dark(),
             locale: app.locale,
             chat: &chat,
+            announcements: None,
+            reply_popup: false,
+            announcement_chat: false,
             me: None,
             auto_download: app.settings.auto_download,
             history_prefetch: false,
