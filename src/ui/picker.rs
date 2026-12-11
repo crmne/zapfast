@@ -690,6 +690,46 @@ fn category_tabs(
     );
 }
 
+/// The category a click on its tab chose, which stays the current one
+/// until the grid is scrolled away from where that jump left it. The last
+/// categories never reach the top of the grid, since the list ends first,
+/// so the scroll position alone would keep naming an earlier one.
+fn chosen_category(
+    ui: &egui::Ui,
+    scroll_salt: &str,
+    jump: Option<&'static str>,
+    reset: bool,
+    offset: f32,
+) -> Option<&'static str> {
+    let id = egui::Id::unique(("emoji-chosen", scroll_salt));
+    let previous = ui
+        .ctx()
+        .data(|data| data.get_temp::<(&'static str, Option<f32>)>(id));
+    if jump.is_some() {
+        // Show the tab as current on the next frame, not the next input.
+        ui.ctx().request_repaint();
+    }
+    let chosen = match (jump, previous) {
+        (Some(label), _) => Some((label, None)),
+        _ if reset => None,
+        // The frame after the jump: note where the grid landed.
+        (None, Some((label, None))) => Some((label, Some(offset))),
+        (None, Some((label, Some(landed)))) if (landed - offset).abs() < 1.0 => {
+            Some((label, Some(landed)))
+        }
+        _ => None,
+    };
+    ui.ctx().data_mut(|data| match chosen {
+        Some(chosen) => {
+            data.insert_temp(id, chosen);
+        }
+        None => {
+            data.remove::<(&'static str, Option<f32>)>(id);
+        }
+    });
+    chosen.map(|(label, _)| label)
+}
+
 fn visible_category(ui: &egui::Ui, scroll_salt: &str, query: &str) -> Option<&'static str> {
     if !query.trim().is_empty() {
         return None;
@@ -827,7 +867,7 @@ fn emoji_grid(
     let offset = egui::scroll_area::State::load(ui.ctx(), scroll_id)
         .map_or(0.0, |state| state.clamped_offset().y);
     let visible_index = (offset / row_height).floor() as usize;
-    let visible_label = rows
+    let scrolled_to = rows
         .iter()
         .take(visible_index.saturating_add(1).min(rows.len()))
         .rev()
@@ -835,6 +875,9 @@ fn emoji_grid(
             Row::Header(label) => Some(*label),
             Row::Emoji { .. } => None,
         });
+    let visible_label =
+        chosen_category(ui, scroll_salt, jump, newly_opened || query_changed, offset)
+            .or(scrolled_to);
     ui.ctx().data_mut(|data| {
         data.insert_temp(
             egui::Id::unique(("emoji-visible", scroll_salt)),
@@ -913,6 +956,37 @@ fn emoji_grid(
 #[cfg(test)]
 mod emoji_tests {
     use super::*;
+
+    /// A clicked tab stays current where the grid's end stops the scroll
+    /// short of its header, and gives way once the grid is scrolled.
+    #[test]
+    fn a_clicked_category_stays_current_until_the_grid_scrolls() {
+        let ctx = egui::Context::default();
+        let mut seen = Vec::new();
+        let mut frame = |jump: Option<&'static str>, reset: bool, offset: f32| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                seen.push(chosen_category(ui, "grid", jump, reset, offset));
+            });
+            output.textures_delta.clear();
+        };
+        frame(Some("Flags"), false, 100.0);
+        frame(None, false, 900.0);
+        frame(None, false, 900.0);
+        frame(None, false, 860.0);
+        frame(Some("Symbols"), false, 860.0);
+        frame(None, true, 0.0);
+        assert_eq!(
+            seen,
+            [
+                Some("Flags"),
+                Some("Flags"),
+                Some("Flags"),
+                None,
+                Some("Symbols"),
+                None
+            ]
+        );
+    }
 
     /// The pictures queued as a picker opens are what its first frame shows:
     /// the category tabs, then the recent emoji, then the first group.
