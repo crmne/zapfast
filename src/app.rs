@@ -5724,10 +5724,16 @@ impl App {
             return;
         };
         let conversation = self.conversations.get(chat.as_str());
+        let announcements = self
+            .chat(&chat)
+            .is_some_and(|chat| self.is_community_announcements(chat));
         let selectable = |id: &str| {
             conversation
                 .and_then(|conversation| conversation.message(id))
-                .is_some_and(|message| can_select(&message.content))
+                .is_some_and(|message| {
+                    can_select(&message.content)
+                        && (!announcements || message.announcement_parent().is_none())
+                })
         };
         let ids: Vec<String> = ids.into_iter().filter(|id| selectable(id)).collect();
         let anchor_gone = self
@@ -21769,6 +21775,51 @@ mod tests {
         app.handle_events();
         assert_eq!(app.selection, Some((chat.into(), Vec::new())));
         assert!(app.conversations[chat].message("kept").is_none());
+    }
+
+    #[test]
+    fn selection_drops_replies_hidden_by_late_announcement_metadata() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let chat = "announcements@g.us";
+        let mut group = Chat::new(chat.into(), "Test group".into());
+        app.chats.push(group.clone());
+        app.open_chat = Some(chat.into());
+
+        let mut reply = message(chat, "reply", 2);
+        reply.quoted = Some(crate::model::Quoted {
+            chat: None,
+            announcement_reply: true,
+            announcement_parent: None,
+            id: "post".into(),
+            sender: reply.sender.clone(),
+            sender_name: None,
+            summary: String::new(),
+            labelled: None,
+            mentions: Vec::new(),
+        });
+        app.conversations.entry(chat.into()).or_default().merge(
+            vec![message(chat, "post", 1), reply, message(chat, "visible", 3)],
+            false,
+        );
+        app.apply(Action::SelectMessage("reply".into()), &ctx);
+        app.apply(
+            Action::SweepMessages {
+                anchor: "visible".into(),
+                to: "reply".into(),
+            },
+            &ctx,
+        );
+        assert_eq!(
+            app.selection,
+            Some((chat.into(), vec!["reply".into(), "visible".into()]))
+        );
+
+        group.is_default_sub_group = true;
+        app.apply_backend_event(Event::Chats(vec![group]), true);
+        assert_eq!(app.selection, Some((chat.into(), vec!["visible".into()])));
+        assert_eq!(app.selection_anchor.as_deref(), Some("visible"));
+        assert!(app.sweep.as_ref().unwrap().base.is_empty());
     }
 
     #[test]
