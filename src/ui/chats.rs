@@ -2218,8 +2218,8 @@ pub(crate) mod row_layout {
     /// The room right of the time and the badges.
     pub const RIGHT_INSET: f32 = 14.0;
     /// The top of the name, and of the line under it.
-    pub const NAME_TOP: f32 = 20.0;
-    pub const LINE_TOP: f32 = 47.0;
+    pub const NAME_TOP: f32 = 17.0;
+    pub const LINE_TOP: f32 = 44.0;
     /// The name's and the line's sizes, and the time's.
     pub const NAME_SIZE: f32 = 16.5;
     pub const LINE_SIZE: f32 = 14.0;
