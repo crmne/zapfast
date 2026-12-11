@@ -60,7 +60,7 @@ impl Tone {
         }
     }
 
-    /// The sound as mono samples at [`RATE`], peaking at [`PEAK`].
+    /// The sound as mono samples at 44.1 kHz, peaking just under full scale.
     pub fn samples(self) -> Vec<f32> {
         let mut out = Vec::new();
         match self {
