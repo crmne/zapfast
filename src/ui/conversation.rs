@@ -612,6 +612,8 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                         );
                     })
                     .response;
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(header_avatar_id(), avatar));
                 if palette.vibrant() && text.is_positive() {
                     // A lone name gets Apple's roomier padding.
                     let padding = vec2(
@@ -986,6 +988,11 @@ pub(crate) fn back_button_id() -> egui::Id {
 /// Where the conversation header's row was laid out, for layout tests.
 pub(crate) fn header_row_id() -> egui::Id {
     egui::Id::unique("conversation-header-row")
+}
+
+/// Where the conversation header's avatar was laid out, for layout tests.
+pub(crate) fn header_avatar_id() -> egui::Id {
+    egui::Id::unique("conversation-header-avatar")
 }
 
 /// What the header says of `names` doing `activity` in a group. Filled in

@@ -229,7 +229,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
             // would show both.
             let rect = ui.max_rect();
             let (bar, rest) = rect.split_top_bottom_at_y(rect.top() + theme::TOP_BAR_HEIGHT);
-            ui.painter().rect_filled(bar, 0.0, palette.sidebar());
+            // A narrow window's list fills the window, opaque.
+            let color = if super::narrow(ui.ctx()) {
+                palette.panel
+            } else {
+                palette.sidebar()
+            };
+            ui.painter().rect_filled(bar, 0.0, color);
             ui.painter().rect_filled(rest, 0.0, palette.rail());
         }
         // GNOME's left caption buttons keep the clearance measured for them.

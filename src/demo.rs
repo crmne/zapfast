@@ -29295,13 +29295,14 @@ mod rail_tests {
         for _ in 0..3 {
             frame_at(&mut app, &ctx, size, Vec::new());
         }
-        let header = conversation_header(&ctx).expect("the open chat's header");
+        let avatar = recorded(&ctx, crate::ui::conversation::header_avatar_id())
+            .expect("the open chat's avatar");
         let lights = crate::theme::traffic_light_inset(&ctx);
         assert!(lights > 0.0);
-        let start = header.left() + crate::ui::rail::lights_past(&ctx, 0.0);
         assert!(
-            (start - lights).abs() < 0.5,
-            "the header's content starts at {start}, the lights' footprint ends at {lights}"
+            (avatar.left() - lights).abs() < 0.5,
+            "the avatar starts at {}, the lights' footprint ends at {lights}",
+            avatar.left()
         );
     }
 
