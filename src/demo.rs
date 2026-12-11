@@ -28983,6 +28983,72 @@ mod call_preview_tests {
             "the peer's picture keeps the shape a portrait phone sends"
         );
     }
+
+    /// The texture coordinates each camera picture on the call screen is
+    /// painted with, by its texture.
+    fn painted(app: &mut App) -> HashMap<egui::TextureId, egui::Rect> {
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        super::tests::render(app, &ctx);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1180.0, 780.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let ctx = ui.ctx().clone();
+                app.background_frame(&ctx);
+                app.frame_ui(ui);
+            },
+        );
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(shape) => shape
+                    .brush
+                    .as_ref()
+                    .map(|brush| (brush.fill_texture_id, brush.uv)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Our own camera shows us as a mirror does, and nobody else's picture
+    /// is turned.
+    #[test]
+    fn a_call_mirrors_our_own_picture_and_no_one_elses() {
+        let mut screen = app();
+        call_sample(&mut screen, false, true);
+        let pictures = painted(&mut screen);
+        let ours = screen.call_local_texture.as_ref().expect("our picture");
+        let theirs = screen.call_remote_texture.as_ref().expect("their picture");
+        let (ours, theirs) = (pictures[&ours.texture.id()], pictures[&theirs.texture.id()]);
+        assert_eq!(
+            (ours.left(), ours.right()),
+            (1.0, 0.0),
+            "left and right swap: {ours:?}"
+        );
+        assert_eq!((ours.top(), ours.bottom()), (0.0, 1.0), "upright: {ours:?}");
+        assert!(theirs.left() < theirs.right(), "as sent: {theirs:?}");
+
+        let mut screen = app();
+        group_call_sample(&mut screen, false, true);
+        let pictures = painted(&mut screen);
+        let ours = screen.call_local_texture.as_ref().expect("our tile");
+        let ours = pictures[&ours.texture.id()];
+        assert!(ours.left() > ours.right(), "our tile mirrors: {ours:?}");
+        assert!(ours.top() < ours.bottom(), "and stays upright: {ours:?}");
+        assert!(!screen.call_member_textures.is_empty());
+        for (id, kept) in &screen.call_member_textures {
+            let uv = pictures[&kept.texture.id()];
+            assert!(uv.left() < uv.right(), "{id} as sent: {uv:?}");
+        }
+    }
 }
 
 /// The navigation rail beside the chat list, and the Calls tab beside the
