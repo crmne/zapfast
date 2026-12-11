@@ -565,7 +565,7 @@ fn drop_target(app: &mut App, ctx: &egui::Context) {
         .show(ctx, |ui| {
             Frame::new()
                 .fill(palette.overlay)
-                .stroke(Stroke::new(2.0, palette.accent))
+                .stroke(palette.decor(Stroke::new(2.0, palette.accent)))
                 .corner_radius(CornerRadius::same(theme::RADIUS + 4))
                 .inner_margin(Margin::symmetric(28, 20))
                 .show(ui, |ui| {

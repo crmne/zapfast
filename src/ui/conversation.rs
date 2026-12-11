@@ -1275,7 +1275,7 @@ fn emoji_suggestions(app: &mut App, ui: &mut egui::Ui, field: egui::Id) {
                 ui.painter().rect_stroke(
                     rect,
                     SUGGESTION_ROW_RADIUS,
-                    Stroke::new(1.0, palette.accent),
+                    palette.decor(Stroke::new(1.0, palette.accent)),
                     egui::StrokeKind::Inside,
                 );
             } else if response.hovered() {
@@ -7448,11 +7448,19 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
             .add(shadow.as_shape(rect, CornerRadius::from(rect.height() / 2.0)));
         ui.painter()
             .rect_filled(rect, rect.height() / 2.0, palette.overlay);
+        // A borderless palette marks our own reaction with a tint instead.
+        if mine && palette.borderless {
+            ui.painter().rect_filled(
+                rect,
+                rect.height() / 2.0,
+                palette.accent.gamma_multiply(0.3),
+            );
+        }
         ui.painter().rect_stroke(
             rect,
             rect.height() / 2.0,
             if mine {
-                Stroke::new(1.0, palette.accent)
+                palette.decor(Stroke::new(1.0, palette.accent))
             } else {
                 palette.decor(Stroke::new(1.0, palette.chat))
             },
@@ -7642,10 +7650,14 @@ fn summary_chip(
         if ours {
             ui.painter()
                 .rect_filled(rect, radius, palette.surface_active);
+            if palette.borderless {
+                ui.painter()
+                    .rect_filled(rect, radius, palette.accent.gamma_multiply(0.3));
+            }
             ui.painter().rect_stroke(
                 rect,
                 radius,
-                Stroke::new(1.5, palette.accent),
+                palette.decor(Stroke::new(1.5, palette.accent)),
                 egui::StrokeKind::Inside,
             );
         } else if enabled && response.hovered() {
@@ -7963,10 +7975,17 @@ fn context_menu(
                 if chosen {
                     ui.painter()
                         .circle_filled(rect.center(), 17.0, palette.surface_active);
+                    if palette.borderless {
+                        ui.painter().circle_filled(
+                            rect.center(),
+                            17.0,
+                            palette.accent.gamma_multiply(0.3),
+                        );
+                    }
                     ui.painter().circle_stroke(
                         rect.center(),
                         16.0,
-                        Stroke::new(1.5, palette.accent),
+                        palette.decor(Stroke::new(1.5, palette.accent)),
                     );
                 } else if response.hovered() {
                     ui.painter()
