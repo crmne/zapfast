@@ -2964,6 +2964,7 @@ fn loose_picture(message: &Message) -> bool {
         &message.content,
         Content::Image { caption: None, media, .. } if media.album.is_none()
     ) && message.quote().is_none()
+        && message.announcement_parent().is_none()
 }
 
 /// The run of at least [`LOOSE_ALBUM_MIN`] loose pictures holding `index`:
@@ -13554,6 +13555,32 @@ END:VCARD"
         }
         assert!(album_run(&messages, 0).is_none());
         assert_eq!(row_starts(&messages, false, None).len(), 5);
+    }
+
+    #[test]
+    fn announcement_photo_replies_do_not_hide_the_next_post_in_an_album() {
+        let mut messages: Vec<_> = ["reply-one", "reply-two", "reply-three", "post"]
+            .iter()
+            .map(|id| album_picture(id, None, "alice"))
+            .collect();
+        let parent = crate::model::Quoted {
+            chat: None,
+            announcement_reply: true,
+            announcement_parent: None,
+            id: "earlier-post".into(),
+            sender: "alice".into(),
+            sender_name: None,
+            summary: String::new(),
+            labelled: None,
+            mentions: Vec::new(),
+        };
+        for reply in &mut messages[..3] {
+            reply.quoted = Some(parent.clone());
+        }
+
+        let replies = AnnouncementReplies::new(&messages);
+        assert_eq!(row_starts(&messages, false, Some(&replies)), [3]);
+        assert!(album_run(&messages, 3).is_none());
     }
 
     /// A pause between batches of loose pictures keeps them apart (#1068),

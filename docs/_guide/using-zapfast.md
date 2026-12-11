@@ -1098,7 +1098,8 @@ account's archive; the refresh button in the list's header reads them again.
 - Announcements appear in the centre of the chat with more room for pictures
   and captions. Click the reply count below a post to read its replies in a
   popup, or reach the count with Tab and press Enter. If the original post is
-  unavailable, **Earlier announcement** opens the replies you have.
+  unavailable, **Earlier announcement** opens the replies you have. Home and
+  the page keys scroll the transcript when it contains only these controls.
 - In a group or Announcements chat of a community, the **Community** button
   in the chat's header switches between its groups or opens the community,
   and **Group info** (or **Community info**) shows a **Community** card.

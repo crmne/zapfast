@@ -10557,6 +10557,18 @@ impl App {
                     .map(|index| crate::ui::conversation::row_of(&starts, index))
                     .or(starts.len().checked_sub(1));
                 let Some(row) = crate::ui::list_nav::step(current, starts.len(), step) else {
+                    // Earlier announcement controls have no cursor rows. Keep
+                    // the transcript scrollable while these are all it shows.
+                    if replies.is_some() && !messages.is_empty() {
+                        let scroll = match step {
+                            Step::First => Scroll::Top,
+                            Step::Last => Scroll::Bottom,
+                            Step::PageUp(_) => Scroll::PageUp,
+                            Step::PageDown(_) => Scroll::PageDown,
+                            Step::Previous | Step::Next => return,
+                        };
+                        self.apply(Action::ScrollPage(scroll), ctx);
+                    }
                     return;
                 };
                 let id = messages[starts[row]].id.clone();

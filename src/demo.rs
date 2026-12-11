@@ -12670,6 +12670,45 @@ mod tests {
     }
 
     #[test]
+    fn page_keys_scroll_when_only_earlier_announcement_replies_are_loaded() {
+        use egui::{Key, Modifiers};
+
+        let chat = SAMPLES[6].id;
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("community-announcements"));
+        let messages = &mut app.conversations.get_mut(chat).unwrap().messages;
+        let template = messages[1].clone();
+        *messages = (0..80)
+            .map(|index| {
+                let mut reply = template.clone();
+                reply.id = format!("reply-{index}");
+                reply.quoted.as_mut().unwrap().id = format!("earlier-{index}");
+                reply.timestamp += index;
+                reply
+            })
+            .collect();
+
+        app.actions.push(crate::model::Action::ScrollToBottom);
+        render(&mut app, &ctx);
+        let (bottom, viewport_height) = scroll_metrics(&ctx, chat);
+        assert!(bottom > viewport_height);
+        let list = crate::ui::conversation::messages_list_id(chat);
+        ctx.memory_mut(|memory| memory.request_focus(list));
+
+        press_key(&mut app, &ctx, Key::PageUp, Modifiers::NONE);
+        settle_key_scroll(&mut app, &ctx);
+        let (middle, _) = scroll_metrics(&ctx, chat);
+        assert!(middle > 1.0 && middle < bottom);
+        assert!(ctx.memory(|memory| memory.has_focus(list)));
+
+        press_key(&mut app, &ctx, Key::Home, Modifiers::NONE);
+        settle_key_scroll(&mut app, &ctx);
+        assert!(scroll_metrics(&ctx, chat).0 <= 1.0);
+    }
+
+    #[test]
     fn announcement_cards_fit_a_square_photo_and_short_text() {
         let chat = SAMPLES[6].id;
         let mut app = app();

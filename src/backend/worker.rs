@@ -7473,11 +7473,11 @@ impl Worker {
                 // What the info panel listed for this row before it lands,
                 // so a change to its pictures, documents or links is told.
                 let before = existing.as_ref().map(|existing| existing.content.clone());
-                if let Some(existing) = existing {
+                if let Some(existing) = &existing {
                     existed = true;
                     row.content.keep_local_paths(&existing.content);
-                    keep_live_location_notice(&mut row.content, &existing);
-                    keep_announcement_quote(&mut row, &existing);
+                    keep_live_location_notice(&mut row.content, existing);
+                    keep_announcement_quote(&mut row, existing);
                     // A repeated original must not undo a later edit or revoke.
                     if (existing.edited && !row.edited)
                         || matches!(existing.content, Content::Revoked)
@@ -7485,9 +7485,9 @@ impl Worker {
                         row.content = existing.content.clone();
                         row.edited = existing.edited;
                         if !learned_reply {
-                            row.quoted = existing.quoted;
+                            row.quoted.clone_from(&existing.quoted);
                         }
-                        row.mentions = existing.mentions;
+                        row.mentions.clone_from(&existing.mentions);
                         row.thumbnail = existing.thumbnail.clone();
                         keep_raw = true;
                     }
@@ -7496,6 +7496,12 @@ impl Worker {
                         (Content::LiveLocation { .. }, Content::LiveLocation { .. })
                     ) && existing.content != row.content;
                 }
+                // The archive retains the stored quote when this replay
+                // omits it. Publish only a quote the insert can change.
+                let quote_changed = row.quoted.is_some()
+                    && existing
+                        .as_ref()
+                        .is_some_and(|stored| stored.quoted != row.quoted);
                 if let Err(error) = self
                     .archive
                     .insert_message(&row, (!keep_raw).then_some(raw.as_slice()))
@@ -7503,7 +7509,7 @@ impl Worker {
                     failed += 1;
                     log::warn!("could not store a history message: {error}");
                 } else {
-                    if live_location_changed || status_advanced || learned_reply {
+                    if live_location_changed || status_advanced || quote_changed {
                         self.emit_message(&id, &row.id);
                     }
                     self.retire_local_call_twins(&row);
@@ -23630,9 +23636,7 @@ mod receipt_tests {
         context
     }
 
-    #[test]
-    fn announcement_thread_metadata_is_distinct_from_a_group_quote() {
-        let chat = "12345@g.us";
+    fn announcement_body_quote() -> wa::Message {
         let mut quote = wa::ContextInfo::default();
         quote.stanza_id = Some("ordinary-quote".into());
         quote.participant = Some(PEER.into());
@@ -23641,8 +23645,15 @@ mod receipt_tests {
         text.text = Some("I'll be there".into());
         text.context_info = MessageField::some(quote);
         let mut body = wa::Message::default();
-        body.message_context_info = MessageField::some(announcement_thread_context(chat));
         body.extended_text_message = MessageField::some(text);
+        body
+    }
+
+    #[test]
+    fn announcement_thread_metadata_is_distinct_from_a_group_quote() {
+        let chat = "12345@g.us";
+        let mut body = announcement_body_quote();
+        body.message_context_info = MessageField::some(announcement_thread_context(chat));
 
         let mut conversation = wa::Conversation::default();
         conversation.id = chat.into();
@@ -23707,6 +23718,34 @@ mod receipt_tests {
             stored.push(reply);
         }
         assert_eq!(stored[0], stored[1]);
+    }
+
+    #[test]
+    fn replaying_an_announcement_reply_publishes_a_restored_body_quote_once() {
+        let chat = "12345@g.us";
+        let (mut worker, events, _, _) = worker();
+        let entry = |body| history_entry(chat, "reply", false, Some(PEER), body, Vec::new(), None);
+
+        let mut threaded = wa::Message::text("I'll be there");
+        threaded.message_context_info = MessageField::some(announcement_thread_context(chat));
+        file_history_entries_for(&mut worker, chat, vec![entry(threaded)]);
+        let stored = worker.archive.message(chat, "reply").unwrap().unwrap();
+        assert_eq!(stored.announcement_parent(), Some("parent"));
+        assert!(stored.quote().is_none());
+        events.try_iter().for_each(drop);
+
+        let replay = entry(announcement_body_quote());
+        file_history_entries_for(&mut worker, chat, vec![replay.clone()]);
+        assert!(events.try_iter().any(|event| matches!(event,
+            Event::MessageUpdated(row) if row.id == "reply"
+                && row.announcement_parent() == Some("parent")
+                && row.quote().is_some_and(|quote| quote.id == "ordinary-quote")
+        )));
+
+        file_history_entries_for(&mut worker, chat, vec![replay]);
+        assert!(!events.try_iter().any(|event| matches!(event,
+            Event::MessageUpdated(row) if row.id == "reply"
+        )));
     }
 
     /// A pin for everyone of the message "target".
