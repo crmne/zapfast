@@ -5,7 +5,7 @@
 //! room, the list steps aside. In the narrow window mode it is a page of its
 //! own over the chat, with Back.
 
-use egui::{Align, Align2, Color32, CornerRadius, Frame, Margin, Rect, Sense, Stroke, Vec2};
+use egui::{Align, Align2, Color32, CornerRadius, Frame, Margin, Rect, Sense, Vec2};
 use egui::{pos2, vec2};
 
 use crate::app::{App, InfoFocus};
@@ -212,7 +212,7 @@ fn header(
         ui.painter().rect_filled(
             Rect::from_x_y_ranges(ui.max_rect().x_range(), (bottom - 1.0)..=bottom),
             0.0,
-            palette.outline,
+            palette.hairline(),
         );
     }
 }
@@ -1416,11 +1416,8 @@ fn media_view(app: &mut App, ui: &mut egui::Ui, chat: &str, tab: MediaTab, overl
                 }
             });
         });
-    ui.painter().hline(
-        ui.max_rect().x_range(),
-        ui.cursor().top(),
-        Stroke::new(1.0, palette.outline),
-    );
+    ui.painter()
+        .hline(ui.max_rect().x_range(), ui.cursor().top(), palette.edge());
     match shown {
         Some(media) => {
             let cut = match tab {
@@ -1747,7 +1744,7 @@ fn item_row(
         ui.painter().hline(
             left..=rect.right() - MARGIN,
             rect.bottom() - 0.5,
-            Stroke::new(1.0, palette.outline),
+            palette.edge(),
         );
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)

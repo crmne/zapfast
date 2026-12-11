@@ -127,7 +127,7 @@ pub fn paint_card_badge(
     painter.rect_stroke(
         pill,
         PILL_HEIGHT / 2.0,
-        Stroke::new(1.0, color.gamma_multiply(0.38)),
+        palette.decor(Stroke::new(1.0, color.gamma_multiply(0.38))),
         egui::StrokeKind::Inside,
     );
     text.paint(
@@ -210,7 +210,7 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
                     ui.painter().hline(
                         (rect.left() + row_layout::TEXT_LEFT)..=rect.right(),
                         rect.center().y,
-                        Stroke::new(1.0, palette.outline),
+                        palette.edge(),
                     );
                 }
                 community_rows(app, ui, community, &needle, &mut stop_index);
@@ -660,7 +660,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, community: &CommunityInfo, subtitle:
         ui.painter().rect_filled(
             Rect::from_x_y_ranges(rect.x_range(), (rect.bottom() - 1.0)..=rect.bottom()),
             0.0,
-            palette.outline,
+            palette.hairline(),
         );
     }
     close
@@ -757,7 +757,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         ui.add_space(SECTION_GAP);
                         Frame::new()
                             .fill(palette.surface)
-                            .stroke(Stroke::new(1.0, palette.outline))
+                            .stroke(palette.edge())
                             .corner_radius(CornerRadius::same(10))
                             .inner_margin(Margin::symmetric(14, 12))
                             .show(ui, |ui| {
@@ -1135,7 +1135,7 @@ pub fn info_section(
     );
     Frame::new()
         .fill(palette.surface)
-        .stroke(Stroke::new(1.0, palette.outline))
+        .stroke(palette.edge())
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(10, 10))
         .show(ui, |ui| {

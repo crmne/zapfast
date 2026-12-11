@@ -1646,6 +1646,7 @@ impl App {
             .unwrap_or_else(|| match settings.theme {
                 ThemeChoice::Light => Palette::light(),
                 ThemeChoice::Messages => Palette::messages(),
+                ThemeChoice::Amoled => Palette::amoled(),
                 _ => Palette::dark(),
             });
         let locale = crate::i18n::resolve(settings.interface_language);
@@ -8001,7 +8002,7 @@ impl App {
     fn apply_theme(&mut self, ctx: &egui::Context) {
         let preference = self.settings.cached_palette().map_or_else(
             || match self.settings.theme {
-                ThemeChoice::Dark => egui::ThemePreference::Dark,
+                ThemeChoice::Dark | ThemeChoice::Amoled => egui::ThemePreference::Dark,
                 ThemeChoice::Light => egui::ThemePreference::Light,
                 // Messages follows the system's appearance, as Messages does.
                 ThemeChoice::System | ThemeChoice::Messages => egui::ThemePreference::System,
@@ -8054,6 +8055,8 @@ impl App {
                 } else {
                     Palette::messages_light()
                 }
+            } else if self.settings.theme == ThemeChoice::Amoled {
+                Palette::amoled()
             } else if dark {
                 Palette::dark()
             } else {

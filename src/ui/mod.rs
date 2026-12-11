@@ -362,7 +362,7 @@ fn central_frame(app: &App) -> Frame {
         } else {
             egui::Color32::from_rgba_unmultiplied(10, 10, 10, 32)
         };
-        Stroke::new(1.0, color)
+        app.palette.decor(Stroke::new(1.0, color))
     } else {
         Stroke::NONE
     };
@@ -512,7 +512,9 @@ fn focus_ring(app: &App, ctx: &egui::Context) {
     if custom.is_none() && list_nav::is_outline_only(ctx, response.id) {
         return;
     }
-    if !keyboard && !ctx.text_edit_focused() {
+    // A borderless palette rings only what the keyboard reached; a field
+    // shows it is active by its caret.
+    if !keyboard && (!ctx.text_edit_focused() || app.palette.borderless) {
         return;
     }
     let rect = custom.map_or(response.rect, |outline| outline.rect);
@@ -747,7 +749,7 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
                 ui.set_opacity(alpha);
                 Frame::new()
                     .fill(palette.overlay)
-                    .stroke(Stroke::new(1.0, palette.outline))
+                    .stroke(palette.edge())
                     .corner_radius(CornerRadius::same(theme::RADIUS))
                     .inner_margin(Margin::symmetric(14, 10))
                     .shadow(palette.float_shadow())
@@ -918,7 +920,7 @@ fn title_strip(app: &App, ui: &mut egui::Ui) {
                     egui::pos2(rect.right(), rect.bottom()),
                 ),
                 0.0,
-                palette.outline,
+                palette.hairline(),
             );
         });
 }

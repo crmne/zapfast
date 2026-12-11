@@ -1,6 +1,6 @@
 //! Phone linking with a QR code or pairing code.
 
-use egui::{Align, CornerRadius, Frame, Layout, Margin, Stroke, Vec2};
+use egui::{Align, CornerRadius, Frame, Layout, Margin, Vec2};
 
 use crate::app::App;
 use crate::backend::LinkStatus;
@@ -52,7 +52,7 @@ pub(super) fn card(
             );
             let shown = Frame::new()
                 .fill(palette.panel)
-                .stroke(Stroke::new(1.0, palette.outline))
+                .stroke(palette.edge())
                 .corner_radius(CornerRadius::same(theme::RADIUS + 8))
                 .inner_margin(Margin::same(32))
                 .shadow(egui::epaint::Shadow {

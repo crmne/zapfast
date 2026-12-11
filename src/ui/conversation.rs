@@ -412,12 +412,7 @@ fn glass(palette: &Palette, rect: Rect, radius: f32) -> egui::Shape {
     let radius = CornerRadius::from(radius);
     egui::Shape::Vec(vec![
         egui::Shape::rect_filled(rect, radius, palette.vibrant_pill(palette.chat)),
-        egui::Shape::rect_stroke(
-            rect,
-            radius,
-            Stroke::new(1.0, palette.text.gamma_multiply(0.08)),
-            egui::StrokeKind::Inside,
-        ),
+        egui::Shape::rect_stroke(rect, radius, palette.glass_edge(), egui::StrokeKind::Inside),
     ])
 }
 
@@ -7456,7 +7451,11 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
         ui.painter().rect_stroke(
             rect,
             rect.height() / 2.0,
-            Stroke::new(1.0, if mine { palette.accent } else { palette.chat }),
+            if mine {
+                Stroke::new(1.0, palette.accent)
+            } else {
+                palette.decor(Stroke::new(1.0, palette.chat))
+            },
             egui::StrokeKind::Inside,
         );
         line.paint(ui, rect.center() - line.size() / 2.0, palette.text);
@@ -8011,7 +8010,7 @@ fn context_menu(
                     },
                 );
                 ui.painter()
-                    .circle_stroke(rect.center(), 16.0, Stroke::new(1.0, palette.outline));
+                    .circle_stroke(rect.center(), 16.0, palette.edge());
                 theme::paint_icon(ui, Icon::Plus, rect, 16.0, palette.secondary);
             }
             if response
@@ -9630,7 +9629,7 @@ fn carousel_arrow(
                 if response.has_focus() {
                     palette.link
                 } else {
-                    palette.outline
+                    palette.hairline()
                 },
             ),
         );
@@ -10334,7 +10333,7 @@ fn interactive_buttons(
             ui.painter().hline(
                 row_rect.x_range(),
                 rect.top(),
-                Stroke::new(1.0, palette.secondary.gamma_multiply(0.2)),
+                palette.decor(Stroke::new(1.0, palette.secondary.gamma_multiply(0.2))),
             );
             if response.has_focus() {
                 ui.painter().rect_stroke(
@@ -12702,6 +12701,8 @@ fn select_box(ui: &egui::Ui, palette: &Palette, rect: Rect, checked: bool) {
     if checked {
         ui.painter().rect_filled(rect, 4.0, palette.accent);
         theme::paint_icon(ui, Icon::Check, rect, 14.0, palette.on_accent);
+    } else if palette.borderless {
+        ui.painter().rect_filled(rect, 4.0, palette.surface_active);
     } else {
         ui.painter().rect_stroke(
             rect,

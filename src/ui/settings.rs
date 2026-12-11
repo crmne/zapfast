@@ -1140,7 +1140,9 @@ fn theme_picker(ui: &mut egui::Ui, app: &mut App) {
         let response = egui::ComboBox::from_id_salt("appearance_theme")
             .selected_text(" ")
             .width(200.0_f32.min(ui.available_width()))
-            .height(320.0)
+            // Tall enough for the built-in choices and the first palettes
+            // without scrolling.
+            .height(354.0)
             .show_ui(ui, |ui| {
                 for &choice in ThemeChoice::ALL {
                     if theme_option(
@@ -1424,7 +1426,7 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
                     pos2(divider_x, divider_top),
                     pos2(divider_x, divider_top + body_height),
                 ],
-                Stroke::new(1.0, palette.outline),
+                palette.edge(),
             );
         },
     );
@@ -1493,7 +1495,7 @@ fn wallpaper_color_button(
             Stroke::new(4.0, fill.gamma_multiply(0.5))
         } else if color == WallpaperColor::Theme {
             // Otherwise the swatch vanishes into a panel of the same colour.
-            Stroke::new(1.0, palette.outline)
+            palette.edge()
         } else {
             Stroke::NONE
         })
@@ -1654,7 +1656,7 @@ fn section(
     ui.add_space(8.0);
     Frame::new()
         .fill(theme::blend(palette.panel, palette.surface, 0.5))
-        .stroke(Stroke::new(1.0, palette.outline))
+        .stroke(palette.edge())
         .corner_radius(CornerRadius::same(theme::RADIUS + 2))
         // Every row ends with its own gap, so the bottom margin is smaller.
         .inner_margin(Margin {

@@ -1004,11 +1004,8 @@ fn next_with_letter(letters: &[Option<char>], from: Option<usize>, typed: char) 
 
 pub fn menu_separator(ui: &mut Ui, palette: &Palette) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover());
-    ui.painter().hline(
-        rect.x_range().shrink(6.0),
-        rect.center().y,
-        Stroke::new(1.0, palette.outline),
-    );
+    ui.painter()
+        .hline(rect.x_range().shrink(6.0), rect.center().y, palette.edge());
 }
 
 /// Shows `frame` raised like a message bubble: the same soft lift shadow
@@ -1028,7 +1025,7 @@ pub fn raised<R>(
 pub fn menu_frame(palette: &Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(palette.overlay)
-        .stroke(Stroke::new(1.0, palette.outline))
+        .stroke(palette.edge())
         .corner_radius(CornerRadius::same(theme::RADIUS))
         .inner_margin(egui::Margin::same(6))
         .shadow(palette.float_shadow())
@@ -1440,7 +1437,7 @@ pub fn paint_shadow_below(ui: &Ui, palette: &Palette, left: f32, right: f32, edg
     ui.painter().rect_filled(
         Rect::from_min_max(pos2(left, edge - 1.0), pos2(right, edge)),
         0.0,
-        palette.outline,
+        palette.hairline(),
     );
     let rect = Rect::from_min_max(pos2(left, edge), pos2(right, edge + SHADOW_REACH));
     ui.painter()
@@ -1458,7 +1455,7 @@ pub fn paint_edge_beside(ui: &Ui, palette: &Palette, panel: Rect) {
             pos2(panel.right(), panel.bottom()),
         ),
         0.0,
-        palette.outline,
+        palette.hairline(),
     );
 }
 
@@ -1772,15 +1769,24 @@ fn dotted_chip(
             } else {
                 (palette.surface, palette.surface_active)
             };
-            if response.hovered() {
-                ui.painter().rect_filled(rect, radius, hover);
+            if palette.borderless {
+                let fill = if response.hovered() {
+                    palette.surface_hover
+                } else {
+                    palette.surface
+                };
+                ui.painter().rect_filled(rect, radius, fill);
+            } else {
+                if response.hovered() {
+                    ui.painter().rect_filled(rect, radius, hover);
+                }
+                ui.painter().rect_stroke(
+                    rect,
+                    radius,
+                    Stroke::new(1.0, edge),
+                    egui::StrokeKind::Inside,
+                );
             }
-            ui.painter().rect_stroke(
-                rect,
-                radius,
-                Stroke::new(1.0, edge),
-                egui::StrokeKind::Inside,
-            );
         }
         if let Some(dot) = dot {
             ui.painter()

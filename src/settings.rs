@@ -36,13 +36,21 @@ pub enum ThemeChoice {
     /// macOS's greys, light or dark as the system is, with bubbles shaped as
     /// Messages draws them.
     Messages,
+    /// True black for OLED screens, with no borders: always dark.
+    Amoled,
 }
 
 impl ThemeChoice {
     /// The choices Settings offers, on every platform. Messages shows the
     /// desktop through its window where the platform can, and is opaque in
     /// its own colours elsewhere (see [`crate::backdrop`]).
-    pub const ALL: &[ThemeChoice] = &[Self::System, Self::Light, Self::Dark, Self::Messages];
+    pub const ALL: &[ThemeChoice] = &[
+        Self::System,
+        Self::Light,
+        Self::Dark,
+        Self::Messages,
+        Self::Amoled,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -50,17 +58,19 @@ impl ThemeChoice {
             Self::Light => "Light",
             Self::System => "Follow system",
             Self::Messages => "Messages",
+            Self::Amoled => "AMOLED",
         }
     }
 
-    /// The choice's name in the interface's language. "Messages" is the
-    /// theme's own name, and stays.
+    /// The choice's name in the interface's language. "Messages" and
+    /// "AMOLED" are the themes' own names, and stay.
     pub fn said(self, locale: crate::i18n::Locale) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Dark => crate::i18n::gettext(locale, "Dark"),
             Self::Light => crate::i18n::gettext(locale, "Light"),
             Self::System => crate::i18n::gettext(locale, "Follow system"),
             Self::Messages => "Messages".into(),
+            Self::Amoled => "AMOLED".into(),
         }
     }
 }
@@ -1001,14 +1011,14 @@ mod tests {
     /// Each theme's name goes through gettext as its own literal, so a
     /// catalog can say it. No catalog translates these yet, and the template
     /// is regenerated on main, so this file's own gettext call proves the
-    /// literal. "Messages" is the theme's own name, and stays.
+    /// literal. "Messages" and "AMOLED" are the themes' own names, and stay.
     #[test]
     fn theme_names_are_asked_for_in_the_interface_language() {
         const SOURCE: &str = include_str!("settings.rs");
         for choice in ThemeChoice::ALL {
             let shown = choice.said(crate::i18n::Locale::default());
             assert_eq!(shown, choice.label(), "{choice:?}");
-            if *choice != ThemeChoice::Messages {
+            if !matches!(choice, ThemeChoice::Messages | ThemeChoice::Amoled) {
                 assert!(
                     SOURCE.contains(&format!("gettext(locale, \"{}\")", choice.label())),
                     "{choice:?}: {:?} is not a gettext literal",
@@ -1101,6 +1111,8 @@ mod tests {
         // Files written by development builds before this still load.
         let parsed: Settings = serde_json::from_str(r#"{"theme":"messages"}"#).expect("parses");
         assert_eq!(parsed.theme, ThemeChoice::Messages);
+        let parsed: Settings = serde_json::from_str(r#"{"theme":"amoled"}"#).expect("parses");
+        assert_eq!(parsed.theme, ThemeChoice::Amoled);
         let mut cached = serde_json::to_value(crate::theme::Palette::dark()).unwrap();
         cached.as_object_mut().unwrap().remove("bubbles");
         let cached: crate::theme::Palette = serde_json::from_value(cached).unwrap();
