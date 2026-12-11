@@ -11696,6 +11696,9 @@ impl App {
                 pictures.retain(|_, path| path.as_ref().is_none_or(|path| path.is_file()));
             }
         }
+        // A vanished file may have left a failed read behind in egui: the
+        // same picture fetched again must be read afresh, not kept.
+        self.picture_digests.retain(|path, _| path.is_file());
     }
 
     /// Answers the system's sleep and wake. Every account reconnects its link
@@ -26642,6 +26645,14 @@ mod tests {
             app.picture_changed(&path),
             "a missing file counts as changed"
         );
+        // A file that vanishes between lookups comes back read afresh, even
+        // with the same picture: egui may hold a failed read of it.
+        std::fs::write(&path, b"picture").unwrap();
+        assert!(app.picture_changed(&path));
+        std::fs::remove_file(&path).unwrap();
+        app.forget_vanished_pictures(Instant::now() + PICTURE_CHECK * 2);
+        std::fs::write(&path, b"picture").unwrap();
+        assert!(app.picture_changed(&path), "a restored file is read afresh");
     }
 
     /// A picture whose file is deleted while the app runs, as when the cache
