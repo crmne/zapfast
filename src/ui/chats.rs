@@ -1963,7 +1963,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             let mut prefix = String::new();
             if last.from_me {
                 let tick_rect =
-                    Rect::from_center_size(pos2(x + 9.0, line_y + 9.5), Vec2::splat(18.0));
+                    Rect::from_center_size(pos2(x + 9.0, line_y + 11.0), Vec2::splat(18.0));
                 widgets::ticks(
                     ui,
                     &palette,
