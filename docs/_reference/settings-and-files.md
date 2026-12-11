@@ -161,6 +161,8 @@ name or description, in the interface language or in English.
 
 **Chats**
 
+- **Play stickers and GIFs automatically**: on by default; when off, they move
+  only under the pointer.
 - **Enter sends**: when off, Enter adds a line and `Ctrl+Enter` (Command+Enter
   on macOS) sends.
 - **Download files automatically**: attachments up to 64 MiB download as they
