@@ -842,8 +842,16 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
     visuals.weak_text_color = Some(palette.secondary);
     visuals.hyperlink_color = palette.link;
     visuals.selection.bg_fill = palette.accent.gamma_multiply(0.35);
-    // egui outlines a focused text field in this.
-    visuals.selection.stroke = palette.decor(Stroke::new(FOCUS_STROKE_WIDTH, palette.accent));
+    // egui outlines a focused text field in this, and colours selected
+    // glyphs with it: a borderless palette keeps the colour at no width.
+    visuals.selection.stroke = Stroke::new(
+        if palette.borderless {
+            0.0
+        } else {
+            FOCUS_STROKE_WIDTH
+        },
+        palette.accent,
+    );
     visuals.window_stroke = palette.edge();
     visuals.window_corner_radius = CornerRadius::same(RADIUS + 2);
     visuals.menu_corner_radius = CornerRadius::same(RADIUS);
@@ -1929,7 +1937,8 @@ mod tests {
         apply(&ctx, &amoled);
         let visuals = ctx.global_style().visuals.clone();
         assert_eq!(visuals.window_stroke, Stroke::NONE);
-        assert_eq!(visuals.selection.stroke, Stroke::NONE);
+        assert_eq!(visuals.selection.stroke.width, 0.0);
+        assert_eq!(visuals.selection.stroke.color, amoled.accent);
         assert_eq!(visuals.widgets.noninteractive.bg_stroke, Stroke::NONE);
 
         for palette in [Palette::dark(), Palette::light(), Palette::messages()] {

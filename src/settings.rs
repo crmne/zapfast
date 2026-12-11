@@ -729,7 +729,7 @@ impl Settings {
     /// The accent chosen over the theme's own, if any.
     pub fn accent_color(&self) -> Option<egui::Color32> {
         // Only AMOLED offers the setting, so only AMOLED takes it.
-        if self.theme != ThemeChoice::Amoled {
+        if self.theme != ThemeChoice::Amoled || self.custom_theme.is_some() {
             return None;
         }
         match self.accent {

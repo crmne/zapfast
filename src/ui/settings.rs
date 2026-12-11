@@ -388,7 +388,7 @@ fn sections(app: &App) -> Vec<Section> {
     };
     appearance.row(translated(locale, "Theme"), detail, theme_picker);
     // Only AMOLED takes an accent of its own (Settings::accent_color).
-    if app.settings.theme == ThemeChoice::Amoled {
+    if app.settings.theme == ThemeChoice::Amoled && app.settings.custom_theme.is_none() {
         appearance.row(
             translated(locale, "Accent colour"),
             translated(
@@ -1432,6 +1432,17 @@ fn custom_accent(ui: &mut egui::Ui, app: &mut App, dot: f32) {
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(name.as_ref());
+    // A saved colour comes back with a click, as a preset's would.
+    if response.clicked()
+        && !chosen
+        && let Some(colour) = own
+    {
+        app.actions.push(Action::SetCustomAccent([
+            colour.r(),
+            colour.g(),
+            colour.b(),
+        ]));
+    }
     let start = own.unwrap_or(palette.accent);
     egui::Popup::from_toggle_button_response(&response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
