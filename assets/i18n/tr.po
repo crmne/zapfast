@@ -4049,6 +4049,52 @@ msgstr "oynatıldı"
 msgid "not sent"
 msgstr "gönderilmedi"
 
+msgctxt "accent colour"
+msgid "Theme"
+msgstr "Tema"
+
+msgctxt "accent colour"
+msgid "Green"
+msgstr "Yeşil"
+
+msgctxt "accent colour"
+msgid "Teal"
+msgstr "Turkuaz"
+
+msgctxt "accent colour"
+msgid "Blue"
+msgstr "Mavi"
+
+msgctxt "accent colour"
+msgid "Purple"
+msgstr "Mor"
+
+msgctxt "accent colour"
+msgid "Pink"
+msgstr "Pembe"
+
+msgctxt "accent colour"
+msgid "Red"
+msgstr "Kırmızı"
+
+msgctxt "accent colour"
+msgid "Orange"
+msgstr "Turuncu"
+
+msgctxt "accent colour"
+msgid "Yellow"
+msgstr "Sarı"
+
+msgctxt "accent colour"
+msgid "Your own colour"
+msgstr "Kendi renginiz"
+
+msgid "Accent colour"
+msgstr "Vurgu rengi"
+
+msgid "Buttons, highlights and your own message bubbles take it."
+msgstr "Düğmeler, vurgular ve kendi mesaj baloncuklarınız bu rengi alır."
+
 #~ msgid "Back to the chats"
 #~ msgstr "Sohbetlere dön"
 
