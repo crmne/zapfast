@@ -69,8 +69,8 @@ impl Blink {
 /// egui's rate when the system says nothing.
 ///
 /// The first call starts a thread that reads the setting, so a slow portal
-/// cannot hold up a frame. The answer is applied on the next frame
-/// ([`apply_cached`]), and every window waiting for it is woken then, a
+/// cannot hold up a frame. The answer is applied on the next frame by
+/// `apply_cached`, and every window waiting for it is woken then, a
 /// replacement window included. Tests keep egui's rate, so the machine
 /// running them does not decide it.
 pub fn follow_system(ctx: &egui::Context) {
