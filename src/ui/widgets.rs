@@ -537,8 +537,10 @@ pub fn badge(ui: &Ui, palette: &Palette, at: egui::Pos2, count: u32, muted: bool
         .layout_no_wrap(label, theme::semibold(11.0), palette.on_accent);
     let width = (galley.size().x + 12.0).max(20.0);
     let rect = Rect::from_center_size(at, vec2(width, 20.0));
-    let fill = if muted { palette.dim } else { palette.accent };
-    ui.painter().rect_filled(rect, 10.0, fill);
+    // The accent, muted or not: a muted chat's count is quieter by its
+    // missing sound, not by a grey badge.
+    let _ = muted;
+    ui.painter().rect_filled(rect, 10.0, palette.accent);
     ui.painter().galley(
         rect.center() - galley.size() / 2.0,
         galley,
@@ -565,8 +567,8 @@ pub fn mention_badge(ui: &Ui, palette: &Palette, at: egui::Pos2) -> f32 {
 
 /// Empty unread reminder: the same round as a count badge, with no digit.
 pub fn unread_dot(ui: &Ui, palette: &Palette, at: egui::Pos2, muted: bool) -> f32 {
-    let fill = if muted { palette.dim } else { palette.accent };
-    ui.painter().circle_filled(at, 5.0, fill);
+    let _ = muted;
+    ui.painter().circle_filled(at, 5.0, palette.accent);
     10.0
 }
 
