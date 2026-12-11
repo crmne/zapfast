@@ -682,14 +682,22 @@ pub struct ComposedPreview {
 }
 
 impl Message {
-    /// The post that WhatsApp explicitly associated with this comment.
+    /// The post that WhatsApp associated with this comment. The conversation
+    /// uses this link only once the chat is known to be an announcement group.
     pub fn announcement_parent(&self) -> Option<&str> {
         let reply = self.quoted.as_ref()?;
-        (reply.announcement_reply
-            && !reply.id.is_empty()
-            && reply.id != self.id
-            && reply.chat.as_ref().is_none_or(|chat| *chat == self.chat))
-        .then_some(reply.id.as_str())
+        let parent = reply.announcement_parent.as_deref().or_else(|| {
+            (reply.announcement_reply && reply.chat.as_ref().is_none_or(|chat| *chat == self.chat))
+                .then_some(reply.id.as_str())
+        })?;
+        (!parent.is_empty() && parent != self.id).then_some(parent)
+    }
+
+    /// A quote belonging to the message body.
+    pub fn quote(&self) -> Option<&Quoted> {
+        self.quoted
+            .as_ref()
+            .filter(|quote| !quote.announcement_reply)
     }
 
     /// Whether WhatsApp also holds this row under an id it can be named by. A
@@ -806,9 +814,12 @@ pub struct Quoted {
     /// Source chat for a cross-chat quote, absent for ordinary replies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<ChatId>,
-    /// A WhatsApp announcement comment, which belongs under its parent post.
+    /// This record holds only an announcement parent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub announcement_reply: bool,
+    /// The announcement parent when the body also has a quote of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub announcement_parent: Option<String>,
     pub id: String,
     pub sender: String,
     pub sender_name: Option<String>,
@@ -2803,6 +2814,7 @@ pub enum Dialog {
     AnnouncementReplies {
         chat: ChatId,
         message: String,
+        target_reply: Option<String>,
     },
     InteractiveList {
         chat: ChatId,
@@ -4700,6 +4712,7 @@ mod tests {
         use crate::i18n::Locale;
         let quote = |labelled| Quoted {
             announcement_reply: false,
+            announcement_parent: None,
             chat: None,
             id: "quoted".into(),
             sender: "ada@s.whatsapp.net".into(),

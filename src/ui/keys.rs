@@ -618,7 +618,7 @@ fn message_keys(app: &mut App, ctx: &egui::Context, chat: &str, id: &str) -> Vec
                 actions.push(Action::Reply(id.to_owned()));
                 actions.push(Action::FocusComposer);
             }
-        } else if let Some(quoted) = &message.quoted
+        } else if let Some(quoted) = message.quote()
             && take_plain_once(input, Key::G)
         {
             // The quote's jump: the list moves to the replied message, once

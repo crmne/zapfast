@@ -2869,10 +2869,13 @@ impl App {
             .iter()
             .any(|mention| crate::mentions::names_us(mention, &ours));
         mentioned
-            || message
-                .quoted
-                .as_ref()
-                .is_some_and(|quoted| is_us(&quoted.sender))
+            || message.quoted.as_ref().is_some_and(|quoted| {
+                is_us(&quoted.sender)
+                    && (!quoted.announcement_reply
+                        || self
+                            .chat(&message.chat)
+                            .is_some_and(|chat| self.is_community_announcements(chat)))
+            })
     }
 
     /// Binds attachment paste to the new window's existing Wayland data device.
@@ -10139,6 +10142,11 @@ impl App {
             Action::ShowDialog(dialog) => {
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();
+                if matches!(&dialog, Dialog::AnnouncementReplies { .. }) {
+                    ctx.data_mut(|data| {
+                        data.insert_temp(crate::ui::conversation::announcement_scroll_id(), ());
+                    });
+                }
                 if dialog == Dialog::BlockedContacts {
                     self.backend.send(Command::FetchBlocklist);
                 }
@@ -21946,6 +21954,7 @@ mod tests {
 
         let quote = |sender: &str| crate::model::Quoted {
             announcement_reply: false,
+            announcement_parent: None,
             labelled: None,
             chat: None,
             id: "earlier".into(),
@@ -30141,6 +30150,7 @@ mod app_lock_tests {
         let mut reply = plain.clone();
         reply.quoted = Some(crate::model::Quoted {
             announcement_reply: false,
+            announcement_parent: None,
             labelled: None,
             chat: None,
             id: "earlier".into(),

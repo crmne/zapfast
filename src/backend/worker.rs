@@ -6117,32 +6117,25 @@ impl Worker {
                 return;
             }
         }
-        let quoted = comment_target
+        let parent = comment_target
             .and_then(|key| announcement_quote(&chat, &info.id, key))
             .or(comment_quote)
+            .or_else(|| thread_quote(&chat, &info.id, message))
             .or_else(|| {
                 let meta = info.meta();
-                let reply = thread_quote(&chat, &info.id, message).or_else(|| {
-                    let parent = meta.thread_message_id.as_deref()?;
-                    let sender = meta
-                        .thread_message_sender_jid
-                        .as_ref()
-                        .map(|jid| jid.to_non_ad_string());
-                    announcement_reply(
-                        &chat,
-                        &info.id,
-                        parent,
-                        sender.as_deref().unwrap_or_default(),
-                    )
-                })?;
-                self.archive
-                    .chat(&chat)
-                    .ok()
-                    .flatten()
-                    .filter(|row| row.is_default_sub_group)
-                    .map(|_| reply)
-            })
-            .or_else(|| self.quoted_of(base));
+                let parent = meta.thread_message_id.as_deref()?;
+                let sender = meta
+                    .thread_message_sender_jid
+                    .as_ref()
+                    .map(|jid| jid.to_non_ad_string());
+                announcement_reply(
+                    &chat,
+                    &info.id,
+                    parent,
+                    sender.as_deref().unwrap_or_default(),
+                )
+            });
+        let quoted = with_announcement_parent(self.quoted_of(base), parent);
         let mentions = self.mentions_of(&recorded_mention_ids(base));
         let row = Message {
             id: info.id.to_string(),
@@ -6822,9 +6815,7 @@ impl Worker {
         if let Some(existing) = &existing {
             message.content.keep_local_paths(&existing.content);
             keep_live_location_notice(&mut message.content, existing);
-            if existing.announcement_parent().is_some() && message.announcement_parent().is_none() {
-                message.quoted.clone_from(&existing.quoted);
-            }
+            keep_announcement_quote(&mut message, existing);
         }
         if let Err(error) = self.archive.insert_message(&message, raw.as_deref()) {
             log::warn!("could not store a message: {error}");
@@ -6948,6 +6939,7 @@ impl Worker {
         let mentions = self.quote_mentions(&summary, listed);
         Some(Quoted {
             announcement_reply: false,
+            announcement_parent: None,
             labelled,
             chat: context
                 .remote_jid
@@ -7485,11 +7477,7 @@ impl Worker {
                     existed = true;
                     row.content.keep_local_paths(&existing.content);
                     keep_live_location_notice(&mut row.content, &existing);
-                    if existing.announcement_parent().is_some()
-                        && row.announcement_parent().is_none()
-                    {
-                        row.quoted.clone_from(&existing.quoted);
-                    }
+                    keep_announcement_quote(&mut row, &existing);
                     // A repeated original must not undo a later edit or revoke.
                     if (existing.edited && !row.edited)
                         || matches!(existing.content, Content::Revoked)
@@ -10813,6 +10801,7 @@ impl Worker {
         silence_everyone(&mut context);
         let shown = Quoted {
             announcement_reply: false,
+            announcement_parent: None,
             labelled: Some(row.content.labelled()),
             chat: (source != chat).then(|| source.to_owned()),
             mentions: row.mentions.clone(),
@@ -16029,6 +16018,7 @@ fn announcement_reply(chat: &str, id: &str, parent: &str, sender: &str) -> Optio
     Some(Quoted {
         chat: None,
         announcement_reply: true,
+        announcement_parent: None,
         id: parent.to_owned(),
         sender: sender.to_owned(),
         sender_name: None,
@@ -16036,6 +16026,37 @@ fn announcement_reply(chat: &str, id: &str, parent: &str, sender: &str) -> Optio
         labelled: None,
         mentions: Vec::new(),
     })
+}
+
+/// Retain the parent even if the group metadata arrives after this message.
+fn with_announcement_parent(quote: Option<Quoted>, parent: Option<Quoted>) -> Option<Quoted> {
+    match (quote, parent) {
+        (Some(mut quote), Some(parent)) => {
+            quote.announcement_parent = Some(parent.id);
+            Some(quote)
+        }
+        (quote, parent) => quote.or(parent),
+    }
+}
+
+/// A replay can omit either the body quote or the thread metadata.
+fn keep_announcement_quote(message: &mut Message, existing: &Message) {
+    if let Some(parent) = message.announcement_parent() {
+        if message.quote().is_none()
+            && let Some(quote) = existing.quote()
+        {
+            message.quoted = Some(Quoted {
+                announcement_parent: Some(parent.to_owned()),
+                ..quote.clone()
+            });
+        }
+    } else if let Some(parent) = existing.announcement_parent() {
+        if let Some(quote) = &mut message.quoted {
+            quote.announcement_parent = Some(parent.to_owned());
+        } else {
+            message.quoted.clone_from(&existing.quoted);
+        }
+    }
 }
 
 /// WhatsApp can also keep the reply's parent in the message's thread metadata.
@@ -16067,6 +16088,7 @@ fn history_quote(base: &wa::Message) -> Option<Quoted> {
     let content = context.quoted_message.as_option().and_then(classify);
     Some(Quoted {
         announcement_reply: false,
+        announcement_parent: None,
         labelled: content.as_ref().map(Content::labelled),
         chat: context.remote_jid.clone(),
         mentions: Vec::new(),
@@ -16386,13 +16408,8 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
                 status = Delivery::Delivered;
             }
         }
-        let quoted = comment_quote
-            .or_else(|| {
-                (conversation.is_default_subgroup == Some(true))
-                    .then(|| thread_quote(&conversation.id, &id, message))
-                    .flatten()
-            })
-            .or_else(|| history_quote(base));
+        let parent = comment_quote.or_else(|| thread_quote(&conversation.id, &id, message));
+        let quoted = with_announcement_parent(history_quote(base), parent);
         let reactions = info
             .reactions
             .iter()
@@ -17326,6 +17343,7 @@ mod tests {
             read_at: None,
             quoted: Some(Quoted {
                 announcement_reply: false,
+                announcement_parent: None,
                 labelled: None,
                 chat: None,
                 id: "quoted".into(),
@@ -20407,6 +20425,7 @@ mod tests {
         worker.client = Some(client.clone());
         let quote = Quoted {
             announcement_reply: false,
+            announcement_parent: None,
             chat: None,
             id: "original".into(),
             sender: "15551234567@s.whatsapp.net".into(),
@@ -21347,6 +21366,7 @@ mod tests {
             read_at: Some(12),
             quoted: Some(Quoted {
                 announcement_reply: false,
+                announcement_parent: None,
                 labelled: None,
                 chat: None,
                 id: "quoted".into(),
@@ -23601,16 +23621,29 @@ mod receipt_tests {
         assert_eq!(target.id, "parent");
     }
 
-    #[test]
-    fn announcement_thread_metadata_is_distinct_from_a_group_quote() {
-        let chat = "12345@g.us";
+    fn announcement_thread_context(chat: &str) -> wa::MessageContextInfo {
         let mut thread = wa::ThreadID::default();
         thread.thread_type = Some(wa::thread_id::ThreadType::VIEW_REPLIES);
         thread.thread_key = MessageField::some(announcement_key(chat));
         let mut context = wa::MessageContextInfo::default();
         context.thread_id.push(thread);
-        let mut body = wa::Message::text("I'll be there");
-        body.message_context_info = MessageField::some(context);
+        context
+    }
+
+    #[test]
+    fn announcement_thread_metadata_is_distinct_from_a_group_quote() {
+        let chat = "12345@g.us";
+        let mut quote = wa::ContextInfo::default();
+        quote.stanza_id = Some("ordinary-quote".into());
+        quote.participant = Some(PEER.into());
+        quote.quoted_message = MessageField::some(wa::Message::text("Original fixture"));
+        let mut text = wa::message::ExtendedTextMessage::default();
+        text.text = Some("I'll be there".into());
+        text.context_info = MessageField::some(quote);
+        let mut body = wa::Message::default();
+        body.message_context_info = MessageField::some(announcement_thread_context(chat));
+        body.extended_text_message = MessageField::some(text);
+
         let mut conversation = wa::Conversation::default();
         conversation.id = chat.into();
         conversation.messages.push(history_entry(
@@ -23624,12 +23657,56 @@ mod receipt_tests {
         ));
 
         let regular = parse_conversation(conversation.clone());
-        assert!(regular.messages[0].quoted.is_none());
+        let quote = regular.messages[0].quoted.as_ref().unwrap();
+        assert!(!quote.announcement_reply);
+        assert_eq!(quote.id, "ordinary-quote");
+        assert_eq!(quote.announcement_parent.as_deref(), Some("parent"));
         conversation.is_default_subgroup = Some(true);
         let announcement = parse_conversation(conversation);
-        let target = announcement.messages[0].quoted.as_ref().unwrap();
-        assert!(target.announcement_reply);
-        assert_eq!(target.id, "parent");
+        assert_eq!(announcement.messages[0].quoted.as_ref(), Some(quote));
+    }
+
+    #[tokio::test]
+    async fn announcement_thread_parent_survives_late_group_metadata() {
+        let chat = "12345@g.us";
+        let info = Arc::new(MessageInfo {
+            id: "reply".into(),
+            source: MessageSource {
+                chat: chat.parse().unwrap(),
+                sender: PEER.parse().unwrap(),
+                ..Default::default()
+            },
+            timestamp: whatsapp_rust::wacore::time::from_secs(100).unwrap(),
+            ..Default::default()
+        });
+        let body = Arc::new(wa::Message::text("I'll be there"));
+        let mut threaded = body.as_ref().clone();
+        threaded.message_context_info = MessageField::some(announcement_thread_context(chat));
+        let threaded = Arc::new(threaded);
+        let mut stored = Vec::new();
+        for metadata_first in [false, true] {
+            let (mut worker, _, _, _) = worker();
+            worker.archive.ensure_chat(chat, "Test group").unwrap();
+            let set_metadata = |worker: &Worker| {
+                worker
+                    .archive
+                    .set_group_community_meta(chat, Some("12346@g.us"), false, true)
+                    .unwrap();
+            };
+            if metadata_first {
+                set_metadata(&worker);
+            }
+            worker.ingest(&threaded, &info);
+            if !metadata_first {
+                set_metadata(&worker);
+            }
+            worker.ingest(&body, &info);
+            let reply = worker.archive.message(chat, "reply").unwrap().unwrap();
+            assert_eq!(reply.announcement_parent(), Some("parent"));
+            assert!(reply.quote().is_none());
+            stored.push(reply);
+        }
+        assert_eq!(stored[0], stored[1]);
     }
 
     /// A pin for everyone of the message "target".

@@ -24,8 +24,8 @@ use super::focus::{self, Stop, TabStop};
 use super::widgets;
 
 mod announcements;
-pub(crate) use announcements::AnnouncementReplies;
 pub(super) use announcements::show as announcement_replies;
+pub(crate) use announcements::{AnnouncementReplies, scroll_on_open_id as announcement_scroll_id};
 
 /// Group-message avatar size.
 const SENDER_AVATAR: f32 = 28.0;
@@ -2963,7 +2963,7 @@ fn loose_picture(message: &Message) -> bool {
     matches!(
         &message.content,
         Content::Image { caption: None, media, .. } if media.album.is_none()
-    ) && message.quoted.is_none()
+    ) && message.quote().is_none()
 }
 
 /// The run of at least [`LOOSE_ALBUM_MIN`] loose pictures holding `index`:
@@ -3046,7 +3046,9 @@ pub(crate) fn message_index(
     let Some(parent) = replies.and_then(|replies| replies.parent(&messages[index])) else {
         return Some(index);
     };
-    messages.iter().position(|message| message.id == parent)
+    messages
+        .iter()
+        .position(|message| message.id == parent && message.announcement_parent().is_none())
 }
 
 /// Which of `starts`' rows draws the message at `index`.
@@ -3343,7 +3345,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         .message_cursor
         .get(&chat.id)
         .and_then(|id| message_index(&conversation.messages, id, announcements.as_ref()))
-        .map(|index| starts[row_of(&starts, index)])
+        .and_then(|index| starts.get(row_of(&starts, index)).copied())
         .or(starts.last().copied());
     let cursor_id = cursor.map(|index| conversation.messages[index].id.clone());
     let typing = app.typing_in(&chat.id);
@@ -3771,6 +3773,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                     announcements::replies_button(
                                         ui,
                                         &view,
+                                        post,
                                         replies.for_post(post).len(),
                                         true,
                                     )
@@ -3779,9 +3782,9 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                             if reply_anchor == Some(*post) {
                                 button.scroll_to_me(Some(Align::Center));
                                 anchored = true;
-                                actions.push(announcements::open(&chat.id, post));
+                                actions.push(announcements::open(&chat.id, post, view.anchor));
                             } else if button.clicked() {
-                                actions.push(announcements::open(&chat.id, post));
+                                actions.push(announcements::open(&chat.id, post, None));
                             }
                         }
                     }
@@ -4345,7 +4348,11 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                     response.scroll_to_me(Some(Align::Center));
                                     anchored = true;
                                     if let Some(parent) = reply_anchor {
-                                        actions.push(announcements::open(&chat.id, parent));
+                                        actions.push(announcements::open(
+                                            &chat.id,
+                                            parent,
+                                            view.anchor,
+                                        ));
                                     }
                                 }
                                 ui.unique_id()
@@ -4407,7 +4414,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                 })
                                 .collect();
                             let unread = divider.as_ref().is_some_and(|(id, ..)| row_contains(id));
-                            let quoted = members.iter().find_map(|member| member.quoted.as_ref());
+                            let quoted = members.iter().find_map(|member| member.quote());
                             let reply = quoted.map(|quoted| {
                                 (
                                     quoted_sender_name(
@@ -5773,7 +5780,7 @@ fn message_copy_row(
             .collect();
         format!(" ({})", listed.join(", "))
     };
-    let quote = message.quoted.as_ref().map(|quoted| {
+    let quote = message.quote().map(|quoted| {
         let name = quoted
             .sender_name
             .clone()
@@ -6143,7 +6150,7 @@ fn bubble_margin(palette: &Palette, message: &Message, over_picture: bool) -> Ma
 /// Whether a bubble's contents begin with a box of their own: a quote, a
 /// link's card, or a file's row.
 fn opens_with_box(message: &Message) -> bool {
-    message.quoted.is_some()
+    message.quote().is_some()
         || match &message.content {
             Content::Text { preview, .. } => preview.is_some(),
             Content::Document { .. } => true,
@@ -6302,7 +6309,7 @@ fn bubble_frame(
             let mut quoted_targets = HashMap::new();
             let mut quotes: Vec<(&Message, &crate::model::Quoted)> = Vec::new();
             for member in messages {
-                if let Some(quoted) = &member.quoted {
+                if let Some(quoted) = member.quote() {
                     // WhatsApp can repeat the same reply on every album
                     // item. Show each target once, keeping distinct replies.
                     let target = (
@@ -6334,9 +6341,7 @@ fn bubble_frame(
         } else {
             match settled {
                 Some(width) => {
-                    if let Some(quoted) = &message.quoted
-                        && !(view.reply_popup && quoted.announcement_reply)
-                    {
+                    if let Some(quoted) = message.quote() {
                         quote_block(ui, view, message, quoted, width, actions);
                     }
                     content(ui, view, message, width, reserve, actions)
@@ -6368,8 +6373,10 @@ fn bubble_frame(
         if let Some(threads) = view.announcements.filter(|_| !view.selecting) {
             for post in album.unwrap_or(std::slice::from_ref(message)) {
                 let count = threads.for_post(&post.id).len();
-                if count > 0 && announcements::replies_button(ui, view, count, false).clicked() {
-                    actions.push(announcements::open(&view.chat.id, &post.id));
+                if count > 0
+                    && announcements::replies_button(ui, view, &post.id, count, false).clicked()
+                {
+                    actions.push(announcements::open(&view.chat.id, &post.id, None));
                 }
             }
         }
@@ -6765,7 +6772,7 @@ fn settled_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f32) ->
     {
         return Some(CARD_WIDTH.min(cap));
     }
-    let card = message.quoted.is_some()
+    let card = message.quote().is_some()
         || match &message.content {
             Content::Text { preview, .. } => preview.is_some(),
             Content::Document { .. } | Content::Audio { .. } | Content::Poll { .. } => true,
@@ -7300,7 +7307,7 @@ pub(super) fn display_delivery(
 fn bare_picture(palette: &Palette, message: &Message) -> bool {
     palette.bubbles == theme::BubbleStyle::Messages
         && time_over_picture(message)
-        && message.quoted.is_none()
+        && message.quote().is_none()
         && !message.forwarded
 }
 
@@ -8329,7 +8336,8 @@ fn context_menu(
             card: None,
         });
     }
-    if crate::app::can_select(&message.content)
+    if !view.reply_popup
+        && crate::app::can_select(&message.content)
         && item(
             ui,
             Icon::Check,
@@ -8666,7 +8674,7 @@ fn inner_entries(view: &View<'_>, message: &Message) -> Vec<InnerEntry> {
             button_entries(view, &row, child, Some(index), &mut entries);
         }
     }
-    if let Some(quoted) = &message.quoted {
+    if let Some(quoted) = message.quote() {
         entries.push(InnerEntry {
             label: crate::i18n::gettext(view.locale, "Go to replied message").into_owned(),
             icon: Icon::Reply,
@@ -9116,10 +9124,11 @@ fn content(
             .unwrap_or_else(|p| p.into_inner())
             .push(transcript_row(view, message, String::new(), Vec::new()));
     }
+    let full_width = view.reply_popup || message.quote().is_some();
     match &message.content {
         Content::Interactive { text, card } => {
             let Some(card) = card else {
-                let span = message.quoted.is_some().then_some(width);
+                let span = full_width.then_some(width);
                 return rich_body(ui, view, message, text, width, Some(reserve), span, actions);
             };
             if !card.carousel.is_empty() {
@@ -9154,7 +9163,7 @@ fn content(
             if let Some(preview) = preview {
                 preview_card(ui, view, message, preview, width, actions);
             }
-            let span = (message.quoted.is_some() || preview.is_some()).then_some(width);
+            let span = (full_width || preview.is_some()).then_some(width);
             rich_body(ui, view, message, text, width, Some(reserve), span, actions)
         }
         Content::Image {
@@ -9176,11 +9185,7 @@ fn content(
             let drawn = drawn.width();
             {
                 // Wrap the caption to the settled image or quote width.
-                let wrap = if message.quoted.is_some() {
-                    width.max(drawn)
-                } else {
-                    drawn
-                };
+                let wrap = if full_width { width.max(drawn) } else { drawn };
                 rich_body(
                     ui,
                     view,
@@ -9217,11 +9222,7 @@ fn content(
                 video(ui, view, message, media, *seconds, *gif, width, actions)
             };
             caption.as_ref().and_then(|caption| {
-                let wrap = if message.quoted.is_some() {
-                    width.max(drawn)
-                } else {
-                    drawn
-                };
+                let wrap = if full_width { width.max(drawn) } else { drawn };
                 rich_body(
                     ui,
                     view,
@@ -10705,7 +10706,7 @@ fn rich_body(
                 // rectangles outside this later, enlarged input target.
                 for kind in ["quote", "preview"] {
                     let present = if kind == "quote" {
-                        message.quoted.is_some()
+                        message.quote().is_some()
                     } else {
                         matches!(
                             message.content,
@@ -10747,7 +10748,7 @@ fn rich_body(
     let padding = response
         .interact_pointer_pos()
         .is_some_and(|pointer| !rect.contains(pointer));
-    if padding {
+    if padding && !view.reply_popup {
         reply_on_double_click(&response, view, message, actions);
         if response.clicked() && !response.double_clicked() {
             let modifiers = ui.input(|input| input.modifiers);
@@ -15256,6 +15257,7 @@ mod reaction_tests {
         let mut quoting = photo(None);
         quoting.quoted = Some(crate::model::Quoted {
             announcement_reply: false,
+            announcement_parent: None,
             labelled: None,
             chat: None,
             id: "q".into(),

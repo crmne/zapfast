@@ -90,9 +90,17 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::PollResults { chat, message } => {
                     super::polls::results(app, ui, &chat, &message)
                 }
-                Dialog::AnnouncementReplies { chat, message } => {
-                    super::conversation::announcement_replies(app, ui, &chat, &message)
-                }
+                Dialog::AnnouncementReplies {
+                    chat,
+                    message,
+                    target_reply,
+                } => super::conversation::announcement_replies(
+                    app,
+                    ui,
+                    &chat,
+                    &message,
+                    target_reply.as_deref(),
+                ),
                 Dialog::InteractiveList {
                     chat,
                     message,

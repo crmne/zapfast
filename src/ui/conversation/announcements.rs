@@ -59,16 +59,22 @@ impl<'a> AnnouncementReplies<'a> {
     }
 }
 
-pub(super) fn open(chat: &str, post: &str) -> Action {
+pub(crate) fn scroll_on_open_id() -> egui::Id {
+    egui::Id::unique("announcement-replies-scroll-on-open")
+}
+
+pub(super) fn open(chat: &str, post: &str, target_reply: Option<&str>) -> Action {
     Action::ShowDialog(crate::model::Dialog::AnnouncementReplies {
         chat: chat.into(),
         message: post.into(),
+        target_reply: target_reply.map(str::to_owned),
     })
 }
 
 pub(super) fn replies_button(
     ui: &mut egui::Ui,
     view: &View<'_>,
+    post: &str,
     count: usize,
     earlier: bool,
 ) -> egui::Response {
@@ -82,11 +88,22 @@ pub(super) fn replies_button(
     } else {
         count_label
     };
-    theme::soft_button(ui, &view.palette, Some(Icon::MessageCircle), &label, false)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+    let response = ui
+        .push_id(("announcement-replies", post), |ui| {
+            theme::soft_button(ui, &view.palette, Some(Icon::MessageCircle), &label, false)
+        })
+        .inner
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    crate::ui::focus::announcement_replies(response)
 }
 
-pub(in crate::ui) fn show(app: &mut App, ui: &mut egui::Ui, chat_id: &str, post_id: &str) {
+pub(in crate::ui) fn show(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    chat_id: &str,
+    post_id: &str,
+    target_reply: Option<&str>,
+) {
     let Some(chat) = app
         .current_chat()
         .filter(|chat| chat.id == chat_id && app.is_community_announcements(chat))
@@ -167,13 +184,33 @@ pub(in crate::ui) fn show(app: &mut App, ui: &mut egui::Ui, chat_id: &str, post_
     if replies.is_empty() {
         ui.label(crate::i18n::gettext(locale, "No replies").as_ref());
     }
+    let opening = ui
+        .ctx()
+        .data_mut(|data| data.remove_temp::<()>(scroll_on_open_id()))
+        .is_some();
+    let reveal = opening
+        .then(|| target_reply.or_else(|| replies.last().map(|reply| reply.id.as_str())))
+        .flatten();
     egui::ScrollArea::vertical()
-        .id_salt(("announcement-replies", chat_id, post_id))
-        .stick_to_bottom(true)
+        .id_salt((
+            "announcement-replies",
+            chat_id,
+            post_id,
+            target_reply.is_some(),
+        ))
+        .stick_to_bottom(target_reply.is_none())
+        .animated(!opening)
         .max_height((ui.ctx().content_rect().height() * 0.54).min(480.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 10.0;
+            #[cfg(test)]
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::unique("announcement-replies-viewport"),
+                    ui.clip_rect(),
+                );
+            });
             for reply in replies {
                 bubble(
                     ui,
@@ -187,6 +224,24 @@ pub(in crate::ui) fn show(app: &mut App, ui: &mut egui::Ui, chat_id: &str, post_
                     },
                     &mut actions,
                 );
+            }
+            if let Some(reply) = reveal {
+                // Use the painted bounds. A widget response can also include
+                // interaction space from the previous layout.
+                let id = super::bubble_id(chat_id, reply).with("rect");
+                if let Some(rect) = ui.ctx().data(|data| data.get_temp::<egui::Rect>(id)) {
+                    let align = if target_reply.is_some() {
+                        Align::Center
+                    } else {
+                        Align::Max
+                    };
+                    ui.scroll_to_rect_animation(
+                        rect,
+                        Some(align),
+                        egui::style::ScrollAnimation::none(),
+                    );
+                    ui.ctx().request_repaint();
+                }
             }
         });
     app.actions.extend(actions);
