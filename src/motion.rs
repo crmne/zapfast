@@ -55,8 +55,7 @@ pub struct CursorStyleGuard(egui::Context);
 
 impl Drop for CursorStyleGuard {
     fn drop(&mut self) {
-        self.0
-            .global_style_mut(|style| style.visuals.text_cursor.blink = true);
+        crate::caret::restore_after_idle(&self.0);
     }
 }
 
@@ -64,6 +63,9 @@ impl Drop for CursorStyleGuard {
 /// The state belongs to the egui context so a replacement window starts fresh.
 /// Keep the returned guard alive while drawing, including top-level modals.
 pub fn idle_text_cursor(ui: &mut egui::Ui, user_input: bool) -> Option<CursorStyleGuard> {
+    // Consume the system's answer here, on the window thread, before the
+    // idle pause decides anything.
+    crate::caret::apply_cached(ui);
     if !ui.visuals().text_cursor.blink {
         return None;
     }

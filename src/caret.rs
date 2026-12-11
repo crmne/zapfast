@@ -4,7 +4,8 @@
 //! Each platform lets people change that rate or stop the blink, often for
 //! comfort or accessibility, and native text fields follow the choice. So
 //! ZapFast reads it once, on a thread of its own, the first time the theme
-//! is applied, and leaves egui's rate until the answer arrives:
+//! is applied, and leaves egui's rate until the next frame applies the
+//! answer:
 //!
 //! - Windows: `GetCaretBlinkTime`, how long each phase lasts; `INFINITE`
 //!   means the cursor does not blink.
@@ -20,8 +21,15 @@
 //! a few idle seconds ([`crate::motion::idle_text_cursor`]) applies either
 //! way.
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+/// The system's answer, once it is known.
+static SYSTEM: OnceLock<Option<Blink>> = OnceLock::new();
+/// Whether the reading thread is already going.
+static READING: AtomicBool = AtomicBool::new(false);
+/// The windows waiting for the answer, so each is woken when it arrives.
+static WAITING: Mutex<Vec<egui::Context>> = Mutex::new(Vec::new());
 
 /// How the system blinks a text cursor.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,32 +68,68 @@ impl Blink {
 /// Sets the context's text cursor to blink as the system does, or leaves
 /// egui's rate when the system says nothing.
 ///
-/// The first call reads the setting on a thread of its own and applies it
-/// when the answer arrives, so a slow portal cannot hold up the first frame.
-/// Tests keep egui's rate, so the machine running them does not decide it.
+/// The first call starts a thread that reads the setting, so a slow portal
+/// cannot hold up a frame. The answer is applied on the next frame
+/// ([`apply_cached`]), and every window waiting for it is woken then, a
+/// replacement window included. Tests keep egui's rate, so the machine
+/// running them does not decide it.
 pub fn follow_system(ctx: &egui::Context) {
-    static SYSTEM: OnceLock<Option<Blink>> = OnceLock::new();
-    static READING: AtomicBool = AtomicBool::new(false);
-
     if let Some(blink) = SYSTEM.get().copied() {
         apply_to(ctx, blink);
         return;
     }
-    if cfg!(test) || READING.swap(true, Ordering::AcqRel) {
+    if cfg!(test) {
         return;
     }
-    let ctx = ctx.clone();
+    let start = {
+        let mut waiting = WAITING.lock().unwrap_or_else(|error| error.into_inner());
+        waiting.push(ctx.clone());
+        !READING.swap(true, Ordering::AcqRel)
+    };
+    if !start {
+        // The reading thread may have taken the waiting list just before
+        // this window was added; its answer is already here.
+        if SYSTEM.get().is_some() {
+            ctx.request_repaint();
+        }
+        return;
+    }
     let spawned = std::thread::Builder::new()
         .name("cursor-blink".to_owned())
-        .spawn(move || {
+        .spawn(|| {
             let blink = read();
             log::debug!("the system's text cursor blink: {blink:?}");
             let _ = SYSTEM.set(blink);
-            apply_to(&ctx, blink);
-            ctx.request_repaint();
+            let waiting =
+                std::mem::take(&mut *WAITING.lock().unwrap_or_else(|error| error.into_inner()));
+            for ctx in waiting {
+                ctx.request_repaint();
+            }
         });
     if spawned.is_err() {
         READING.store(false, Ordering::Release);
+        WAITING
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
+    }
+}
+
+/// Applies the system's blink on the window thread, before the idle pause
+/// decides anything, and to this frame's style as well as the context's.
+pub(crate) fn apply_cached(ui: &mut egui::Ui) {
+    let Some(blink) = SYSTEM.get().copied() else {
+        return;
+    };
+    apply(&mut ui.style_mut().visuals.text_cursor, blink);
+    apply_to(ui.ctx(), blink);
+}
+
+/// Hands the cursor back after the idle pause, as the system sets it now.
+pub(crate) fn restore_after_idle(ctx: &egui::Context) {
+    match SYSTEM.get().copied() {
+        Some(blink) => apply_to(ctx, blink),
+        None => ctx.global_style_mut(|style| style.visuals.text_cursor.blink = true),
     }
 }
 
