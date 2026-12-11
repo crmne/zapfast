@@ -530,6 +530,10 @@ pub struct App {
     /// the next frame: it caches a picture by its URI for as long as it is
     /// on screen, and a chat's picture keeps one file name across changes.
     stale_images: Vec<String>,
+    /// What each profile picture file held when egui last read it, so a
+    /// lookup that answers with the same picture keeps it on screen rather
+    /// than reading it afresh, which flashed it whenever a chat opened.
+    picture_digests: HashMap<PathBuf, u64>,
     /// When remembered profile pictures were last checked against the disk.
     pictures_checked: Instant,
     pub composer: String,
@@ -1678,6 +1682,7 @@ impl App {
             wallpaper_image: crate::wallpaper::CustomImage::default(),
             scroll_chats_to_top: false,
             stale_images: Vec::new(),
+            picture_digests: HashMap::new(),
             pictures_checked: Instant::now(),
             composer: String::new(),
             composer_mentions: Vec::new(),
@@ -4942,9 +4947,14 @@ impl App {
             }
             Event::Avatar { id, full, path } => {
                 // A changed picture arrives under the file name of the one it
-                // replaces, which egui would otherwise keep showing.
-                self.stale_images
-                    .extend(path.iter().map(|path| crate::util::image_uri(path)));
+                // replaces, which egui would otherwise keep showing; the same
+                // picture again (a chat opened looks it up anew) stays.
+                if let Some(path) = &path
+                    && self.picture_changed(path)
+                {
+                    self.stale_images.push(crate::util::image_uri(path));
+                }
+                let current = path.clone();
                 let previous = if full {
                     self.avatar_full_requests.remove(&id);
                     self.avatars_full.insert(id, path)
@@ -4952,11 +4962,13 @@ impl App {
                     self.avatar_requests.remove(&id);
                     self.avatars.insert(id, path)
                 };
-                self.stale_images.extend(
-                    previous
-                        .flatten()
-                        .map(|previous| crate::util::image_uri(&previous)),
-                );
+                // Another file, or none now: the old one goes.
+                if let Some(previous) = previous.flatten()
+                    && Some(&previous) != current.as_ref()
+                {
+                    self.picture_digests.remove(&previous);
+                    self.stale_images.push(crate::util::image_uri(&previous));
+                }
             }
             Event::Gifs {
                 query,
@@ -11659,6 +11671,21 @@ impl App {
     /// be emptied while the app runs (macOS purges it under disk pressure,
     /// and cleaners delete it), and a forgotten path would draw initials
     /// until a restart.
+    /// Whether the picture file at `path` holds something other than what
+    /// egui last read from it, remembering what it holds now. A file that
+    /// cannot be read counts as changed.
+    fn picture_changed(&mut self, path: &std::path::Path) -> bool {
+        use std::hash::{Hash, Hasher};
+        let Ok(bytes) = std::fs::read(path) else {
+            self.picture_digests.remove(path);
+            return true;
+        };
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        let digest = hasher.finish();
+        self.picture_digests.insert(path.to_path_buf(), digest) != Some(digest)
+    }
+
     fn forget_vanished_pictures(&mut self, now: Instant) {
         if now.duration_since(self.pictures_checked) < PICTURE_CHECK {
             return;
@@ -26593,6 +26620,28 @@ mod tests {
         );
         assert!(!old, "the old picture is gone, so the new file is read");
         assert_eq!(app.avatars.get(group), Some(&Some(path)));
+    }
+
+    /// Opening a chat looks its picture up again, and the answer is usually
+    /// the same picture: egui keeps showing it rather than reading it afresh,
+    /// which made the picture flash. A changed file is read afresh.
+    #[test]
+    fn the_same_picture_again_stays_on_screen() {
+        let mut app = app();
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("fixture.jpg");
+        let mut arrives = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            app.picture_changed(&path)
+        };
+        assert!(arrives(b"picture"), "a first picture is read");
+        assert!(!arrives(b"picture"), "the same picture stays loaded");
+        assert!(arrives(b"another"), "a changed picture is read afresh");
+        std::fs::remove_file(&path).unwrap();
+        assert!(
+            app.picture_changed(&path),
+            "a missing file counts as changed"
+        );
     }
 
     /// A picture whose file is deleted while the app runs, as when the cache
