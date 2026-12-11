@@ -2212,11 +2212,11 @@ const MENU_MIN_WIDTH: f32 = 190.0;
 pub(crate) mod row_layout {
     /// The avatar's side, and its centre's distance from the row's left.
     pub const AVATAR: f32 = 56.0;
-    pub const AVATAR_CENTER: f32 = 42.0;
+    pub const AVATAR_CENTER: f32 = 48.0;
     /// Where the name and the line under it start.
-    pub const TEXT_LEFT: f32 = 84.0;
+    pub const TEXT_LEFT: f32 = 92.0;
     /// The room right of the time and the badges.
-    pub const RIGHT_INSET: f32 = 14.0;
+    pub const RIGHT_INSET: f32 = 22.0;
     /// The top of the name, and of the line under it.
     pub const NAME_TOP: f32 = 17.0;
     pub const LINE_TOP: f32 = 44.0;
