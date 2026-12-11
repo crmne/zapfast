@@ -1,6 +1,7 @@
 //! Window layout: panels, overlays, keyboard shortcuts.
 
 pub mod accounts;
+pub(crate) mod anim;
 mod attachment_preview;
 mod blocking;
 pub mod call;
@@ -198,6 +199,16 @@ fn main_view(app: &mut App, ui: &mut egui::Ui, list_only: bool) {
                 ui,
                 egui::Rect::from_min_size(top.min, vec2(top.width(), theme::TOP_BAR_HEIGHT)),
             );
+            // A page or chat that comes on screen fades in from part way,
+            // so the switch reads as one without a flash of the panel.
+            let shown = (format!("{:?}", app.page), app.open_chat.clone());
+            let switched = anim::on_change(
+                ui.ctx(),
+                egui::Id::unique("page-switch"),
+                &shown,
+                anim::SWITCH,
+            );
+            ui.multiply_opacity(0.3 + 0.7 * switched);
             match app.page {
                 Page::Settings => settings::show(app, ui),
                 Page::Chats => conversation::show(app, ui),
