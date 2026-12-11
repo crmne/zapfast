@@ -630,7 +630,8 @@ decline leaves the screen at once; one the other side ends, declines, or
 misses, or one that could not connect, says so for a second and a half.
 
 In a video call the other side's picture fills the window and yours sits in the
-top corner. The camera button turns your camera off and on; in a voice call it
+top corner, as a mirror shows you; the other side sees you unmirrored. The
+camera button turns your camera off and on; in a voice call it
 asks the other side to switch to video, and when they ask, the call screen says
 so and the same button answers. A computer without a camera, or with one another
 program is using, still takes part in a video call: you see the other side, and
