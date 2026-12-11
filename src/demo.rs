@@ -1269,6 +1269,7 @@ fn media_reply_sample(app: &mut App, only_kind: Option<&str>) {
                     )
                 },
                 animated: true,
+                audio: None,
             },
         ),
         (
@@ -24735,7 +24736,7 @@ mod tests {
     }
 
     #[test]
-    fn sticker_and_round_video_replies_keep_the_quote_and_media_in_one_bubble() {
+    fn sticker_and_round_video_replies_stay_loose_under_a_quote_card() {
         fn has_backdrop(shape: &egui::Shape, target: egui::Rect) -> bool {
             match shape {
                 egui::Shape::Rect(rect) => rect.rect == target && rect.fill.is_opaque(),
@@ -24767,54 +24768,48 @@ mod tests {
                 for _ in 0..3 {
                     shapes = frame_sized(&mut app, &ctx, 900.0, Vec::new());
                 }
-                let mut reply_widths = Vec::new();
+                let backdrop = |target: egui::Rect| {
+                    shapes
+                        .iter()
+                        .any(|clipped| has_backdrop(&clipped.shape, target))
+                };
                 for own in [false, true] {
                     let id = format!("reply-{kind}-{own}");
                     let bubble_id = crate::ui::conversation::bubble_id(SAMPLES[0].id, &id);
-                    let quote = ctx
-                        .data(|data| data.get_temp::<egui::Rect>(bubble_id.with("quote")))
-                        .expect("the reply quote is drawn");
-                    let bubble = ctx
-                        .data(|data| data.get_temp::<egui::Rect>(bubble_id.with("rect")))
-                        .expect("the message is drawn");
+                    let rect = |key: &str| {
+                        ctx.data(|data| data.get_temp::<egui::Rect>(bubble_id.with(key)))
+                    };
+                    let quote = rect("quote").expect("the reply quote is drawn");
+                    let bubble = rect("rect").expect("the message is drawn");
                     assert!(bubble.contains_rect(quote));
-                    reply_widths.push(bubble.width());
-                    assert!(
-                        shapes
-                            .iter()
-                            .any(|clipped| has_backdrop(&clipped.shape, bubble)),
-                        "{theme}: {id} needs a bubble around both the quote and the media"
-                    );
-                }
-                // Sending the same media without a reply keeps it bubble-free.
-                for row in &mut app.conversations.get_mut(SAMPLES[0].id).unwrap().messages {
-                    row.quoted = None;
-                }
-                for _ in 0..3 {
-                    shapes = frame_sized(&mut app, &ctx, 900.0, Vec::new());
-                }
-                for own in [false, true] {
-                    let id = format!("reply-{kind}-{own}");
-                    let bubble = ctx
-                        .data(|data| {
-                            data.get_temp::<egui::Rect>(
-                                crate::ui::conversation::bubble_id(SAMPLES[0].id, &id).with("rect"),
-                            )
-                        })
-                        .expect("the message is drawn");
-                    assert_eq!(
-                        shapes
-                            .iter()
-                            .any(|clipped| has_backdrop(&clipped.shape, bubble)),
-                        matches!(kind, "text" | "gif"),
-                        "{theme}: {id} without a quote"
-                    );
-                    if matches!(kind, "sticker" | "round-video") {
-                        assert!(
-                            (bubble.width() - reply_widths[usize::from(own)]).abs() < 1.0,
-                            "{theme}: {id} should fit the media as snugly as without a quote"
-                        );
+                    if matches!(kind, "text" | "gif") {
+                        assert!(backdrop(bubble), "{theme}: {id} keeps its bubble");
+                        continue;
                     }
+                    assert!(!backdrop(bubble), "{theme}: {id} has no bubble around it");
+                    let card = rect("reply-card").expect("the quote has a card");
+                    assert!(card.contains_rect(quote));
+                    assert!(backdrop(card), "{theme}: {id}'s quote sits on a card");
+                    // The card sits at the top, above the media, on the
+                    // message's own side, within the bubble's margin (13
+                    // points in the Messages style).
+                    assert!(card.center().y < bubble.center().y, "{theme}: {id}");
+                    assert!(card.height() * 2.0 < bubble.height());
+                    if own {
+                        assert!(bubble.right() - card.right() < 16.0, "{theme}: {id}");
+                    } else {
+                        assert!(card.left() - bubble.left() < 16.0, "{theme}: {id}");
+                    }
+                    let footer = ctx
+                        .data(|data| {
+                            data.get_temp::<egui::Rect>(crate::ui::conversation::footer_id(
+                                SAMPLES[0].id,
+                                &id,
+                            ))
+                        })
+                        .expect("the time is drawn");
+                    assert!(footer.top() > card.bottom());
+                    assert!(bubble.contains_rect(footer));
                 }
             }
         }

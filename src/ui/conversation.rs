@@ -5925,15 +5925,13 @@ fn speed_menu_row(
     );
 }
 
-/// Whether `message` draws without a bubble around it: stickers and round
-/// videos without a quote, carousels, and in Messages style a lone picture.
+/// Whether `message` draws without a bubble around it: stickers, round video
+/// messages, carousels, and in the Messages style a lone picture.
 fn bubbleless(palette: &Palette, message: &Message) -> bool {
-    (message.quoted.is_none()
-        && matches!(
-            &message.content,
-            Content::Sticker { .. } | Content::Video { note: true, .. }
-        ))
-        || matches!(&message.content, Content::Interactive { card: Some(card), .. } if !card.carousel.is_empty())
+    matches!(
+        &message.content,
+        Content::Sticker { .. } | Content::Video { note: true, .. }
+    ) || matches!(&message.content, Content::Interactive { card: Some(card), .. } if !card.carousel.is_empty())
         || bare_picture(palette, message)
 }
 
@@ -6165,6 +6163,23 @@ fn bubble_frame(
             None
         } else {
             match settled {
+                Some(width) if loose_reply(message) => {
+                    if let Some(quoted) = &message.quoted {
+                        reply_card(ui, view, message, quoted, width, actions);
+                    }
+                    let media = ui
+                        .scope(|ui| content(ui, view, message, width, reserve, actions))
+                        .response
+                        .rect;
+                    // The time stays under the loose media, at its outer
+                    // edge, however wide the quote's card above it is.
+                    let (row, _) = ui.allocate_exact_size(
+                        vec2(ui.min_rect().width().max(reserve), FOOTER_HEIGHT),
+                        Sense::hover(),
+                    );
+                    let right = media.right().max(row.left() + reserve).min(row.right());
+                    Some(Rect::from_x_y_ranges(row.left()..=right, row.y_range()))
+                }
                 Some(width) => {
                     if let Some(quoted) = &message.quoted {
                         quote_block(ui, view, message, quoted, width, actions);
@@ -6558,23 +6573,13 @@ const CAROUSEL_CARD_WIDTH: f32 = 280.0;
 const LOCATION_CARD_WIDTH: f32 = 300.0;
 const CAROUSEL_GAP: f32 = 8.0;
 
-/// Returns the shared card width, or the media's width for a sticker or round
-/// video reply, so the quote does not leave empty space beside small media.
+/// Returns the shared card width, bounded by [`CARD_WIDTH`] and `cap`. A
+/// sticker's or round video's reply settles on its quote card's width.
 fn settled_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f32) -> Option<f32> {
-    if message.quoted.is_some() {
-        let footer = footer_width(
-            ui,
-            message,
-            view.starred.is_some_and(|ids| ids.contains(&message.id)),
-            view.pins.is_some_and(|ids| ids.contains(&message.id)),
-        );
-        match &message.content {
-            Content::Sticker { media, .. } => {
-                return Some(sticker_reply_size(ui.ctx(), media).x.max(footer).min(cap));
-            }
-            Content::Video { note: true, .. } => return Some(NOTE_SIDE.max(footer).min(cap)),
-            _ => {}
-        }
+    if let Some(quoted) = &message.quoted
+        && let Some(media) = loose_media_width(message)
+    {
+        return Some(reply_card_width(ui, view, quoted, media, cap));
     }
     if matches!(
         message.content,
@@ -6659,6 +6664,111 @@ fn natural_text_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f3
     } else {
         widest
     })
+}
+
+/// Width of the media a message draws loose, without a bubble around it,
+/// even when it replies: a sticker or a round video.
+fn loose_media_width(message: &Message) -> Option<f32> {
+    match &message.content {
+        Content::Sticker { media, .. } => Some(
+            fit_sticker(
+                media.width.unwrap_or(STICKER_SIDE as u32) as f32,
+                media.height.unwrap_or(STICKER_SIDE as u32) as f32,
+            )
+            .x,
+        ),
+        Content::Video { note: true, .. } => Some(NOTE_SIDE),
+        _ => None,
+    }
+}
+
+/// Whether `message` is a sticker or round video replying to another: as
+/// in WhatsApp, the media stays loose and only its quote sits on a card in
+/// the bubble's colour, above it.
+fn loose_reply(message: &Message) -> bool {
+    message.quoted.is_some() && loose_media_width(message).is_some()
+}
+
+/// Room between a loose reply's card and the quote inside it.
+const REPLY_CARD_PAD: f32 = 4.0;
+
+/// A loose reply's card width: the quote on one line, no narrower than the
+/// media under it, so a short quote lines up with both its edges, and no
+/// wider than the quote of any other reply.
+fn reply_card_width(
+    ui: &egui::Ui,
+    view: &View<'_>,
+    quoted: &crate::model::Quoted,
+    media: f32,
+    cap: f32,
+) -> f32 {
+    let who = quoted_sender_name(view, quoted, &crate::i18n::gettext(view.locale, "You"));
+    let summary = markup::plain(
+        &quoted.summary_in(view.locale),
+        &quote_mentions(view, quoted),
+    );
+    let line = |text: &str, font| {
+        widgets::line(ui, text, font, view.palette.text, cap.max(1.0), 1)
+            .size()
+            .x
+    };
+    let text = line(&who, theme::semibold(12.5)).max(line(&summary, theme::regular(12.5)));
+    let natural = text + QUOTE_BAR + 17.0 + 2.0 * REPLY_CARD_PAD;
+    natural
+        .max(media.min(cap))
+        .min(CARD_WIDTH.min(cap))
+        .max(0.0)
+}
+
+/// Draws a loose reply's quote on a card of its own in the bubble's colour.
+fn reply_card(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    quoted: &crate::model::Quoted,
+    width: f32,
+    actions: &mut Vec<Action>,
+) {
+    let palette = view.palette;
+    let fill = if message.from_me {
+        palette.bubble_out
+    } else {
+        palette.bubble_in
+    };
+    let backdrop = ui.painter().add(egui::Shape::Noop);
+    let rect = Frame::new()
+        .inner_margin(Margin::same(REPLY_CARD_PAD as i8))
+        .show(ui, |ui| {
+            quote_block(
+                ui,
+                view,
+                message,
+                quoted,
+                (width - 2.0 * REPLY_CARD_PAD).max(0.0),
+                actions,
+            );
+        })
+        .response
+        .rect;
+    if ui.is_rect_visible(rect) {
+        ui.painter().set(
+            backdrop,
+            widgets::bubble_shape(
+                &palette,
+                rect,
+                fill,
+                None,
+                ui.ctx().pixels_per_point(),
+                ui.clip_rect().y_range(),
+            ),
+        );
+    }
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(
+            bubble_id(&view.chat.id, &message.id).with("reply-card"),
+            rect,
+        );
+    });
 }
 
 /// Width of a quote's accent bar.
@@ -6770,25 +6880,7 @@ fn quote_block(
                     ui.set_width(inner_width);
                     ui.spacing_mut().item_spacing.y = 1.0;
                     widgets::rich_text(ui, &who, theme::semibold(12.5), colours.name);
-                    if matches!(
-                        message.content,
-                        Content::Sticker { .. } | Content::Video { note: true, .. }
-                    ) {
-                        let text = widgets::line(
-                            ui,
-                            &summary,
-                            theme::regular(12.5),
-                            colours.text,
-                            inner_width,
-                            usize::MAX,
-                        );
-                        let (rect, _) = ui.allocate_exact_size(text.size(), Sense::hover());
-                        if ui.is_rect_visible(rect) {
-                            text.paint(ui, rect.min, colours.text);
-                        }
-                    } else {
-                        widgets::rich_text(ui, &summary, theme::regular(12.5), colours.text);
-                    }
+                    widgets::rich_text(ui, &summary, theme::regular(12.5), colours.text);
                 },
             );
         })
@@ -7343,7 +7435,10 @@ fn footer(
         )
     });
     let tick_width = if message.from_me { 19.0 } else { 0.0 };
-    let width = footer_width(ui, message, starred, pinned);
+    let width = time.size().x
+        + edited.as_ref().map_or(0.0, |galley| galley.size().x + 4.0)
+        + failed.as_ref().map_or(0.0, |galley| galley.size().x + 6.0)
+        + tick_width;
     let rect = match slot {
         Some(slot) => slot,
         None => {
@@ -11003,24 +11098,6 @@ fn fit_sticker(width: f32, height: f32) -> Vec2 {
     vec2(width * scale, height * scale)
 }
 
-/// One size for a reply's quote and sticker, including its loading placeholder.
-/// Decoded dimensions replace metadata together on the next frame.
-fn sticker_reply_size(ctx: &egui::Context, media: &Media) -> Vec2 {
-    let pixels = media
-        .path
-        .as_ref()
-        .and_then(|path| {
-            ctx.data(|data| data.get_temp::<Vec2>(egui::Id::unique(("picture-pixels", path))))
-        })
-        .unwrap_or_else(|| {
-            vec2(
-                media.width.unwrap_or(STICKER_SIDE as u32) as f32,
-                media.height.unwrap_or(STICKER_SIDE as u32) as f32,
-            )
-        });
-    fit_sticker(pixels.x, pixels.y)
-}
-
 /// Reserved size for an image or video before and after download.
 fn frame_size(
     media: &Media,
@@ -11054,19 +11131,15 @@ fn picture(
         Some(_) => (STICKER_SIDE, STICKER_SIDE),
         None => (width.min(PICTURE_WIDTH), PICTURE_HEIGHT),
     };
-    let reply_size = (sticker.is_some() && message.quoted.is_some())
-        .then(|| sticker_reply_size(ui.ctx(), media));
     if let Some(path) = &media.path {
         // Phones often leave a sticker's animated flag out, so a downloaded
         // file that says it moves is played as well.
         let sticker = sticker.map(|animated| animated || crate::ui::picker::moves(ui.ctx(), path));
         if sticker == Some(true) {
-            let size = reply_size.unwrap_or_else(|| {
-                fit_sticker(
-                    media.width.unwrap_or(180) as f32,
-                    media.height.unwrap_or(180) as f32,
-                )
-            });
+            let size = fit_sticker(
+                media.width.unwrap_or(180) as f32,
+                media.height.unwrap_or(180) as f32,
+            );
             let (rect, response) = ui.allocate_exact_size(size, Sense::click());
             let mut unreadable = false;
             if ui.is_rect_visible(rect) {
@@ -11124,9 +11197,7 @@ fn picture(
         };
         let pixels_id = egui::Id::unique(("picture-pixels", path));
         let drawn = ui.ctx().data(|data| data.get_temp::<Vec2>(pixels_id));
-        let reserved = reply_size.unwrap_or_else(|| {
-            drawn.map_or_else(|| frame_size(media, None, max_width, max_height), fit)
-        });
+        let reserved = drawn.map_or_else(|| frame_size(media, None, max_width, max_height), fit);
         let position = ui.next_widget_position();
         if !ui.is_rect_visible(Rect::from_min_size(position, reserved)) {
             return ui.allocate_exact_size(reserved, Sense::hover()).0;
@@ -11143,16 +11214,7 @@ fn picture(
                     ui.ctx()
                         .data_mut(|data| data.insert_temp(pixels_id, texture.size));
                 }
-                let size = reply_size.unwrap_or_else(|| fit(texture.size));
-                if reply_size.is_some() && size != fit(texture.size) {
-                    // The quote already used the reserved dimensions above.
-                    // Keep its placeholder for this frame; the next one uses
-                    // the decoded size for both, without stretching the image.
-                    ui.ctx().request_repaint();
-                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-                    ui.painter().rect_filled(rect, radius, palette.surface);
-                    return rect;
-                }
+                let size = fit(texture.size);
                 let response = ui.add(
                     image
                         .fit_to_exact_size(size)
@@ -11184,11 +11246,11 @@ fn picture(
             }
             Ok(egui::load::TexturePoll::Pending { .. }) => {
                 // A picture released while away loads again at its old size.
-                let size = reply_size.unwrap_or_else(|| match drawn {
+                let size = match drawn {
                     Some(pixels) => fit(pixels),
                     None if sticker.is_some() => Vec2::splat(STICKER_SIDE),
                     None => frame_size(media, None, max_width, max_height),
-                });
+                };
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                 if ui.is_rect_visible(rect) {
                     ui.painter().rect_filled(rect, radius, palette.surface);
@@ -11200,18 +11262,16 @@ fn picture(
                 // A sticker has nothing else to open it with, and a file that
                 // is gone has nothing to open: the bubble downloads it again,
                 // or offers to, instead of drawing a dead picture (#603).
-                let size = reply_size.unwrap_or_else(|| {
-                    drawn.map_or_else(
-                        || {
-                            if sticker.is_some() {
-                                Vec2::splat(STICKER_SIDE)
-                            } else {
-                                frame_size(media, None, max_width, max_height)
-                            }
-                        },
-                        fit,
-                    )
-                });
+                let size = drawn.map_or_else(
+                    || {
+                        if sticker.is_some() {
+                            Vec2::splat(STICKER_SIDE)
+                        } else {
+                            frame_size(media, None, max_width, max_height)
+                        }
+                    },
+                    fit,
+                );
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                 if ui.is_rect_visible(rect) {
                     ui.painter().rect_filled(rect, radius, palette.surface);
@@ -11243,7 +11303,7 @@ fn picture(
             }
         };
     }
-    let size = reply_size.unwrap_or_else(|| frame_size(media, None, max_width, max_height));
+    let size = frame_size(media, None, max_width, max_height);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     if ui.is_rect_visible(rect) {
         let thumbnail = message
@@ -13917,220 +13977,65 @@ END:VCARD"
     }
 
     #[test]
-    fn media_replies_wrap_long_quotes_and_contain_footer_marks() {
-        fn summary_text(
-            shape: &egui::Shape,
-            summary: &str,
-        ) -> Option<std::sync::Arc<egui::Galley>> {
-            match shape {
-                egui::Shape::Text(text) if text.galley.text() == summary => {
-                    Some(text.galley.clone())
-                }
-                egui::Shape::Vec(shapes) => {
-                    shapes.iter().find_map(|shape| summary_text(shape, summary))
-                }
-                _ => None,
-            }
-        }
-        let summary = "A long quoted message should remain readable in full above the media, including these final words.";
-        with_still_view(|base| {
-            for palette in [
-                Palette::dark(),
-                Palette::light(),
-                Palette::messages(),
-                Palette::messages_light(),
-            ] {
-                for note in [false, true] {
-                    let ctx = egui::Context::default();
-                    crate::theme::install(&ctx);
-                    let mut message =
-                        crate::archive::tests::message("1@s.whatsapp.net", "reply", 0, true);
-                    let media = Media {
-                        mime: "image/webp".into(),
-                        size: 1,
-                        width: Some(128),
-                        height: Some(512),
-                        album: None,
-                        path: None,
-                        state: MediaState::Idle,
-                    };
-                    message.content = if note {
-                        Content::Video {
-                            media,
-                            caption: None,
-                            seconds: Some(5),
-                            gif: false,
-                            note: true,
-                        }
-                    } else {
-                        Content::Sticker {
-                            media,
-                            animated: false,
-                        }
-                    };
-                    message.quoted = Some(crate::model::Quoted {
-                        labelled: None,
-                        chat: None,
-                        id: "original".into(),
-                        sender: "1@s.whatsapp.net".into(),
-                        sender_name: Some("Ada".into()),
-                        summary: summary.into(),
-                        mentions: Vec::new(),
-                    });
-                    let marks = HashSet::from([message.id.clone()]);
-                    let view = View {
-                        palette: palette.on_bubble(true),
-                        starred: Some(&marks),
-                        pins: Some(&marks),
-                        ..*base
-                    };
-                    let mut output = ctx.run_ui(
-                        egui::RawInput {
-                            screen_rect: Some(Rect::from_min_size(
-                                egui::Pos2::ZERO,
-                                vec2(500.0, 1000.0),
-                            )),
-                            ..Default::default()
-                        },
-                        |ui| {
-                            bubble_frame(
-                                ui,
-                                &view,
-                                &message,
-                                None,
-                                false,
-                                true,
-                                400.0,
-                                &mut Vec::new(),
-                            );
-                        },
-                    );
-                    output.textures_delta.clear();
-                    let id = bubble_id(&message.chat, &message.id);
-                    let bubble = ctx
-                        .data(|data| data.get_temp::<Rect>(id.with("rect")))
-                        .unwrap();
-                    let quote = ctx
-                        .data(|data| data.get_temp::<Rect>(id.with("quote")))
-                        .unwrap();
-                    let footer = ctx
-                        .data(|data| data.get_temp::<Rect>(footer_id(&message.chat, &message.id)))
-                        .unwrap();
-                    assert!(bubble.contains_rect(quote));
-                    assert!(
-                        bubble.contains_rect(footer),
-                        "the full footer, including marks, fits"
-                    );
-                    let galley = output
-                        .shapes
-                        .iter()
-                        .find_map(|shape| summary_text(&shape.shape, summary))
-                        .expect("the quote is painted");
-                    assert!(galley.rows.len() > 1, "long quotes wrap");
-                    assert!(
-                        !galley.elided,
-                        "the final words are not replaced by an ellipsis"
-                    );
-                    assert!(galley.size().x <= quote.width() - QUOTE_BAR - 17.0 + 1.0);
-                }
-            }
-        });
-    }
-
-    #[test]
-    fn sticker_reply_quote_width_matches_pending_downloaded_and_decoded_media() {
-        struct StickerImages(std::sync::Arc<std::sync::atomic::AtomicBool>);
-        impl egui::load::ImageLoader for StickerImages {
-            fn id(&self) -> &str {
-                "sticker-reply-test"
-            }
-            fn load(
-                &self,
-                _ctx: &egui::Context,
-                _uri: &str,
-                _hint: egui::load::SizeHint,
-            ) -> egui::load::ImageLoadResult {
-                if self.0.load(std::sync::atomic::Ordering::Relaxed) {
-                    Ok(egui::load::ImagePoll::Ready {
-                        image: std::sync::Arc::new(egui::ColorImage::filled(
-                            [128, 512],
-                            Color32::WHITE,
-                        )),
-                    })
-                } else {
-                    Ok(egui::load::ImagePoll::Pending { size: None })
-                }
-            }
-            fn forget(&self, _uri: &str) {}
-            fn forget_all(&self) {}
-            fn byte_size(&self) -> usize {
-                0
-            }
-        }
+    fn a_loose_reply_card_spans_its_media_and_grows_only_to_a_quote_width() {
         with_still_view(|view| {
             let ctx = egui::Context::default();
-            let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            ctx.add_image_loader(std::sync::Arc::new(StickerImages(ready.clone())));
-            let path = PathBuf::from("synthetic-sticker.png");
-            let mut message = crate::archive::tests::message("1@s.whatsapp.net", "reply", 0, false);
-            message.quoted = Some(crate::model::Quoted {
+            crate::theme::install(&ctx);
+            let quoted = |summary: &str| crate::model::Quoted {
                 labelled: None,
                 chat: None,
                 id: "original".into(),
-                sender: message.sender.clone(),
-                sender_name: None,
-                summary: "A quote".into(),
+                sender: "1@s.whatsapp.net".into(),
+                sender_name: Some("Ada".into()),
+                summary: summary.into(),
                 mentions: Vec::new(),
-            });
-            for state in 0..4 {
-                let media = Media {
-                    mime: "image/png".into(),
-                    size: 1,
-                    width: Some(256),
-                    height: Some(512),
-                    album: None,
-                    path: (state > 0).then(|| path.clone()),
-                    state: MediaState::Idle,
-                };
-                message.content = Content::Sticker {
-                    media: media.clone(),
-                    animated: false,
-                };
-                ready.store(state >= 2, std::sync::atomic::Ordering::Relaxed);
-                if state == 2 {
-                    ctx.forget_image(&format!("file://{}", path.display()));
-                }
-                let mut output = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            vec2(400.0, 400.0),
-                        )),
-                        ..Default::default()
-                    },
-                    |ui| {
-                        let width = settled_width(ui, view, &message, 320.0).unwrap();
-                        let drawn = picture(
-                            ui,
-                            view,
-                            &message,
-                            &media,
-                            width,
-                            Some(false),
-                            &mut Vec::new(),
-                        );
-                        assert!(
-                            (width - drawn.width().max(footer_width(ui, &message, false, false)))
-                                .abs()
-                                < 0.1,
-                            "state {state}"
-                        );
-                        assert_eq!(drawn.width(), if state == 3 { 45.0 } else { 90.0 });
-                    },
+            };
+            let long = "A long quoted message that runs well past the sticker under it.".repeat(3);
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                assert_eq!(
+                    reply_card_width(ui, view, &quoted("Ok"), STICKER_SIDE, 600.0),
+                    STICKER_SIDE
                 );
-                output.textures_delta.clear();
-            }
+                assert_eq!(
+                    reply_card_width(ui, view, &quoted(&long), STICKER_SIDE, 600.0),
+                    CARD_WIDTH
+                );
+                // A narrow window narrows the card with the media.
+                assert_eq!(
+                    reply_card_width(ui, view, &quoted(&long), NOTE_SIDE, 150.0),
+                    150.0
+                );
+            });
+            output.textures_delta.clear();
         });
+        let mut message = crate::archive::tests::message("1@s.whatsapp.net", "reply", 0, false);
+        message.content = Content::Sticker {
+            media: Media {
+                mime: "image/webp".into(),
+                size: 1,
+                width: Some(128),
+                height: Some(512),
+                album: None,
+                path: None,
+                state: MediaState::Idle,
+            },
+            animated: false,
+            audio: None,
+        };
+        assert_eq!(loose_media_width(&message), Some(STICKER_SIDE / 4.0));
+        assert!(!loose_reply(&message), "a sticker without a quote");
+        message.quoted = Some(crate::model::Quoted {
+            labelled: None,
+            chat: None,
+            id: "original".into(),
+            sender: "1@s.whatsapp.net".into(),
+            sender_name: None,
+            summary: "Hi".into(),
+            mentions: Vec::new(),
+        });
+        assert!(loose_reply(&message));
+        message.content = Content::text("Hi");
+        assert!(!loose_reply(&message), "a text reply keeps its bubble");
     }
 
     #[test]
