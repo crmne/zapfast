@@ -1561,7 +1561,7 @@ pub fn show_sticker(app: &mut App, ctx: &egui::Context) {
     let side = sticker_side(viewport, labels.len());
     let card = Frame::new()
         .fill(palette.overlay)
-        .stroke(Stroke::new(1.0, palette.outline))
+        .stroke(palette.edge())
         .corner_radius(CornerRadius::same(theme::RADIUS + 4))
         .inner_margin(Margin::same(20))
         .shadow(palette.modal_shadow());

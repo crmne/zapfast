@@ -63,6 +63,12 @@ pub struct Palette {
     /// WhatsApp's: only the built-in Messages palettes choose another.
     #[serde(skip)]
     pub bubbles: BubbleStyle,
+    /// Whether surfaces are told apart by their tone alone: no outlines,
+    /// hairlines or dividers, and controls that would be outlined are filled
+    /// instead. Like [`Palette::bubbles`], only a built-in palette (AMOLED)
+    /// chooses it.
+    #[serde(skip)]
+    pub borderless: bool,
 }
 
 /// The shape of message bubbles.
@@ -105,6 +111,7 @@ impl Palette {
             link: Color32::from_rgb(0x53, 0xbd, 0xeb),
             read: Color32::from_rgb(0x53, 0xbd, 0xeb),
             bubbles: BubbleStyle::WhatsApp,
+            borderless: false,
         }
     }
 
@@ -139,6 +146,7 @@ impl Palette {
             link: Color32::from_rgb(0x64, 0xd2, 0xff),
             read: Color32::from_rgb(0x64, 0xd2, 0xff),
             bubbles: BubbleStyle::Messages,
+            borderless: false,
         }
     }
 
@@ -171,6 +179,43 @@ impl Palette {
             link: Color32::from_rgb(0x00, 0x66, 0xcc),
             read: Color32::from_rgb(0x00, 0x66, 0xcc),
             bubbles: BubbleStyle::Messages,
+            borderless: false,
+        }
+    }
+
+    /// A dark theme for OLED screens: true black wherever the window is
+    /// bare, raised surfaces in soft near-blacks, a lavender accent with a
+    /// deep violet for your own bubbles, and no border anywhere. Surfaces
+    /// stand apart by tone alone ([`Palette::borderless`]).
+    pub fn amoled() -> Self {
+        Self {
+            dark: true,
+            window: Color32::BLACK,
+            panel: Color32::BLACK,
+            surface: Color32::from_rgb(0x14, 0x14, 0x17),
+            surface_hover: Color32::from_rgb(0x1d, 0x1d, 0x22),
+            surface_active: Color32::from_rgb(0x28, 0x28, 0x2f),
+            // Never drawn as a line here; it still fills tracks and rails.
+            outline: Color32::from_rgb(0x1d, 0x1d, 0x22),
+            text: Color32::from_rgb(0xf2, 0xf1, 0xf6),
+            // Secondary and dim text reach WCAG AA (4.5:1) on the window,
+            // panel, surface, and menu colours.
+            secondary: Color32::from_rgb(0xa1, 0xa0, 0xad),
+            dim: Color32::from_rgb(0x8f, 0x8e, 0x9b),
+            accent: Color32::from_rgb(0xb4, 0xa5, 0xff),
+            accent_hover: Color32::from_rgb(0xcb, 0xc1, 0xff),
+            on_accent: Color32::from_rgb(0x12, 0x0d, 0x24),
+            danger: Color32::from_rgb(0xff, 0x6b, 0x81),
+            warning: Color32::from_rgb(0xff, 0xd2, 0x79),
+            overlay: Color32::from_rgb(0x16, 0x16, 0x1a),
+            shadow: Color32::from_black_alpha(200),
+            chat: Color32::BLACK,
+            bubble_in: Color32::from_rgb(0x17, 0x17, 0x1b),
+            bubble_out: Color32::from_rgb(0x2e, 0x25, 0x58),
+            link: Color32::from_rgb(0x9f, 0xc0, 0xff),
+            read: Color32::from_rgb(0x7f, 0xd1, 0xff),
+            bubbles: BubbleStyle::WhatsApp,
+            borderless: true,
         }
     }
 
@@ -204,6 +249,7 @@ impl Palette {
             // The lighter blue vanished on the green outgoing bubble.
             read: Color32::from_rgb(0x02, 0x7e, 0xb5),
             bubbles: BubbleStyle::WhatsApp,
+            borderless: false,
         }
     }
 
@@ -306,7 +352,32 @@ impl Palette {
 
     /// The faint edge around glass.
     pub fn glass_edge(&self) -> Stroke {
-        Stroke::new(1.0, self.text.gamma_multiply(0.08))
+        self.decor(Stroke::new(1.0, self.text.gamma_multiply(0.08)))
+    }
+
+    /// The colour of a hairline that outlines a surface or divides two:
+    /// the outline colour, or nothing in a borderless palette.
+    pub fn hairline(&self) -> Color32 {
+        if self.borderless {
+            Color32::TRANSPARENT
+        } else {
+            self.outline
+        }
+    }
+
+    /// A one-point edge in [`Palette::hairline`].
+    pub fn edge(&self) -> Stroke {
+        self.decor(Stroke::new(1.0, self.outline))
+    }
+
+    /// `stroke`, for an edge or divider drawn in some other colour, or none
+    /// in a borderless palette.
+    pub fn decor(&self, stroke: Stroke) -> Stroke {
+        if self.borderless {
+            Stroke::NONE
+        } else {
+            stroke
+        }
     }
 
     /// The palette for a message bubble's contents. Secondary and dim text,
@@ -415,7 +486,9 @@ impl Palette {
     /// a light one, where the text is dark, it moves toward white instead,
     /// which shows on tinted surfaces and vanishes on white ones.
     pub fn raised_edge(&self, fill: Color32) -> Color32 {
-        if self.dark {
+        if self.borderless {
+            Color32::TRANSPARENT
+        } else if self.dark {
             fill.lerp_to_gamma(self.text, DARK_EDGE_TINT)
         } else {
             fill.lerp_to_gamma(Color32::WHITE, LIGHT_EDGE_TINT)
@@ -675,8 +748,9 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
     visuals.weak_text_color = Some(palette.secondary);
     visuals.hyperlink_color = palette.link;
     visuals.selection.bg_fill = palette.accent.gamma_multiply(0.35);
-    visuals.selection.stroke = Stroke::new(FOCUS_STROKE_WIDTH, palette.accent);
-    visuals.window_stroke = Stroke::new(1.0, palette.outline);
+    // egui outlines a focused text field in this.
+    visuals.selection.stroke = palette.decor(Stroke::new(FOCUS_STROKE_WIDTH, palette.accent));
+    visuals.window_stroke = palette.edge();
     visuals.window_corner_radius = CornerRadius::same(RADIUS + 2);
     visuals.menu_corner_radius = CornerRadius::same(RADIUS);
     visuals.window_shadow = palette.modal_shadow();
@@ -695,7 +769,8 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
     }
     visuals.widgets.noninteractive.corner_radius = corner;
     visuals.widgets.noninteractive.bg_fill = palette.panel;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, palette.outline);
+    // egui draws its separators in this stroke.
+    visuals.widgets.noninteractive.bg_stroke = palette.edge();
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, palette.text);
     visuals.widgets.inactive.bg_fill = palette.surface;
     visuals.widgets.inactive.weak_bg_fill = palette.surface;
@@ -1639,6 +1714,7 @@ mod tests {
             ("light", Palette::light()),
             ("messages", Palette::messages()),
             ("messages light", Palette::messages_light()),
+            ("amoled", Palette::amoled()),
         ] {
             let mut pairs = Vec::new();
             for (surface, background) in [
@@ -1740,6 +1816,45 @@ mod tests {
         assert_eq!(palette.bubbles, BubbleStyle::WhatsApp);
     }
 
+    /// The AMOLED palette tells its surfaces apart by tone alone: every
+    /// outline, hairline, raised edge and egui separator it hands out draws
+    /// nothing, while the other palettes keep theirs.
+    #[test]
+    fn the_amoled_palette_draws_no_borders() {
+        let amoled = Palette::amoled();
+        assert!(amoled.borderless && amoled.dark);
+        assert_eq!(amoled.window, Color32::BLACK);
+        assert_eq!(amoled.chat, Color32::BLACK);
+        assert_eq!(amoled.edge(), Stroke::NONE);
+        assert_eq!(amoled.hairline(), Color32::TRANSPARENT);
+        assert_eq!(amoled.glass_edge(), Stroke::NONE);
+        assert_eq!(amoled.raised_edge(amoled.surface), Color32::TRANSPARENT);
+        assert_eq!(amoled.decor(Stroke::new(1.0, amoled.text)), Stroke::NONE);
+
+        let ctx = egui::Context::default();
+        apply(&ctx, &amoled);
+        let visuals = ctx.global_style().visuals.clone();
+        assert_eq!(visuals.window_stroke, Stroke::NONE);
+        assert_eq!(visuals.selection.stroke, Stroke::NONE);
+        assert_eq!(visuals.widgets.noninteractive.bg_stroke, Stroke::NONE);
+
+        for palette in [Palette::dark(), Palette::light(), Palette::messages()] {
+            assert!(!palette.borderless);
+            assert_eq!(palette.edge(), Stroke::new(1.0, palette.outline));
+            assert_eq!(palette.hairline(), palette.outline);
+        }
+    }
+
+    /// Like the bubble style, being borderless never comes from a stored
+    /// palette, so a custom theme keeps its edges.
+    #[test]
+    fn stored_palettes_keep_their_borders() {
+        let mut stored = serde_json::to_value(Palette::amoled()).unwrap();
+        stored["borderless"] = true.into();
+        let palette: Palette = serde_json::from_value(stored).unwrap();
+        assert!(!palette.borderless);
+    }
+
     /// Bubble contents stay readable for every palette, custom ones included.
     #[test]
     fn bubble_text_is_readable_in_every_palette() {
@@ -1748,6 +1863,7 @@ mod tests {
             ("light", Palette::light()),
             ("messages", Palette::messages()),
             ("messages light", Palette::messages_light()),
+            ("amoled", Palette::amoled()),
         ]
         .into_iter()
         .map(|(name, palette)| (name.to_owned(), palette))

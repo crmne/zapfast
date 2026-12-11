@@ -425,7 +425,7 @@ fn header(
         ui.painter().rect_filled(
             Rect::from_x_y_ranges(rect.x_range(), (rect.bottom() - 1.0)..=rect.bottom()),
             0.0,
-            palette.outline,
+            palette.hairline(),
         );
     }
     close

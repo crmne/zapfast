@@ -254,6 +254,9 @@ pub fn ballot(
                             12.0,
                             palette.window,
                         );
+                    } else if palette.borderless {
+                        ui.painter()
+                            .circle_filled(center, 8.0, palette.surface_active);
                     } else {
                         ui.painter().circle_stroke(
                             center,
@@ -421,7 +424,7 @@ pub fn results_button(
     ui.painter().hline(
         rect.x_range(),
         rect.top(),
-        Stroke::new(1.0, palette.secondary.gamma_multiply(0.2)),
+        palette.decor(Stroke::new(1.0, palette.secondary.gamma_multiply(0.2))),
     );
     ui.painter().text(
         rect.center(),

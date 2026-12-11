@@ -18,7 +18,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let palette = app.palette;
     let frame = Frame::new()
         .fill(palette.overlay)
-        .stroke(Stroke::new(1.0, palette.outline))
+        .stroke(palette.edge())
         .corner_radius(CornerRadius::same(theme::RADIUS + 4))
         .inner_margin(Margin::same(if matches!(dialog, Dialog::Forward { .. }) {
             12
@@ -333,11 +333,14 @@ fn interactive_option(
                 }),
         );
     }
-    ui.painter().circle_stroke(
-        egui::pos2(rect.right() - 18.0, rect.center().y),
-        7.0,
-        Stroke::new(1.5, palette.secondary),
-    );
+    let center = egui::pos2(rect.right() - 18.0, rect.center().y);
+    if palette.borderless {
+        ui.painter()
+            .circle_filled(center, 7.0, palette.surface_active);
+    } else {
+        ui.painter()
+            .circle_stroke(center, 7.0, Stroke::new(1.5, palette.secondary));
+    }
     theme::reveal_focus(&response);
     let pos = rect.min + vec2(10.0, 10.0);
     title.paint(ui, pos, palette.text);
