@@ -505,6 +505,9 @@ pub struct Settings {
     pub bubble_shape: crate::theme::BubbleShape,
     /// The size of the text inside message bubbles, in percent.
     pub bubble_text_percent: u8,
+    /// Animated stickers and GIFs play on their own while on screen,
+    /// rather than only under the pointer.
+    pub autoplay_stickers: bool,
     /// Whether a `"system"` theme is really Messages. The file says
     /// `"system"` for Messages, which releases before it read as Follow
     /// system instead of rejecting the whole file; this marks the rest.
@@ -653,6 +656,7 @@ impl Default for Settings {
             accent_custom: None,
             bubble_shape: crate::theme::BubbleShape::Classic,
             bubble_text_percent: 100,
+            autoplay_stickers: true,
             messages_theme: false,
             font: FontChoice::System,
             custom_titlebar: false,

@@ -484,6 +484,11 @@ fn sections(app: &App) -> Vec<Section> {
 
     let mut chats = Section::new(translated(locale, "Chats"));
     chats.toggle(
+        translated(locale, "Play stickers and GIFs automatically"),
+        translated(locale, "When off, they move only under the pointer."),
+        |settings| &mut settings.autoplay_stickers,
+    );
+    chats.toggle(
         translated(locale, "Enter sends"),
         keyed(translated(locale, "When off, Ctrl+Enter sends.")),
         |settings| &mut settings.enter_sends,
