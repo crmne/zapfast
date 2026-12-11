@@ -240,7 +240,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action
     } else if response.hovered() {
         widgets::row_highlight(ui, &palette, rect, palette.surface_hover);
     }
-  let avatar_rect = Rect::from_center_size(
+    let avatar_rect = Rect::from_center_size(
         pos2(
             crate::rtl::ahead(ui, crate::rtl::start_edge(ui, rect), layout::AVATAR_CENTER),
             rect.center().y,
@@ -282,11 +282,8 @@ fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action
     let name_top = rect.top() + layout::NAME_TOP;
     let stamp_width = stamp.size().x;
     let stamp_x = crate::rtl::text_at_end(ui, right, stamp_width);
-    ui.painter().galley(
-        pos2(stamp_x, name_top + 1.0),
-        stamp.clone(),
-        stamp_color,
-    );
+    ui.painter()
+        .galley(pos2(stamp_x, name_top + 1.0), stamp.clone(), stamp_color);
     let name_font = if unseen {
         theme::semibold(layout::NAME_SIZE)
     } else {
@@ -296,7 +293,10 @@ fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action
     let name_line = widgets::line(ui, &name, name_font, palette.text, name_width, 1);
     name_line.paint(
         ui,
-        pos2(crate::rtl::text_left(ui, left, name_line.size().x), name_top),
+        pos2(
+            crate::rtl::text_left(ui, left, name_line.size().x),
+            name_top,
+        ),
         palette.text,
     );
     let summary_line = widgets::line(
@@ -434,7 +434,7 @@ fn header(
         })
         .response
         .rect;
-        ui.ctx()
+    ui.ctx()
         .data_mut(|data| data.insert_temp(header_rect_id(), rect));
     // The hairline sits inside the header, as the chat header's does. A
     // vibrant chat header has none, so this one has none either.

@@ -14039,10 +14039,14 @@ mod tests {
             app.attach(&ctx);
             render(&mut app, &ctx);
             let progress = ctx
-                .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("upload-progress", 1_u64))))
+                .data(|data| {
+                    data.get_temp::<egui::Rect>(egui::Id::unique(("upload-progress", 1_u64)))
+                })
                 .expect("the progress marker");
             let cancel = ctx
-                .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("upload-cancel", 1_u64))))
+                .data(|data| {
+                    data.get_temp::<egui::Rect>(egui::Id::unique(("upload-cancel", 1_u64)))
+                })
                 .expect("the Cancel button");
             if rtl {
                 assert!(

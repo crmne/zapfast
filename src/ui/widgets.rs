@@ -2805,7 +2805,7 @@ mod tests {
         assert!(on_knob > off_knob, "the knob grows when on");
     }
 
-/// A chip's count is of chats, and a screen reader hears it as such, in
+    /// A chip's count is of chats, and a screen reader hears it as such, in
     /// this language's own plural form. No catalog translates these yet, so
     /// the lookup answers English.
     #[test]

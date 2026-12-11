@@ -55,7 +55,7 @@ pub fn layout_editor(
 /// Places each line of `galley` in visual order and records logical caret
 /// direction: fastframe-ui's `bidi::reorder`, for a galley held by value.
 pub fn reorder_rtl_runs(galley: &mut Galley) {
-let reordered = fastframe_ui::bidi::reorder(Arc::new(galley.clone()));
+    let reordered = fastframe_ui::bidi::reorder(Arc::new(galley.clone()));
     *galley = Arc::unwrap_or_clone(reordered);
 }
 

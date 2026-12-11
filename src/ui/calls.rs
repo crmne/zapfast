@@ -488,11 +488,7 @@ fn history_row(app: &mut App, ui: &mut egui::Ui, row: &[Message], actions: &mut 
         ui,
         &palette,
         pos2(
-            crate::rtl::pick(
-                ui,
-                crate::rtl::ahead(ui, content_start, 21.0),
-                content_end,
-            ),
+            crate::rtl::pick(ui, crate::rtl::ahead(ui, content_start, 21.0), content_end),
             rect.top() + 38.0,
         ),
         (crate::rtl::room(ui, content_start, content_end) - 21.0).max(0.0),

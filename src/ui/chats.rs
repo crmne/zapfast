@@ -2313,7 +2313,11 @@ fn paint_row_head(
 fn row_avatar(ui: &egui::Ui, rect: Rect) -> Rect {
     Rect::from_center_size(
         pos2(
-            crate::rtl::ahead(ui, crate::rtl::start_edge(ui, rect), row_layout::AVATAR_CENTER),
+            crate::rtl::ahead(
+                ui,
+                crate::rtl::start_edge(ui, rect),
+                row_layout::AVATAR_CENTER,
+            ),
             rect.center().y,
         ),
         Vec2::splat(row_layout::AVATAR),
