@@ -37,14 +37,6 @@ const BADGE_MARGIN: f32 = 2.0;
 const MIN_AVATARS: f32 = 64.0;
 /// Width of the line between the destinations and the chats' avatars.
 const DIVIDER: f32 = 24.0;
-/// How far below the window's top the macOS traffic lights end, centred as
-/// they are in the 60-point title bar, with a little room under them.
-const LIGHTS_CLEARANCE: f32 = theme::TOP_BAR_HEIGHT / 2.0 + 12.0;
-/// Where the destinations start on macOS: below the 60-point title bar the
-/// traffic lights share with the headers, with Chats level with the list's
-/// search field (the gap under the bar, then half the 34-point field, less
-/// half a plate).
-const MACOS_CLEARANCE: f32 = theme::TOP_BAR_HEIGHT + 4.0 + 17.0 - PLATE / 2.0;
 /// The left margin of the chat list's and the conversation's headers.
 const HEADER_MARGIN: f32 = 14.0;
 
@@ -80,6 +72,23 @@ pub(crate) fn lights_past(ctx: &egui::Context, left: f32) -> f32 {
 /// Where a destination's count was drawn, for layout tests.
 pub(crate) fn badge_rect_id(destination: Destination) -> egui::Id {
     egui::Id::unique(("nav-rail-badge", destination as u8))
+}
+
+/// The height of the window buttons' row over the rail's top. The first
+/// plate starts [`GAP`] under it, as far as every plate sits from the rail's
+/// side. Beside the list the row is the title bar the buttons share with the
+/// headers. With the list hidden, macOS's lights have a strip of their own
+/// above the rail instead ([`super::macos_title_strip`]), and the caption
+/// buttons ZapFast draws on the left (GNOME's) their own row. Zero when no
+/// buttons sit over the rail.
+pub(crate) fn buttons_row(ctx: &egui::Context, hidden: bool, strip: bool) -> f32 {
+    if strip || theme::traffic_light_inset(ctx) <= 0.0 {
+        0.0
+    } else if !hidden || theme::macos_chrome(ctx) {
+        theme::TOP_BAR_HEIGHT
+    } else {
+        theme::caption_footprint(ctx).height
+    }
 }
 
 /// A place the rail leads to.
@@ -208,13 +217,11 @@ impl Destination {
 /// offers to show it again and stands beside the conversation.
 pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
     let palette = app.palette;
-    let macos = theme::macos_chrome(ui.ctx());
-    // Beside the list, the macOS traffic lights sit in one title bar with the
-    // headers, so the rail's top takes the list's colour.
-    let title_bar = macos
-        && !hidden
-        && !super::macos_title_strip(app, ui.ctx())
-        && theme::traffic_light_inset(ui.ctx()) > 0.0;
+    let strip = super::macos_title_strip(app, ui.ctx());
+    // Beside the list, the window's buttons over the rail (the traffic
+    // lights, or the caption buttons ZapFast draws on the left) sit in one
+    // title bar with the headers, so the rail's top takes the list's colour.
+    let title_bar = !hidden && buttons_row(ui.ctx(), hidden, strip) > 0.0;
     // Its own panel id: sharing the list's would hand that resizable panel
     // this narrow width, and it would save it as the list's width.
     let panel = egui::Panel::left("chat-rail")
@@ -239,28 +246,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
             ui.painter().rect_filled(bar, 0.0, palette.sidebar());
             ui.painter().rect_filled(rest, 0.0, palette.rail());
         }
-        // GNOME's left caption buttons keep the clearance measured for them.
-        let clearance = if macos {
-            MACOS_CLEARANCE
-        } else {
-            LIGHTS_CLEARANCE
-        };
         // The avatars keep the spacing they always had; the rest is tight.
         let row_gap = ui.spacing().item_spacing.y;
         ui.spacing_mut().item_spacing.y = 0.0;
         let width = ui.available_width();
-        if super::macos_title_strip(app, ui.ctx()) {
-            // The lights have a strip of their own above the rail. Its
-            // destinations stay where they are beside the list.
-            let below = (clearance - super::title_strip_height(ui.ctx())).max(GAP);
-            let (strip, _) = ui.allocate_exact_size(vec2(width, below), Sense::hover());
-            super::titlebar_drag(ui, strip);
-        } else if theme::traffic_light_inset(ui.ctx()) > 0.0 {
-            // The traffic lights, or the caption buttons ZapFast draws where
-            // the desktop puts them on the left (GNOME's round ones end 42
-            // points down), take the rail's top; it starts under them.
-            let (strip, _) = ui.allocate_exact_size(vec2(width, clearance), Sense::hover());
-            super::titlebar_drag(ui, strip);
+        let above = buttons_row(ui.ctx(), hidden, strip);
+        if above > 0.0 || strip {
+            // The window's buttons take the rail's top, or the strip above
+            // it: the first plate starts as far under them as it sits from
+            // the rail's side, and the room above it drags the window.
+            let (top, _) = ui.allocate_exact_size(vec2(width, above + GAP), Sense::hover());
+            super::titlebar_drag(ui, top);
         } else {
             ui.add_space(GAP);
         }
