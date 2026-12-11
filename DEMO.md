@@ -111,6 +111,9 @@ Use `--demo-page communities` for the Communities tab with a community's
 overview, `communities-list` for the list alone, `communities-chat` for one of
 its groups open beside the list, and `community-chat` for a linked group with
 its chat-list community badge, header switcher, and info panel community card.
+Use `--demo-page community-announcements` to see a centred announcement with
+a photo and reply count, or `--demo-page announcement-replies` to open its
+reply popup.
 
 Use `--demo-page preview` for a photo viewer with three pictures, text between
 the second and third picture. Hover over the photo to show the previous/next

@@ -374,14 +374,25 @@ pub(crate) fn can_select(content: &Content) -> bool {
 /// Adds the messages from `anchor` to `to` to a selection, in either
 /// direction, keeping the chat's order and skipping content that cannot
 /// be forwarded.
-fn add_range(messages: &[Message], ids: &mut Vec<String>, anchor: &str, to: &str) {
+fn add_range(
+    messages: &[Message],
+    ids: &mut Vec<String>,
+    anchor: &str,
+    to: &str,
+    replies: Option<&crate::ui::conversation::AnnouncementReplies<'_>>,
+) {
     let position = |id: &str| messages.iter().position(|message| message.id == id);
     let (Some(from), Some(to)) = (position(anchor), position(to)) else {
         return;
     };
     let (from, to) = (from.min(to), from.max(to));
     for message in &messages[from..=to] {
-        if can_select(&message.content) && !ids.contains(&message.id) {
+        if can_select(&message.content)
+            && replies
+                .and_then(|replies| replies.parent(message))
+                .is_none()
+            && !ids.contains(&message.id)
+        {
             ids.push(message.id.clone());
         }
     }
@@ -3072,7 +3083,7 @@ impl App {
             ) if chat == id
         ) || matches!(
             &self.dialog,
-            Some(Dialog::Forward { chat, .. } | Dialog::ConfirmDeleteMessage { chat, .. } | Dialog::ConfirmDeleteSelection { chat, .. })
+            Some(Dialog::Forward { chat, .. } | Dialog::ConfirmDeleteMessage { chat, .. } | Dialog::ConfirmDeleteSelection { chat, .. } | Dialog::AnnouncementReplies { chat, .. })
                 if chat == id
         ) {
             self.dialog = None;
@@ -7365,17 +7376,30 @@ impl App {
             return false;
         };
         let messages = &conversation.messages;
+        let replies = self.announcement_replies(chat, messages);
         // The newest row, which may be an album of several messages.
-        let starts = crate::ui::conversation::row_starts(messages, self.selecting_in(chat));
+        let starts = crate::ui::conversation::row_starts(
+            messages,
+            self.selecting_in(chat),
+            replies.as_ref(),
+        );
         let Some(&newest) = starts.last() else {
             return false;
         };
         self.message_cursor.get(chat).is_none_or(|id| {
-            messages
-                .iter()
-                .position(|message| &message.id == id)
+            crate::ui::conversation::message_index(messages, id, replies.as_ref())
                 .is_none_or(|index| index >= newest)
         })
+    }
+
+    pub(crate) fn announcement_replies<'a>(
+        &self,
+        chat: &str,
+        messages: &'a [Message],
+    ) -> Option<crate::ui::conversation::AnnouncementReplies<'a>> {
+        self.chat(chat)
+            .filter(|chat| self.is_community_announcements(chat))
+            .map(|_| crate::ui::conversation::AnnouncementReplies::new(messages))
     }
 
     /// Whether messages are being selected in `chat`, which draws an album's
@@ -9042,6 +9066,12 @@ impl App {
                 }
             }
             Action::Reply(id) => {
+                if self
+                    .current_chat()
+                    .is_some_and(|chat| self.is_community_announcements(chat))
+                {
+                    return;
+                }
                 // Replying while editing starts a new message: the edited
                 // text must not go out as the reply.
                 if self.editing.take().is_some() {
@@ -9238,7 +9268,14 @@ impl App {
                 };
                 let anchor = self.selection_anchor.clone().unwrap_or_else(|| id.clone());
                 let mut ids = ids;
-                add_range(&conversation.messages, &mut ids, &anchor, &id);
+                let replies = self.announcement_replies(&chat, &conversation.messages);
+                add_range(
+                    &conversation.messages,
+                    &mut ids,
+                    &anchor,
+                    &id,
+                    replies.as_ref(),
+                );
                 self.selection = Some((chat, ids));
                 self.selection_anchor = Some(id);
             }
@@ -9279,7 +9316,14 @@ impl App {
                     .unwrap_or_default();
                 let range = self.conversations.get(chat.as_str()).map(|conversation| {
                     let mut ids = base;
-                    add_range(&conversation.messages, &mut ids, &anchor, &to);
+                    let replies = self.announcement_replies(&chat, &conversation.messages);
+                    add_range(
+                        &conversation.messages,
+                        &mut ids,
+                        &anchor,
+                        &to,
+                        replies.as_ref(),
+                    );
                     ids
                 });
                 let Some(ids) = range else {
@@ -10487,15 +10531,21 @@ impl App {
                     return;
                 };
                 let messages = &conversation.messages;
+                let replies = self.announcement_replies(&chat, messages);
                 // The cursor steps through the list's rows, an album being
                 // one, as the list resolves it: a cursor naming no loaded
                 // message stands on the newest.
-                let starts =
-                    crate::ui::conversation::row_starts(messages, self.selecting_in(&chat));
+                let starts = crate::ui::conversation::row_starts(
+                    messages,
+                    self.selecting_in(&chat),
+                    replies.as_ref(),
+                );
                 let current = self
                     .message_cursor
                     .get(&chat)
-                    .and_then(|id| messages.iter().position(|message| &message.id == id))
+                    .and_then(|id| {
+                        crate::ui::conversation::message_index(messages, id, replies.as_ref())
+                    })
                     .map(|index| crate::ui::conversation::row_of(&starts, index))
                     .or(starts.len().checked_sub(1));
                 let Some(row) = crate::ui::list_nav::step(current, starts.len(), step) else {
@@ -21895,6 +21945,7 @@ mod tests {
         assert!(!app.addresses_us(&someone_else));
 
         let quote = |sender: &str| crate::model::Quoted {
+            announcement_reply: false,
             labelled: None,
             chat: None,
             id: "earlier".into(),
@@ -30089,6 +30140,7 @@ mod app_lock_tests {
         }];
         let mut reply = plain.clone();
         reply.quoted = Some(crate::model::Quoted {
+            announcement_reply: false,
             labelled: None,
             chat: None,
             id: "earlier".into(),

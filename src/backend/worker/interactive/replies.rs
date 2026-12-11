@@ -269,6 +269,7 @@ impl Worker {
             delivered_at: None,
             read_at: None,
             quoted: Some(Quoted {
+                announcement_reply: false,
                 labelled: Some(source.content.labelled()),
                 chat: None,
                 mentions: source.mentions,

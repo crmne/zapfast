@@ -682,6 +682,16 @@ pub struct ComposedPreview {
 }
 
 impl Message {
+    /// The post that WhatsApp explicitly associated with this comment.
+    pub fn announcement_parent(&self) -> Option<&str> {
+        let reply = self.quoted.as_ref()?;
+        (reply.announcement_reply
+            && !reply.id.is_empty()
+            && reply.id != self.id
+            && reply.chat.as_ref().is_none_or(|chat| *chat == self.chat))
+        .then_some(reply.id.as_str())
+    }
+
     /// Whether WhatsApp also holds this row under an id it can be named by. A
     /// send still pending or failed here may never have reached it, and a
     /// disappearing-timer notice is filed under an id it never issued. Neither
@@ -796,6 +806,9 @@ pub struct Quoted {
     /// Source chat for a cross-chat quote, absent for ordinary replies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<ChatId>,
+    /// A WhatsApp announcement comment, which belongs under its parent post.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub announcement_reply: bool,
     pub id: String,
     pub sender: String,
     pub sender_name: Option<String>,
@@ -2787,6 +2800,10 @@ pub enum Dialog {
         chat: ChatId,
         message: String,
     },
+    AnnouncementReplies {
+        chat: ChatId,
+        message: String,
+    },
     InteractiveList {
         chat: ChatId,
         message: String,
@@ -3874,6 +3891,7 @@ mod tests {
         let old = r#"{"id":"original","sender":"sender@lid","sender_name":null,"summary":"Fixture","mentions":[]}"#;
         let mut quote: super::Quoted = serde_json::from_str(old).unwrap();
         assert_eq!(quote.chat, None);
+        assert!(!quote.announcement_reply);
         quote.chat = Some("fixture@g.us".into());
         let stored = serde_json::to_string(&quote).unwrap();
         assert_eq!(
@@ -4681,6 +4699,7 @@ mod tests {
     fn stored_summaries_translate_only_their_labels() {
         use crate::i18n::Locale;
         let quote = |labelled| Quoted {
+            announcement_reply: false,
             chat: None,
             id: "quoted".into(),
             sender: "ada@s.whatsapp.net".into(),

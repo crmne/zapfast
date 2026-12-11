@@ -377,6 +377,7 @@ fn quote(app: &App, chat: &str, target: crate::model::ReplyTarget) -> Option<Quo
         .get(target.source_chat(chat))?
         .message(&target.id)?;
     Some(Quoted {
+        announcement_reply: false,
         labelled: Some(row.content.labelled()),
         chat: target.chat,
         sender: row.sender.clone(),

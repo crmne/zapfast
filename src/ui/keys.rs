@@ -540,7 +540,7 @@ fn is_copy_event(event: &egui::Event) -> bool {
 /// its list counts there too; a narrow window showing only the history has
 /// no list on screen, and so none with focus.
 pub fn focused_message(app: &App, ctx: &egui::Context) -> Option<(ChatId, String)> {
-    use crate::ui::conversation::{row_of, row_starts};
+    use crate::ui::conversation::{message_index, row_of, row_starts};
     if !app.chat_view() {
         return None;
     }
@@ -549,13 +549,14 @@ pub fn focused_message(app: &App, ctx: &egui::Context) -> Option<(ChatId, String
         return None;
     }
     let messages = &app.conversations.get(chat)?.messages;
+    let replies = app.announcement_replies(chat, messages);
+    let starts = row_starts(messages, app.selecting_in(chat), replies.as_ref());
     let index = app
         .message_cursor
         .get(chat)
-        .and_then(|id| messages.iter().position(|message| &message.id == id))
-        .or(messages.len().checked_sub(1))?;
-    let starts = row_starts(messages, app.selecting_in(chat));
-    let first = starts.get(row_of(&starts, index)).copied().unwrap_or(index);
+        .and_then(|id| message_index(messages, id, replies.as_ref()))
+        .or_else(|| starts.last().copied())?;
+    let first = *starts.get(row_of(&starts, index))?;
     Some((chat.clone(), messages.get(first)?.id.clone()))
 }
 
@@ -609,7 +610,11 @@ fn message_keys(app: &mut App, ctx: &egui::Context, chat: &str, id: &str) -> Vec
                 actions.push(Action::OpenMessageMenu(id.to_owned()));
             }
         } else if take_plain(input, Key::R) {
-            if view::can_reply(&message.content) {
+            if view::can_reply(&message.content)
+                && app
+                    .chat(chat)
+                    .is_none_or(|row| !app.is_community_announcements(row))
+            {
                 actions.push(Action::Reply(id.to_owned()));
                 actions.push(Action::FocusComposer);
             }
