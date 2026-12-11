@@ -6493,3 +6493,101 @@ msgstr "Zamknij ustawienia (Ctrl+,)"
 #: src/ui/rail.rs:339
 msgid "Settings (Ctrl+,)"
 msgstr "Ustawienia (Ctrl+,)"
+
+msgctxt "accent colour"
+msgid "Theme"
+msgstr "Motyw"
+
+msgctxt "accent colour"
+msgid "Blue"
+msgstr "Niebieski"
+
+msgctxt "accent colour"
+msgid "Purple"
+msgstr "Fioletowy"
+
+msgctxt "accent colour"
+msgid "Pink"
+msgstr "Różowy"
+
+msgctxt "accent colour"
+msgid "Red"
+msgstr "Czerwony"
+
+msgctxt "accent colour"
+msgid "Orange"
+msgstr "Pomarańczowy"
+
+msgctxt "accent colour"
+msgid "Yellow"
+msgstr "Żółty"
+
+msgctxt "accent colour"
+msgid "Your own colour"
+msgstr "Własny kolor"
+
+msgid "Accent colour"
+msgstr "Kolor akcentu"
+
+msgid "Buttons, highlights and your own message bubbles take it."
+msgstr "Przyjmują go przyciski, wyróżnienia i Twoje dymki wiadomości."
+
+msgctxt "notification sound"
+msgid "Glass"
+msgstr "Szkło"
+
+msgctxt "notification sound"
+msgid "Marimba"
+msgstr "Marimba"
+
+msgctxt "notification sound"
+msgid "Kalimba"
+msgstr "Kalimba"
+
+msgctxt "notification sound"
+msgid "Harp"
+msgstr "Harfa"
+
+msgctxt "notification sound"
+msgid "Crystal"
+msgstr "Kryształ"
+
+msgctxt "notification sound"
+msgid "Vibraphone"
+msgstr "Wibrafon"
+
+msgctxt "notification sound"
+msgid "Steel drum"
+msgstr "Steel drum"
+
+msgctxt "notification sound"
+msgid "Echo"
+msgstr "Echo"
+
+msgctxt "bubble shape"
+msgid "Classic"
+msgstr "Klasyczny"
+
+msgctxt "bubble shape"
+msgid "Soft"
+msgstr "Miękki"
+
+msgctxt "bubble shape"
+msgid "Flat"
+msgstr "Płaski"
+
+msgctxt "bubble shape"
+msgid "Pill"
+msgstr "Pigułka"
+
+msgid "Bubble shape"
+msgstr "Kształt dymków"
+
+msgid "The Messages theme keeps its own balloons."
+msgstr "Motyw Messages zachowuje własne dymki."
+
+msgid "Message text size"
+msgstr "Rozmiar tekstu wiadomości"
+
+msgid "Only the text inside message bubbles."
+msgstr "Tylko tekst w dymkach wiadomości."

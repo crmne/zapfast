@@ -4054,14 +4054,6 @@ msgid "Theme"
 msgstr "Tema"
 
 msgctxt "accent colour"
-msgid "Green"
-msgstr "Yeşil"
-
-msgctxt "accent colour"
-msgid "Teal"
-msgstr "Turkuaz"
-
-msgctxt "accent colour"
 msgid "Blue"
 msgstr "Mavi"
 
@@ -4089,27 +4081,11 @@ msgctxt "accent colour"
 msgid "Your own colour"
 msgstr "Kendi renginiz"
 
-msgctxt "bubble shape"
-msgid "Classic"
-msgstr "Klasik"
+msgid "Accent colour"
+msgstr "Vurgu rengi"
 
-msgctxt "bubble shape"
-msgid "Soft"
-msgstr "Yumuşak"
-
-msgctxt "bubble shape"
-msgid "Flat"
-msgstr "Düz"
-
-msgctxt "bubble shape"
-msgid "Pill"
-msgstr "Hap"
-
-msgid "Bubble shape"
-msgstr "Baloncuk şekli"
-
-msgid "The Messages theme keeps its own balloons."
-msgstr "Messages teması kendi baloncuklarını korur."
+msgid "Buttons, highlights and your own message bubbles take it."
+msgstr "Düğmeler, vurgular ve kendi mesaj baloncuklarınız bu rengi alır."
 
 msgctxt "notification sound"
 msgid "Glass"
@@ -4143,11 +4119,33 @@ msgctxt "notification sound"
 msgid "Echo"
 msgstr "Yankı"
 
-msgid "Accent colour"
-msgstr "Vurgu rengi"
+msgctxt "bubble shape"
+msgid "Classic"
+msgstr "Klasik"
 
-msgid "Buttons, highlights and your own message bubbles take it."
-msgstr "Düğmeler, vurgular ve kendi mesaj baloncuklarınız bu rengi alır."
+msgctxt "bubble shape"
+msgid "Soft"
+msgstr "Yumuşak"
+
+msgctxt "bubble shape"
+msgid "Flat"
+msgstr "Düz"
+
+msgctxt "bubble shape"
+msgid "Pill"
+msgstr "Hap"
+
+msgid "Bubble shape"
+msgstr "Baloncuk şekli"
+
+msgid "The Messages theme keeps its own balloons."
+msgstr "Messages teması kendi baloncuklarını korur."
+
+msgid "Message text size"
+msgstr "Mesaj yazı boyutu"
+
+msgid "Only the text inside message bubbles."
+msgstr "Yalnızca mesaj baloncuklarının içindeki metin."
 
 #~ msgid "Back to the chats"
 #~ msgstr "Sohbetlere dön"

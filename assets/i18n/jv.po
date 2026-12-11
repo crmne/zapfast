@@ -3756,3 +3756,101 @@ msgstr "diputer"
 #: src/a11y.rs:362
 msgid "not sent"
 msgstr "ora kekirim"
+
+msgctxt "accent colour"
+msgid "Theme"
+msgstr "Tema"
+
+msgctxt "accent colour"
+msgid "Blue"
+msgstr "Biru"
+
+msgctxt "accent colour"
+msgid "Purple"
+msgstr "Ungu"
+
+msgctxt "accent colour"
+msgid "Pink"
+msgstr "Jambon"
+
+msgctxt "accent colour"
+msgid "Red"
+msgstr "Abang"
+
+msgctxt "accent colour"
+msgid "Orange"
+msgstr "Oranye"
+
+msgctxt "accent colour"
+msgid "Yellow"
+msgstr "Kuning"
+
+msgctxt "accent colour"
+msgid "Your own colour"
+msgstr "Werna dhewe"
+
+msgid "Accent colour"
+msgstr "Werna aksen"
+
+msgid "Buttons, highlights and your own message bubbles take it."
+msgstr "Tombol, sorotan lan gelembung pesen sampeyan nganggo werna iki."
+
+msgctxt "notification sound"
+msgid "Glass"
+msgstr "Kaca"
+
+msgctxt "notification sound"
+msgid "Marimba"
+msgstr "Marimba"
+
+msgctxt "notification sound"
+msgid "Kalimba"
+msgstr "Kalimba"
+
+msgctxt "notification sound"
+msgid "Harp"
+msgstr "Harpa"
+
+msgctxt "notification sound"
+msgid "Crystal"
+msgstr "Kristal"
+
+msgctxt "notification sound"
+msgid "Vibraphone"
+msgstr "Vibrafon"
+
+msgctxt "notification sound"
+msgid "Steel drum"
+msgstr "Steel drum"
+
+msgctxt "notification sound"
+msgid "Echo"
+msgstr "Gema"
+
+msgctxt "bubble shape"
+msgid "Classic"
+msgstr "Klasik"
+
+msgctxt "bubble shape"
+msgid "Soft"
+msgstr "Alus"
+
+msgctxt "bubble shape"
+msgid "Flat"
+msgstr "Rata"
+
+msgctxt "bubble shape"
+msgid "Pill"
+msgstr "Pil"
+
+msgid "Bubble shape"
+msgstr "Wangun gelembung"
+
+msgid "The Messages theme keeps its own balloons."
+msgstr "Tema Messages tetep nganggo gelembunge dhewe."
+
+msgid "Message text size"
+msgstr "Ukuran teks pesen"
+
+msgid "Only the text inside message bubbles."
+msgstr "Mung teks ing njero gelembung pesen."
