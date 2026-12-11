@@ -1301,7 +1301,7 @@ fn accent_picker(ui: &mut egui::Ui, app: &mut App) {
 }
 
 /// The sizes offered for the text in message bubbles, in percent.
-const BUBBLE_TEXT_SIZES: [u8; 6] = [85, 100, 115, 130, 145, 160];
+const BUBBLE_TEXT_SIZES: [u8; 5] = [80, 90, 100, 110, 120];
 
 fn bubble_text_picker(ui: &mut egui::Ui, app: &mut App) {
     let palette = app.palette;

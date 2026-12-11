@@ -1641,7 +1641,7 @@ static BUBBLE_TEXT_PERCENT: std::sync::atomic::AtomicU8 = std::sync::atomic::Ato
 
 /// Sets the size of the text in message bubbles, in percent.
 pub fn set_bubble_text_percent(percent: u8) {
-    BUBBLE_TEXT_PERCENT.store(percent.clamp(50, 200), std::sync::atomic::Ordering::Relaxed);
+    BUBBLE_TEXT_PERCENT.store(percent.clamp(80, 120), std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The size of a message's text inside its bubble, as Settings scales it.

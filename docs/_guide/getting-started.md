@@ -66,7 +66,7 @@ colour of your own, by the picker or as a hex code.
 **Bubble shape** draws your messages Classic (with a tail), Soft, Flat or as
 a Pill; the Messages theme keeps its own balloons.
 **Message text size** makes the text inside message bubbles smaller or larger,
-from 85% to 160%, leaving the rest of the interface as it is.
+from 80% to 120% in steps of 10%, leaving the rest of the interface as it is.
 
 ZapFast links as a companion device, like WhatsApp Web. Start it and either:
 
