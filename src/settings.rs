@@ -97,6 +97,76 @@ impl FontChoice {
     }
 }
 
+/// The accent colour chosen in Settings, over the theme's own: buttons,
+/// selection, links' surroundings and your own message bubbles take it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccentColor {
+    /// The theme's own accent.
+    #[default]
+    Theme,
+    Green,
+    Teal,
+    Blue,
+    Purple,
+    Pink,
+    Red,
+    Orange,
+    Yellow,
+    /// The person's own colour, `Settings::accent_custom`.
+    Custom,
+}
+
+impl AccentColor {
+    /// The choices Settings offers, in its order.
+    pub const ALL: &[AccentColor] = &[
+        Self::Theme,
+        Self::Green,
+        Self::Teal,
+        Self::Blue,
+        Self::Purple,
+        Self::Pink,
+        Self::Red,
+        Self::Orange,
+        Self::Yellow,
+    ];
+
+    /// The colour, or `None` for the theme's own and for the person's own,
+    /// which [`Settings::accent_color`] knows. A palette makes it readable
+    /// on its surfaces ([`crate::theme::Palette::with_accent`]).
+    pub fn color(self) -> Option<egui::Color32> {
+        use egui::Color32;
+        Some(match self {
+            Self::Theme | Self::Custom => return None,
+            Self::Green => Color32::from_rgb(0x00, 0xe6, 0x76),
+            Self::Teal => Color32::from_rgb(0x00, 0xe0, 0xc6),
+            Self::Blue => Color32::from_rgb(0x29, 0x79, 0xff),
+            Self::Purple => Color32::from_rgb(0x8b, 0x5c, 0xff),
+            Self::Pink => Color32::from_rgb(0xff, 0x2e, 0x93),
+            Self::Red => Color32::from_rgb(0xff, 0x2d, 0x55),
+            Self::Orange => Color32::from_rgb(0xff, 0x6d, 0x00),
+            Self::Yellow => Color32::from_rgb(0xff, 0xd6, 0x00),
+        })
+    }
+
+    /// The choice's name in the interface's language.
+    pub fn said(self, locale: crate::i18n::Locale) -> std::borrow::Cow<'static, str> {
+        use crate::i18n::pgettext;
+        match self {
+            Self::Theme => pgettext(locale, "accent colour", "Theme"),
+            Self::Green => pgettext(locale, "accent colour", "Green"),
+            Self::Teal => pgettext(locale, "accent colour", "Teal"),
+            Self::Blue => pgettext(locale, "accent colour", "Blue"),
+            Self::Purple => pgettext(locale, "accent colour", "Purple"),
+            Self::Pink => pgettext(locale, "accent colour", "Pink"),
+            Self::Red => pgettext(locale, "accent colour", "Red"),
+            Self::Orange => pgettext(locale, "accent colour", "Orange"),
+            Self::Yellow => pgettext(locale, "accent colour", "Yellow"),
+            Self::Custom => pgettext(locale, "accent colour", "Your own colour"),
+        }
+    }
+}
+
 /// Background colours offered by WhatsApp's wallpaper picker, after the
 /// active theme's own chat colour.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -432,6 +502,11 @@ pub struct Settings {
     #[serde(default)]
     pub version: u32,
     pub theme: ThemeChoice,
+    /// The accent over the theme's own, built-in and custom themes alike.
+    pub accent: AccentColor,
+    /// The colour last picked as the person's own accent, kept while a
+    /// preset is chosen so it can be picked again.
+    pub accent_custom: Option<[u8; 3]>,
     /// Whether a `"system"` theme is really Messages. The file says
     /// `"system"` for Messages, which releases before it read as Follow
     /// system instead of rejecting the whole file; this marks the rest.
@@ -576,6 +651,8 @@ impl Default for Settings {
         Self {
             version: SETTINGS_VERSION,
             theme: ThemeChoice::System,
+            accent: AccentColor::Theme,
+            accent_custom: None,
             messages_theme: false,
             font: FontChoice::System,
             custom_titlebar: false,
@@ -645,6 +722,16 @@ pub const BUILT_IN_GIPHY_KEY: Option<&str> = match option_env!("ZAPFAST_GIPHY_KE
 };
 
 impl Settings {
+    /// The accent chosen over the theme's own, if any.
+    pub fn accent_color(&self) -> Option<egui::Color32> {
+        match self.accent {
+            AccentColor::Custom => self
+                .accent_custom
+                .map(|[r, g, b]| egui::Color32::from_rgb(r, g, b)),
+            accent => accent.color(),
+        }
+    }
+
     pub fn wallpaper_color_for(&self, dark: bool) -> WallpaperColor {
         if dark {
             self.dark_wallpaper_color
@@ -1113,6 +1200,16 @@ mod tests {
         assert_eq!(parsed.theme, ThemeChoice::Messages);
         let parsed: Settings = serde_json::from_str(r#"{"theme":"amoled"}"#).expect("parses");
         assert_eq!(parsed.theme, ThemeChoice::Amoled);
+        assert_eq!(parsed.accent, AccentColor::Theme);
+        let parsed: Settings = serde_json::from_str(r#"{"accent":"purple"}"#).expect("parses");
+        assert_eq!(parsed.accent, AccentColor::Purple);
+        let parsed: Settings =
+            serde_json::from_str(r#"{"accent":"custom","accent_custom":[255,0,128]}"#)
+                .expect("parses");
+        assert_eq!(
+            parsed.accent_color(),
+            Some(egui::Color32::from_rgb(255, 0, 128))
+        );
         let mut cached = serde_json::to_value(crate::theme::Palette::dark()).unwrap();
         cached.as_object_mut().unwrap().remove("bubbles");
         let cached: crate::theme::Palette = serde_json::from_value(cached).unwrap();

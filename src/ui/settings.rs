@@ -388,6 +388,14 @@ fn sections(app: &App) -> Vec<Section> {
     };
     appearance.row(translated(locale, "Theme"), detail, theme_picker);
     appearance.row(
+        translated(locale, "Accent colour"),
+        translated(
+            locale,
+            "Buttons, highlights and your own message bubbles take it.",
+        ),
+        accent_picker,
+    );
+    appearance.row(
         translated(locale, "Font"),
         translated(
             locale,
@@ -1222,6 +1230,163 @@ fn theme_picker(ui: &mut egui::Ui, app: &mut App) {
 const THEMES_GUIDE: &str = "https://zapfast.rocks/themes/";
 
 /// The interface language menu.
+/// The accent colours as a row of dots, the current one ticked. The first
+/// goes back to the theme's own accent.
+fn accent_picker(ui: &mut egui::Ui, app: &mut App) {
+    use crate::settings::AccentColor;
+    const DOT: f32 = 22.0;
+    let palette = app.palette;
+    let selected = app.settings.accent;
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        custom_accent(ui, app, DOT);
+        for &accent in AccentColor::ALL.iter().rev() {
+            let name = accent.said(app.locale);
+            let (rect, response) = ui.allocate_exact_size(Vec2::splat(DOT), Sense::click());
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::Button,
+                    ui.is_enabled(),
+                    accent == selected,
+                    name.as_ref(),
+                )
+            });
+            theme::reveal_focus(&response);
+            theme::focus_outline(ui, response.id, rect, DOT / 2.0);
+            if ui.is_rect_visible(rect) {
+                let fill = match accent.color() {
+                    Some(color) => palette.with_accent(Some(color)).accent,
+                    None if response.hovered() => palette.surface_hover,
+                    None => palette.surface,
+                };
+                let radius = if response.hovered() && accent.color().is_some() {
+                    DOT / 2.0
+                } else {
+                    DOT / 2.0 - 1.0
+                };
+                ui.painter().circle_filled(rect.center(), radius, fill);
+                if accent == selected {
+                    let ink = if accent.color().is_some() {
+                        palette.with_accent(accent.color()).on_accent
+                    } else {
+                        palette.text
+                    };
+                    theme::paint_icon(ui, Icon::Check, rect, 14.0, ink);
+                } else if accent == AccentColor::Theme {
+                    theme::paint_icon(ui, Icon::RotateLeft, rect, 12.0, palette.secondary);
+                }
+            }
+            if response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(name.as_ref())
+                .clicked()
+            {
+                app.actions.push(Action::SetAccent(accent));
+            }
+        }
+    });
+}
+
+/// The dot for the person's own accent: their last colour, or a plus until
+/// they pick one. It opens a colour picker with a hex field.
+fn custom_accent(ui: &mut egui::Ui, app: &mut App, dot: f32) {
+    use crate::settings::AccentColor;
+    let palette = app.palette;
+    let chosen = app.settings.accent == AccentColor::Custom;
+    let own = app
+        .settings
+        .accent_custom
+        .map(|[r, g, b]| egui::Color32::from_rgb(r, g, b));
+    let name = AccentColor::Custom.said(app.locale);
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(dot), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), chosen, name.as_ref())
+    });
+    theme::reveal_focus(&response);
+    theme::focus_outline(ui, response.id, rect, dot / 2.0);
+    if ui.is_rect_visible(rect) {
+        let hovered = response.hovered();
+        let radius = if hovered { dot / 2.0 } else { dot / 2.0 - 1.0 };
+        match own {
+            Some(colour) => {
+                let shown = palette.with_accent(Some(colour));
+                ui.painter()
+                    .circle_filled(rect.center(), radius, shown.accent);
+                let icon = if chosen { Icon::Check } else { Icon::Plus };
+                theme::paint_icon(ui, icon, rect, 13.0, shown.on_accent);
+            }
+            None => {
+                // A ring of the preset hues says "any colour" without an edge.
+                let steps = 24;
+                for step in 0..steps {
+                    let hue = step as f32 / steps as f32;
+                    let colour: egui::Color32 = egui::ecolor::Hsva::new(hue, 0.85, 1.0, 1.0).into();
+                    let angle = hue * std::f32::consts::TAU;
+                    let at = rect.center() + Vec2::angled(angle) * (radius - 3.0);
+                    ui.painter().circle_filled(at, 3.2, colour);
+                }
+                theme::paint_icon(ui, Icon::Plus, rect, 11.0, palette.text);
+            }
+        }
+    }
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(name.as_ref());
+    let start = own.unwrap_or(palette.accent);
+    egui::Popup::from_toggle_button_response(&response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(220.0);
+            ui.spacing_mut().slider_width = 200.0;
+            let mut colour = start;
+            if egui::color_picker::color_picker_color32(
+                ui,
+                &mut colour,
+                egui::color_picker::Alpha::Opaque,
+            ) && colour != start
+            {
+                app.actions.push(Action::SetCustomAccent([
+                    colour.r(),
+                    colour.g(),
+                    colour.b(),
+                ]));
+            }
+            ui.add_space(6.0);
+            let id = egui::Id::unique("settings-accent-hex");
+            let mut hex = ui.data_mut(|data| {
+                data.get_temp::<String>(id).unwrap_or_else(|| {
+                    format!("#{:02x}{:02x}{:02x}", start.r(), start.g(), start.b())
+                })
+            });
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut hex)
+                    .desired_width(f32::INFINITY)
+                    .char_limit(7)
+                    .hint_text("#ff2e93"),
+            );
+            if edit.changed()
+                && let Some(rgb) = parse_hex(&hex)
+            {
+                app.actions.push(Action::SetCustomAccent(rgb));
+            }
+            if edit.has_focus() || edit.changed() {
+                ui.data_mut(|data| data.insert_temp(id, hex));
+            } else {
+                ui.data_mut(|data| data.remove::<String>(id));
+            }
+        });
+}
+
+/// `#rrggbb` or `rrggbb` as sRGB.
+fn parse_hex(text: &str) -> Option<[u8; 3]> {
+    let digits = text.trim().trim_start_matches('#');
+    if digits.len() != 6 || !digits.is_ascii() {
+        return None;
+    }
+    let channel = |at: usize| u8::from_str_radix(&digits[at..at + 2], 16).ok();
+    Some([channel(0)?, channel(2)?, channel(4)?])
+}
+
 fn font_picker(ui: &mut egui::Ui, app: &mut App) {
     use crate::settings::FontChoice;
     let palette = app.palette;
@@ -2207,6 +2372,14 @@ fn theme_option(ui: &mut egui::Ui, palette: &theme::Palette, text: &str, selecte
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_hex_accent_reads_with_or_without_its_hash() {
+        assert_eq!(super::parse_hex("#ff2e93"), Some([0xff, 0x2e, 0x93]));
+        assert_eq!(super::parse_hex("00E676"), Some([0x00, 0xe6, 0x76]));
+        assert_eq!(super::parse_hex("#ff2e9"), None);
+        assert_eq!(super::parse_hex("#gg0000"), None);
+    }
     use super::*;
 
     #[test]

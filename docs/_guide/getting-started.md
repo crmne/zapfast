@@ -60,7 +60,9 @@ The packaged desktop entry is `packaging/applications/zapfast.desktop`;
 On first launch, ZapFast follows your system appearance. Choose another theme
 in **Settings > Appearance**; ZapFast remembers your choice. **AMOLED** is
 always dark: true black for OLED screens, with surfaces set apart by tone
-instead of borders.
+instead of borders. **Accent colour**, below the theme, recolours buttons,
+highlights and your own message bubbles in any theme; the last dot picks a
+colour of your own, by the picker or as a hex code.
 
 ZapFast links as a companion device, like WhatsApp Web. Start it and either:
 

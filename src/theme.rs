@@ -350,6 +350,48 @@ impl Palette {
         self.vibrant_pill(self.chat)
     }
 
+    /// The palette with `color` as its accent, or as it is for `None`. The
+    /// accent moves toward the text colour until it stands out from the
+    /// panel as a control must (3:1, WCAG 1.4.11), takes black or white for
+    /// what is drawn on it, whichever reads better, and tints your own
+    /// bubbles: deep in a dark palette, pale in a light one. The Messages
+    /// bubbles keep iMessage's blue, which their white text is made for.
+    #[must_use]
+    pub fn with_accent(mut self, color: Option<Color32>) -> Self {
+        let Some(color) = color else {
+            return self;
+        };
+        let accent = readable_on(self.panel, color, self.text, 3.0);
+        self.accent = accent;
+        self.accent_hover = if self.dark {
+            accent.lerp_to_gamma(Color32::WHITE, 0.2)
+        } else {
+            accent.lerp_to_gamma(Color32::BLACK, 0.15)
+        };
+        let ink = Color32::from_rgb(0x10, 0x10, 0x14);
+        self.on_accent = if contrast(accent, ink) >= contrast(accent, Color32::WHITE) {
+            ink
+        } else {
+            Color32::WHITE
+        };
+        if self.bubbles == BubbleStyle::WhatsApp {
+            // As much of the colour as the text on the bubble allows, so a
+            // pale or dark colour of the person's own still reads.
+            let (base, mut amount) = if self.dark {
+                (self.chat, ACCENT_BUBBLE_DARK)
+            } else {
+                (Color32::WHITE, ACCENT_BUBBLE_LIGHT)
+            };
+            let mut bubble = base.lerp_to_gamma(color, amount);
+            while contrast(self.text, bubble) < 4.5 && amount > 0.05 {
+                amount -= 0.05;
+                bubble = base.lerp_to_gamma(color, amount);
+            }
+            self.bubble_out = bubble;
+        }
+        self
+    }
+
     /// The faint edge around glass.
     pub fn glass_edge(&self) -> Stroke {
         self.decor(Stroke::new(1.0, self.text.gamma_multiply(0.08)))
@@ -589,6 +631,11 @@ impl fastframe_theme::Palette for Palette {
 
 /// How strong the tint of a field over a vibrant window is, and of a row
 /// under the pointer and a selected one.
+/// How much of a chosen accent tints your own bubbles over a dark chat.
+const ACCENT_BUBBLE_DARK: f32 = 0.5;
+/// How much of it tints them over white in a light palette.
+const ACCENT_BUBBLE_LIGHT: f32 = 0.3;
+
 pub const TINT_FIELD: f32 = 0.08;
 pub const TINT_HOVER: f32 = 0.06;
 pub const TINT_SELECTED: f32 = 0.12;
@@ -1842,6 +1889,54 @@ mod tests {
             assert!(!palette.borderless);
             assert_eq!(palette.edge(), Stroke::new(1.0, palette.outline));
             assert_eq!(palette.hairline(), palette.outline);
+        }
+    }
+
+    /// A chosen accent stands out from every built-in palette's panel, the
+    /// labels on it read, and your own bubble, tinted with it, keeps the
+    /// text readable. With no choice the palette stays as it is.
+    #[test]
+    fn a_chosen_accent_is_readable_in_every_built_in_palette() {
+        for (name, palette) in [
+            ("dark", Palette::dark()),
+            ("light", Palette::light()),
+            ("messages", Palette::messages()),
+            ("messages light", Palette::messages_light()),
+            ("amoled", Palette::amoled()),
+        ] {
+            assert_eq!(palette.with_accent(None), palette, "{name}");
+            let own = [
+                Color32::from_rgb(0xff, 0xff, 0xff),
+                Color32::from_rgb(0x00, 0x00, 0x00),
+                Color32::from_rgb(0x80, 0x80, 0x80),
+                Color32::from_rgb(0xff, 0xff, 0x00),
+            ];
+            let colours = crate::settings::AccentColor::ALL
+                .iter()
+                .filter_map(|accent| accent.color())
+                .chain(own);
+            for color in colours {
+                let accent = color;
+                let tinted = palette.with_accent(Some(color));
+                let what = format!("{name} {accent:?}");
+                assert!(
+                    contrast(tinted.accent, tinted.panel) >= 3.0,
+                    "{what}: accent"
+                );
+                assert!(
+                    contrast(tinted.on_accent, tinted.accent) >= 3.0,
+                    "{what}: on accent"
+                );
+                if palette.bubbles == BubbleStyle::Messages {
+                    assert_eq!(tinted.bubble_out, palette.bubble_out, "{what}");
+                } else {
+                    assert_ne!(tinted.bubble_out, palette.bubble_out, "{what}");
+                    assert!(
+                        contrast(tinted.text, tinted.bubble_out) >= 4.5,
+                        "{what}: text on your bubble"
+                    );
+                }
+            }
         }
     }
 
