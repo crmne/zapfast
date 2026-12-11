@@ -583,7 +583,7 @@ fn month_grid(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         } else if date == today {
             if palette.borderless {
                 ui.painter()
-                    .circle_filled(cell.center(), radius, palette.surface);
+                    .circle_filled(cell.center(), radius, palette.surface_active);
             } else {
                 ui.painter().circle_stroke(
                     cell.center(),
