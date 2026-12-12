@@ -29367,14 +29367,33 @@ mod rail_tests {
             assert_eq!(me.size(), egui::vec2(32.0, 32.0));
             // A Mac lays out its own way whichever the preview says.
             if crate::theme::macos_chrome(&ctx) {
+                // Below the title bar the lights share with the headers,
+                // level with the list's search field: the field's pill, as
+                // the text inside it sits by the font's metrics.
                 assert!(
-                    top[0].top() >= 36.0 && top[0].top() < 60.0,
-                    "just below the traffic lights: {:?}",
+                    top[0].top() >= crate::theme::TOP_BAR_HEIGHT,
+                    "below the title bar: {:?}",
                     top[0]
                 );
-                // The lights reach over the list header, whose title makes
-                // way for them.
-                assert!(header.left() + 14.0 + crate::ui::rail::lights_overhang(&ctx) >= 84.0);
+                let search = ctx
+                    .read_response(egui::Id::unique("chat-search").with("pill"))
+                    .expect("the search field")
+                    .rect;
+                assert!(
+                    (top[0].center().y - search.center().y).abs() < 1.0,
+                    "Chats {:?} level with the search field {search:?}",
+                    top[0]
+                );
+                // The lights reach over the list header, whose title starts
+                // where their footprint ends, not a margin further on.
+                let title = recorded(&ctx, crate::ui::chats::header_title_id())
+                    .expect("the list's title")
+                    .left();
+                let lights = crate::theme::traffic_light_inset(&ctx);
+                assert!(
+                    (title - lights).abs() < 0.5,
+                    "the title starts at {title}, the lights end at {lights}"
+                );
             } else {
                 // Chats sits as far below the window's top as from the
                 // rail's sides.
@@ -29444,6 +29463,79 @@ mod rail_tests {
                     );
                 }
             }
+        }
+    }
+
+    /// A narrow window's conversation header has the lights over its own
+    /// start, and its avatar follows them by the gap their footprint already
+    /// holds, as the list header's title does beside the rail.
+    #[test]
+    fn a_narrow_macos_header_follows_the_lights_without_a_second_margin() {
+        let mut app = app();
+        apply_flags(&mut app, Some("chat"));
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        crate::theme::preview_macos(&ctx);
+        let size = egui::vec2(crate::ui::NARROW_WIDTH - 40.0, 780.0);
+        for _ in 0..3 {
+            frame_at(&mut app, &ctx, size, Vec::new());
+        }
+        let avatar = recorded(&ctx, crate::ui::conversation::header_avatar_id())
+            .expect("the open chat's avatar");
+        let lights = crate::theme::traffic_light_inset(&ctx);
+        assert!(lights > 0.0);
+        assert!(
+            (avatar.left() - lights).abs() < 0.5,
+            "the avatar starts at {}, the lights' footprint ends at {lights}",
+            avatar.left()
+        );
+    }
+
+    /// Beside the list, the rail's top is the title bar's: the list's colour
+    /// down to the headers' bottom, and the rail's own from there.
+    #[test]
+    fn the_macos_title_bar_runs_unbroken_over_the_rail() {
+        for theme in ["messages", "light"] {
+            let mut app = app();
+            apply_flags(&mut app, Some(&format!("chat,{theme}")));
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            crate::theme::preview_macos(&ctx);
+            for _ in 0..3 {
+                frame(&mut app, &ctx, 1180.0, Vec::new());
+            }
+            let palette = app.palette;
+            let rail = rail_rect(&ctx).expect("the rail is drawn");
+            let (bar, rest) = rail.split_top_bottom_at_y(crate::theme::TOP_BAR_HEIGHT);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1180.0, 780.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let ctx = ui.ctx().clone();
+                    app.background_frame(&ctx);
+                    app.frame_ui(ui);
+                },
+            );
+            output.textures_delta.clear();
+            let fills = |rect: egui::Rect| -> Vec<egui::Color32> {
+                output
+                    .shapes
+                    .iter()
+                    .filter_map(|clipped| match &clipped.shape {
+                        egui::Shape::Rect(shape) if shape.rect == rect => Some(shape.fill),
+                        _ => None,
+                    })
+                    .filter(|fill| *fill != egui::Color32::TRANSPARENT)
+                    .collect()
+            };
+            assert_eq!(fills(bar), [palette.sidebar()], "{theme}: the bar");
+            assert_eq!(fills(rest), [palette.rail()], "{theme}: below it");
+            assert!(fills(rail).is_empty(), "{theme}: nothing under both");
         }
     }
 
@@ -29578,23 +29670,27 @@ mod rail_tests {
                 }
                 assert!(stop_rect(&ctx, Stop::Profile).unwrap().bottom() > size.y);
                 let pointer = destination_rect(&ctx, Destination::Calls).center();
-                frame_at(
-                    &mut app,
-                    &ctx,
-                    size,
-                    vec![
-                        egui::Event::PointerMoved(pointer),
-                        egui::Event::MouseWheel {
-                            unit: egui::MouseWheelUnit::Point,
-                            delta: egui::vec2(0.0, -600.0),
-                            modifiers: egui::Modifiers::NONE,
-                            phase: egui::TouchPhase::Move,
-                            source: egui::MouseWheelSource::Unknown,
-                        },
-                    ],
-                );
-                for _ in 0..30 {
-                    frame_at(&mut app, &ctx, size, Vec::new());
+                // Twice: the hidden list's avatars pass under the pointer on
+                // the way and take part of the first gesture for themselves.
+                for _ in 0..2 {
+                    frame_at(
+                        &mut app,
+                        &ctx,
+                        size,
+                        vec![
+                            egui::Event::PointerMoved(pointer),
+                            egui::Event::MouseWheel {
+                                unit: egui::MouseWheelUnit::Point,
+                                delta: egui::vec2(0.0, -600.0),
+                                modifiers: egui::Modifiers::NONE,
+                                phase: egui::TouchPhase::Move,
+                                source: egui::MouseWheelSource::Unknown,
+                            },
+                        ],
+                    );
+                    for _ in 0..30 {
+                        frame_at(&mut app, &ctx, size, Vec::new());
+                    }
                 }
                 let id = focus::control(&ctx, Stop::Profile).unwrap();
                 let response = ctx.read_response(id).unwrap();

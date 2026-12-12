@@ -581,8 +581,15 @@ fn header_title(
         .x;
     let spacing = ui.spacing().item_spacing.x;
     if title_fits(width, ui.available_width(), buttons, spacing) {
-        theme::text(ui, text, font, color);
+        let title = theme::text(ui, text, font, color).rect;
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(header_title_id(), title));
     }
+}
+
+/// Where the chat list header's title was laid out, for layout tests.
+pub(crate) fn header_title_id() -> egui::Id {
+    egui::Id::unique("chat-list-header-title")
 }
 
 /// Whether a title `width` points wide fits in `available` beside a row of
