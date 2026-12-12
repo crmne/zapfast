@@ -9041,6 +9041,19 @@ impl App {
                     self.toasts.remove(index);
                 }
             }
+            Action::SwipeReply {
+                account,
+                chat,
+                message,
+            } => {
+                if self.account().id == account
+                    && self.open_chat.as_ref() == Some(&chat)
+                    && !self.blocklist.contains(&chat)
+                    && self.selection.is_none()
+                {
+                    self.apply(Action::Reply(message), ctx);
+                }
+            }
             Action::Reply(id) => {
                 // Replying while editing starts a new message: the edited
                 // text must not go out as the reply.
@@ -12692,7 +12705,7 @@ impl App {
             // Files dropped or pasted on the lock screen go nowhere.
             self.dropping = false;
         } else {
-            self.scrolling.apply(ctx);
+            crate::ui::conversation::apply_scrolling(ctx, &mut self.scrolling);
             self.route_scroll(ctx);
             // A menu paste joins the frame's input as the keyboard's own
             // would, so files and pictures still go through the same path.
@@ -25079,6 +25092,39 @@ mod tests {
         assert!(app.unsent_voice.is_none());
         app.apply(Action::SendRecording, &ctx);
         assert!(commands.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_swipe_reply_cannot_change_another_conversations_quote() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let account = app.account().id.clone();
+        app.open_chat = Some("second".into());
+        app.reply_to = Some("saved".into());
+        for (origin, chat) in [
+            (account.clone(), "first"),
+            (AccountId("other".into()), "second"),
+        ] {
+            app.apply(
+                Action::SwipeReply {
+                    account: origin,
+                    chat: chat.into(),
+                    message: "swiped".into(),
+                },
+                &ctx,
+            );
+            assert_eq!(app.reply_to.as_deref(), Some("saved"));
+            assert!(app.reply_when_loaded.is_none());
+        }
+        app.apply(
+            Action::SwipeReply {
+                account,
+                chat: "second".into(),
+                message: "swiped".into(),
+            },
+            &ctx,
+        );
+        assert_eq!(app.reply_to.as_deref(), Some("swiped"));
     }
 
     #[test]
