@@ -21237,22 +21237,48 @@ mod tests {
     }
 
     #[test]
-    fn toasts_leave_the_composer_uncovered() {
-        let mut app = app();
-        apply_flags(&mut app, Some("toasts"));
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
-        render(&mut app, &ctx);
-        let composer = ctx
-            .data(|data| data.get_temp::<egui::Rect>(crate::ui::composer_rect_id()))
-            .expect("a chat is open");
-        let toasts = ctx
-            .memory(|memory| memory.area_rect(egui::Id::unique("toasts")))
-            .expect("toasts are shown");
-        assert!(
-            toasts.bottom() <= composer.top(),
-            "toasts {toasts:?} overlap the composer {composer:?}"
-        );
+    fn toasts_stay_at_the_upper_right_below_the_chat_header() {
+        for width in [480.0, 1180.0] {
+            let mut app = app();
+            apply_flags(&mut app, Some("toasts"));
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            for frame in 0..3 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        time: Some(f64::from(frame)),
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 780.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        app.background_frame(&ctx);
+                        app.frame_ui(ui);
+                    },
+                );
+                output.textures_delta.clear();
+            }
+            let header = ctx
+                .data(|data| data.get_temp::<egui::Rect>(crate::ui::conversation::header_rect_id()))
+                .expect("the chat header is drawn");
+            let composer = ctx
+                .data(|data| data.get_temp::<egui::Rect>(crate::ui::composer_rect_id()))
+                .expect("the composer is drawn");
+            let toasts = ctx
+                .memory(|memory| memory.area_rect(egui::Id::unique("toasts")))
+                .expect("toasts are shown");
+            assert!((toasts.right() - (width - 20.0)).abs() < 1.0, "{toasts:?}");
+            assert!(
+                toasts.top() >= header.bottom() && toasts.top() < header.bottom() + 32.0,
+                "toasts {toasts:?} should sit just below the header {header:?}"
+            );
+            assert!(
+                toasts.bottom() <= composer.top(),
+                "toasts {toasts:?} overlap the composer {composer:?}"
+            );
+        }
     }
 
     #[test]
