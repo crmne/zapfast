@@ -14111,6 +14111,14 @@ mod tests {
             vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
         );
         assert_eq!(app.composer, "", "Enter sends");
+        let expected = if cfg!(feature = "capitalize-messages") {
+            "Hello\nthere"
+        } else {
+            "hello\nthere"
+        };
+        assert!(app.backend.take_demo_commands().iter().any(|command| {
+            matches!(command, crate::backend::Command::SendText { text, .. } if text == expected)
+        }));
     }
 
     #[test]

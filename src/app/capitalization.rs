@@ -1,0 +1,45 @@
+//! Optional capitalization for new, manually sent text messages.
+
+pub(super) fn capitalize_message(mut text: String) -> String {
+    let start = text.trim_start_matches(|c: char| c.is_whitespace() || "¿¡(\"'«“‘".contains(c));
+    let word = start.split_whitespace().next().unwrap_or_default();
+    if let Some(first) = word.chars().next()
+        && first.is_lowercase()
+        && !word.contains('@')
+        && !word.contains("://")
+        && crate::markup::links(word).is_empty()
+    {
+        let offset = text.len() - start.len();
+        let initial = offset..offset + first.len_utf8();
+        text.replace_range(initial, &first.to_uppercase().to_string());
+    }
+    text
+}
+
+#[cfg(test)]
+#[test]
+fn capitalize_message_examples() {
+    for (input, expected) in [
+        ("hola, qué tal", "Hola, qué tal"),
+        ("¿cómo estás?", "¿Cómo estás?"),
+        ("«¡ánimo!»", "«¡Ánimo!»"),
+        ("  ñandú", "  Ñandú"),
+        ("hola Ana, uso WhatsApp", "Hola Ana, uso WhatsApp"),
+        ("hola\nqué tal", "Hola\nqué tal"),
+    ] {
+        assert_eq!(capitalize_message(input.into()), expected);
+    }
+    for input in [
+        "",
+        "Vale",
+        "¿¡",
+        "https://example.org/a",
+        "example.org/path",
+        "ana@example.org",
+        "@ana hola",
+        "🙂 hola",
+        "`code`",
+    ] {
+        assert_eq!(capitalize_message(input.into()), input);
+    }
+}

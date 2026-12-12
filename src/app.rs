@@ -7472,6 +7472,9 @@ impl App {
             });
             return;
         }
+        #[cfg(feature = "capitalize-messages")]
+        let text = capitalization::capitalize_message(text);
+
         // The text is on its way, so there is nothing left to restore.
         self.store_draft(&chat, "");
         self.backend.send(Command::SendText {
@@ -13828,6 +13831,9 @@ fn notification_eligible(chat: &Chat, now: i64, message_at: i64) -> bool {
     }
     now - message_at <= 60
 }
+
+#[cfg(feature = "capitalize-messages")]
+mod capitalization;
 
 mod calls;
 pub use calls::CallPerson;
