@@ -30910,9 +30910,15 @@ mod app_lock_tests {
 
     #[test]
     fn message_at_age_limit_still_delivers_after_grace_wait() {
+        let now_ts = 1_750_000_000;
+        let _clock = crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+            now: now_ts,
+            zone: jiff::tz::TimeZone::UTC,
+            twelve_hour: false,
+        });
         let mut app = unlocked_app();
         let mut message = incoming(&mut app);
-        message.timestamp = crate::util::now() - 60;
+        message.timestamp = now_ts - 60;
         app.apply_backend_event(
             Event::Incoming {
                 chat: CHAT.into(),
@@ -30922,6 +30928,11 @@ mod app_lock_tests {
             true,
         );
         let due = app.pending_notifications[0].due;
+        let _later = crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+            now: now_ts + 2,
+            zone: jiff::tz::TimeZone::UTC,
+            twelve_hour: false,
+        });
         app.flush_pending_notifications(due);
         assert_eq!(app.notifications.shown.len(), 1);
         assert_eq!(app.notifications.shown[0].body, "the engine is ready");
