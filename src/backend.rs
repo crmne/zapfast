@@ -759,6 +759,8 @@ pub enum Command {
     /// Internal: a favorite from the phone finished downloading.
     FavoriteFetched {
         hash: String,
+        /// The account the download belongs to.
+        session: u64,
         result: Result<PathBuf, String>,
     },
     /// Takes a sticker out of Recent here and on the phone.
@@ -1227,6 +1229,8 @@ pub enum Command {
     MotionDownloaded {
         chat: ChatId,
         id: String,
+        /// The account the download belongs to.
+        session: u64,
         result: Result<PathBuf, String>,
     },
     /// Internal recent-sticker download result.
