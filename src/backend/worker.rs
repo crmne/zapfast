@@ -936,6 +936,27 @@ fn remove_session_files_once(session: &Path) -> io::Result<()> {
 
 const SESSION_CLEAR_META: &str = "session_clear_pending";
 
+fn archive_has_linked_account_data(archive: &Archive) -> bool {
+    archive.meta("me_pn").ok().flatten().is_some()
+        || archive.meta("me_lid").ok().flatten().is_some()
+        || archive.chats().is_ok_and(|chats| !chats.is_empty())
+        || archive
+            .phone_stickers()
+            .is_ok_and(|stickers| !stickers.is_empty())
+}
+
+/// Whether startup must clear a departed account before loading archive state
+/// or opening `session.db`. Covers three recovery signals: the on-disk state
+/// marker, the archive-side metadata marker (when file-marker creation failed),
+/// and a missing `session.db` alongside an archive that still holds prior
+/// account data (when both marker writes failed and `archive.clear()` also
+/// failed before restart).
+fn needs_startup_session_clear(dirs: &AccountDirs, archive: &Archive) -> bool {
+    dirs.state.join("session-clear-pending").is_file()
+        || archive.meta(SESSION_CLEAR_META).ok().flatten().is_some()
+        || (!dirs.session_db().exists() && archive_has_linked_account_data(archive))
+}
+
 /// Removes `session.db` and its SQLite side files, retrying briefly for
 /// handles that a stopping bot task releases moments after shutdown (on
 /// Windows a still-open file refuses deletion with a sharing violation).
@@ -1352,8 +1373,7 @@ pub async fn run(
             && archive
                 .set_meta(star_recovery::STARS_RECOVERED, "complete")
                 .is_ok());
-    let pending_session_clear = dirs.state.join("session-clear-pending").is_file()
-        || archive.meta(SESSION_CLEAR_META).ok().flatten().is_some();
+    let pending_session_clear = needs_startup_session_clear(&dirs, &archive);
     let (
         privacy_confirmed,
         privacy_snapshot,
@@ -26708,30 +26728,101 @@ mod receipt_tests {
     }
 
     /// When file-marker creation fails and `archive.clear()` also fails before
-    /// a restart, the `session_clear_pending` metadata entry inside `archive.db`
-    /// keeps the reset recoverable on the next startup.
+    /// a restart, a fresh worker recovers whether `session_clear_pending`
+    /// survived in `archive.meta` OR both marker writes failed leaving a
+    /// missing `session.db` beside prior-account archive data; a normal linked
+    /// account whose `session.db` exists is left untouched.
     #[tokio::test]
     async fn archive_meta_session_clear_marker_recovers_without_file_marker() {
-        let (mut worker, _events, _commands, _wa) = worker();
-        let prior_chat = Chat::new("15550009999@s.whatsapp.net".into(), "Prior Account".into());
-        worker.archive.upsert_chat(&prior_chat).unwrap();
-        worker.archive.set_meta(SESSION_CLEAR_META, "1").unwrap();
-        assert!(!worker.session_clear_sentinel().is_file());
-        assert!(worker.has_session_clear_marker());
+        // Case 1: archive.meta marker only (no file marker on disk), fresh worker restart.
+        let (first, _events, _commands, _wa) = worker();
+        let dirs = first.dirs.clone();
+        let archive_path = dirs.archive_db();
+        std::fs::create_dir_all(archive_path.parent().unwrap()).unwrap();
+        let key = [77u8; 32];
+        {
+            let archive = Archive::open_encrypted_for_test(&archive_path, &key).unwrap();
+            let prior_chat = Chat::new("15550009999@s.whatsapp.net".into(), "Prior Account".into());
+            archive.upsert_chat(&prior_chat).unwrap();
+            archive.set_meta(SESSION_CLEAR_META, "1").unwrap();
+        }
+        drop(first);
 
-        worker.start_bot().await;
-        assert!(!worker.pending_session_clear);
-        assert!(!worker.has_session_clear_marker());
-        assert!(worker.archive.chats().unwrap().is_empty());
+        let (mut restarted, _events, _commands, _wa) = self::worker();
+        restarted.dirs = dirs.clone();
+        restarted.archive = Archive::open_encrypted_for_test(&archive_path, &key).unwrap();
+        restarted.status = LinkStatus::Starting;
+        assert!(!restarted.session_clear_sentinel().is_file());
+        assert!(needs_startup_session_clear(
+            &restarted.dirs,
+            &restarted.archive
+        ));
+        restarted.pending_session_clear =
+            needs_startup_session_clear(&restarted.dirs, &restarted.archive);
+
+        restarted.start_bot().await;
+        assert!(!restarted.pending_session_clear);
+        assert!(!restarted.has_session_clear_marker());
+        assert!(restarted.archive.chats().unwrap().is_empty());
         assert!(matches!(
-            worker.status,
+            restarted.status,
             LinkStatus::Unlinked {
                 qr: None,
                 pair_code: None,
                 pairing_phone: None,
             }
         ));
-        worker.stop_bot().await;
+        restarted.stop_bot().await;
+
+        // Case 2: BOTH markers absent, `session.db` deleted, prior archive still present.
+        let (second, _events, _commands, _wa) = self::worker();
+        let orphan_dirs = second.dirs.clone();
+        let orphan_archive_path = orphan_dirs.archive_db();
+        std::fs::create_dir_all(orphan_archive_path.parent().unwrap()).unwrap();
+        {
+            let archive = Archive::open_encrypted_for_test(&orphan_archive_path, &key).unwrap();
+            let prior_chat = Chat::new("15550008888@s.whatsapp.net".into(), "Orphan Chat".into());
+            archive.upsert_chat(&prior_chat).unwrap();
+            archive.set_meta("me_pn", "15550001111").unwrap();
+        }
+        drop(second);
+
+        let (mut orphan_restarted, _events, _commands, _wa) = self::worker();
+        orphan_restarted.dirs = orphan_dirs.clone();
+        orphan_restarted.archive =
+            Archive::open_encrypted_for_test(&orphan_archive_path, &key).unwrap();
+        orphan_restarted.status = LinkStatus::Starting;
+        assert!(!orphan_restarted.dirs.session_db().exists());
+        assert!(!orphan_restarted.has_session_clear_marker());
+        assert!(needs_startup_session_clear(
+            &orphan_restarted.dirs,
+            &orphan_restarted.archive
+        ));
+        orphan_restarted.pending_session_clear =
+            needs_startup_session_clear(&orphan_restarted.dirs, &orphan_restarted.archive);
+
+        orphan_restarted.start_bot().await;
+        assert!(!orphan_restarted.pending_session_clear);
+        assert!(orphan_restarted.archive.chats().unwrap().is_empty());
+        assert!(orphan_restarted.archive.meta("me_pn").unwrap().is_none());
+        assert!(matches!(
+            orphan_restarted.status,
+            LinkStatus::Unlinked {
+                qr: None,
+                pair_code: None,
+                pairing_phone: None,
+            }
+        ));
+        // Once `session.db` exists and no marker is present, a normal linked
+        // account's archive must NOT trigger startup clearing.
+        let linked_chat = Chat::new("15550007777@s.whatsapp.net".into(), "Linked Chat".into());
+        orphan_restarted.archive.upsert_chat(&linked_chat).unwrap();
+        assert!(orphan_restarted.dirs.session_db().exists());
+        assert!(!needs_startup_session_clear(
+            &orphan_restarted.dirs,
+            &orphan_restarted.archive
+        ));
+        orphan_restarted.stop_bot().await;
     }
 
     /// A `LoggedOut` protocol event delivered through `runtime_events()` must
