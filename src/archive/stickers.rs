@@ -11,6 +11,7 @@
 //! to fetch it, and whether the phone has been told.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use super::{Archive, Result, params};
 
@@ -38,6 +39,19 @@ pub struct FavoriteSticker {
     pub action: Option<Vec<u8>>,
     /// Whether the phone has this state.
     pub pushed: bool,
+}
+
+/// The message a downloaded sticker file came from, for its sound.
+#[derive(Clone, Debug)]
+pub struct ArchivedStickerSource {
+    pub chat: String,
+    pub id: String,
+    /// The downloaded sound beside the picture, when it was played.
+    pub audio_path: Option<PathBuf>,
+    /// Whether the message carries an audio sticker's sound.
+    pub has_audio: bool,
+    /// The raw message, which carries the sound's download metadata.
+    pub raw: Option<Vec<u8>>,
 }
 
 impl Archive {
@@ -135,6 +149,38 @@ impl Archive {
         )?;
         let rows = statement.query_map([], |row| row.get(0))?;
         rows.collect()
+    }
+
+    /// The archived sticker whose picture is exactly `path`, newest first, so
+    /// a favorite can carry the sound the message arrived with. Only this
+    /// account's archive is read, and a sticker's sound is never guessed from
+    /// another message with the same picture.
+    pub fn sticker_source_by_path(
+        &self,
+        path: &std::path::Path,
+    ) -> Result<Option<ArchivedStickerSource>> {
+        use rusqlite::OptionalExtension;
+        self.connection
+            .query_row(
+                "SELECT chat, id, json_extract(content, '$.audio.path'),
+                        json_extract(content, '$.audio') IS NOT NULL, raw
+                 FROM messages
+                 WHERE json_extract(content, '$.kind') = 'sticker'
+                   AND json_extract(content, '$.media.path') = ?1
+                 ORDER BY timestamp DESC, history_order DESC
+                 LIMIT 1",
+                params![path.to_string_lossy()],
+                |row| {
+                    Ok(ArchivedStickerSource {
+                        chat: row.get(0)?,
+                        id: row.get(1)?,
+                        audio_path: row.get::<_, Option<String>>(2)?.map(PathBuf::from),
+                        has_audio: row.get(3)?,
+                        raw: row.get(4)?,
+                    })
+                },
+            )
+            .optional()
     }
 
     /// Raw sticker messages, newest first, to find a sticker's CDN references.

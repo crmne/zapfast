@@ -71,8 +71,8 @@ mod stickers;
 mod write_batching;
 
 use super::{
-    Command, Event, GroupEdit, LinkStatus, MessageRemovalOutcome, Refusal, SendTurn, Unsent, Waker,
-    read_sync::ReadSync,
+    Command, Event, GroupEdit, LinkStatus, MessageRemovalOutcome, PendingFavorite, Refusal,
+    SendTurn, Unsent, Waker, read_sync::ReadSync,
 };
 use crate::app::PAGE;
 use crate::archive::Archive;
@@ -1391,7 +1391,8 @@ pub async fn run(
         sticker_downloads: HashSet::new(),
         recent_hashes: HashMap::new(),
         emoji_cache: HashMap::new(),
-        favorite_fetches: HashSet::new(),
+        favorite_fetches: HashMap::new(),
+        favorite_pending: HashMap::new(),
         sticker_pace: Default::default(),
         sticker_failed: HashSet::new(),
         sticker_download_failed: HashSet::new(),
@@ -1409,6 +1410,7 @@ pub async fn run(
         stars_recovered,
         stars_recovering: false,
         downloads: HashSet::new(),
+        motion_downloads: HashMap::new(),
         status_downloads: HashSet::new(),
         read_sync: ReadSync::default(),
         favorite_chats: Default::default(),
@@ -1838,6 +1840,29 @@ struct PendingAvatar {
     force: bool,
 }
 
+/// A motion clip or audio-sticker sound downloading, with who waits for it,
+/// so playback and a favorite share one transfer.
+#[derive(Default)]
+struct MotionDownload {
+    /// Someone asked to play it, so its result is an `Event::Motion`.
+    playback: bool,
+    /// A favorite that needs the sound saved before it can be added.
+    favorite: Option<PendingFavorite>,
+    /// The transfer itself, cancelled with the account it belongs to.
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// A favorite's file downloading into the favorites folder. The verified bytes
+/// wait in `staging`, off its final name, until it is known the favorite is
+/// still wanted.
+struct FavoriteFetch {
+    /// Dropping it without publishing removes the staged file. Closed, so the
+    /// download can publish onto this name by rename.
+    staging: tempfile::TempPath,
+    /// The transfer itself, cancelled with the account it belongs to.
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
 struct Worker {
     /// Cached files whose removal waits for the open archive batch to
     /// commit: should it roll back, their messages still point at them.
@@ -2036,7 +2061,9 @@ struct Worker {
     /// Sticker emojis by file, with the size and time they were read at.
     emoji_cache: HashMap<PathBuf, EmojiStamp>,
     /// Favorite stickers being fetched from the phone's list, by hash.
-    favorite_fetches: HashSet<String>,
+    favorite_fetches: HashMap<String, FavoriteFetch>,
+    /// Each sound a favorite is waiting for, by the picture's content hash.
+    favorite_pending: HashMap<String, Arc<()>>,
     /// Favorites waiting for their turn, and the pause the server asked for.
     sticker_pace: sticker_pace::Pace,
     /// Recent stickers whose download failed this session, not asked again.
@@ -2075,6 +2102,8 @@ struct Worker {
     stars_recovering: bool,
     /// Active attachment downloads by chat, message id, and carousel card.
     downloads: HashSet<(ChatId, String, Option<usize>)>,
+    /// Motion clips and audio-sticker sounds downloading, by chat and message.
+    motion_downloads: HashMap<(ChatId, String), MotionDownload>,
     /// Status pictures downloading now, by status id.
     status_downloads: HashSet<String>,
     /// Serial forward in flight. The next send waits for the running one.
@@ -5445,6 +5474,22 @@ impl Worker {
         self.presence_subscribed.clear();
         self.read_sync = ReadSync::default();
         self.favorite_chats = Default::default();
+        // Sounds and favorites still downloading belong to the account that
+        // just left: stop them before their folders are purged, so none
+        // recreates a file afterwards or answers for the next account.
+        self.favorite_pending.clear();
+        for (_, fetch) in self.favorite_fetches.drain() {
+            if let Some(task) = fetch.task {
+                task.abort();
+                let _ = task.await;
+            }
+        }
+        for (_, download) in self.motion_downloads.drain() {
+            if let Some(task) = download.task {
+                task.abort();
+                let _ = task.await;
+            }
+        }
         self.poll_sending.clear();
         self.interactive_sending.clear();
         self.poll_history = Default::default();
@@ -8590,7 +8635,11 @@ impl Worker {
                 result,
             } => self.favorite_pushed(&hash, updated_at, result),
             Command::FavoritesPushed => self.favorites_pushed(),
-            Command::FavoriteFetched { hash, result } => self.favorite_fetched(&hash, result),
+            Command::FavoriteFetched {
+                hash,
+                session,
+                result,
+            } => self.favorite_fetched(&hash, session, result),
             Command::FavoritesRecovered { complete } => self.favorites_recovered(complete),
             Command::FirstNamesRecovered { complete } => self.first_names_recovered(complete),
             Command::BotNames {
@@ -10114,19 +10163,12 @@ impl Worker {
                 result,
             } => self.downloaded(chat, id, card, result),
             Command::DownloadMotion { chat, message } => self.download_motion(chat, message),
-            Command::MotionDownloaded { chat, id, result } => {
-                let result = result
-                    .and_then(|path| {
-                        let saved = self.archive.put_motion_path(&chat, &id, Some(&path));
-                        self.record_download(path, saved)
-                    })
-                    .map_err(|error| failure_text(self.locale, &error));
-                self.emit(Event::Motion {
-                    chat,
-                    message: id,
-                    result,
-                });
-            }
+            Command::MotionDownloaded {
+                chat,
+                id,
+                session,
+                result,
+            } => self.motion_downloaded(chat, id, session, result),
             Command::AvatarFetched { id, full, path } => {
                 self.emit(Event::Avatar { id, full, path })
             }
@@ -11779,6 +11821,75 @@ impl Worker {
     /// cache. It is fetched like any attachment: verified, under the size
     /// limit, and within the deadline.
     fn download_motion(&mut self, chat: ChatId, id: String) {
+        if let Err(error) = self.start_motion_download(chat.clone(), id.clone(), true, None) {
+            self.emit(Event::Motion {
+                chat,
+                message: id,
+                result: Err(error),
+            });
+        }
+    }
+
+    /// Fulfils a finished transfer once: files it for the photo or sticker,
+    /// drops the file when its message is gone, then answers the favorite
+    /// waiting for it and the reader who asked to play it.
+    fn motion_downloaded(
+        &mut self,
+        chat: ChatId,
+        id: String,
+        session: u64,
+        result: Result<PathBuf, String>,
+    ) {
+        // A transfer from the account that left must not touch the next
+        // account's transfer for the same message.
+        if self.star_session != session {
+            return;
+        }
+        let Some(download) = self.motion_downloads.remove(&(chat.clone(), id.clone())) else {
+            // The download belongs to an account or request that is gone.
+            return;
+        };
+        // A privacy-id mapping learned while it transferred moved the message.
+        let chat = self.canonical_str(&chat);
+        let result = result.and_then(|path| {
+            let saved = self.archive.put_motion_path(&chat, &id, Some(&path));
+            self.record_download(path, saved)
+        });
+        let result = result.map_err(|error| failure_text(self.locale, &error));
+        // A favorite-only download shows the cached sound without playing it.
+        if download.favorite.is_some() && !download.playback && result.is_ok() {
+            self.emit_message(&chat, &id);
+        }
+        if let Some(pending) = download.favorite {
+            self.favorite_sound_downloaded(pending, result.clone());
+        }
+        if download.playback {
+            self.emit(Event::Motion {
+                chat,
+                message: id,
+                result,
+            });
+        }
+    }
+
+    /// Starts the download, or joins the one already running for the same
+    /// message, answering why it could not start so a favorite waiting for
+    /// the sound can show it.
+    fn start_motion_download(
+        &mut self,
+        chat: ChatId,
+        id: String,
+        playback: bool,
+        favorite: Option<PendingFavorite>,
+    ) -> Result<(), String> {
+        let key = (chat.clone(), id.clone());
+        if let Some(download) = self.motion_downloads.get_mut(&key) {
+            download.playback |= playback;
+            if favorite.is_some() {
+                download.favorite = favorite;
+            }
+            return Ok(());
+        }
         let clip = self.archive.motion_clip(&chat, &id).ok().flatten();
         let video = clip
             .and_then(|raw| wa::Message::decode_from_slice(&raw).ok())
@@ -11814,18 +11925,12 @@ impl Worker {
             (Some(client), Some(video)) if !attachment_is_too_large(video.1) => (client, video),
             (client, video) => {
                 let locale = self.locale;
-                let error = match (client, video) {
+                return Err(match (client, video) {
                     (None, _) => crate::i18n::gettext(locale, "Not connected to WhatsApp"),
                     (_, None) => crate::i18n::gettext(locale, "The clip has not arrived"),
                     _ => std::borrow::Cow::Owned(attachment_limit_text(locale)),
                 }
-                .into_owned();
-                self.emit(Event::Motion {
-                    chat,
-                    message: id,
-                    result: Err(error),
-                });
-                return;
+                .into_owned());
             }
         };
         // An expired sound asks the phone for a fresh copy, as attachments do.
@@ -11838,7 +11943,8 @@ impl Worker {
         };
         let dir = self.dirs.media_cache_dir();
         let commands = self.commands.clone();
-        tokio::spawn(async move {
+        let session = self.star_session;
+        let task = tokio::spawn(async move {
             let path = media_path(&dir, &chat, &format!("{id}-{suffix}"), &mime, None);
             let result = with_attachment_deadline(attachment_deadline(size), async {
                 let error = match download_attachment(
@@ -11873,8 +11979,22 @@ impl Worker {
                 download_attachment(&client, &audio, &dir, &path, ATTACHMENT_DOWNLOAD_LIMIT).await
             })
             .await;
-            let _ = commands.send(Command::MotionDownloaded { chat, id, result });
+            let _ = commands.send(Command::MotionDownloaded {
+                chat,
+                id,
+                session,
+                result,
+            });
         });
+        self.motion_downloads.insert(
+            key,
+            MotionDownload {
+                playback,
+                favorite,
+                task: Some(task),
+            },
+        );
+        Ok(())
     }
 
     /// Files the result and releases any picker request that started it.
@@ -13334,6 +13454,7 @@ impl Worker {
         };
         let commands = self.commands.clone();
         let dir = self.dirs.media_cache_dir();
+        let saved = self.dirs.saved_sticker_dir();
         let me = self.me();
         let locale = self.locale;
 
@@ -13342,7 +13463,10 @@ impl Worker {
                 let bytes = tokio::fs::read(&path)
                     .await
                     .map_err(|error| error.to_string())?;
-                let prepared = prepare_sticker(&client, bytes).await?;
+                // A favorite carries its sound; an identical picture from a
+                // pack or Recent stays silent.
+                let sound = super::sticker_store::sound_for(&path, &saved, &bytes)?;
+                let prepared = prepare_sticker(&client, bytes, sound).await?;
                 quoted_outbound(&client, &chat, &me, &dir, prepared, None, Vec::new(), quote).await
             }
             .await;
@@ -13737,11 +13861,24 @@ fn spell_out_content(content: &mut Content, names: &[(String, String)]) {
     }
 }
 
+/// The body inside an audio sticker's wrapper, which carries its own context.
+fn audio_sticker_inner_mut(message: &mut wa::Message) -> Option<&mut wa::Message> {
+    message
+        .audio_sticker_message
+        .as_option_mut()?
+        .message
+        .as_option_mut()
+}
+
 fn apply_ephemeral_expiration(message: &mut wa::Message, expiration: Option<u32>) -> Option<u32> {
     let expiration = expiration.filter(|expiration| *expiration > 0)?;
-    message
-        .set_ephemeral_expiration(expiration)
-        .then_some(expiration)
+    // An audio sticker's body lives inside a future-proof wrapper, which the
+    // library's own setter does not reach.
+    let set = match audio_sticker_inner_mut(message) {
+        Some(inner) => inner.set_ephemeral_expiration(expiration),
+        None => message.set_ephemeral_expiration(expiration),
+    };
+    set.then_some(expiration)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -15414,8 +15551,30 @@ async fn prepare_document(
     })
 }
 
-/// Uploads a WebP sticker and builds its message without a library builder.
-async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, String> {
+/// Attaches a favorite's sound to its sticker message, wrapped as WhatsApp
+/// sends an audio sticker.
+fn attach_sticker_audio(message: &mut wa::Message, audio: Option<wa::message::AudioMessage>) {
+    let Some(audio) = audio else {
+        return;
+    };
+    let Some(sticker) = message.sticker_message.as_option_mut() else {
+        return;
+    };
+    sticker.audio = Some(wa::message::sticker_message::Audio::AudioMessage(Box::new(
+        audio,
+    )));
+    let inner = std::mem::take(message);
+    let mut wrapper = wa::message::FutureProofMessage::default();
+    wrapper.message = MessageField::some(inner);
+    message.audio_sticker_message = MessageField::some(wrapper);
+}
+
+/// Uploads a WebP sticker, and its sound when it is a favorite that has one.
+async fn prepare_sticker(
+    client: &Client,
+    bytes: Vec<u8>,
+    sound: Option<super::sticker_store::SavedSound>,
+) -> Result<Prepared, String> {
     let (animated, width, height) = tokio::task::spawn_blocking({
         let bytes = bytes.clone();
         move || {
@@ -15432,7 +15591,7 @@ async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, St
         .upload(bytes.clone(), MediaType::Sticker, UploadOptions::default())
         .await
         .map_err(|error| error.to_string())?;
-    let message = {
+    let mut message = {
         let mut proto = wa::Message::default();
         proto.sticker_message = MessageField::some({
             let mut proto = wa::message::StickerMessage::default();
@@ -15451,6 +15610,21 @@ async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, St
         });
         proto
     };
+    let has_sound = sound.is_some();
+    if let Some(sound) = sound {
+        let audio_upload = client
+            .upload(sound.bytes, MediaType::Audio, UploadOptions::default())
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut options = AudioOptions::default().with_mimetype(sound.mime);
+        if let Some(seconds) = sound.seconds {
+            options = options.with_duration_seconds(seconds);
+        }
+        let audio = audio_message(audio_upload, options)
+            .audio_message
+            .into_option();
+        attach_sticker_audio(&mut message, audio);
+    }
     Ok(Prepared {
         message,
         content: Content::Sticker {
@@ -15461,7 +15635,9 @@ async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, St
                 Some(height),
             ),
             animated,
-            audio: None,
+            // The raw message carries the sound's keys, so playback downloads
+            // it as a received sticker's does.
+            audio: has_sound.then(crate::model::Motion::default),
         },
         thumbnail: None,
         bytes,
@@ -15755,8 +15931,19 @@ fn attach_quote(
     let Some((context, shown)) = quote else {
         return Ok(None);
     };
-    if !message.set_context_info(context) {
-        return Err("Could not attach the reply context".to_owned());
+    // An audio sticker's body lives inside a future-proof wrapper, where the
+    // quote must be attached.
+    match audio_sticker_inner_mut(message) {
+        Some(inner) => {
+            if !inner.set_context_info(context) {
+                return Err("Could not attach the reply context".to_owned());
+            }
+        }
+        None => {
+            if !message.set_context_info(context) {
+                return Err("Could not attach the reply context".to_owned());
+            }
+        }
     }
     Ok(Some(shown))
 }
@@ -17080,6 +17267,61 @@ mod tests {
             context
         });
         assert_eq!(classify(&wrapped), None);
+    }
+
+    /// A clip that finishes after the chat's privacy id was mapped is filed
+    /// and announced under the number the chat moved to.
+    #[test]
+    fn a_finished_clip_is_filed_under_the_canonical_chat() {
+        let (mut worker, events, _, _) = super::receipt_tests::worker();
+        let chat = "200@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "Alice").unwrap();
+        let mut message = crate::archive::tests::message(chat, "clip", 10, false);
+        message.content = Content::Image {
+            caption: None,
+            media: media(None, None, None, None),
+            motion: Some(crate::model::Motion::default()),
+        };
+        worker.archive.insert_message(&message, None).unwrap();
+        worker.learn_lid("9", "200");
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("clip.mp4");
+        std::fs::write(&path, b"clip").unwrap();
+        worker.motion_downloads.insert(
+            ("9@lid".to_owned(), "clip".to_owned()),
+            MotionDownload {
+                playback: true,
+                favorite: None,
+                task: None,
+            },
+        );
+
+        let session = worker.star_session;
+        worker.motion_downloaded(
+            "9@lid".to_owned(),
+            "clip".to_owned(),
+            session,
+            Ok(path.clone()),
+        );
+
+        let stored = worker.archive.message(chat, "clip").unwrap().unwrap();
+        let Content::Image {
+            motion: Some(motion),
+            ..
+        } = stored.content
+        else {
+            panic!("the photo keeps its clip");
+        };
+        assert_eq!(motion.path.as_deref(), Some(path.as_path()));
+        let announced = events
+            .try_iter()
+            .find_map(|event| match event {
+                Event::Motion { chat, result, .. } => Some((chat, result)),
+                _ => None,
+            })
+            .expect("the reader who asked to play it is answered");
+        assert_eq!(announced.0, chat);
+        assert!(announced.1.is_ok());
     }
 
     #[test]
@@ -22795,7 +23037,8 @@ mod receipt_tests {
             sticker_downloads: HashSet::new(),
             recent_hashes: HashMap::new(),
             emoji_cache: HashMap::new(),
-            favorite_fetches: HashSet::new(),
+            favorite_fetches: HashMap::new(),
+            favorite_pending: HashMap::new(),
             sticker_pace: Default::default(),
             sticker_failed: HashSet::new(),
             sticker_download_failed: HashSet::new(),
@@ -22813,6 +23056,7 @@ mod receipt_tests {
             stars_recovered: true,
             stars_recovering: false,
             downloads: HashSet::new(),
+            motion_downloads: HashMap::new(),
             status_downloads: HashSet::new(),
             read_sync: ReadSync::default(),
             favorite_chats: Default::default(),
@@ -29639,6 +29883,39 @@ mod chat_removal_tests {
             .await;
         assert!(worker.archive.pinned_ids(CHAT, 200).unwrap().is_empty());
     }
+
+    /// A motion download that outlives a logout belongs to the account that
+    /// left: it must not consume the next account's transfer for the same
+    /// message.
+    #[tokio::test]
+    async fn a_motion_answer_from_the_previous_account_is_dropped() {
+        let (mut worker, _events, _, _) = receipt_tests::worker();
+        const CHAT: &str = "1@s.whatsapp.net";
+        worker.motion_downloads.insert(
+            (CHAT.to_owned(), "m1".to_owned()),
+            MotionDownload {
+                playback: true,
+                favorite: None,
+                task: None,
+            },
+        );
+        let previous = worker.star_session;
+        worker.star_session = previous.wrapping_add(1);
+        worker
+            .handle_command(Command::MotionDownloaded {
+                chat: CHAT.into(),
+                id: "m1".into(),
+                session: previous,
+                result: Ok(PathBuf::from("clip.mp4")),
+            })
+            .await;
+        assert!(
+            worker
+                .motion_downloads
+                .contains_key(&(CHAT.to_owned(), "m1".to_owned())),
+            "the next account's transfer is untouched"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -29980,10 +30257,19 @@ mod saved_download_tests {
     async fn finish(worker: &mut Worker, target: Target, result: Result<PathBuf, String>) {
         let message = fixture(target);
         if target == Target::Motion {
+            worker.motion_downloads.insert(
+                (message.chat.clone(), message.id.clone()),
+                MotionDownload {
+                    playback: true,
+                    favorite: None,
+                    task: None,
+                },
+            );
             worker
                 .handle_command(Command::MotionDownloaded {
                     chat: message.chat,
                     id: message.id,
+                    session: worker.star_session,
                     result,
                 })
                 .await;
