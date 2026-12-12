@@ -37,6 +37,7 @@ pub(super) struct PageMeta {
 
 /// Read the metadata from the part of `html` before `</head>` or `<body`.
 /// Open Graph wins over Twitter cards, which win over the plain tags.
+#[cfg(test)]
 pub(super) fn parse_page(html: &str, base: &reqwest::Url) -> PageMeta {
     parse_document(html, base, false)
 }
@@ -99,11 +100,7 @@ fn parse_document(html: &str, base: &reqwest::Url, xhtml: bool) -> PageMeta {
             let Some(open) = rest.find('>') else { break };
             let body = start + open + 1;
             // An unclosed title runs at most to the end of the head.
-            let close = ["</title", "</head", "<body"]
-                .iter()
-                .filter_map(|marker| lower[body..end].find(marker))
-                .min()
-                .map_or(end, |n| body + n);
+            let close = find_title_end(&lower, body, end);
             title_tag = Some(decode(&html[body..close]));
             at = close;
         }
@@ -149,6 +146,24 @@ fn tag_is(rest: &str, name: &str) -> bool {
     rest.strip_prefix(name)
         .and_then(|after| after.chars().next())
         .is_some_and(|c| c.is_ascii_whitespace() || c == '>' || c == '/')
+}
+
+/// Finds `</title`, or a real `</head` / `<body` boundary if `<title>` is
+/// unclosed, without stopping on longer tag names like `</header>`.
+fn find_title_end(lower: &str, body: usize, end: usize) -> usize {
+    if let Some(n) = lower[body..end].find("</title") {
+        return body + n;
+    }
+    let mut at = body;
+    while let Some(found) = lower[at..end].find('<') {
+        let start = at + found;
+        let rest = &lower[start..end];
+        if tag_is(rest, "</head") || tag_is(rest, "<body") {
+            return start;
+        }
+        at = start + 1;
+    }
+    end
 }
 
 /// The attributes of a tag whose name has been read, with lowercase names and
@@ -464,15 +479,29 @@ async fn read_body(mut response: reqwest::Response, limit: usize) -> Option<(Vec
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TagKind {
+    HeadOrBody,
+    Script,
+    Style,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HeadScanState {
     Normal,
     Comment,
     Script,
     Style,
+    Tag {
+        kind: TagKind,
+        quote: Option<u8>,
+        last_non_ws: u8,
+    },
 }
 
-/// Incrementally scans raw HTML/XHTML bytes across network chunks to detect
-/// a real `</head>` or `<body>` boundary outside comments, scripts and styles.
+/// Incrementally scans raw HTML/XHTML bytes across network chunks in linear
+/// time to detect a real `</head>` or `<body>` boundary outside comments,
+/// scripts, styles and quoted tag attributes.
 struct HeadScanner {
     state: HeadScanState,
     cursor: usize,
@@ -520,6 +549,63 @@ impl HeadScanner {
                         return false;
                     }
                 }
+                HeadScanState::Tag {
+                    kind,
+                    mut quote,
+                    mut last_non_ws,
+                } => {
+                    let mut closed = false;
+                    while self.cursor < buf.len() {
+                        if let Some(q) = quote {
+                            if let Some(pos) = buf[self.cursor..].iter().position(|&b| b == q) {
+                                self.cursor += pos + 1;
+                                quote = None;
+                                last_non_ws = q;
+                            } else {
+                                self.cursor = buf.len();
+                                break;
+                            }
+                        } else {
+                            let byte = buf[self.cursor];
+                            self.cursor += 1;
+                            if byte == b'"' || byte == b'\'' {
+                                quote = Some(byte);
+                                last_non_ws = byte;
+                            } else if byte == b'>' {
+                                closed = true;
+                                break;
+                            } else if !byte.is_ascii_whitespace() {
+                                last_non_ws = byte;
+                            }
+                        }
+                    }
+                    if !closed {
+                        self.state = HeadScanState::Tag {
+                            kind,
+                            quote,
+                            last_non_ws,
+                        };
+                        return false;
+                    }
+                    match kind {
+                        TagKind::HeadOrBody => return true,
+                        TagKind::Script => {
+                            self.state = if self.xhtml && last_non_ws == b'/' {
+                                HeadScanState::Normal
+                            } else {
+                                HeadScanState::Script
+                            };
+                        }
+                        TagKind::Style => {
+                            self.state = if self.xhtml && last_non_ws == b'/' {
+                                HeadScanState::Normal
+                            } else {
+                                HeadScanState::Style
+                            };
+                        }
+                        TagKind::Other => self.state = HeadScanState::Normal,
+                    }
+                }
                 HeadScanState::Normal => {
                     let Some(offset) = buf[self.cursor..].iter().position(|&b| b == b'<') else {
                         self.cursor = buf.len();
@@ -527,33 +613,56 @@ impl HeadScanner {
                     };
                     let start = self.cursor + offset;
                     let rest = &buf[start..];
-                    if rest.len() < 4 {
+                    if rest.len() < 2 {
                         self.cursor = start;
                         return false;
                     }
-                    if rest.starts_with(b"<!--") {
-                        self.cursor = start + 4;
-                        self.state = HeadScanState::Comment;
+                    if rest[1] == b'!' {
+                        if rest.len() < 4 {
+                            self.cursor = start;
+                            return false;
+                        }
+                        if rest.starts_with(b"<!--") {
+                            self.cursor = start + 4;
+                            self.state = HeadScanState::Comment;
+                        } else {
+                            self.cursor = start + 2;
+                        }
                         continue;
                     }
-                    let Some(open) = rest.iter().position(|&b| b == b'>') else {
-                        self.cursor = start;
-                        return false;
-                    };
-                    let tag = &rest[..=open];
-                    if tag_bytes_is(tag, b"</head") || tag_bytes_is(tag, b"<body") {
-                        return true;
-                    }
-                    if tag_bytes_is(tag, b"<script") {
-                        self.cursor = start + open + 1;
-                        if !(self.xhtml && is_self_closing_bytes(&rest[..open])) {
-                            self.state = HeadScanState::Script;
+                    if rest[1] == b'/' || rest[1].is_ascii_alphabetic() {
+                        let mut name_end = if rest[1] == b'/' { 2 } else { 1 };
+                        while name_end < rest.len() && rest[name_end].is_ascii_alphabetic() {
+                            name_end += 1;
                         }
-                    } else if tag_bytes_is(tag, b"<style") {
-                        self.cursor = start + open + 1;
-                        if !(self.xhtml && is_self_closing_bytes(&rest[..open])) {
-                            self.state = HeadScanState::Style;
+                        if name_end == rest.len() {
+                            self.cursor = start;
+                            return false;
                         }
+                        let boundary = matches!(
+                            rest[name_end],
+                            b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | b'>' | b'/'
+                        );
+                        let name = &rest[..name_end];
+                        let kind = if !boundary {
+                            TagKind::Other
+                        } else if name.eq_ignore_ascii_case(b"</head")
+                            || name.eq_ignore_ascii_case(b"<body")
+                        {
+                            TagKind::HeadOrBody
+                        } else if name.eq_ignore_ascii_case(b"<script") {
+                            TagKind::Script
+                        } else if name.eq_ignore_ascii_case(b"<style") {
+                            TagKind::Style
+                        } else {
+                            TagKind::Other
+                        };
+                        self.cursor = start + name_end;
+                        self.state = HeadScanState::Tag {
+                            kind,
+                            quote: None,
+                            last_non_ws: 0,
+                        };
                     } else {
                         self.cursor = start + 1;
                     }
@@ -567,15 +676,6 @@ fn find_ascii_ci(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
         .position(|window| window.eq_ignore_ascii_case(needle))
-}
-
-fn tag_bytes_is(tag: &[u8], name: &[u8]) -> bool {
-    tag.len() > name.len()
-        && tag[..name.len()].eq_ignore_ascii_case(name)
-        && matches!(
-            tag[name.len()],
-            b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | b'>' | b'/'
-        )
 }
 
 fn is_self_closing_bytes(open_tag: &[u8]) -> bool {
@@ -876,6 +976,11 @@ mod tests {
     fn unclosed_title_stops_at_head_boundary() {
         let html = "<head><title>Hello</head><body>Body text</body>";
         assert_eq!(parse_page(html, &base()).title.as_deref(), Some("Hello"));
+        let header_title = "<head><title>Using </header> tags</title></head>";
+        assert_eq!(
+            parse_page(header_title, &base()).title.as_deref(),
+            Some("Using </header> tags")
+        );
     }
 
     #[test]
@@ -925,6 +1030,26 @@ mod tests {
         assert!(!scanner.advance(&buf));
         buf.extend_from_slice(b"</head><body></body>");
         assert!(scanner.advance(&buf));
+    }
+
+    #[test]
+    fn head_scanner_skips_quoted_attributes_and_junk_linearly() {
+        let mut buf = Vec::new();
+        let mut scanner = HeadScanner::new(false);
+        buf.extend_from_slice(
+            b"<head><meta name=\"description\" content=\"Example </head > text\">",
+        );
+        assert!(!scanner.advance(&buf));
+        buf.extend_from_slice(b"<meta property=\"og:title\" content=\"Real\"></head>");
+        assert!(scanner.advance(&buf));
+        let meta = parse_document(&String::from_utf8_lossy(&buf), &base(), false);
+        assert_eq!(meta.title.as_deref(), Some("Real"));
+
+        let mut junk = b"<head>".to_vec();
+        junk.extend(std::iter::repeat_n(b'<', 65_536));
+        junk.extend_from_slice(b"></head>");
+        let mut junk_scanner = HeadScanner::new(false);
+        assert!(junk_scanner.advance(&junk));
     }
 
     #[test]
