@@ -28,8 +28,9 @@ distributions built on them. It asks for your password through `sudo` and
 prints each command as it runs it. To see the commands without running them,
 add `-s -- --dry-run` after `sh`.
 
-{{ app }} needs glibc 2.36 or newer: Debian 12, Ubuntu 22.10, Fedora 37 or a
-newer release of each.
+{{ app }} needs glibc 2.35 and libpipewire 0.3.53 or newer: Debian 12, Ubuntu
+22.10, Fedora 37 or a newer release of each. Ubuntu 22.04 has a new enough
+glibc, but its PipeWire is too old.
 
 ## macOS
 
