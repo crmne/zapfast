@@ -11005,11 +11005,22 @@ impl App {
                 if value == self.settings.proxy {
                     return;
                 }
-                if !value.is_empty()
-                    && let Err(error) = crate::proxy::Proxy::parse(&value)
-                {
-                    self.toast_error(error);
-                    return;
+                if !value.is_empty() {
+                    let refused = match crate::proxy::Proxy::parse(&value) {
+                        Ok(proxy) if proxy.carries_downloads() => None,
+                        Ok(_) => Some(
+                            crate::i18n::gettext(
+                                self.locale,
+                                "This proxy address can't be used for downloads. Check the user name and password.",
+                            )
+                            .into_owned(),
+                        ),
+                        Err(error) => Some(error),
+                    };
+                    if let Some(error) = refused {
+                        self.toast_error(error);
+                        return;
+                    }
                 }
                 self.settings.proxy = value.clone();
                 self.mark_settings_dirty();
@@ -17050,6 +17061,23 @@ mod tests {
             std::iter::from_fn(|| commands.try_recv().ok())
                 .any(|command| matches!(command, Command::SetKeepChatsArchived(false))),
             "the hidden account unarchives on new messages too"
+        );
+    }
+
+    /// A saved address that downloads cannot use would leave the connection
+    /// proxied while media went direct, so it is refused like a parse error.
+    #[test]
+    fn a_proxy_downloads_cannot_use_is_not_saved() {
+        let mut app = app();
+        app.apply(
+            Action::SetProxy("socks5h://aladdin:s3cret%FF@127.0.0.1:9050".into()),
+            &egui::Context::default(),
+        );
+        assert!(app.settings.proxy.is_empty(), "the value is not saved");
+        assert!(
+            app.toasts.iter().any(|toast| toast.kind == ToastKind::Error
+                && toast.message.contains("can't be used for downloads")),
+            "the window says why"
         );
     }
 
