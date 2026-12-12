@@ -5591,6 +5591,14 @@ impl App {
                     self.group_saving.remove(&chat);
                 }
             }
+            Event::MemberTagSaved { chat, result } => {
+                self.member_tag_saving.remove(&chat);
+                if live {
+                    self.member_tag_finished(&chat, result);
+                } else if let Err(failure) = result {
+                    self.toast_error(failure.message(self.locale).into_owned());
+                }
+            }
             Event::TimerSaving { chat, saving } => {
                 if saving {
                     self.timer_saving.insert(chat);
@@ -5843,6 +5851,7 @@ impl App {
                 // A change in flight belonged to that account. Its completion
                 // is discarded, so nothing else would clear this.
                 self.group_saving.clear();
+                self.member_tag_saving.clear();
                 self.timer_saving.clear();
                 self.communities.clear();
                 self.selected_community = None;
@@ -6179,6 +6188,52 @@ impl App {
         }
     }
 
+    fn save_member_tag(&mut self, chat: ChatId, tag: String) {
+        let tag = tag.trim().to_owned();
+        if !crate::model::valid_member_tag(&tag)
+            || !matches!(&self.dialog, Some(Dialog::EditMemberTag { chat: open, .. }) if open == &chat)
+            || !self.link.is_connected()
+            || !self.chat(&chat).is_some_and(|row| {
+                (!row.locked || self.locked_folder_open())
+                    && row.editable_member_tag_owner(&self.our_ids()).is_some()
+            })
+            || !self.member_tag_saving.insert(chat.clone())
+        {
+            return;
+        }
+        #[cfg(any(test, feature = "demo"))]
+        if self.backend.is_offline() {
+            if let Some(mut row) = self.chat(&chat).cloned()
+                && row.update_own_member_tag(&self.our_ids(), tag)
+            {
+                self.backend
+                    .deliver_demo_event(Event::ChatUpdated(Box::new(row)));
+                self.backend.deliver_demo_event(Event::MemberTagSaved {
+                    chat,
+                    result: Ok(()),
+                });
+            }
+            return;
+        }
+        self.backend.send(Command::SaveMemberTag { chat, tag });
+    }
+
+    fn member_tag_finished(
+        &mut self,
+        chat: &str,
+        result: Result<(), crate::group_admin::MemberTagFailure>,
+    ) {
+        match result {
+            Ok(()) => {
+                if matches!(&self.dialog, Some(Dialog::EditMemberTag { chat: open, .. }) if open == chat)
+                {
+                    self.dialog = None;
+                }
+            }
+            Err(failure) => self.toast_error(failure.message(self.locale).into_owned()),
+        }
+    }
+
     fn close_info(&mut self) {
         // A profile picture was opened from the panel, and goes with it: a
         // locked chat's picture is not left on screen once its panel may no
@@ -6189,6 +6244,9 @@ impl App {
             .is_some_and(PreviewState::stands_alone)
         {
             self.image_preview = None;
+        }
+        if matches!(self.dialog, Some(Dialog::EditMemberTag { .. })) {
+            self.dialog = None;
         }
         self.info = None;
         self.reset_info_media();
@@ -10121,6 +10179,14 @@ impl App {
                 if matches!(&dialog, Dialog::SendLocation(_)) {
                     self.location_draft.clear();
                 }
+                if matches!(dialog, Dialog::EditMemberTag { .. }) {
+                    // Each opening starts a draft with its own undo history.
+                    egui::TextEdit::store_state(
+                        ctx,
+                        crate::ui::dialogs::member_tag_field_id(),
+                        Default::default(),
+                    );
+                }
                 if let Dialog::Forward { chat, messages } = &dialog {
                     self.forward_search.clear();
                     self.forward_recipients.clear();
@@ -10836,6 +10902,7 @@ impl App {
             Action::CloseGroupName => self.group_name_edit = None,
             Action::EditGroupDescription(text) => self.group_description_edit = Some(text),
             Action::CloseGroupDescription => self.group_description_edit = None,
+            Action::SaveMemberTag { chat, tag } => self.save_member_tag(chat, tag),
             Action::SetGroupDescription { chat, description } => {
                 self.group_description_edit = None;
                 self.backend
@@ -16554,6 +16621,55 @@ mod tests {
             false,
         );
         assert!(app.chat_export.is_none());
+    }
+
+    #[test]
+    fn hidden_account_member_tag_results_preserve_the_visible_editor_and_report_failures() {
+        for failed in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let group = "fixture@g.us";
+            let (mut app, events) = two_accounts_on_settings(directory.path(), group);
+            app.accounts[1].me_name = Some("Studio".into());
+            for account in &mut app.accounts {
+                account.member_tag_saving.insert(group.into());
+            }
+            let dialog = Some(Dialog::EditMemberTag {
+                chat: group.into(),
+                draft: "Visible draft".into(),
+            });
+            app.dialog = dialog.clone();
+            app.composer = "Visible message".into();
+            let failure = crate::group_admin::MemberTagFailure::Rejected;
+            let expected = failure.message(app.locale).into_owned();
+            events
+                .send(Event::MemberTagSaved {
+                    chat: group.into(),
+                    result: if failed { Err(failure) } else { Ok(()) },
+                })
+                .unwrap();
+            app.handle_events();
+            assert_eq!(app.active, 0);
+            assert_eq!(app.dialog, dialog);
+            assert_eq!(app.composer, "Visible message");
+            assert!(app.accounts[0].member_tag_saving.contains(group));
+            assert!(!app.accounts[1].member_tag_saving.contains(group));
+            if failed {
+                assert!(
+                    app.toasts
+                        .iter()
+                        .any(|toast| toast.kind == ToastKind::Error && toast.message == expected)
+                );
+                app.announcer.show(&egui::Context::default(), true);
+                assert!(
+                    app.announcer
+                        .spoken()
+                        .join(" ")
+                        .contains(&format!("Studio: {expected}"))
+                );
+            } else {
+                assert!(app.toasts.is_empty());
+            }
+        }
     }
 
     /// Hidden-account results report their account while preserving the visible account's dialog.

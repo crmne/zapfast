@@ -59,6 +59,7 @@ mod interactive;
 mod link_preview;
 mod link_preview_setting;
 mod link_watch;
+mod member_tags;
 mod new_group;
 mod poll_history;
 mod polls;
@@ -1355,9 +1356,11 @@ pub async fn run(
         syncing: false,
         sync_deadline: None,
         group_info_requested: HashSet::new(),
+        group_info_inflight: HashMap::new(),
         leave_generation: HashMap::new(),
         subject_generation: HashMap::new(),
         settings_generation: HashMap::new(),
+        member_tag_sends: HashMap::new(),
         group_pictures_sent: HashMap::new(),
         description_generation: HashMap::new(),
         group_info_generation: HashMap::new(),
@@ -1548,6 +1551,7 @@ pub async fn run(
                 worker.pump_poll_history();
                 worker.pump_prefetch();
                 worker.expire_timer_acks();
+                worker.expire_member_tag_acks();
                 worker.prune_waiting_receipts();
                 worker.reconcile_call().await;
             }
@@ -1820,12 +1824,13 @@ struct FileSendOptions {
 }
 
 /// What a server ack settles.
-#[derive(Clone)]
 enum AwaitingAck {
     /// One of our sent messages, not yet placed at the server's time.
     Message(ChatId),
     /// A direct disappearing-timer change, not yet accepted.
     Timer(disappearing::TimerAck),
+    /// A group member tag change, not yet accepted.
+    MemberTag(member_tags::MemberTagAck),
 }
 
 /// A profile-picture lookup waiting for the connection, and how it must be
@@ -1888,8 +1893,8 @@ struct Worker {
     poll_sending: HashSet<(ChatId, String)>,
     interactive_sending: HashMap<(ChatId, String), String>,
     /// Everything WhatsApp has not acknowledged yet, by id: our sent messages,
-    /// whose first ack's server time replaces their local stamp, and direct
-    /// disappearing-timer changes, which are written only once accepted.
+    /// whose first ack's server time replaces their local stamp, and timer
+    /// or member tag changes, which are written only once accepted.
     awaiting_ack: HashMap<String, AwaitingAck>,
     /// Per chat, resolved when the attachment queued last has gone out.
     send_turns: HashMap<ChatId, oneshot::Receiver<()>>,
@@ -1938,6 +1943,10 @@ struct Worker {
     sync_deadline: Option<Instant>,
     /// Groups queued or already requested. Queries are rate-limited.
     group_info_requested: HashSet<String>,
+    /// Queries that have not returned yet, including superseded generations.
+    /// A forced refresh waits for these so the library cannot coalesce it
+    /// with a query that predates the change.
+    group_info_inflight: HashMap<String, u64>,
     /// Pending group metadata queue.
     group_info_queue: std::collections::VecDeque<String>,
     /// Group metadata attempt counts.
@@ -1953,12 +1962,13 @@ struct Worker {
     /// metadata asked for before it (the library joins a query already in
     /// flight) must not bring the old permissions or members back.
     settings_generation: HashMap<String, u64>,
+    /// One tag change per group, identified across connection stops and retries.
+    member_tag_sends: HashMap<ChatId, Arc<()>>,
     /// The photo each group was last sent, kept until WhatsApp answers so an
     /// accepted one shows at once rather than after a lookup the server may
     /// still answer with the old picture.
     group_pictures_sent: HashMap<ChatId, Vec<u8>>,
-    /// Message acks seen before their `TimerSet`, by message id and bounded in
-    /// time and count.
+    /// Message acks seen before a setting change's send returned its id.
     early_acks: HashMap<String, disappearing::EarlyAck>,
     /// Bumped when the account unlinks, so a late completion (a timer's or a
     /// group edit's) or ack from the old session is ignored rather than
@@ -2994,18 +3004,18 @@ impl Worker {
         }
     }
 
-    /// Settles what a server ack is for: a message of ours waiting for its
-    /// server time, a direct disappearing-timer change waiting for acceptance,
-    /// or neither yet, held briefly in case the timer change names it.
+    /// Settles a sent message or setting change. An unmatched ack is held
+    /// briefly for a send that has yet to return its message id.
     fn server_ack(&mut self, ack: &wa_events::ServerAck) {
         if ack.class.as_deref() != Some("message") {
             return;
         }
-        match self.awaiting_ack.get(&ack.id).cloned() {
-            Some(AwaitingAck::Message(chat)) => self.place_sent_message(chat, ack),
+        match self.awaiting_ack.get(&ack.id) {
+            Some(AwaitingAck::Message(chat)) => self.place_sent_message(chat.clone(), ack),
             Some(AwaitingAck::Timer(_)) => self.settle_timer_ack(ack),
-            // An ack can outrun the completion that names the timer change it
-            // belongs to; hold it briefly, bounded in time and count.
+            Some(AwaitingAck::MemberTag(_)) => {
+                self.settle_member_tag_ack(&ack.id, ack.from.as_ref(), ack.error.is_some())
+            }
             None => self.hold_early_ack(ack),
         }
     }
@@ -4090,6 +4100,7 @@ impl Worker {
         self.abandon_forwards();
         // Acks belong to the session that sent; the next one never answers.
         self.clear_timer_saving();
+        self.stop_member_tag_sends();
         self.awaiting_ack.clear();
         self.early_acks.clear();
         if let Some(handle) = self.handle.take()
@@ -4540,8 +4551,11 @@ impl Worker {
                     // edit a group's info; a group we left has nothing to ask.
                     && (chat.info_locked.is_some() || chat.left)
                     && (chat.group_description.is_some() || chat.left)
-                    // Nor its permissions and admins, before group management.
-                    && (chat.group_settings.is_some() || chat.left)
+                    // Older metadata may have permissions and admins but no
+                    // member tags. An empty tag map is a complete snapshot.
+                    && (chat.group_settings.is_some_and(|settings| settings.member_tags.is_some()
+                        && settings.member_tags_enabled.is_some())
+                        || chat.left)
             });
             if known {
                 return;
@@ -4582,6 +4596,10 @@ impl Worker {
             let Some(id) = self.group_info_queue.pop_front() else {
                 return;
             };
+            if self.group_info_inflight.contains_key(&id) {
+                self.group_info_queue.push_back(id);
+                continue;
+            }
             // A late failure can requeue a group deleted in the meantime.
             if self.archive.removal_point(&id).ok().flatten().is_some()
                 && self.archive.chat(&id).ok().flatten().is_none()
@@ -4631,6 +4649,8 @@ impl Worker {
         let request_generation = self.group_info_generation.entry(chat.clone()).or_default();
         *request_generation += 1;
         let request_generation = *request_generation;
+        self.group_info_inflight
+            .insert(chat.clone(), request_generation);
         // The answer can land after a leave confirmed while it was in flight.
         let leave_generation = self.leave_generation.get(id).copied().unwrap_or(0);
         // Likewise after a rename made here, which the answer may predate.
@@ -5439,6 +5459,7 @@ impl Worker {
         self.lid_to_pn.clear();
         self.contacts.clear();
         self.group_info_requested.clear();
+        self.group_info_inflight.clear();
         self.group_info_queue.clear();
         self.group_info_tries.clear();
         self.group_info_retry.clear();
@@ -6001,6 +6022,16 @@ impl Worker {
                         target: "zapfast::disappearing",
                         "protocol timer update missing expiration"
                     );
+                }
+                return;
+            }
+            if protocol.r#type == Some(Type::GroupMemberLabelChange) {
+                if ChatKind::from_id(&chat) == ChatKind::Group
+                    && protocol.member_label.as_option().is_some()
+                {
+                    // The metadata is authoritative even for replayed changes.
+                    // Reuse its paced fetch rather than applying an older tag.
+                    self.request_group_info(&chat, true);
                 }
                 return;
             }
@@ -8771,6 +8802,13 @@ impl Worker {
             Command::SetGroupDescription { chat, description } => {
                 self.set_group_description(chat, description);
             }
+            Command::SaveMemberTag { chat, tag } => self.save_member_tag(chat, tag),
+            Command::MemberTagSent {
+                chat,
+                tag,
+                request,
+                result,
+            } => self.member_tag_sent(chat, tag, request, result),
             Command::GroupInviteLink { chat, reset } => self.group_invite_link(chat, reset),
             Command::AddGroupMembers { chat, members } => self.add_group_members(chat, members),
             Command::SetGroupPermission {
@@ -10059,6 +10097,9 @@ impl Worker {
                 permanent,
                 request_generation,
             } => {
+                if self.group_info_inflight.get(&chat) == Some(&request_generation) {
+                    self.group_info_inflight.remove(&chat);
+                }
                 if request_generation == self.group_info_generation.get(&chat).copied().unwrap_or(0)
                 {
                     self.handle_failed_group(chat, permanent);
@@ -10267,8 +10308,17 @@ impl Worker {
                 settings,
                 settings_generation,
             } => {
+                if self.group_info_inflight.get(&chat) == Some(&request_generation) {
+                    self.group_info_inflight.remove(&chat);
+                }
                 if request_generation != self.group_info_generation.get(&chat).copied().unwrap_or(0)
                 {
+                    return;
+                }
+                // Metadata cannot update a row that history has not filed yet.
+                // Leave it eligible for another request once the row exists.
+                if !matches!(self.archive.chat(&chat), Ok(Some(_))) {
+                    self.group_info_requested.remove(&chat);
                     return;
                 }
                 // A snapshot asked for before a rename made here was confirmed
@@ -10302,6 +10352,10 @@ impl Worker {
                 if current {
                     let _ = self.archive.set_group_rights(&chat, info_locked, admin);
                     let _ = self.archive.set_group_settings(&chat, &settings);
+                } else {
+                    // Keep our accepted changes, then recover peer updates
+                    // from a snapshot taken after those changes.
+                    self.request_group_info(&chat, true);
                 }
                 if description_generation
                     >= self.description_generation.get(&chat).copied().unwrap_or(0)
@@ -11458,7 +11512,7 @@ impl Worker {
             self.emit_pins(&chat);
         }
         if before.is_none() && ChatKind::from_id(&chat) == ChatKind::Group {
-            // Force group metadata when opening a group.
+            // Fill in missing group metadata when opening a group.
             self.request_group_info(&chat, false);
         }
         if before.is_none()
@@ -21471,7 +21525,11 @@ mod receipt_tests {
                 info_locked: true,
                 admin: true,
                 subject_generation: 0,
-                settings: Default::default(),
+                settings: crate::model::GroupSettings {
+                    member_tags: Some(Default::default()),
+                    member_tags_enabled: Some(false),
+                    ..Default::default()
+                },
                 settings_generation: 0,
             })
             .await;
@@ -21700,7 +21758,11 @@ mod receipt_tests {
                     info_locked: false,
                     admin: false,
                     subject_generation: 0,
-                    settings: Default::default(),
+                    settings: crate::model::GroupSettings {
+                        member_tags: Some(Default::default()),
+                        member_tags_enabled: Some(false),
+                        ..Default::default()
+                    },
                     settings_generation: 0,
                 })
                 .await;
@@ -21842,6 +21904,91 @@ mod receipt_tests {
             Some("Cached description")
         );
         assert_eq!(worker.group_info_retry.len(), 1);
+    }
+
+    fn metadata_snapshot(group: &str, request_generation: u64) -> Command {
+        Command::GroupInfo {
+            chat: group.into(),
+            request_generation,
+            name: Some("Old snapshot".into()),
+            description: String::new(),
+            description_generation: 0,
+            participants: vec![PEER.into()],
+            read_only: false,
+            ephemeral_expiration: None,
+            ephemeral_setting_timestamp: None,
+            leave_generation: 0,
+            info_locked: false,
+            admin: false,
+            subject_generation: 0,
+            settings: Default::default(),
+            settings_generation: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn forced_group_metadata_waits_for_the_older_query_to_finish() {
+        for failed in [false, true] {
+            let (mut worker, _events, _inbox, _wa) = worker();
+            let group = "fixture@g.us";
+            worker.archive.ensure_chat(group, "Current title").unwrap();
+            worker.group_info_inflight.insert(group.into(), 0);
+            worker.request_group_info(group, true);
+            worker.pump_group_info();
+            worker.pump_group_info();
+            assert_eq!(worker.group_info_queue.len(), 1);
+            assert!(!worker.group_info_tries.contains_key(group));
+            assert_eq!(worker.group_info_inflight.get(group), Some(&0));
+            let completion = if failed {
+                Command::GroupInfoFailed {
+                    chat: group.into(),
+                    permanent: true,
+                    request_generation: 0,
+                }
+            } else {
+                metadata_snapshot(group, 0)
+            };
+            worker.handle_command(completion).await;
+            assert!(!worker.group_info_inflight.contains_key(group));
+            assert_eq!(
+                worker.archive.chat(group).unwrap().unwrap().name,
+                "Current title"
+            );
+            assert_eq!(
+                worker.group_info_queue.front().map(String::as_str),
+                Some(group)
+            );
+            // With the old query gone, the next turn attempts the replacement.
+            // This fixture has no client, so that attempt enters normal backoff.
+            worker.pump_group_info();
+            assert_eq!(worker.group_info_tries.get(group), Some(&1));
+
+            // A duplicate old completion cannot release a newer query.
+            worker.group_info_inflight.insert(group.into(), 2);
+            worker.handle_command(metadata_snapshot(group, 0)).await;
+            assert_eq!(worker.group_info_inflight.get(group), Some(&2));
+        }
+    }
+
+    #[tokio::test]
+    async fn group_metadata_without_an_archive_row_can_be_requested_after_history() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        let group = "fixture@g.us";
+        worker.request_group_info(group, true);
+        let generation = worker.group_info_generation[group];
+        worker.group_info_queue.clear();
+        worker.group_info_inflight.insert(group.into(), generation);
+        worker
+            .handle_command(metadata_snapshot(group, generation))
+            .await;
+        assert!(worker.archive.chat(group).unwrap().is_none());
+        assert!(!worker.group_info_inflight.contains_key(group));
+        worker.archive.ensure_chat(group, "History title").unwrap();
+        worker.request_group_info(group, false);
+        assert_eq!(
+            worker.group_info_queue.front().map(String::as_str),
+            Some(group)
+        );
     }
 
     #[tokio::test]
@@ -22759,9 +22906,11 @@ mod receipt_tests {
             syncing: false,
             sync_deadline: None,
             group_info_requested: HashSet::new(),
+            group_info_inflight: HashMap::new(),
             leave_generation: HashMap::new(),
             subject_generation: HashMap::new(),
             settings_generation: HashMap::new(),
+            member_tag_sends: HashMap::new(),
             group_pictures_sent: HashMap::new(),
             description_generation: HashMap::new(),
             group_info_generation: HashMap::new(),
@@ -24913,6 +25062,40 @@ mod receipt_tests {
         assert_eq!(stored.reactions[0].emoji, "🏆");
         assert_eq!(stored.reactions[0].sender, reactor);
         assert!(!stored.reactions[0].from_me);
+    }
+
+    #[test]
+    fn incoming_member_tag_changes_refresh_metadata_without_a_message_key() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        let group = "fixture@g.us";
+        worker.archive.ensure_chat(group, "Fixture").unwrap();
+        worker
+            .archive
+            .set_group_settings(
+                group,
+                &crate::model::GroupSettings {
+                    member_tags: Some(Default::default()),
+                    member_tags_enabled: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        worker.group_info_requested.insert(group.into());
+        for label in ["Treasurer", ""] {
+            worker.group_info_queue.clear();
+            let raw = whatsapp_rust::wacore::send::build_member_label_message(label.into(), 200);
+            let info = MessageInfo {
+                source: MessageSource {
+                    chat: group.parse().unwrap(),
+                    sender: PEER.parse().unwrap(),
+                    ..Default::default()
+                },
+                timestamp: whatsapp_rust::wacore::time::from_secs(200).unwrap(),
+                ..Default::default()
+            };
+            worker.ingest(&Arc::new(raw), &info);
+            assert!(worker.group_info_queue.iter().any(|id| id == group));
+        }
     }
 
     #[test]

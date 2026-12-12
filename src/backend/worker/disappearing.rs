@@ -23,7 +23,6 @@ const EARLY_ACK_TTL: Duration = Duration::from_secs(60);
 const EARLY_ACK_LIMIT: usize = 256;
 
 /// A direct timer change whose sent message is waiting for the server's ack.
-#[derive(Clone)]
 pub(super) struct TimerAck {
     chat: ChatId,
     seconds: u32,
@@ -38,11 +37,10 @@ pub(super) struct TimerAck {
     reported: bool,
 }
 
-/// A server ack that arrived before its `TimerSet`, held until the send names
-/// the id it belongs to. Exact id matching keeps an ordinary message's ack
-/// from being mistaken for a timer change.
+/// A server ack that arrived before a setting change's send returned its id.
 pub(super) struct EarlyAck {
     pub(super) error: Option<String>,
+    pub(super) from: Option<Jid>,
     at: Instant,
 }
 
@@ -201,7 +199,7 @@ impl Worker {
         let chat = self.canonical_str(&pending.chat);
         let newer_waiting = self.awaiting_ack.values().any(|awaiting| match awaiting {
             AwaitingAck::Timer(other) => !other.reported && self.canonical_str(&other.chat) == chat,
-            AwaitingAck::Message(_) => false,
+            AwaitingAck::Message(_) | AwaitingAck::MemberTag(_) => false,
         });
         // A timed-out attempt already cleared saving at its deadline. A retry
         // may now be sending but not yet registered in awaiting_ack.
@@ -280,8 +278,7 @@ impl Worker {
         }
     }
 
-    /// Holds a message ack that matches nothing yet, bounded in age and count,
-    /// so an ack that outran its `TimerSet` still lands.
+    /// Holds a message ack that matches nothing yet, bounded in age and count.
     pub(super) fn hold_early_ack(&mut self, ack: &wa_events::ServerAck) {
         let now = Instant::now();
         self.early_acks
@@ -299,13 +296,14 @@ impl Worker {
             ack.id.clone(),
             EarlyAck {
                 error: ack.error.clone(),
+                from: ack.from.clone(),
                 at: now,
             },
         );
     }
 
     /// Takes a held ack for `id`, unless it sat past its age bound.
-    fn take_early_ack(&mut self, id: &str) -> Option<EarlyAck> {
+    pub(super) fn take_early_ack(&mut self, id: &str) -> Option<EarlyAck> {
         let held = self.early_acks.remove(id)?;
         (Instant::now().duration_since(held.at) < EARLY_ACK_TTL).then_some(held)
     }
