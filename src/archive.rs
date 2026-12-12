@@ -23,7 +23,10 @@ pub use encryption::{archive_key_identity, copy_archive_key, forget_archive_key}
 mod favorites;
 pub use favorites::Favorite;
 mod labels;
-pub use labels::{DEFAULT_COLOR, LABEL_LIMIT, NAME_LIMIT};
+pub use labels::{
+    DEFAULT_COLOR, LABEL_LIMIT, LIST_TYPE_CUSTOM, NAME_LIMIT, QueuedLabelAssociation,
+    QueuedLabelEdit, QueuedLabelReorder, wa_color_hex, wa_color_index,
+};
 mod pins;
 pub use pins::{Pinned, Pinner};
 mod polls;
@@ -353,6 +356,32 @@ const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("chats", "history_start", "INTEGER NOT NULL DEFAULT 0"),
     // NULL plays voice messages at the speed in Settings.
     ("chats", "voice_speed", "REAL"),
+    ("local_labels", "remote_id", "TEXT"),
+    ("local_labels", "list_type", "INTEGER NOT NULL DEFAULT 5"),
+    ("local_labels", "updated_at", "INTEGER NOT NULL DEFAULT 0"),
+    ("local_labels", "needs_sync", "INTEGER NOT NULL DEFAULT 0"),
+    ("local_labels", "position", "INTEGER NOT NULL DEFAULT 0"),
+    ("local_labels", "sync_enabled", "INTEGER NOT NULL DEFAULT 0"),
+    ("local_labels", "local_only", "INTEGER NOT NULL DEFAULT 0"),
+    ("local_labels", "remote_name", "TEXT"),
+    ("local_labels", "remote_order", "INTEGER"),
+    (
+        "label_reorder_queue",
+        "sorted_label_ids",
+        "TEXT NOT NULL DEFAULT ''",
+    ),
+    ("label_edit_queue", "revision", "INTEGER NOT NULL DEFAULT 1"),
+    ("label_edit_queue", "attempts", "INTEGER NOT NULL DEFAULT 0"),
+    (
+        "label_association_queue",
+        "revision",
+        "INTEGER NOT NULL DEFAULT 1",
+    ),
+    (
+        "label_association_queue",
+        "attempts",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
     // A group's permissions and admins as JSON; NULL until its metadata says.
     ("chats", "group_settings", "TEXT"),
     ("contacts", "first_name", "TEXT"),
@@ -723,6 +752,8 @@ impl Archive {
         }
         connection.execute_batch(broadcast_lists::INDEX)?;
         connection.execute_batch(UNREAD_MENTION_INDEXES)?;
+        connection.execute_batch(labels::INDEX)?;
+        labels::migrate_order_and_sync_flags(&connection)?;
         favorites::adopt_local_marks(&connection)?;
         Self::prune_receipts(&connection)?;
         Ok(Self { connection })
@@ -1754,6 +1785,124 @@ impl Archive {
             params![lid_chat, phone_chat],
         )?;
         transaction.execute(
+            "INSERT INTO pending_remote_chat_labels (remote_id, chat, labeled, updated_at)
+             SELECT remote_id, ?2, labeled, updated_at FROM pending_remote_chat_labels WHERE chat = ?1
+             ON CONFLICT(remote_id, chat) DO UPDATE SET
+                labeled = excluded.labeled,
+                updated_at = excluded.updated_at
+             WHERE excluded.updated_at >= pending_remote_chat_labels.updated_at",
+            params![lid_chat, phone_chat],
+        )?;
+        transaction.execute(
+            "DELETE FROM pending_remote_chat_labels WHERE chat = ?1",
+            params![lid_chat],
+        )?;
+        transaction.execute(
+            "INSERT INTO chat_label_state (remote_id, chat, labeled, updated_at)
+             SELECT remote_id, ?2, labeled, updated_at FROM chat_label_state WHERE chat = ?1
+             ON CONFLICT(remote_id, chat) DO UPDATE SET
+                labeled = excluded.labeled,
+                updated_at = excluded.updated_at
+             WHERE excluded.updated_at >= chat_label_state.updated_at",
+            params![lid_chat, phone_chat],
+        )?;
+        transaction.execute(
+            "DELETE FROM chat_label_state WHERE chat = ?1",
+            params![lid_chat],
+        )?;
+        transaction.execute(
+            "INSERT INTO provisional_chat_labels (label_id, chat, labeled, updated_at)
+             SELECT label_id, ?2, labeled, updated_at FROM provisional_chat_labels WHERE chat = ?1
+             ON CONFLICT(label_id, chat) DO UPDATE SET
+                labeled = excluded.labeled,
+                updated_at = excluded.updated_at
+             WHERE excluded.updated_at >= provisional_chat_labels.updated_at",
+            params![lid_chat, phone_chat],
+        )?;
+        transaction.execute(
+            "DELETE FROM provisional_chat_labels WHERE chat = ?1",
+            params![lid_chat],
+        )?;
+        let merged_mutation = self.next_mutation_id()?;
+        transaction.execute(
+            "INSERT INTO label_association_queue (remote_id, chat, labeled, updated_at, revision, attempts)
+             SELECT remote_id, ?2, labeled, updated_at, ?3, attempts FROM label_association_queue WHERE chat = ?1
+             ON CONFLICT(remote_id, chat) DO UPDATE SET
+                labeled = excluded.labeled,
+                updated_at = excluded.updated_at,
+                revision = ?3,
+                attempts = 0
+             WHERE excluded.updated_at >= label_association_queue.updated_at",
+            params![lid_chat, phone_chat, merged_mutation],
+        )?;
+        transaction.execute(
+            "DELETE FROM label_association_queue WHERE chat = ?1",
+            params![lid_chat],
+        )?;
+        // Retire queued writes already superseded by a newer authoritative phone state.
+        transaction.execute(
+            "DELETE FROM label_association_queue
+             WHERE chat = ?1
+               AND EXISTS (
+                   SELECT 1 FROM chat_label_state s
+                   WHERE s.remote_id = label_association_queue.remote_id
+                     AND s.chat = label_association_queue.chat
+                     AND s.updated_at > label_association_queue.updated_at
+               )",
+            params![phone_chat],
+        )?;
+        // Reconcile the canonical chat's visible memberships with surviving versioned state.
+        transaction.execute(
+            "DELETE FROM local_chat_labels
+             WHERE chat = ?1
+               AND label IN (
+                   SELECT label_id FROM provisional_chat_labels
+                   WHERE chat = ?1 AND labeled = 0
+               )",
+            params![phone_chat],
+        )?;
+        transaction.execute(
+            "INSERT OR IGNORE INTO local_chat_labels (chat, label)
+             SELECT ?1, p.label_id FROM provisional_chat_labels p
+             JOIN local_labels ll ON ll.id = p.label_id
+             WHERE p.chat = ?1 AND p.labeled = 1",
+            params![phone_chat],
+        )?;
+        transaction.execute(
+            "DELETE FROM local_chat_labels
+             WHERE chat = ?1
+               AND label IN (
+                   SELECT ll.id FROM local_labels ll
+                   JOIN chat_label_state s ON s.remote_id = ll.remote_id AND s.chat = ?1
+                   WHERE s.labeled = 0
+               )",
+            params![phone_chat],
+        )?;
+        transaction.execute(
+            "INSERT OR IGNORE INTO local_chat_labels (chat, label)
+             SELECT ?1, ll.id FROM local_labels ll
+             JOIN chat_label_state s ON s.remote_id = ll.remote_id AND s.chat = ?1
+             WHERE s.labeled = 1",
+            params![phone_chat],
+        )?;
+        transaction.execute(
+            "DELETE FROM local_chat_labels
+             WHERE chat = ?1
+               AND label IN (
+                   SELECT ll.id FROM local_labels ll
+                   JOIN label_association_queue q ON q.remote_id = ll.remote_id AND q.chat = ?1
+                   WHERE q.labeled = 0
+               )",
+            params![phone_chat],
+        )?;
+        transaction.execute(
+            "INSERT OR IGNORE INTO local_chat_labels (chat, label)
+             SELECT ?1, ll.id FROM local_labels ll
+             JOIN label_association_queue q ON q.remote_id = ll.remote_id AND q.chat = ?1
+             WHERE q.labeled = 1",
+            params![phone_chat],
+        )?;
+        transaction.execute(
             "INSERT INTO drafts (chat, text, updated_at) SELECT ?2, text, updated_at FROM drafts WHERE chat = ?1
              ON CONFLICT(chat) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at
              WHERE excluded.updated_at > drafts.updated_at",
@@ -1831,7 +1980,7 @@ impl Archive {
                        (SELECT mute_updated_at FROM chat_removals WHERE chat = ?1), -1))",
             params![phone_chat],
         )?;
-        self.purge_chat_rows(&lid_chat)?;
+        self.purge_chat_rows(&lid_chat, true)?;
         transaction.execute("DELETE FROM chats WHERE id = ?1", params![lid_chat])?;
         transaction.commit()?;
         Ok(changed > 0 || favorite || removed > 0 || had_lid_chat || restored > 0)
@@ -2697,13 +2846,14 @@ impl Archive {
             .connection
             .execute("DELETE FROM chats WHERE id = ?1", params![chat])?
             > 0;
-        self.purge_chat_rows(chat)?;
+        self.purge_chat_rows(chat, true)?;
         Ok(Removed { existed, media })
     }
 
     /// Removes a chat's messages while keeping the chat itself, matching
     /// WhatsApp's "clear chat". The chat list preview empties through the
     /// message join; unread counters reset because clearing implies read.
+    /// Label memberships and queued label syncs survive because the chat does.
     pub fn clear_chat(&self, chat: &str) -> Result<Removed> {
         let media = self.chat_media(chat)?;
         let existed = self.connection.execute(
@@ -2712,12 +2862,14 @@ impl Archive {
                  WHERE id = ?1",
             params![chat],
         )? > 0;
-        self.purge_chat_rows(chat)?;
+        self.purge_chat_rows(chat, false)?;
         Ok(Removed { existed, media })
     }
 
-    /// Drops every chat-scoped row outside the `chats` table itself.
-    fn purge_chat_rows(&self, chat: &str) -> Result<()> {
+    /// Drops chat-scoped rows outside the `chats` table itself. When
+    /// `drop_labels` is false (message history clear), label memberships and
+    /// their sync state stay intact.
+    fn purge_chat_rows(&self, chat: &str, drop_labels: bool) -> Result<()> {
         for table in [
             "messages",
             "motion_clips",
@@ -2725,7 +2877,6 @@ impl Archive {
             "edit_ids",
             "polls",
             "poll_history",
-            "local_chat_labels",
             "drafts",
             "stars",
         ] {
@@ -2733,6 +2884,20 @@ impl Archive {
                 &format!("DELETE FROM {table} WHERE chat = ?1"),
                 params![chat],
             )?;
+        }
+        if drop_labels {
+            for table in [
+                "local_chat_labels",
+                "label_association_queue",
+                "pending_remote_chat_labels",
+                "chat_label_state",
+                "provisional_chat_labels",
+            ] {
+                self.connection.execute(
+                    &format!("DELETE FROM {table} WHERE chat = ?1"),
+                    params![chat],
+                )?;
+            }
         }
         self.connection
             .execute("DELETE FROM poll_votes WHERE chat = ?1", params![chat])?;
@@ -3640,11 +3805,13 @@ impl Archive {
         Ok(())
     }
 
-    /// Clears all archived data during unlinking.
+    /// Clears all archived data atomically during unlinking.
     pub fn clear(&self) -> Result<()> {
-        self.connection.execute_batch(
-            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
-        )
+        let batch = Batch::begin(&self.connection)?;
+        batch.execute_batch(
+            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM label_tombstones; DELETE FROM reserved_remote_label_ids; DELETE FROM chat_label_state; DELETE FROM provisional_chat_labels; DELETE FROM label_edit_queue; DELETE FROM label_association_queue; DELETE FROM label_reorder_queue; DELETE FROM pending_remote_chat_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
+        )?;
+        batch.commit()
     }
 }
 
@@ -5908,10 +6075,11 @@ pub(crate) mod tests {
         // The chat-list preview comes from the message join, so it empties too.
         assert!(row.last.is_none());
         for table in CHAT_TABLES {
+            let expected = if table == "local_chat_labels" { 1 } else { 0 };
             assert_eq!(
                 rows(&archive, table, &chat),
-                0,
-                "{table} still holds the chat"
+                expected,
+                "{table} unexpected row count after clear_chat"
             );
         }
         assert!(

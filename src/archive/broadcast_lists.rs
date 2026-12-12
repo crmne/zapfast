@@ -286,7 +286,7 @@ impl Archive {
         )?;
         adopted.left = usize::try_from(left).unwrap_or(usize::MAX);
         if adopted.left == 0 {
-            self.purge_chat_rows(list)?;
+            self.purge_chat_rows(list, true)?;
             transaction.execute("DELETE FROM message_pins WHERE chat = ?1", params![list])?;
             // Only the mark here goes; a change queued for the phone stays.
             transaction.execute("DELETE FROM favorites WHERE chat = ?1", params![list])?;

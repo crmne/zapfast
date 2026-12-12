@@ -511,6 +511,10 @@ pub struct Settings {
     /// with the phone's "Keep chats archived". Off, a new message brings the
     /// chat back to the list.
     pub keep_chats_archived: bool,
+    /// Sync labels bidirectionally with WhatsApp Custom Lists and Business
+    /// Labels. Off, labels stay local on this computer without deleting any
+    /// existing labels or memberships.
+    pub sync_whatsapp_lists: bool,
     /// Proxy for WhatsApp, media, and updates, such as
     /// `socks5h://127.0.0.1:9050`. Empty follows `ALL_PROXY` / `HTTPS_PROXY`.
     pub proxy: String,
@@ -598,6 +602,7 @@ impl Default for Settings {
             group_sounds: true,
             download_folder: None,
             keep_chats_archived: true,
+            sync_whatsapp_lists: true,
             proxy: String::new(),
             check_for_updates: true,
             download_updates_automatically: false,

@@ -1,8 +1,8 @@
 //! Label chips, the label menu, and the label manager.
 //!
-//! Labels are local to this computer: a name, a colour, and the chats that
-//! wear them. They are not WhatsApp Business labels or WhatsApp lists, and
-//! nothing here reaches the phone or the protocol.
+//! Labels sync bidirectionally with WhatsApp Custom Lists and Business Labels
+//! via app-state sync (`label_edit` and `label_jid`), while remaining usable
+//! offline with a local queue.
 
 use std::borrow::Cow;
 
@@ -47,6 +47,21 @@ pub fn label_row_id(id: &str) -> egui::Id {
 /// Stable id for a colour swatch, in the manager and in a row being edited.
 pub fn swatch_id(hex: &str) -> egui::Id {
     egui::Id::unique(("label-swatch", hex))
+}
+
+/// Stable id for a row's move-up button in the manager.
+pub fn move_up_id(id: &str) -> egui::Id {
+    egui::Id::unique(("label-move-up", id))
+}
+
+/// Stable id for a row's move-down button in the manager.
+pub fn move_down_id(id: &str) -> egui::Id {
+    egui::Id::unique(("label-move-down", id))
+}
+
+/// Stable id for a local row's promote-to-WhatsApp button in the manager.
+pub fn promote_id(id: &str) -> egui::Id {
+    egui::Id::unique(("label-promote", id))
 }
 
 /// Reads a `#rrggbb` colour, falling back to the theme accent.
@@ -180,15 +195,10 @@ pub fn chat_menu(app: &mut App, ui: &mut fastframe_ui::MenuUi<'_>, chat: &Chat) 
         for (id, name, worn) in labels {
             let icon = if worn { Some(Icon::Check) } else { None };
             if super::menu::item(ui, icon, &name) {
-                let mut next: Vec<String> = chat.labels.clone();
-                if worn {
-                    next.retain(|label| label != &id);
-                } else {
-                    next.push(id);
-                }
-                app.actions.push(Action::SetChatLabels {
+                app.actions.push(Action::ToggleChatLabel {
                     chat: chat.id.clone(),
-                    labels: next,
+                    label: id,
+                    assigned: !worn,
                 });
             }
         }
@@ -226,15 +236,18 @@ pub fn manager(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             }
         });
     });
-    theme::paragraph(
-        ui,
+    let subtitle = if app.settings.sync_whatsapp_lists {
         gettext(
             locale,
-            "Labels stay on this computer. They do not reach your phone or anyone you chat with.",
-        ),
-        theme::regular(12.5),
-        palette.dim,
-    );
+            "WhatsApp lists sync with your phone. Local labels stay on this computer.",
+        )
+    } else {
+        gettext(
+            locale,
+            "WhatsApp Lists sync is off in Settings. Labels stay on this computer.",
+        )
+    };
+    theme::paragraph(ui, subtitle, theme::regular(12.5), palette.dim);
     ui.add_space(14.0);
 
     let full = app.labels.len() >= crate::archive::LABEL_LIMIT;
@@ -273,6 +286,17 @@ pub fn manager(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                 create(app);
             }
         });
+        if app.settings.sync_whatsapp_lists {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.checkbox(
+                    &mut app.label_create_synced,
+                    egui::RichText::new(gettext(locale, "Sync as WhatsApp List"))
+                        .font(theme::regular(12.5))
+                        .color(palette.secondary),
+                );
+            });
+        }
     }
 
     ui.add_space(8.0);
@@ -302,9 +326,13 @@ pub fn manager(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         );
         return;
     }
+    let total = wearing.len();
+    let sync_enabled = app.settings.sync_whatsapp_lists;
     let mut save: Option<(String, String, String)> = None;
+    let mut reorder: Option<(String, bool)> = None;
+    let mut promote: Option<String> = None;
     let mut delete: Option<String> = None;
-    for (label, count) in wearing {
+    for (index, (label, count)) in wearing.into_iter().enumerate() {
         let rect = ui
             .allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::hover())
             .0;
@@ -361,19 +389,12 @@ pub fn manager(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             CornerRadius::same(4),
             color_of(palette, &label.color_hex),
         );
-        let name = widgets::line(
-            ui,
-            &label.name,
-            theme::medium(13.5),
-            palette.text,
-            (rect.width() - 140.0).max(40.0),
-            1,
-        );
-        name.paint(
-            ui,
-            pos2(rect.left() + 24.0, rect.center().y - 8.0),
-            palette.text,
-        );
+
+        let can_promote = !label.synced && sync_enabled;
+        let button_step = 24.0;
+        let button_count = if can_promote { 5.0 } else { 4.0 };
+        let controls_left = rect.right() - button_count * button_step - 4.0;
+
         let worn =
             ngettext(locale, "{} chat", "{} chats", count as u32).replace("{}", &count.to_string());
         let worn_width = ui
@@ -381,16 +402,176 @@ pub fn manager(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             .layout_no_wrap(worn.clone(), theme::regular(12.0), palette.dim)
             .size()
             .x;
+        let worn_x = controls_left - 8.0 - worn_width;
         let worn_line = widgets::line(ui, &worn, theme::regular(12.0), palette.dim, worn_width, 1);
-        worn_line.paint(
+        worn_line.paint(ui, pos2(worn_x, rect.center().y - 7.0), palette.dim);
+
+        let badge_text = if label.synced {
+            gettext(locale, "WhatsApp")
+        } else {
+            gettext(locale, "Local")
+        };
+        let (badge_bg, badge_border, badge_fg) = if label.synced {
+            (
+                palette.accent.gamma_multiply(0.16),
+                palette.accent.gamma_multiply(0.35),
+                palette.accent,
+            )
+        } else {
+            (palette.surface_active, palette.outline, palette.secondary)
+        };
+        let badge_galley =
+            ui.painter()
+                .layout_no_wrap(badge_text.into_owned(), theme::medium(10.5), badge_fg);
+        let badge_width = badge_galley.size().x + 12.0;
+        let badge_height = 17.0;
+
+        let name_left = rect.left() + 24.0;
+        let max_name_width = (worn_x - name_left - badge_width - 14.0).max(40.0);
+        let name = widgets::line(
             ui,
-            pos2(rect.right() - 62.0 - worn_width, rect.center().y - 7.0),
-            palette.dim,
+            &label.name,
+            theme::medium(13.5),
+            palette.text,
+            max_name_width,
+            1,
         );
-        let edit_rect =
-            Rect::from_min_size(rect.right_center() + vec2(-54.0, -11.0), vec2(24.0, 22.0));
+        let name_width = name.size().x.min(max_name_width);
+        name.paint(ui, pos2(name_left, rect.center().y - 8.0), palette.text);
+
+        let badge_rect = Rect::from_min_size(
+            pos2(
+                name_left + name_width + 6.0,
+                rect.center().y - badge_height * 0.5,
+            ),
+            vec2(badge_width, badge_height),
+        );
+        ui.painter().rect(
+            badge_rect,
+            CornerRadius::same(9),
+            badge_bg,
+            Stroke::new(1.0, badge_border),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().galley(
+            pos2(
+                badge_rect.left() + 6.0,
+                badge_rect.center().y - badge_galley.size().y * 0.5,
+            ),
+            badge_galley,
+            badge_fg,
+        );
+
+        let mut cursor_x = rect.right() - 28.0;
         let delete_rect =
-            Rect::from_min_size(rect.right_center() + vec2(-28.0, -11.0), vec2(24.0, 22.0));
+            Rect::from_min_size(pos2(cursor_x, rect.center().y - 11.0), vec2(24.0, 22.0));
+        cursor_x -= button_step;
+        let edit_rect =
+            Rect::from_min_size(pos2(cursor_x, rect.center().y - 11.0), vec2(24.0, 22.0));
+        cursor_x -= button_step;
+        let down_rect =
+            Rect::from_min_size(pos2(cursor_x, rect.center().y - 11.0), vec2(24.0, 22.0));
+        cursor_x -= button_step;
+        let up_rect = Rect::from_min_size(pos2(cursor_x, rect.center().y - 11.0), vec2(24.0, 22.0));
+
+        if can_promote {
+            cursor_x -= button_step;
+            let promote_rect =
+                Rect::from_min_size(pos2(cursor_x, rect.center().y - 11.0), vec2(24.0, 22.0));
+            let promote_btn = ui.interact(promote_rect, promote_id(&label.id), Sense::click());
+            let tip = gettext(locale, "Sync as WhatsApp List");
+            promote_btn
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip.as_ref()));
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(promote_id(&label.id), promote_rect));
+            theme::paint_icon(
+                ui,
+                Icon::Smartphone,
+                promote_rect,
+                14.0,
+                if promote_btn.hovered() {
+                    palette.accent
+                } else {
+                    palette.secondary
+                },
+            );
+            if promote_btn.clicked() {
+                promote = Some(label.id.clone());
+            }
+            promote_btn.on_hover_text(tip.as_ref());
+        }
+
+        let can_up = index > 0;
+        let up_btn = ui.interact(
+            up_rect,
+            move_up_id(&label.id),
+            if can_up {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        let up_tip = gettext(locale, "Move up");
+        up_btn
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can_up, up_tip.as_ref()));
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(move_up_id(&label.id), up_rect));
+        theme::paint_icon(
+            ui,
+            Icon::ChevronUp,
+            up_rect,
+            14.0,
+            if !can_up {
+                palette.dim.gamma_multiply(0.45)
+            } else if up_btn.hovered() {
+                palette.text
+            } else {
+                palette.secondary
+            },
+        );
+        if can_up && up_btn.clicked() {
+            reorder = Some((label.id.clone(), true));
+        }
+        if can_up {
+            up_btn.on_hover_text(up_tip.as_ref());
+        }
+
+        let can_down = index + 1 < total;
+        let down_btn = ui.interact(
+            down_rect,
+            move_down_id(&label.id),
+            if can_down {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        let down_tip = gettext(locale, "Move down");
+        down_btn.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, can_down, down_tip.as_ref())
+        });
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(move_down_id(&label.id), down_rect));
+        theme::paint_icon(
+            ui,
+            Icon::ChevronDown,
+            down_rect,
+            14.0,
+            if !can_down {
+                palette.dim.gamma_multiply(0.45)
+            } else if down_btn.hovered() {
+                palette.text
+            } else {
+                palette.secondary
+            },
+        );
+        if can_down && down_btn.clicked() {
+            reorder = Some((label.id.clone(), false));
+        }
+        if can_down {
+            down_btn.on_hover_text(down_tip.as_ref());
+        }
+
         let edit = ui.interact(
             edit_rect,
             egui::Id::unique(("label-edit", &label.id)),
@@ -444,6 +625,12 @@ pub fn manager(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             color_hex,
         });
     }
+    if let Some((id, up)) = reorder {
+        app.actions.push(Action::ReorderLabel { id, up });
+    }
+    if let Some(id) = promote {
+        app.actions.push(Action::PromoteLabelToWhatsApp(id));
+    }
     if let Some(id) = delete {
         app.actions.push(Action::DeleteLabel(id));
     }
@@ -461,7 +648,12 @@ fn create(app: &mut App) {
         return;
     }
     let color_hex = app.label_color.clone();
-    app.actions.push(Action::CreateLabel { name, color_hex });
+    let sync = app.settings.sync_whatsapp_lists && app.label_create_synced;
+    app.actions.push(Action::CreateLabel {
+        name,
+        color_hex,
+        sync,
+    });
 }
 
 /// The next preset colour after this one, so a click always changes something.
@@ -524,6 +716,7 @@ mod tests {
             name: name.to_owned(),
             color_hex: "#22c55e".to_owned(),
             created_at: 1,
+            synced: false,
         }
     }
 
@@ -637,5 +830,57 @@ mod tests {
         for hex in PRESET_COLORS {
             assert_ne!(color_name(Locale::English, hex), "Colour", "{hex}");
         }
+    }
+
+    #[test]
+    fn manager_offers_reorder_and_promote_actions() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        let mut synced = label("l-wa", "VIP");
+        synced.synced = true;
+        let local = label("l-local", "Scratch");
+        app.labels = vec![synced, local];
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+
+        let draw_manager = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(520.0, 360.0))),
+                events,
+                ..Default::default()
+            };
+            let palette = app.palette;
+            let mut output = ctx.run_ui(input, |ui| {
+                manager(app, ui, &palette);
+            });
+            output.textures_delta.clear();
+        };
+
+        draw_manager(&mut app, Vec::new());
+        let up_rect = ctx
+            .data(|data| data.get_temp::<Rect>(move_up_id("l-local")))
+            .expect("move up button drawn");
+        let promote_rect = ctx
+            .data(|data| data.get_temp::<Rect>(promote_id("l-local")))
+            .expect("promote button drawn for local label");
+        assert!(
+            ctx.data(|data| data.get_temp::<Rect>(promote_id("l-wa")))
+                .is_none(),
+            "synced WhatsApp list does not show promote button"
+        );
+
+        draw_manager(&mut app, click(up_rect.center()));
+        assert!(app.actions.contains(&Action::ReorderLabel {
+            id: "l-local".into(),
+            up: true,
+        }));
+
+        app.actions.clear();
+        draw_manager(&mut app, click(promote_rect.center()));
+        assert!(
+            app.actions
+                .contains(&Action::PromoteLabelToWhatsApp("l-local".into()))
+        );
     }
 }

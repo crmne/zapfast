@@ -115,8 +115,8 @@ impl ChatKind {
     }
 }
 
-/// A local chat label: a name, a colour, and nothing that leaves this computer.
-/// Not a WhatsApp Business label; ZapFast neither reads nor syncs those.
+/// A chat label: either synced with a WhatsApp Custom List / Business Label
+/// (`synced == true`) or kept only on this computer (`synced == false`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Label {
     pub id: String,
@@ -124,6 +124,9 @@ pub struct Label {
     /// `#rrggbb`, lower case.
     pub color_hex: String,
     pub created_at: i64,
+    /// Whether this label syncs with WhatsApp Lists on the phone.
+    #[serde(default)]
+    pub synced: bool,
 }
 
 /// A subgroup linked to a WhatsApp Community.
@@ -3532,10 +3535,17 @@ pub enum Action {
         chat: ChatId,
         labels: Vec<String>,
     },
-    /// Creates a label from the name and colour in the manager dialog.
+    /// Adds or removes a single label on one chat without touching other labels.
+    ToggleChatLabel {
+        chat: ChatId,
+        label: String,
+        assigned: bool,
+    },
+    /// Creates a label from the name, colour, and sync choice in the manager dialog.
     CreateLabel {
         name: String,
         color_hex: String,
+        sync: bool,
     },
     /// Renames and recolours a label.
     UpdateLabel {
@@ -3543,6 +3553,13 @@ pub enum Action {
         name: String,
         color_hex: String,
     },
+    /// Moves a label up (`up == true`) or down (`up == false`) in display order.
+    ReorderLabel {
+        id: String,
+        up: bool,
+    },
+    /// Promotes a local-only label so it syncs as a WhatsApp List.
+    PromoteLabelToWhatsApp(String),
     /// Deletes a label and takes it off every chat.
     DeleteLabel(String),
     /// Shows or leaves the archived chats.
@@ -3728,6 +3745,8 @@ pub enum Action {
     SetDownloadFolder(Option<PathBuf>),
     /// Keeps archived chats archived when a new message comes, or not.
     SetKeepChatsArchived(bool),
+    /// Turns bidirectional WhatsApp Lists sync on or off across accounts.
+    SetSyncWhatsAppLists(bool),
     /// Saves the proxy setting and reconnects. Empty follows the environment.
     SetProxy(String),
     /// Plays a notification sound once, as a preview.
