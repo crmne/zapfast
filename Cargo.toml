@@ -42,8 +42,10 @@ phonenumber = "0.3.10"
 log = "0.4"
 directories = "6"
 # UI framework. glow avoids the larger wgpu dependency. The clipboard is a
-# feature of its own since 0.37.
-eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "glow", "default_fonts", "links", "wayland", "x11", "persistence"] }
+# feature of its own since 0.37. `persistence` stays off: eframe loads the
+# window it saved at every start even with `persist_window` off, and that file
+# opened the window where a release before 0.20 left it (#874).
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "glow", "default_fonts", "links", "wayland", "x11"] }
 # egui 0.37 and later bundle their monochrome emoji faces only behind
 # `monochrome_emoji_fonts`. fastframe-emoji paints the colour picture over
 # their glyphs, which give each emoji its width and stand in while a picture
