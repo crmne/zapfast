@@ -1,6 +1,6 @@
-# ZapFast built from its release source, for Fedora COPR (paolino/zapfast) and
-# openSUSE OBS. Cargo fetches the locked dependencies while building, so the
-# COPR project and the OBS package need network access during builds.
+# ZapFast built from its release source, for openSUSE OBS. Cargo fetches the
+# locked dependencies while building, so the OBS package needs network access
+# during builds.
 
 Name:           zapfast
 Version:        @VERSION@
