@@ -16,6 +16,12 @@ ZapFast reconnects by itself after a lost connection, within about five
 seconds once it notices. Text refused while offline goes back to its chat's
 composer, unless that chat already has other text there.
 
+Turn on **Settings → Chats → Capitalize messages** to capitalize the first
+letter of new text messages when you send them, including after opening
+quotes or Spanish ¿ and ¡. For example, `*hola*` becomes `*Hola*`, while
+`🙂 hola` stays as typed. Leading links, email addresses, mentions and code
+are left alone, as are drafts, edits and attachment captions.
+
 Enter sends and Shift+Enter adds a line. Turn off **Enter sends** in Settings
 to make Enter add a line and send with Ctrl+Enter (Command+Enter on macOS).
 After five seconds without input, the text cursor stays visible without

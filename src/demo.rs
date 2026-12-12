@@ -14114,6 +14114,42 @@ mod tests {
     }
 
     #[test]
+    fn capitalize_messages_switch_applies_to_the_next_send() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        for (enabled, expected) in [(true, "¿Hola Ana?"), (false, "¿hola Ana?")] {
+            apply_flags(&mut app, Some("settings-search=capitalize"));
+            render(&mut app, &ctx);
+            press_labelled(
+                &mut app,
+                &ctx,
+                "Capitalize messages",
+                egui::accesskit::Role::CheckBox,
+            );
+            assert_eq!(app.settings.capitalize_messages, enabled);
+
+            app.page = Page::Chats;
+            app.focus_composer = true;
+            render(&mut app, &ctx);
+            frame_with(&mut app, &ctx, vec![egui::Event::Text("¿hola Ana?".into())]);
+            assert_eq!(app.composer, "¿hola Ana?");
+            frame_with(
+                &mut app,
+                &ctx,
+                vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+            );
+            crate::demo::tour::respond(&mut app);
+            let chat = app.open_chat.as_ref().unwrap();
+            let sent = app.conversations[chat].messages.last().unwrap();
+            assert!(
+                matches!(&sent.content, crate::model::Content::Text { text, .. } if text == expected)
+            );
+        }
+    }
+
+    #[test]
     fn shift_insert_pastes_the_clipboard_text() {
         let mut app = app();
         let ctx = egui::Context::default();

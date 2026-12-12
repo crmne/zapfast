@@ -7477,6 +7477,7 @@ impl App {
         self.backend.send(Command::SendText {
             chat,
             text,
+            capitalize: self.settings.capitalize_messages,
             quoting,
             mentions,
             preview,
@@ -23773,6 +23774,7 @@ mod tests {
     fn a_refused_text_reply_returns_to_the_composer_with_its_reply() {
         let root = tempfile::tempdir().unwrap();
         let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        app.settings.capitalize_messages = true;
         let (backend, mut commands, events) = Backend::recording_with_events();
         app.backend = backend;
         let chat = "fixture@s.whatsapp.net";
@@ -23781,25 +23783,32 @@ mod tests {
         app.apply(
             Action::SendText {
                 chat: chat.into(),
-                text: "Reply fixture".into(),
+                text: "¿hola Ana?".into(),
                 quoting: app.reply_to.clone(),
             },
             &egui::Context::default(),
         );
         assert!(app.reply_to.is_none());
-        let sent: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
-        assert!(sent.iter().any(|command| matches!(command,
-            Command::SendText { quoting: Some(id), .. } if id.id == "original")));
+        let text = std::iter::from_fn(|| commands.try_recv().ok())
+            .find_map(|command| match command {
+                Command::SendText {
+                    quoting: Some(id),
+                    text,
+                    ..
+                } if id.id == "original" => Some(text),
+                _ => None,
+            })
+            .expect("the reply reaches the worker");
         events
             .send(refused(
                 chat,
                 Some("original"),
-                Unsent::Text("Reply fixture".into()),
+                Unsent::Text(text),
                 Refusal::QuoteUnavailable,
             ))
             .unwrap();
         app.handle_events();
-        assert_eq!(app.composer, "Reply fixture");
+        assert_eq!(app.composer, "¿hola Ana?");
         assert_eq!(
             app.reply_to.as_deref(),
             Some("original"),
@@ -23808,7 +23817,7 @@ mod tests {
         assert!(app.focus_composer);
         assert!(
             std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(command,
-                Command::SaveDraft { chat: saved, text } if saved == chat && text == "Reply fixture")),
+                Command::SaveDraft { chat: saved, text } if saved == chat && text == "¿hola Ana?")),
             "the returned text is a draft again"
         );
         assert!(error_toasts(&app)[0].contains("replying to"));

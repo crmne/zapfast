@@ -219,6 +219,7 @@ pub enum Command {
     SendText {
         chat: ChatId,
         text: String,
+        capitalize: bool,
         quoting: Option<crate::model::ReplyTarget>,
         mentions: Vec<String>,
         /// A preview built here for the first link in `text`.
