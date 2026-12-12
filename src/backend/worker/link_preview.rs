@@ -38,6 +38,11 @@ pub(super) struct PageMeta {
 /// Read the metadata from the part of `html` before `</head>` or `<body`.
 /// Open Graph wins over Twitter cards, which win over the plain tags.
 pub(super) fn parse_page(html: &str, base: &reqwest::Url) -> PageMeta {
+    parse_document(html, base, false)
+}
+
+/// Read the metadata from an HTML or XHTML document before `</head>` or `<body`.
+fn parse_document(html: &str, base: &reqwest::Url, xhtml: bool) -> PageMeta {
     // ASCII lowercasing keeps byte offsets, so searches on `lower` index `html`.
     let lower = html.to_ascii_lowercase();
     let end = html.len();
@@ -56,15 +61,23 @@ pub(super) fn parse_page(html: &str, base: &reqwest::Url) -> PageMeta {
         } else if tag_is(rest, "<script") {
             let Some(open) = rest.find('>') else { break };
             let body = start + open + 1;
-            at = lower[body..end]
-                .find("</script")
-                .map_or(end, |n| body + n + 8);
+            if xhtml && is_self_closing_bytes(rest[..open].as_bytes()) {
+                at = body;
+            } else {
+                at = lower[body..end]
+                    .find("</script")
+                    .map_or(end, |n| body + n + 8);
+            }
         } else if tag_is(rest, "<style") {
             let Some(open) = rest.find('>') else { break };
             let body = start + open + 1;
-            at = lower[body..end]
-                .find("</style")
-                .map_or(end, |n| body + n + 7);
+            if xhtml && is_self_closing_bytes(rest[..open].as_bytes()) {
+                at = body;
+            } else {
+                at = lower[body..end]
+                    .find("</style")
+                    .map_or(end, |n| body + n + 7);
+            }
         } else if tag_is(rest, "</head") || tag_is(rest, "<body") {
             break;
         } else if tag_is(rest, "<meta") {
@@ -85,8 +98,12 @@ pub(super) fn parse_page(html: &str, base: &reqwest::Url) -> PageMeta {
         } else if title_tag.is_none() && tag_is(rest, "<title") {
             let Some(open) = rest.find('>') else { break };
             let body = start + open + 1;
-            // An unclosed title runs to the end of the head.
-            let close = lower[body..end].find("</title").map_or(end, |n| body + n);
+            // An unclosed title runs at most to the end of the head.
+            let close = ["</title", "</head", "<body"]
+                .iter()
+                .filter_map(|marker| lower[body..end].find(marker))
+                .min()
+                .map_or(end, |n| body + n);
             title_tag = Some(decode(&html[body..close]));
             at = close;
         }
@@ -446,26 +463,141 @@ async fn read_body(mut response: reqwest::Response, limit: usize) -> Option<(Vec
     Some((body, false))
 }
 
-/// Whether `window` contains `</head>` in any ASCII case.
-fn contains_head_close(window: &[u8]) -> bool {
-    window
-        .windows(7)
-        .any(|slice| slice.eq_ignore_ascii_case(b"</head>"))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeadScanState {
+    Normal,
+    Comment,
+    Script,
+    Style,
 }
 
-/// Reads HTML chunks until `</head>` appears or `limit` bytes have been read,
-/// avoiding downloading large page bodies we never parse.
-async fn read_head(mut response: reqwest::Response, limit: usize) -> Option<Vec<u8>> {
+/// Incrementally scans raw HTML/XHTML bytes across network chunks to detect
+/// a real `</head>` or `<body>` boundary outside comments, scripts and styles.
+struct HeadScanner {
+    state: HeadScanState,
+    cursor: usize,
+    xhtml: bool,
+}
+
+impl HeadScanner {
+    fn new(xhtml: bool) -> Self {
+        Self {
+            state: HeadScanState::Normal,
+            cursor: 0,
+            xhtml,
+        }
+    }
+
+    /// Scans newly appended bytes in `buf` and returns `true` once a real
+    /// `</head>` or `<body>` tag is reached.
+    fn advance(&mut self, buf: &[u8]) -> bool {
+        loop {
+            match self.state {
+                HeadScanState::Comment => {
+                    if let Some(pos) = find_ascii_ci(&buf[self.cursor..], b"-->") {
+                        self.cursor += pos + 3;
+                        self.state = HeadScanState::Normal;
+                    } else {
+                        self.cursor = buf.len().saturating_sub(2).max(self.cursor);
+                        return false;
+                    }
+                }
+                HeadScanState::Script => {
+                    if let Some(pos) = find_ascii_ci(&buf[self.cursor..], b"</script") {
+                        self.cursor += pos + 8;
+                        self.state = HeadScanState::Normal;
+                    } else {
+                        self.cursor = buf.len().saturating_sub(7).max(self.cursor);
+                        return false;
+                    }
+                }
+                HeadScanState::Style => {
+                    if let Some(pos) = find_ascii_ci(&buf[self.cursor..], b"</style") {
+                        self.cursor += pos + 7;
+                        self.state = HeadScanState::Normal;
+                    } else {
+                        self.cursor = buf.len().saturating_sub(6).max(self.cursor);
+                        return false;
+                    }
+                }
+                HeadScanState::Normal => {
+                    let Some(offset) = buf[self.cursor..].iter().position(|&b| b == b'<') else {
+                        self.cursor = buf.len();
+                        return false;
+                    };
+                    let start = self.cursor + offset;
+                    let rest = &buf[start..];
+                    if rest.len() < 4 {
+                        self.cursor = start;
+                        return false;
+                    }
+                    if rest.starts_with(b"<!--") {
+                        self.cursor = start + 4;
+                        self.state = HeadScanState::Comment;
+                        continue;
+                    }
+                    let Some(open) = rest.iter().position(|&b| b == b'>') else {
+                        self.cursor = start;
+                        return false;
+                    };
+                    let tag = &rest[..=open];
+                    if tag_bytes_is(tag, b"</head") || tag_bytes_is(tag, b"<body") {
+                        return true;
+                    }
+                    if tag_bytes_is(tag, b"<script") {
+                        self.cursor = start + open + 1;
+                        if !(self.xhtml && is_self_closing_bytes(&rest[..open])) {
+                            self.state = HeadScanState::Script;
+                        }
+                    } else if tag_bytes_is(tag, b"<style") {
+                        self.cursor = start + open + 1;
+                        if !(self.xhtml && is_self_closing_bytes(&rest[..open])) {
+                            self.state = HeadScanState::Style;
+                        }
+                    } else {
+                        self.cursor = start + 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn find_ascii_ci(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window.eq_ignore_ascii_case(needle))
+}
+
+fn tag_bytes_is(tag: &[u8], name: &[u8]) -> bool {
+    tag.len() > name.len()
+        && tag[..name.len()].eq_ignore_ascii_case(name)
+        && matches!(
+            tag[name.len()],
+            b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | b'>' | b'/'
+        )
+}
+
+fn is_self_closing_bytes(open_tag: &[u8]) -> bool {
+    open_tag
+        .iter()
+        .rev()
+        .find(|b| !b.is_ascii_whitespace())
+        .is_some_and(|&b| b == b'/')
+}
+
+/// Reads HTML/XHTML chunks until a real `</head>` or `<body>` boundary is
+/// reached, or `limit` bytes have been read.
+async fn read_head(mut response: reqwest::Response, limit: usize, xhtml: bool) -> Option<Vec<u8>> {
     let mut body = Vec::new();
+    let mut scanner = HeadScanner::new(xhtml);
     while let Some(chunk) = response.chunk().await.ok()? {
-        let prev = body.len();
         body.extend_from_slice(&chunk);
         if body.len() > limit {
             body.truncate(limit);
             return Some(body);
         }
-        // Check only the newly arrived bytes plus 6 bytes of overlap for `</head>`.
-        if contains_head_close(&body[prev.saturating_sub(6)..]) {
+        if scanner.advance(&body) {
             return Some(body);
         }
     }
@@ -542,24 +674,24 @@ async fn fetch_inner(url: String) -> Option<ComposedPreview> {
     if !response.status().is_success() {
         return None;
     }
-    let is_html = response
+    let content_type = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            let mime = value.trim_start().to_ascii_lowercase();
-            mime.starts_with("text/html") || mime.starts_with("application/xhtml+xml")
-        });
-    if !is_html {
-        return None;
-    }
+        .map(|value| value.trim_start().to_ascii_lowercase());
+    let xhtml = match content_type.as_deref() {
+        Some(mime) if mime.starts_with("text/html") => false,
+        Some(mime) if mime.starts_with("application/xhtml+xml") => true,
+        _ => return None,
+    };
     let base = response.url().clone();
-    let bytes = read_head(response, MAX_PAGE).await?;
+    let bytes = read_head(response, MAX_PAGE, xhtml).await?;
     // Parsing a large page is CPU work no timeout or abort can interrupt.
-    let meta =
-        tokio::task::spawn_blocking(move || parse_page(&String::from_utf8_lossy(&bytes), &base))
-            .await
-            .ok()?;
+    let meta = tokio::task::spawn_blocking(move || {
+        parse_document(&String::from_utf8_lossy(&bytes), &base, xhtml)
+    })
+    .await
+    .ok()?;
     if meta.title.is_none() && meta.description.is_none() && meta.image.is_none() {
         return None;
     }
@@ -741,10 +873,58 @@ mod tests {
     }
 
     #[test]
-    fn detects_head_close_case_insensitively() {
-        assert!(contains_head_close(b"abc</HEAD>def"));
-        assert!(contains_head_close(b"</head>"));
-        assert!(!contains_head_close(b"</head"));
+    fn unclosed_title_stops_at_head_boundary() {
+        let html = "<head><title>Hello</head><body>Body text</body>";
+        assert_eq!(parse_page(html, &base()).title.as_deref(), Some("Hello"));
+    }
+
+    #[test]
+    fn xhtml_handles_self_closing_script_and_style() {
+        let xhtml = r#"<html xmlns="http://www.w3.org/1999/xhtml"><head>
+            <script src="/app.js"/>
+            <style />
+            <meta property="og:title" content="XHTML Title"/>
+            </head><body></body></html>"#;
+        assert_eq!(
+            parse_document(xhtml, &base(), true).title.as_deref(),
+            Some("XHTML Title")
+        );
+        // HTML treats `<script/>` as an opening raw-text tag until `</script>`.
+        assert_eq!(parse_document(xhtml, &base(), false).title, None);
+    }
+
+    #[test]
+    fn head_scanner_ignores_markers_across_split_chunks() {
+        let chunks: &[&[u8]] = &[
+            b"<html><head><!",
+            b"-- </head><body> --",
+            b"><script>var x = \"</HEAD>",
+            b"<body>\";</scr",
+            b"ipt><style>/* </head> */</st",
+            b"yle><meta property=\"og:title\" content=\"Real\"></he",
+            b"ad><body>tail</body>",
+        ];
+        let mut buf = Vec::new();
+        let mut scanner = HeadScanner::new(false);
+        for (index, chunk) in chunks.iter().enumerate() {
+            buf.extend_from_slice(chunk);
+            let done = scanner.advance(&buf);
+            assert_eq!(done, index + 1 == chunks.len(), "chunk {index}");
+        }
+        let meta = parse_document(&String::from_utf8_lossy(&buf), &base(), false);
+        assert_eq!(meta.title.as_deref(), Some("Real"));
+    }
+
+    #[test]
+    fn head_scanner_handles_xhtml_self_closing_script() {
+        let mut buf = Vec::new();
+        let mut scanner = HeadScanner::new(true);
+        buf.extend_from_slice(
+            b"<head><script src=\"/a.js\"/><meta property=\"og:title\" content=\"Ok\">",
+        );
+        assert!(!scanner.advance(&buf));
+        buf.extend_from_slice(b"</head><body></body>");
+        assert!(scanner.advance(&buf));
     }
 
     #[test]
