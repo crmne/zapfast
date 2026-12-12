@@ -231,7 +231,9 @@ Favorites, and stickers from locked chats, stay out of it.
 
 Right-click a sticker in a chat or the picker to add it to your
 **Favorites**. Favorites stay in sync with your phone: a sticker you favorite
-or unfavorite on either side follows on the other.
+or unfavorite on either side follows on the other. Sending an audio sticker
+from Favorites includes its sound, which is kept with the favorite on this
+computer.
 
 Click a downloaded sticker in a chat to see it on its own, larger and playing
 if it is animated, with the name and publisher of its pack when the sticker

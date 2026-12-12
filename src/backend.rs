@@ -164,6 +164,15 @@ pub struct SendTurn {
     pub gate: crate::model::UploadGate,
 }
 
+/// An audio sticker's sound a favorite is downloading before it can be saved.
+#[derive(Debug)]
+pub struct PendingFavorite {
+    /// The picture the person favorited.
+    pub source: PathBuf,
+    pub mime: String,
+    pub seconds: Option<u32>,
+}
+
 #[derive(Debug)]
 pub enum Command {
     FetchBlocklist,
@@ -1124,10 +1133,12 @@ pub enum Command {
         id: String,
         result: Result<PathBuf, String>,
     },
-    /// Internal motion-clip download result.
+    /// Internal motion-clip or audio-sticker sound download result.
     MotionDownloaded {
         chat: ChatId,
         id: String,
+        /// The favorite waiting for this sound, if it was not playback.
+        favorite: Option<PendingFavorite>,
         result: Result<PathBuf, String>,
     },
     /// Internal recent-sticker download result.

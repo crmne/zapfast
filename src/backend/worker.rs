@@ -71,8 +71,8 @@ mod stickers;
 mod write_batching;
 
 use super::{
-    Command, Event, GroupEdit, LinkStatus, MessageRemovalOutcome, Refusal, SendTurn, Unsent, Waker,
-    read_sync::ReadSync,
+    Command, Event, GroupEdit, LinkStatus, MessageRemovalOutcome, PendingFavorite, Refusal,
+    SendTurn, Unsent, Waker, read_sync::ReadSync,
 };
 use crate::app::PAGE;
 use crate::archive::Archive;
@@ -10114,7 +10114,16 @@ impl Worker {
                 result,
             } => self.downloaded(chat, id, card, result),
             Command::DownloadMotion { chat, message } => self.download_motion(chat, message),
-            Command::MotionDownloaded { chat, id, result } => {
+            Command::MotionDownloaded {
+                chat,
+                id,
+                favorite,
+                result,
+            } => {
+                if let Some(pending) = favorite {
+                    self.favorite_sound_downloaded(chat, id, pending, result);
+                    return;
+                }
                 let result = result
                     .and_then(|path| {
                         let saved = self.archive.put_motion_path(&chat, &id, Some(&path));
@@ -11779,6 +11788,23 @@ impl Worker {
     /// cache. It is fetched like any attachment: verified, under the size
     /// limit, and within the deadline.
     fn download_motion(&mut self, chat: ChatId, id: String) {
+        if let Err(error) = self.start_motion_download(chat.clone(), id.clone(), None) {
+            self.emit(Event::Motion {
+                chat,
+                message: id,
+                result: Err(error),
+            });
+        }
+    }
+
+    /// Starts the download, answering why it could not start so a favorite
+    /// waiting for the sound can show it.
+    fn start_motion_download(
+        &mut self,
+        chat: ChatId,
+        id: String,
+        favorite: Option<PendingFavorite>,
+    ) -> Result<(), String> {
         let clip = self.archive.motion_clip(&chat, &id).ok().flatten();
         let video = clip
             .and_then(|raw| wa::Message::decode_from_slice(&raw).ok())
@@ -11814,18 +11840,12 @@ impl Worker {
             (Some(client), Some(video)) if !attachment_is_too_large(video.1) => (client, video),
             (client, video) => {
                 let locale = self.locale;
-                let error = match (client, video) {
+                return Err(match (client, video) {
                     (None, _) => crate::i18n::gettext(locale, "Not connected to WhatsApp"),
                     (_, None) => crate::i18n::gettext(locale, "The clip has not arrived"),
                     _ => std::borrow::Cow::Owned(attachment_limit_text(locale)),
                 }
-                .into_owned();
-                self.emit(Event::Motion {
-                    chat,
-                    message: id,
-                    result: Err(error),
-                });
-                return;
+                .into_owned());
             }
         };
         // An expired sound asks the phone for a fresh copy, as attachments do.
@@ -11873,8 +11893,14 @@ impl Worker {
                 download_attachment(&client, &audio, &dir, &path, ATTACHMENT_DOWNLOAD_LIMIT).await
             })
             .await;
-            let _ = commands.send(Command::MotionDownloaded { chat, id, result });
+            let _ = commands.send(Command::MotionDownloaded {
+                chat,
+                id,
+                favorite,
+                result,
+            });
         });
+        Ok(())
     }
 
     /// Files the result and releases any picker request that started it.
@@ -13334,6 +13360,7 @@ impl Worker {
         };
         let commands = self.commands.clone();
         let dir = self.dirs.media_cache_dir();
+        let saved = self.dirs.saved_sticker_dir();
         let me = self.me();
         let locale = self.locale;
 
@@ -13342,7 +13369,10 @@ impl Worker {
                 let bytes = tokio::fs::read(&path)
                     .await
                     .map_err(|error| error.to_string())?;
-                let prepared = prepare_sticker(&client, bytes).await?;
+                // A favorite carries its sound; an identical picture from a
+                // pack or Recent stays silent.
+                let sound = super::sticker_store::sound_for(&path, &saved, &bytes)?;
+                let prepared = prepare_sticker(&client, bytes, sound).await?;
                 quoted_outbound(&client, &chat, &me, &dir, prepared, None, Vec::new(), quote).await
             }
             .await;
@@ -15414,8 +15444,30 @@ async fn prepare_document(
     })
 }
 
-/// Uploads a WebP sticker and builds its message without a library builder.
-async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, String> {
+/// Attaches a favorite's sound to its sticker message, wrapped as WhatsApp
+/// sends an audio sticker.
+fn attach_sticker_audio(message: &mut wa::Message, audio: Option<wa::message::AudioMessage>) {
+    let Some(audio) = audio else {
+        return;
+    };
+    let Some(sticker) = message.sticker_message.as_option_mut() else {
+        return;
+    };
+    sticker.audio = Some(wa::message::sticker_message::Audio::AudioMessage(Box::new(
+        audio,
+    )));
+    let inner = std::mem::take(message);
+    let mut wrapper = wa::message::FutureProofMessage::default();
+    wrapper.message = MessageField::some(inner);
+    message.audio_sticker_message = MessageField::some(wrapper);
+}
+
+/// Uploads a WebP sticker, and its sound when it is a favorite that has one.
+async fn prepare_sticker(
+    client: &Client,
+    bytes: Vec<u8>,
+    sound: Option<super::sticker_store::SavedSound>,
+) -> Result<Prepared, String> {
     let (animated, width, height) = tokio::task::spawn_blocking({
         let bytes = bytes.clone();
         move || {
@@ -15432,7 +15484,7 @@ async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, St
         .upload(bytes.clone(), MediaType::Sticker, UploadOptions::default())
         .await
         .map_err(|error| error.to_string())?;
-    let message = {
+    let mut message = {
         let mut proto = wa::Message::default();
         proto.sticker_message = MessageField::some({
             let mut proto = wa::message::StickerMessage::default();
@@ -15451,6 +15503,21 @@ async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, St
         });
         proto
     };
+    let has_sound = sound.is_some();
+    if let Some(sound) = sound {
+        let audio_upload = client
+            .upload(sound.bytes, MediaType::Audio, UploadOptions::default())
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut options = AudioOptions::default().with_mimetype(sound.mime);
+        if let Some(seconds) = sound.seconds {
+            options = options.with_duration_seconds(seconds);
+        }
+        let audio = audio_message(audio_upload, options)
+            .audio_message
+            .into_option();
+        attach_sticker_audio(&mut message, audio);
+    }
     Ok(Prepared {
         message,
         content: Content::Sticker {
@@ -15461,7 +15528,9 @@ async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, St
                 Some(height),
             ),
             animated,
-            audio: None,
+            // The raw message carries the sound's keys, so playback downloads
+            // it as a received sticker's does.
+            audio: has_sound.then(crate::model::Motion::default),
         },
         thumbnail: None,
         bytes,
@@ -15755,7 +15824,15 @@ fn attach_quote(
     let Some((context, shown)) = quote else {
         return Ok(None);
     };
-    if !message.set_context_info(context) {
+    // An audio sticker's body lives inside a future-proof wrapper, where the
+    // quote must be attached.
+    if let Some(wrapper) = message.audio_sticker_message.as_option_mut()
+        && let Some(inner) = wrapper.message.as_option_mut()
+    {
+        if !inner.set_context_info(context) {
+            return Err("Could not attach the reply context".to_owned());
+        }
+    } else if !message.set_context_info(context) {
         return Err("Could not attach the reply context".to_owned());
     }
     Ok(Some(shown))
@@ -29984,6 +30061,7 @@ mod saved_download_tests {
                 .handle_command(Command::MotionDownloaded {
                     chat: message.chat,
                     id: message.id,
+                    favorite: None,
                     result,
                 })
                 .await;
