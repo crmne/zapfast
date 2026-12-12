@@ -3817,6 +3817,12 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                         // scroll area's containers in between, and keeps its
                         // id while rows above it come and go from the layout.
                         let current = cursor == Some(index);
+                        let first_in_run =
+                            new_day || previous.is_none_or(|previous| !same_run(previous, message));
+                        let show_sender = shows_sender_pictures(chat)
+                            && !message.from_me
+                            && first_in_run
+                            && !matches!(message.content, Content::DisappearingTimer { .. });
                         // A row laid out only because a jump or the divider
                         // lays out every row, far from the view, is laid out
                         // hidden: it is off screen whatever this frame
@@ -3883,15 +3889,6 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                     }
                                     ui.add_space(4.0);
                                 }
-                                let show_sender = shows_sender_pictures(chat)
-                                    && !message.from_me
-                                    && (new_day
-                                        || previous
-                                            .is_none_or(|previous| !same_run(previous, message)));
-                                // The first message of a run from one side, as the
-                                // phone draws it: a little apart, with a tail.
-                                let first_in_run = new_day
-                                    || previous.is_none_or(|previous| !same_run(previous, message));
                                 // Messages curls its tail under a run's last bubble.
                                 // The sender's picture: beside the first message of a
                                 // run in WhatsApp's style, beside the last in Messages.
@@ -4342,6 +4339,11 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                     notices: &pin_notices,
                                     unread,
                                     sender: &sender,
+                                    sender_tag: if show_sender {
+                                        chat.member_tag(&message.sender)
+                                    } else {
+                                        None
+                                    },
                                     body: &body,
                                     time: &time,
                                     status: status.as_deref(),
@@ -6016,6 +6018,55 @@ fn text_margin(palette: &Palette) -> Margin {
     }
 }
 
+/// A group sender's name and optional inline tag. Only the name opens their info.
+fn sender_heading(
+    ui: &mut egui::Ui,
+    name: &str,
+    tag: Option<&str>,
+    color: Color32,
+    background: Color32,
+    text: Color32,
+) -> Rect {
+    let font = theme::semibold(13.0);
+    let width = ui.available_width();
+    let Some(tag) = tag.filter(|_| width >= 42.0) else {
+        return widgets::rich_text(ui, name, font, color).rect;
+    };
+    let gap = 6.0;
+    let padding = vec2(6.0, 1.0);
+    let fill = theme::blend(background, color, 0.16);
+    let ink = theme::readable_on(fill, theme::blend(color, fill, 0.10), text, 4.5);
+    let tag = widgets::line(
+        ui,
+        tag,
+        theme::regular(11.5),
+        ink,
+        width * 0.4 - 2.0 * padding.x,
+        1,
+    );
+    let pill = tag.size() + 2.0 * padding;
+    let name = widgets::line(ui, name, font, color, (width - gap - pill.x).max(1.0), 1);
+    let (row, _) = ui.allocate_exact_size(
+        vec2(name.size().x + gap + pill.x, name.size().y.max(pill.y)),
+        Sense::hover(),
+    );
+    let name_rect = Rect::from_min_size(
+        pos2(row.left(), row.center().y - name.size().y / 2.0),
+        name.size(),
+    );
+    if ui.is_rect_visible(row) {
+        name.paint(ui, name_rect.min, color);
+        let pill = Rect::from_min_size(
+            pos2(name_rect.right() + gap, row.center().y - pill.y / 2.0),
+            pill,
+        );
+        ui.painter()
+            .rect_filled(pill, (pill.height() / 2.0).round(), fill);
+        tag.paint(ui, pill.min + padding, ink);
+    }
+    name_rect
+}
+
 /// Draws a message bubble and its menu. `view` is in the bubble's colours,
 /// `chat_palette` the conversation's, for what floats beside the bubble.
 #[allow(clippy::too_many_arguments)]
@@ -6073,15 +6124,21 @@ fn bubble_frame(
         ui.spacing_mut().item_spacing.y = 4.0;
         if show_sender && view.chat.is_group() {
             let name = (view.names_or)(&message.sender, message.sender_name.as_deref());
-            let response = widgets::rich_text(
+            let heading = sender_heading(
                 ui,
                 &name,
-                theme::semibold(13.0),
+                view.chat.member_tag(&message.sender),
                 palette.sender(crate::util::hue(&message.sender)),
+                if fill == Color32::TRANSPARENT {
+                    palette.chat
+                } else {
+                    fill
+                },
+                palette.text,
             );
             let response = ui
                 .interact(
-                    response.rect,
+                    heading,
                     ui.scope_id().with(("sender", &message.id)),
                     Sense::CLICK,
                 )
