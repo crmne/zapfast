@@ -214,6 +214,7 @@ CREATE TABLE IF NOT EXISTS lids (
     lid TEXT PRIMARY KEY,
     pn TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS lids_by_phone ON lids (pn);
 CREATE TABLE IF NOT EXISTS stickers (
     hash TEXT PRIMARY KEY,
     raw BLOB NOT NULL,
@@ -1026,26 +1027,32 @@ impl Archive {
         // A mapping may have arrived while the metadata request was in flight.
         let mut mapped = None;
         for member in settings.member_tags.iter().flat_map(|tags| tags.keys()) {
-            if member.ends_with("@lid") {
-                let phone = self.reactor(member)?;
-                if phone != *member {
-                    mapped
-                        .get_or_insert_with(|| settings.clone())
-                        .rekey_member_tag(member, &phone);
-                }
-            } else if let Some(phone) = member.strip_suffix("@s.whatsapp.net") {
-                let mut query = self
-                    .connection
-                    .prepare_cached("SELECT lid FROM lids WHERE pn = ?1")?;
-                let lids = query.query_map([phone], |row| row.get::<_, String>(0))?;
-                for lid in lids {
-                    mapped
-                        .get_or_insert_with(|| settings.clone())
-                        .rekey_member_tag(&format!("{}@lid", lid?), member);
-                }
+            let phone = self.reactor(member)?;
+            if phone != *member {
+                mapped
+                    .get_or_insert_with(|| settings.clone())
+                    .rekey_member_tag(member, &phone);
+            }
+            // Older messages may name another privacy id for the same phone.
+            for lid in self.member_lids(&phone)? {
+                mapped
+                    .get_or_insert_with(|| settings.clone())
+                    .rekey_member_tag(&lid, &phone);
             }
         }
         self.write_group_settings(id, mapped.as_ref().unwrap_or(settings))
+    }
+
+    fn member_lids(&self, phone: &str) -> Result<Vec<String>> {
+        let Some(pn) = phone.strip_suffix("@s.whatsapp.net") else {
+            return Ok(Vec::new());
+        };
+        let mut query = self
+            .connection
+            .prepare_cached("SELECT lid FROM lids WHERE pn = ?1")?;
+        query
+            .query_map([pn], |row| Ok(format!("{}@lid", row.get::<_, String>(0)?)))?
+            .collect()
     }
 
     fn write_group_settings(&self, id: &str, settings: &GroupSettings) -> Result<()> {
@@ -1070,11 +1077,21 @@ impl Archive {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?
             .collect::<Result<Vec<_>>>()?;
+        if candidates.is_empty() {
+            return Ok(false);
+        }
+        let aliases = self.member_lids(phone)?;
         let mut changed = false;
         for (id, json) in candidates {
-            if let Ok(mut settings) = serde_json::from_str::<GroupSettings>(&json)
-                && settings.rekey_member_tag(lid, phone)
-            {
+            let Ok(mut settings) = serde_json::from_str::<GroupSettings>(&json) else {
+                continue;
+            };
+            // Move the tag first, even when its id comes last in the lookup.
+            let mut updated = settings.rekey_member_tag(lid, phone);
+            for alias in &aliases {
+                updated |= settings.rekey_member_tag(alias, phone);
+            }
+            if updated {
                 self.write_group_settings(&id, &settings)?;
                 changed = true;
             }
@@ -6100,6 +6117,36 @@ pub(crate) mod tests {
             .upsert_chat(&Chat::new(id.into(), "History name".into()))
             .unwrap();
         assert!(archive.chat(id).unwrap().unwrap().locked);
+    }
+
+    #[test]
+    fn a_tag_under_one_privacy_id_reaches_older_ids_for_the_same_phone() {
+        for mapping_first in [true, false] {
+            let archive = Archive::in_memory().unwrap();
+            let group = "fixture@g.us";
+            archive.ensure_chat(group, "Fixture").unwrap();
+            archive.put_lid("8", "1").unwrap();
+            if mapping_first {
+                archive.put_lid("9", "1").unwrap();
+            }
+            let settings = GroupSettings {
+                member_tags: Some([("9@lid".into(), "Treasurer".into())].into()),
+                ..Default::default()
+            };
+            archive.set_group_settings(group, &settings).unwrap();
+            if !mapping_first {
+                assert!(archive.put_lid("9", "1").unwrap());
+            }
+            let chat = archive.chat(group).unwrap().unwrap();
+            for id in ["8@lid", "9@lid", "1@s.whatsapp.net"] {
+                assert_eq!(
+                    chat.member_tag(id),
+                    Some("Treasurer"),
+                    "{id}, {mapping_first}"
+                );
+            }
+            assert!(!archive.put_lid("9", "1").unwrap());
+        }
     }
 
     #[test]
