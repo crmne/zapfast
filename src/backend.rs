@@ -179,6 +179,8 @@ pub struct PreparedSticker {
     pub animated: bool,
     pub width: u32,
     pub height: u32,
+    /// A favorite's sound, uploaded and attached with the sticker.
+    pub sound: Option<crate::backend::sticker_store::SavedSound>,
 }
 
 /// A sticker as clicked: its chat, id, time, quote and place in the chat's
@@ -194,6 +196,15 @@ pub struct StickerPick {
     )>,
     pub turn: SendTurn,
     pub previous: Option<tokio::sync::oneshot::Receiver<()>>,
+}
+
+/// An audio sticker's sound a favorite is downloading before it can be saved.
+#[derive(Debug)]
+pub struct PendingFavorite {
+    /// The picture the person favorited.
+    pub source: PathBuf,
+    pub mime: String,
+    pub seconds: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -1205,10 +1216,12 @@ pub enum Command {
         id: String,
         result: Result<PathBuf, String>,
     },
-    /// Internal motion-clip download result.
+    /// Internal motion-clip or audio-sticker sound download result.
     MotionDownloaded {
         chat: ChatId,
         id: String,
+        /// The favorite waiting for this sound, if it was not playback.
+        favorite: Option<PendingFavorite>,
         result: Result<PathBuf, String>,
     },
     /// Internal recent-sticker download result.

@@ -74,8 +74,8 @@ mod wasa_recovery;
 mod write_batching;
 
 use super::{
-    Command, Event, GroupEdit, LinkStatus, MessageRemovalOutcome, Refusal, SendTurn, Unsent, Waker,
-    read_sync::ReadSync,
+    Command, Event, GroupEdit, LinkStatus, MessageRemovalOutcome, PendingFavorite, Refusal,
+    SendTurn, Unsent, Waker, read_sync::ReadSync,
 };
 use crate::app::PAGE;
 use crate::archive::Archive;
@@ -10820,9 +10820,18 @@ impl Worker {
                 result,
             } => self.downloaded(chat, id, card, result),
             Command::DownloadMotion { chat, message } => self.download_motion(chat, message),
-            Command::MotionDownloaded { chat, id, result } => {
+            Command::MotionDownloaded {
+                chat,
+                id,
+                favorite,
+                result,
+            } => {
                 // The chat may have moved to its phone number meanwhile.
                 let chat = self.canonical_str(&chat);
+                if let Some(pending) = favorite {
+                    self.favorite_sound_downloaded(chat, id, pending, result);
+                    return;
+                }
                 let result = result
                     .and_then(|path| {
                         let saved = self.archive.put_motion_path(&chat, &id, Some(&path));
@@ -12584,6 +12593,23 @@ impl Worker {
     /// cache. It is fetched like any attachment: verified, under the size
     /// limit, and within the deadline.
     fn download_motion(&mut self, chat: ChatId, id: String) {
+        if let Err(error) = self.start_motion_download(chat.clone(), id.clone(), None) {
+            self.emit(Event::Motion {
+                chat,
+                message: id,
+                result: Err(error),
+            });
+        }
+    }
+
+    /// Starts the download, answering why it could not start so a favorite
+    /// waiting for the sound can show it.
+    fn start_motion_download(
+        &mut self,
+        chat: ChatId,
+        id: String,
+        favorite: Option<PendingFavorite>,
+    ) -> Result<(), String> {
         let clip = self.archive.motion_clip(&chat, &id).ok().flatten();
         let video = clip
             .and_then(|raw| wa::Message::decode_from_slice(&raw).ok())
@@ -12619,18 +12645,12 @@ impl Worker {
             (Some(client), Some(video)) if !attachment_is_too_large(video.1) => (client, video),
             (client, video) => {
                 let locale = self.locale;
-                let error = match (client, video) {
+                return Err(match (client, video) {
                     (None, _) => crate::i18n::gettext(locale, "Not connected to WhatsApp"),
                     (_, None) => crate::i18n::gettext(locale, "The clip has not arrived"),
                     _ => std::borrow::Cow::Owned(attachment_limit_text(locale)),
                 }
-                .into_owned();
-                self.emit(Event::Motion {
-                    chat,
-                    message: id,
-                    result: Err(error),
-                });
-                return;
+                .into_owned());
             }
         };
         // An expired sound asks the phone for a fresh copy, as attachments do.
@@ -12678,8 +12698,14 @@ impl Worker {
                 download_attachment(&client, &audio, &dir, &path, ATTACHMENT_DOWNLOAD_LIMIT).await
             })
             .await;
-            let _ = commands.send(Command::MotionDownloaded { chat, id, result });
+            let _ = commands.send(Command::MotionDownloaded {
+                chat,
+                id,
+                favorite,
+                result,
+            });
         });
+        Ok(())
     }
 
     /// Files the result and releases any picker request that started it.
@@ -16945,6 +16971,24 @@ fn join_line(
     (line.insert(chat.clone(), next), done)
 }
 
+/// Attaches a favorite's sound to its sticker message, wrapped as WhatsApp
+/// sends an audio sticker.
+fn attach_sticker_audio(message: &mut wa::Message, audio: Option<wa::message::AudioMessage>) {
+    let Some(audio) = audio else {
+        return;
+    };
+    let Some(sticker) = message.sticker_message.as_option_mut() else {
+        return;
+    };
+    sticker.audio = Some(wa::message::sticker_message::Audio::AudioMessage(Box::new(
+        audio,
+    )));
+    let inner = std::mem::take(message);
+    let mut wrapper = wa::message::FutureProofMessage::default();
+    wrapper.message = MessageField::some(inner);
+    message.audio_sticker_message = MessageField::some(wrapper);
+}
+
 fn percent_encode(text: &str) -> String {
     let mut out = String::new();
     for byte in text.bytes() {
@@ -17230,7 +17274,15 @@ fn attach_quote(
     let Some((context, shown)) = quote else {
         return Ok(None);
     };
-    if !message.set_context_info(context) {
+    // An audio sticker's body lives inside a future-proof wrapper, where the
+    // quote must be attached.
+    if let Some(wrapper) = message.audio_sticker_message.as_option_mut()
+        && let Some(inner) = wrapper.message.as_option_mut()
+    {
+        if !inner.set_context_info(context) {
+            return Err("Could not attach the reply context".to_owned());
+        }
+    } else if !message.set_context_info(context) {
         return Err("Could not attach the reply context".to_owned());
     }
     Ok(Some(shown))
@@ -33249,6 +33301,7 @@ mod saved_download_tests {
                 .handle_command(Command::MotionDownloaded {
                     chat: message.chat,
                     id: message.id,
+                    favorite: None,
                     result,
                 })
                 .await;
