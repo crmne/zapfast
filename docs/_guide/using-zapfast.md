@@ -215,7 +215,8 @@ even if that pin arrives again later.
 The sticker tab works like WhatsApp's: a row of tabs holds **Recent**
 (the clock), **Favorites** (the star), each of your packs, and **+** for
 adding more. ZapFast adds **Received** (the speech bubble) after Favorites.
-Click a WebP sticker to send it; the picker stays open for the next one.
+Click a WebP sticker to send it; the picker stays open for the next one. The
+sticker shows in the chat at once, with a clock until it has gone out.
 Animated stickers play on hover. Lottie (`.was`) stickers received from
 WhatsApp also play here; sending and favoriting `.was` require native
 wire-format support and are not offered.

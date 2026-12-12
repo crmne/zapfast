@@ -164,6 +164,34 @@ pub struct SendTurn {
     pub gate: crate::model::UploadGate,
 }
 
+/// A sticker read, checked and copied into the media cache off the worker,
+/// ready for its bubble.
+#[derive(Debug)]
+pub struct PreparedSticker {
+    pub bytes: Vec<u8>,
+    /// SHA-256 of `bytes`: the hash WhatsApp's upload reports, known before it.
+    pub sha256: Vec<u8>,
+    pub file: PathBuf,
+    pub animated: bool,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// A sticker as clicked: its chat, id, time, quote and place in the chat's
+/// sticker line, all fixed before it is read from disk.
+#[derive(Debug)]
+pub struct StickerPick {
+    pub chat: ChatId,
+    pub id: String,
+    pub timestamp: i64,
+    pub quote: Option<(
+        whatsapp_rust::prelude::wa::ContextInfo,
+        crate::model::Quoted,
+    )>,
+    pub turn: SendTurn,
+    pub previous: Option<tokio::sync::oneshot::Receiver<()>>,
+}
+
 #[derive(Debug)]
 pub enum Command {
     FetchBlocklist,
@@ -1197,6 +1225,12 @@ pub enum Command {
         /// Its place in the chat's line, for an attachment that waits for the
         /// one staged before it.
         turn: Option<SendTurn>,
+    },
+    /// Internal: a sticker prepared off the worker, to show in its chat and
+    /// then upload in its turn.
+    StickerFiled {
+        pick: Box<StickerPick>,
+        sticker: Result<PreparedSticker, String>,
     },
     /// Phone numbers a group's metadata named, as (privacy id, number).
     LearnNumbers(Vec<(String, String)>),

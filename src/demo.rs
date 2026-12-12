@@ -4445,6 +4445,17 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     chat.messages.truncate(at + 1);
                 }
             }
+            // Our sticker still uploading, with its clock and its menu,
+            // which offers no Star, Pin, Forward or Delete for everyone yet.
+            "sticker-uploading-menu" => {
+                if let Some(chat) = app.conversations.get_mut(SAMPLES[0].id)
+                    && let Some(at) = chat.messages.iter().position(|row| row.id == "ada-sticker")
+                {
+                    chat.messages.truncate(at + 1);
+                    chat.messages[at].status = Delivery::Pending;
+                }
+                app.open_message_menu = message_menu(app, "ada-sticker");
+            }
             // An audio sticker shown large, with its sound button.
             "sticker-sound" => {
                 sticker_sample(app, crate::model::StickerShelf::Recent, "");
@@ -9600,6 +9611,40 @@ mod tests {
         );
     }
 
+    /// F, like the menu, waits for our own sticker to be sent before it
+    /// forwards it.
+    #[test]
+    fn f_waits_to_forward_our_sticker_until_it_is_sent() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        let sticker = app
+            .conversations
+            .get(SAMPLES[0].id)
+            .and_then(|chat| chat.message("ada-sticker"))
+            .expect("sticker")
+            .content
+            .clone();
+        let chat = focus_fixture_message(&mut app, &ctx, sticker);
+        let set = |app: &mut App, status| {
+            let row = app
+                .conversations
+                .get_mut(&chat)
+                .and_then(|chat| chat.message_mut("key-fixture"))
+                .expect("fixture");
+            row.from_me = true;
+            row.status = status;
+        };
+        set(&mut app, Delivery::Pending);
+        press_key(&mut app, &ctx, egui::Key::F, egui::Modifiers::NONE);
+        assert_eq!(app.dialog, None);
+
+        set(&mut app, Delivery::Sent);
+        press_key(&mut app, &ctx, egui::Key::F, egui::Modifiers::NONE);
+        assert!(matches!(app.dialog, Some(Dialog::Forward { .. })));
+    }
+
     /// The Calls tab keeps the open chat beside its history, and the list's
     /// current message takes its keys there as on the chats' page. A narrow
     /// window that shows only the history has no list on screen: there the
@@ -10564,6 +10609,7 @@ mod tests {
             "sticker-view",
             "sticker-sound",
             "sticker-sound-bubble",
+            "sticker-uploading-menu",
             "sticker-pack-message",
             "long-document-names",
             "sticker-maker",
@@ -19305,6 +19351,38 @@ mod tests {
             .unwrap_or_default()
     }
 
+    /// As in WhatsApp, our sticker still on its way offers no Star, Pin,
+    /// Forward or Delete for everyone, and offers them once it is sent.
+    #[test]
+    fn an_uploading_sticker_menu_waits_to_offer_what_needs_it_sent() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = app();
+        apply_flags(&mut app, Some("sticker-uploading-menu"));
+        app.attach(&ctx);
+        let offers = |app: &mut App, label: &str| {
+            render(app, &ctx);
+            accessible_nodes(app, &ctx, Vec::new())
+                .iter()
+                .any(|(name, _, _)| name == label)
+        };
+        assert!(offers(&mut app, "Delete for me"), "the menu is open");
+        for label in ["Star", "Pin message", "Forward", "Delete for everyone"] {
+            assert!(!offers(&mut app, label), "{label}");
+        }
+
+        let sticker = app
+            .conversations
+            .get_mut(SAMPLES[0].id)
+            .and_then(|chat| chat.message_mut("ada-sticker"))
+            .expect("sticker");
+        sticker.status = Delivery::Sent;
+        sticker.timestamp = crate::util::now();
+        for label in ["Star", "Pin message", "Forward", "Delete for everyone"] {
+            assert!(offers(&mut app, label), "{label}");
+        }
+    }
+
     /// The menu lists actions only: sent, delivery, and read times open from
     /// "Message info", and the message id is copied by a row that says so.
     #[test]
@@ -20192,6 +20270,75 @@ mod tests {
             "the control forwards this message, got {:?}",
             app.dialog
         );
+    }
+
+    /// In an album the hover Forward acts on the hovered photo, so that photo,
+    /// not the first, decides whether it is offered.
+    #[test]
+    fn album_hover_forward_follows_the_hovered_photo() {
+        let forwards = |first: Delivery, hovered: Delivery| {
+            let mut app = app();
+            media_album_sample(&mut app, true);
+            let chat = app.open_chat.clone().unwrap();
+            for (id, status) in [
+                ("album-0", first),
+                ("album-1", first),
+                ("album-2", hovered),
+                ("album-3", first),
+            ] {
+                let row = app
+                    .conversations
+                    .get_mut(&chat)
+                    .and_then(|chat| chat.message_mut(id))
+                    .expect("member");
+                row.from_me = true;
+                row.status = status;
+            }
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            render(&mut app, &ctx);
+            render(&mut app, &ctx);
+            let tile = ctx
+                .data(|data| {
+                    data.get_temp::<egui::Rect>(crate::ui::conversation::album_tile_id(
+                        &chat, "album-2",
+                    ))
+                })
+                .expect("the third member's tile was drawn");
+            for _ in 0..2 {
+                frame_with(
+                    &mut app,
+                    &ctx,
+                    vec![egui::Event::PointerMoved(tile.center())],
+                );
+            }
+            let bubble = crate::ui::conversation::bubble_id(&chat, "album-0");
+            let pos = ctx
+                .data(|data| data.get_temp::<egui::Rect>(bubble.with("forward-rect")))
+                .expect("the forward slot is published")
+                .center();
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame_with(
+                &mut app,
+                &ctx,
+                vec![egui::Event::PointerMoved(pos), press(true)],
+            );
+            frame_with(&mut app, &ctx, vec![press(false)]);
+            matches!(
+                &app.dialog,
+                Some(Dialog::Forward { messages, .. }) if messages == &["album-2".to_owned()]
+            )
+        };
+        assert!(
+            !forwards(Delivery::Sent, Delivery::Pending),
+            "an uploading photo"
+        );
+        assert!(forwards(Delivery::Pending, Delivery::Sent), "a sent photo");
     }
 
     /// The hover control is beside the bubble, so double-click reply and the
