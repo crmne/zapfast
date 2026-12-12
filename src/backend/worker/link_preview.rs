@@ -60,9 +60,11 @@ fn parse_document(html: &str, base: &reqwest::Url, xhtml: bool) -> PageMeta {
                 .find("-->")
                 .map_or(end, |n| start + 4 + n + 3);
         } else if tag_is(rest, "<script") {
-            let Some(open) = rest.find('>') else { break };
+            let Some(open) = find_tag_end(rest) else {
+                break;
+            };
             let body = start + open + 1;
-            if xhtml && is_self_closing_bytes(rest[..open].as_bytes()) {
+            if xhtml && is_self_closing_bytes(&rest.as_bytes()[..open]) {
                 at = body;
             } else {
                 at = lower[body..end]
@@ -70,9 +72,11 @@ fn parse_document(html: &str, base: &reqwest::Url, xhtml: bool) -> PageMeta {
                     .map_or(end, |n| body + n + 8);
             }
         } else if tag_is(rest, "<style") {
-            let Some(open) = rest.find('>') else { break };
+            let Some(open) = find_tag_end(rest) else {
+                break;
+            };
             let body = start + open + 1;
-            if xhtml && is_self_closing_bytes(rest[..open].as_bytes()) {
+            if xhtml && is_self_closing_bytes(&rest.as_bytes()[..open]) {
                 at = body;
             } else {
                 at = lower[body..end]
@@ -148,17 +152,33 @@ fn tag_is(rest: &str, name: &str) -> bool {
         .is_some_and(|c| c.is_ascii_whitespace() || c == '>' || c == '/')
 }
 
-/// Finds `</title`, or a real `</head` / `<body` boundary if `<title>` is
-/// unclosed, without stopping on longer tag names like `</header>`.
-fn find_title_end(lower: &str, body: usize, end: usize) -> usize {
-    if let Some(n) = lower[body..end].find("</title") {
-        return body + n;
+/// Finds the closing `>` of an opening tag, ignoring `>` inside quoted
+/// attribute values.
+fn find_tag_end(tag: &str) -> Option<usize> {
+    let bytes = tag.as_bytes();
+    let mut quote = None;
+    for (index, &byte) in bytes.iter().enumerate() {
+        if let Some(q) = quote {
+            if byte == q {
+                quote = None;
+            }
+        } else if byte == b'"' || byte == b'\'' {
+            quote = Some(byte);
+        } else if byte == b'>' {
+            return Some(index);
+        }
     }
+    None
+}
+
+/// Finds the first `</title`, `</head`, or `<body` boundary so an unclosed
+/// `<title>` never runs into the body and never stops on `</header>`.
+fn find_title_end(lower: &str, body: usize, end: usize) -> usize {
     let mut at = body;
     while let Some(found) = lower[at..end].find('<') {
         let start = at + found;
         let rest = &lower[start..end];
-        if tag_is(rest, "</head") || tag_is(rest, "<body") {
+        if tag_is(rest, "</title") || tag_is(rest, "</head") || tag_is(rest, "<body") {
             return start;
         }
         at = start + 1;
