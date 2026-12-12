@@ -3836,10 +3836,13 @@ impl Worker {
     }
 
     fn clear_session_clear_pending(&mut self) -> io::Result<()> {
-        match std::fs::remove_file(self.session_clear_sentinel()) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+        let sentinel = self.session_clear_sentinel();
+        if sentinel.is_file() {
+            match std::fs::remove_file(sentinel) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
         }
         self.pending_session_clear = false;
         Ok(())
@@ -3848,8 +3851,10 @@ impl Worker {
     async fn start_bot(&mut self) {
         let path = self.dirs.session_db();
         if self.pending_session_clear || self.session_clear_sentinel().is_file() {
-            if let Err(error) = self.archive.clear() {
-                log::warn!("could not clear the archive: {error}");
+            // Remove `session.db` before clearing the archive so an unguarded
+            // retry whose session deletion still fails keeps the archive intact.
+            if let Err(error) = remove_session_files(&path).await {
+                log::warn!("could not remove departed session files: {error}");
                 self.set_status(LinkStatus::Failed(
                     crate::i18n::gettext(
                         self.locale,
@@ -3859,8 +3864,8 @@ impl Worker {
                 ));
                 return;
             }
-            if let Err(error) = remove_session_files(&path).await {
-                log::warn!("could not remove departed session files: {error}");
+            if let Err(error) = self.archive.clear() {
+                log::warn!("could not clear the archive: {error}");
                 self.set_status(LinkStatus::Failed(
                     crate::i18n::gettext(
                         self.locale,
@@ -3883,10 +3888,7 @@ impl Worker {
                 ));
                 return;
             }
-            self.emit(Event::Chats(Vec::new()));
-            self.emit_labels();
-            self.emit_communities();
-            self.emit(Event::Drafts(Vec::new()));
+            self.reset_account_state();
         }
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -5562,21 +5564,95 @@ impl Worker {
         self.emit(self.me_event());
     }
 
-    async fn on_logged_out(&mut self) {
-        self.stop_chat_export().await;
+    /// Drops all in-memory account state, advances session/lookup generations,
+    /// clears UI collections, and emits `LinkStatus::LoggedOut`. Shared by
+    /// `on_logged_out` and `start_bot`'s deferred cleanup recovery so a retry
+    /// after an initial failure performs the exact same account reset.
+    fn reset_account_state(&mut self) {
         self.contact_generation = self.contact_generation.wrapping_add(1);
         self.privacy_generation = self.privacy_generation.wrapping_add(1);
         self.message_removals_in_flight.clear();
         self.send_turns.clear();
-        // End any call the old account was on before its data is cleared. A runtime left standing
-        // would keep running for an account that is gone, hold the next account's calls off, and
-        // later write its record into the archive this logout is about to clear.
-        self.shutdown_call().await;
         self.edits.clear();
         self.sticker_download_failed.clear();
         self.sticker_clicked.clear();
         self.sticker_retried.clear();
         self.sticker_arrivals = 0;
+        self.lid_to_pn.clear();
+        self.contacts.clear();
+        self.group_info_requested.clear();
+        self.group_info_queue.clear();
+        self.group_info_tries.clear();
+        self.group_info_retry.clear();
+        self.presence_subscribed.clear();
+        self.read_sync = ReadSync::default();
+        self.favorite_chats = Default::default();
+        self.poll_sending.clear();
+        self.interactive_sending.clear();
+        self.poll_history = Default::default();
+        self.prefetch.reset_session();
+        self.late_older.clear();
+        self.older_ids_match = false;
+        self.forward_queue = None;
+        self.pending_older.clear();
+        self.pending_avatars.clear();
+        // A star request belongs to the account that just left. A task that
+        // finishes after logout must not write the next account, whose
+        // generations start over.
+        self.star_generation.clear();
+        self.archive_requests.clear();
+        self.pin_generation.clear();
+        // Pin answers carry the same session as star answers.
+        self.star_session = self.star_session.wrapping_add(1);
+        // A change or ack sent under the old account belongs to that account:
+        // the next one must not inherit it, and a completion it discarded
+        // cannot clear the saving state itself, so the interface drops that
+        // with the rest of the account's state on logout.
+        self.awaiting_ack.clear();
+        self.early_acks.clear();
+        self.account_session = self.account_session.wrapping_add(1);
+        self.group_pictures_sent.clear();
+        self.me_pn = None;
+        self.me_lid = None;
+        self.me_name = None;
+        self.me_about = None;
+        self.qr = None;
+        self.pair_code = None;
+        self.pairing_phone = None;
+        self.set_syncing(false);
+        self.emit(Event::Chats(Vec::new()));
+        self.emit_labels();
+        self.emit_communities();
+        self.emit(Event::Drafts(Vec::new()));
+        self.privacy_ready = false;
+        self.privacy_confirmed = false;
+        self.privacy_snapshot = false;
+        self.phone_unarchive_chats = None;
+        self.phone_unarchive_unread = false;
+        // The next account's phone has said nothing yet.
+        self.link_previews_disabled = true;
+        self.link_previews_unknown = true;
+        self.link_previews_reading = false;
+        self.emit(Event::LinkPreviewsDisabled(true));
+        // Reads for the unlinked account must not be answered for the next.
+        self.withheld_pages.clear();
+        self.early.clear();
+        // Downloads still running belong to the account that went away.
+        self.status_downloads.clear();
+        self.privacy_reveal_at = None;
+        self.privacy_attempts = 0;
+        self.privacy_warned = false;
+        self.privacy_recovering = false;
+        self.privacy_retry = Instant::now();
+        self.set_status(LinkStatus::LoggedOut);
+    }
+
+    async fn on_logged_out(&mut self) {
+        self.stop_chat_export().await;
+        // End any call the old account was on before its data is cleared. A runtime left standing
+        // would keep running for an account that is gone, hold the next account's calls off, and
+        // later write its record into the archive this logout is about to clear.
+        self.shutdown_call().await;
         self.stop_bot().await;
         // Persist the cleanup intent before clearing local account state so a
         // crash or restart while `session.db` is still locked cannot restore
@@ -5620,48 +5696,6 @@ impl Worker {
                 Some(error.to_string())
             }
         };
-        self.lid_to_pn.clear();
-        self.contacts.clear();
-        self.group_info_requested.clear();
-        self.group_info_queue.clear();
-        self.group_info_tries.clear();
-        self.group_info_retry.clear();
-        self.presence_subscribed.clear();
-        self.read_sync = ReadSync::default();
-        self.favorite_chats = Default::default();
-        self.poll_sending.clear();
-        self.interactive_sending.clear();
-        self.poll_history = Default::default();
-        self.prefetch.reset_session();
-        self.late_older.clear();
-        self.older_ids_match = false;
-        self.forward_queue = None;
-        self.pending_older.clear();
-        self.pending_avatars.clear();
-        // A star request belongs to the account that just left. A task that
-        // finishes after logout must not write the next account, whose
-        // generations start over.
-        self.star_generation.clear();
-        self.archive_requests.clear();
-        self.pin_generation.clear();
-        // Pin answers carry the same session as star answers.
-        self.star_session = self.star_session.wrapping_add(1);
-        // A change or ack sent under the old account belongs to that account:
-        // the next one must not inherit it, and a completion it discarded
-        // cannot clear the saving state itself, so the interface drops that
-        // with the rest of the account's state on logout.
-        self.awaiting_ack.clear();
-        self.early_acks.clear();
-        self.account_session = self.account_session.wrapping_add(1);
-        self.group_pictures_sent.clear();
-        self.me_pn = None;
-        self.me_lid = None;
-        self.me_name = None;
-        self.me_about = None;
-        self.qr = None;
-        self.pair_code = None;
-        self.pairing_phone = None;
-        self.set_syncing(false);
         let _ = std::fs::remove_dir_all(self.dirs.avatar_cache_dir());
         let _ = std::fs::remove_dir_all(self.dirs.media_cache_dir());
         let session_error: Option<String> = if let Some(error) = session_remove_error {
@@ -5685,31 +5719,7 @@ impl Worker {
             self.pending_session_clear = false;
             None
         };
-        self.emit(Event::Chats(Vec::new()));
-        self.emit_labels();
-        self.emit_communities();
-        self.emit(Event::Drafts(Vec::new()));
-        self.privacy_ready = false;
-        self.privacy_confirmed = false;
-        self.privacy_snapshot = false;
-        self.phone_unarchive_chats = None;
-        self.phone_unarchive_unread = false;
-        // The next account's phone has said nothing yet.
-        self.link_previews_disabled = true;
-        self.link_previews_unknown = true;
-        self.link_previews_reading = false;
-        self.emit(Event::LinkPreviewsDisabled(true));
-        // Reads for the unlinked account must not be answered for the next.
-        self.withheld_pages.clear();
-        self.early.clear();
-        // Downloads still running belong to the account that went away.
-        self.status_downloads.clear();
-        self.privacy_reveal_at = None;
-        self.privacy_attempts = 0;
-        self.privacy_warned = false;
-        self.privacy_recovering = false;
-        self.privacy_retry = Instant::now();
-        self.set_status(LinkStatus::LoggedOut);
+        self.reset_account_state();
         if let Some(error) = session_error {
             self.set_status(LinkStatus::Failed(
                 crate::i18n::gettext(self.locale, "Could not clear the previous session: {error}")
@@ -26485,18 +26495,58 @@ mod receipt_tests {
         );
         assert!(!worker.pending_session_clear);
         assert!(worker.archive.chats().unwrap().is_empty());
+        let dirs = worker.dirs.clone();
         worker.stop_bot().await;
+
+        // Simulate a full process restart using a fresh worker pointing at the
+        // same account directory: it must remain unlinked rather than restoring
+        // the departed session.
+        let (mut restarted, _events, _commands, _wa) = self::worker();
+        restarted.dirs = dirs;
+        restarted.status = LinkStatus::Starting;
+        restarted.pending_session_clear = restarted.session_clear_sentinel().is_file();
+        restarted.start_bot().await;
+        assert!(
+            matches!(
+                restarted.status,
+                LinkStatus::Unlinked {
+                    qr: None,
+                    pair_code: None,
+                    pairing_phone: None,
+                }
+            ),
+            "fresh worker after restart must stay unlinked, got {:?}",
+            restarted.status
+        );
+        restarted.stop_bot().await;
     }
 
     /// When both marker creation and `session.db` deletion fail, logout must
     /// not report `LoggedOut` or wipe the archive while the old session
-    /// survives unguarded; instead it surfaces `Failed` and keeps
-    /// `pending_session_clear` set for an in-process retry.
+    /// survives unguarded; a failing retry must also preserve the archive, and
+    /// once deletion succeeds on retry it must complete the full account-state
+    /// reset and emit `LoggedOut` before starting unlinked.
     #[tokio::test]
     async fn on_logged_out_does_not_emit_logged_out_when_marker_and_session_removal_both_fail() {
+        use whatsapp_rust::wacore::store::traits::DeviceStore as _;
+
         let (mut worker, events, _commands, _wa) = worker();
         let prior_chat = Chat::new("15550009999@s.whatsapp.net".into(), "Prior Account".into());
         worker.archive.upsert_chat(&prior_chat).unwrap();
+        worker
+            .lid_to_pn
+            .insert("12345".into(), "15550009999".into());
+        worker.contacts.insert(
+            "15550009999@s.whatsapp.net".into(),
+            Contact {
+                id: "15550009999@s.whatsapp.net".into(),
+                full_name: Some("Prior Contact".into()),
+                first_name: None,
+                push_name: None,
+                saved: true,
+            },
+        );
+        let prev_session = worker.account_session;
 
         // Block both marker creation and `std::fs::remove_file(session.db)`
         // deterministically across platforms by placing directories at both paths.
@@ -26530,6 +26580,62 @@ mod receipt_tests {
             1,
             "archive must be preserved when old session remains unguarded"
         );
+
+        // Retrying while `session.db` still cannot be removed must continue to
+        // preserve the archive.
+        worker.start_bot().await;
+        assert!(matches!(worker.status, LinkStatus::Failed(_)));
+        assert_eq!(
+            worker.archive.chats().unwrap().len(),
+            1,
+            "archive must stay intact when a retry still cannot remove session.db"
+        );
+
+        // Once the filesystem obstacle clears and a registered `session.db` can
+        // be removed, retrying `start_bot` completes the full account reset,
+        // advances `account_session`, emits `LoggedOut`, and starts unlinked.
+        std::fs::remove_dir(worker.dirs.session_db()).unwrap();
+        let path = worker.dirs.session_db();
+        let store = device_store::open(worker.locale, &path).await.unwrap();
+        let mut device = store.load().await.unwrap().unwrap_or_default();
+        device.pn = Some("15550001111@s.whatsapp.net".parse().unwrap());
+        store.save(&device).await.unwrap();
+        drop(store);
+        events.try_iter().for_each(drop);
+
+        worker.start_bot().await;
+        let retry_links: Vec<_> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Link(status) => Some(status),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            retry_links
+                .iter()
+                .any(|status| matches!(status, LinkStatus::LoggedOut)),
+            "successful retry must emit LoggedOut: {retry_links:?}"
+        );
+        assert!(
+            matches!(
+                worker.status,
+                LinkStatus::Unlinked {
+                    qr: None,
+                    pair_code: None,
+                    pairing_phone: None,
+                }
+            ),
+            "successful retry must end in Unlinked, got {:?}",
+            worker.status
+        );
+        assert!(!worker.pending_session_clear);
+        assert!(worker.archive.chats().unwrap().is_empty());
+        assert!(worker.me_pn.is_none());
+        assert!(worker.contacts.is_empty());
+        assert!(worker.lid_to_pn.is_empty());
+        assert_eq!(worker.account_session, prev_session.wrapping_add(1));
+        worker.stop_bot().await;
     }
 
     #[test]
