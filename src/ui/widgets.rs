@@ -1409,25 +1409,251 @@ fn vertical_fade(ui: &Ui, rect: Rect, top: Color32, bottom: Color32) {
     ui.painter().add(egui::Shape::mesh(mesh));
 }
 
+/// Stable id for a chip row's pending programmatic horizontal scroll target.
+fn chip_scroll_target_id(id_salt: &str) -> egui::Id {
+    egui::Id::unique(("chip-scroll-target", id_salt))
+}
+
+/// Stable id for the rect of a chip that gained keyboard focus this frame.
+fn chip_scroll_focus_id(id_salt: &str) -> egui::Id {
+    egui::Id::unique(("chip-scroll-focus", id_salt))
+}
+
+/// Records a newly keyboard-focused widget inside [`chip_scroll_row`] so
+/// [`chip_scroll_controls`] can scroll it clear of any visible scroll button.
+pub fn track_chip_focus(id_salt: &str, response: &egui::Response) {
+    let keyboard = response.ctx.data(|data| {
+        data.get_temp::<bool>(theme::keyboard_focus_id())
+            .unwrap_or(false)
+    });
+    if keyboard && response.gained_focus() {
+        response
+            .ctx
+            .data_mut(|data| data.insert_temp(chip_scroll_focus_id(id_salt), Some(response.rect)));
+    }
+}
+
+/// Stable id for a chip row's left scroll button, used by interaction tests.
+pub fn chip_scroll_left_id(id_salt: &str) -> egui::Id {
+    egui::Id::unique(("chip-scroll-left", id_salt))
+}
+
+/// Stable id for a chip row's right scroll button, used by interaction tests.
+pub fn chip_scroll_right_id(id_salt: &str) -> egui::Id {
+    egui::Id::unique(("chip-scroll-right", id_salt))
+}
+
 /// A horizontal row of chips that scrolls when it overflows. It draws no
 /// scroll bar, which has no room of its own and would lie over the chips: the
-/// clipped chip and the edge's fade say there is more. A plain mouse wheel
-/// scrolls the row, since most mice have no sideways wheel.
+/// clipped chip, edge fades, and clickable scroll buttons say there is more. A
+/// plain mouse wheel also scrolls the row, since most mice have no sideways
+/// wheel.
 pub fn chip_scroll_row<R>(
     ui: &mut Ui,
     id_salt: &str,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> egui::scroll_area::ScrollAreaOutput<R> {
+    let pending_offset = ui
+        .ctx()
+        .data_mut(|data| data.remove_temp::<f32>(chip_scroll_target_id(id_salt)));
     ui.scope(|ui| {
         ui.style_mut().always_scroll_the_only_direction = true;
-        egui::ScrollArea::horizontal()
+        let mut area = egui::ScrollArea::horizontal()
             .id_salt(id_salt)
             .animated(false)
             .auto_shrink([false, true])
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(ui, add_contents)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        if let Some(offset) = pending_offset {
+            area = area.horizontal_scroll_offset(offset);
+        }
+        area.show(ui, add_contents)
     })
     .inner
+}
+
+/// Paints edge fades and clickable left/right scroll buttons over a
+/// [`chip_scroll_row`] whenever chips overflow past either edge.
+///
+/// The buttons are pointer scroll affordances and stay out of the primary Tab
+/// cycle: each chip registers its own `Stop` and brings itself into view via
+/// [`theme::reveal_focus`], keeping Tab and Shift+Tab symmetric as the scroll
+/// offset changes.
+pub fn chip_scroll_controls<R>(
+    ui: &mut Ui,
+    palette: &Palette,
+    locale: crate::i18n::Locale,
+    id_salt: &str,
+    row: &egui::scroll_area::ScrollAreaOutput<R>,
+    fade_width: f32,
+) {
+    const BUTTON_SIZE: f32 = 22.0;
+    const BUTTON_INSET: f32 = 2.0;
+    const FADE_EXTRA: f32 = 12.0;
+    const FOCUS_CLEARANCE: f32 = BUTTON_SIZE + BUTTON_INSET + 4.0;
+
+    // `ScrollAreaOutput::inner_rect` keeps the pre-auto-shrink height from
+    // `ScrollArea::begin`, which stretches to the bottom of the panel. Clamp
+    // it to the row's content height so fades and scroll buttons align with
+    // the chips instead of landing behind the list below.
+    let rect = Rect::from_min_size(
+        row.inner_rect.min,
+        vec2(
+            row.inner_rect.width(),
+            row.content_size.y.min(row.inner_rect.height()),
+        ),
+    );
+    let current = row.state.clamped_offset().x;
+    let max_offset = (row.content_size.x - rect.width()).max(0.0);
+    let can_left = current > 0.5;
+    let can_right = max_offset - current > 0.5;
+    let step = (rect.width() * 0.65).clamp(96.0, 180.0);
+    let left_id = chip_scroll_left_id(id_salt);
+    let right_id = chip_scroll_right_id(id_salt);
+
+    if let Some(chip_rect) = ui.ctx().data_mut(|data| {
+        data.remove_temp::<Option<Rect>>(chip_scroll_focus_id(id_salt))
+            .flatten()
+    }) {
+        let button_edge = BUTTON_SIZE + BUTTON_INSET;
+        let clear_left = if can_left {
+            rect.left() + button_edge
+        } else {
+            rect.left()
+        };
+        let clear_right = if can_right {
+            rect.right() - button_edge
+        } else {
+            rect.right()
+        };
+        let target_left = if can_left {
+            rect.left() + FOCUS_CLEARANCE
+        } else {
+            rect.left()
+        };
+        let target_right = if can_right {
+            rect.right() - FOCUS_CLEARANCE
+        } else {
+            rect.right()
+        };
+        let next = if chip_rect.left() < clear_left {
+            Some((current + (chip_rect.left() - target_left)).max(0.0))
+        } else if chip_rect.right() > clear_right {
+            Some((current + (chip_rect.right() - target_right)).min(max_offset))
+        } else {
+            None
+        };
+        if let Some(target) = next
+            && (target - current).abs() > 0.5
+        {
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(chip_scroll_target_id(id_salt), target));
+            ui.ctx().request_repaint();
+        }
+    }
+
+    if can_left {
+        if !palette.vibrant() {
+            fade_left(ui, rect, fade_width + FADE_EXTRA, palette.panel);
+        }
+        let button_rect = Rect::from_min_size(
+            pos2(
+                rect.left() + BUTTON_INSET,
+                rect.center().y - BUTTON_SIZE * 0.5,
+            ),
+            vec2(BUTTON_SIZE, BUTTON_SIZE),
+        );
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(left_id, Some(button_rect)));
+        let label = crate::i18n::gettext(locale, "Scroll left");
+        let response =
+            chip_scroll_button(ui, palette, left_id, button_rect, Icon::ChevronLeft, &label);
+        if response.clicked() {
+            let next = (current - step).max(0.0);
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(chip_scroll_target_id(id_salt), next));
+            ui.ctx().request_repaint();
+        }
+    } else {
+        ui.ctx().data_mut(|data| {
+            data.insert_temp::<Option<Rect>>(left_id, None);
+        });
+    }
+
+    if can_right {
+        if !palette.vibrant() {
+            fade_right(ui, rect, fade_width + FADE_EXTRA, palette.panel);
+        }
+        let button_rect = Rect::from_min_size(
+            pos2(
+                rect.right() - BUTTON_SIZE - BUTTON_INSET,
+                rect.center().y - BUTTON_SIZE * 0.5,
+            ),
+            vec2(BUTTON_SIZE, BUTTON_SIZE),
+        );
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(right_id, Some(button_rect)));
+        let label = crate::i18n::gettext(locale, "Scroll right");
+        let response = chip_scroll_button(
+            ui,
+            palette,
+            right_id,
+            button_rect,
+            Icon::ChevronRight,
+            &label,
+        );
+        if response.clicked() {
+            let next = (current + step).min(max_offset);
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(chip_scroll_target_id(id_salt), next));
+            ui.ctx().request_repaint();
+        }
+    } else {
+        ui.ctx().data_mut(|data| {
+            data.insert_temp::<Option<Rect>>(right_id, None);
+        });
+    }
+}
+
+fn chip_scroll_button(
+    ui: &mut Ui,
+    palette: &Palette,
+    id: egui::Id,
+    rect: Rect,
+    icon: Icon,
+    label: &str,
+) -> egui::Response {
+    let response = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    theme::reveal_focus(&response);
+    let fill = if response.is_pointer_button_down_on() {
+        palette.surface_active
+    } else if response.hovered() || response.has_focus() {
+        palette.surface_hover
+    } else {
+        palette.surface
+    };
+    let radius = CornerRadius::same((rect.height() * 0.5) as u8);
+    ui.painter().rect(
+        rect,
+        radius,
+        fill,
+        Stroke::new(1.0, palette.outline),
+        egui::StrokeKind::Inside,
+    );
+    theme::paint_icon(
+        ui,
+        icon,
+        rect,
+        13.0,
+        if response.hovered() || response.has_focus() {
+            palette.text
+        } else {
+            palette.secondary
+        },
+    );
+    response.on_hover_text(label)
 }
 
 /// How far the shadow of a bar or panel reaches over the content beside it.
