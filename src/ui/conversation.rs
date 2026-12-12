@@ -5925,13 +5925,15 @@ fn speed_menu_row(
     );
 }
 
-/// Whether `message` draws without a bubble around it: stickers, round video
-/// messages, carousels, and in the Messages style a lone picture.
+/// Whether `message` draws without a bubble around it: stickers and round
+/// videos without a quote, carousels, and in Messages style a lone picture.
 fn bubbleless(palette: &Palette, message: &Message) -> bool {
-    matches!(
-        &message.content,
-        Content::Sticker { .. } | Content::Video { note: true, .. }
-    ) || matches!(&message.content, Content::Interactive { card: Some(card), .. } if !card.carousel.is_empty())
+    (message.quoted.is_none()
+        && matches!(
+            &message.content,
+            Content::Sticker { .. } | Content::Video { note: true, .. }
+        ))
+        || matches!(&message.content, Content::Interactive { card: Some(card), .. } if !card.carousel.is_empty())
         || bare_picture(palette, message)
 }
 
@@ -6556,8 +6558,25 @@ const CAROUSEL_CARD_WIDTH: f32 = 280.0;
 const LOCATION_CARD_WIDTH: f32 = 300.0;
 const CAROUSEL_GAP: f32 = 8.0;
 
-/// Returns the shared card width, bounded by [`CARD_WIDTH`] and `cap`.
+/// Returns the shared card width, or the media's width for a sticker or round
+/// video reply, so the quote does not leave empty space beside small media.
 fn settled_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f32) -> Option<f32> {
+    if message.quoted.is_some() {
+        let footer = footer_width(
+            ui,
+            view.locale,
+            message,
+            view.starred.is_some_and(|ids| ids.contains(&message.id)),
+            view.pins.is_some_and(|ids| ids.contains(&message.id)),
+        );
+        match &message.content {
+            Content::Sticker { media, .. } => {
+                return Some(sticker_reply_size(ui.ctx(), media).x.max(footer).min(cap));
+            }
+            Content::Video { note: true, .. } => return Some(NOTE_SIDE.max(footer).min(cap)),
+            _ => {}
+        }
+    }
     if matches!(
         message.content,
         Content::Location { .. } | Content::LiveLocation { .. }
@@ -6752,7 +6771,25 @@ fn quote_block(
                     ui.set_width(inner_width);
                     ui.spacing_mut().item_spacing.y = 1.0;
                     widgets::rich_text(ui, &who, theme::semibold(12.5), colours.name);
-                    widgets::rich_text(ui, &summary, theme::regular(12.5), colours.text);
+                    if matches!(
+                        message.content,
+                        Content::Sticker { .. } | Content::Video { note: true, .. }
+                    ) {
+                        let text = widgets::line(
+                            ui,
+                            &summary,
+                            theme::regular(12.5),
+                            colours.text,
+                            inner_width,
+                            usize::MAX,
+                        );
+                        let (rect, _) = ui.allocate_exact_size(text.size(), Sense::hover());
+                        if ui.is_rect_visible(rect) {
+                            text.paint(ui, rect.min, colours.text);
+                        }
+                    } else {
+                        widgets::rich_text(ui, &summary, theme::regular(12.5), colours.text);
+                    }
                 },
             );
         })
@@ -7307,10 +7344,7 @@ fn footer(
         )
     });
     let tick_width = if message.from_me { 19.0 } else { 0.0 };
-    let width = time.size().x
-        + edited.as_ref().map_or(0.0, |galley| galley.size().x + 4.0)
-        + failed.as_ref().map_or(0.0, |galley| galley.size().x + 6.0)
-        + tick_width;
+    let width = footer_width(ui, view.locale, message, starred, pinned);
     let rect = match slot {
         Some(slot) => slot,
         None => {
@@ -10884,7 +10918,7 @@ fn paint_cover(ui: &egui::Ui, uri: String, rect: Rect, radius: f32) {
 /// margin on each side, so a narrow picture keeps it inside (#1191).
 fn tile_notice(
     ui: &egui::Ui,
-    rect: Rect,
+    width: f32,
     text: impl Into<String>,
     color: Color32,
 ) -> std::sync::Arc<egui::Galley> {
@@ -10892,7 +10926,7 @@ fn tile_notice(
         text.into(),
         theme::regular(11.5),
         color,
-        (rect.width() - 2.0 * TILE_NOTICE_MARGIN).max(1.0),
+        (width - 2.0 * TILE_NOTICE_MARGIN).max(1.0),
     );
     job.halign = Align::Center;
     ui.painter().layout_job(job)
@@ -10909,7 +10943,7 @@ fn paint_tile_notice(
     text: impl Into<String>,
     color: Color32,
 ) {
-    let galley = tile_notice(ui, rect, text, color);
+    let galley = tile_notice(ui, rect.width(), text, color);
     let first = galley.rows.first().map_or(0.0, |row| row.height());
     ui.painter().galley(
         pos2(rect.center().x, line_middle - first / 2.0),
@@ -10970,6 +11004,24 @@ fn fit_sticker(width: f32, height: f32) -> Vec2 {
     vec2(width * scale, height * scale)
 }
 
+/// One size for a reply's quote and sticker, including its loading placeholder.
+/// Decoded dimensions replace metadata together on the next frame.
+fn sticker_reply_size(ctx: &egui::Context, media: &Media) -> Vec2 {
+    let pixels = media
+        .path
+        .as_ref()
+        .and_then(|path| {
+            ctx.data(|data| data.get_temp::<Vec2>(egui::Id::unique(("picture-pixels", path))))
+        })
+        .unwrap_or_else(|| {
+            vec2(
+                media.width.unwrap_or(STICKER_SIDE as u32) as f32,
+                media.height.unwrap_or(STICKER_SIDE as u32) as f32,
+            )
+        });
+    fit_sticker(pixels.x, pixels.y)
+}
+
 /// Reserved size for an image or video before and after download.
 fn frame_size(
     media: &Media,
@@ -11003,15 +11055,19 @@ fn picture(
         Some(_) => (STICKER_SIDE, STICKER_SIDE),
         None => (width.min(PICTURE_WIDTH), PICTURE_HEIGHT),
     };
+    let reply_size = (sticker.is_some() && message.quoted.is_some())
+        .then(|| sticker_reply_size(ui.ctx(), media));
     if let Some(path) = &media.path {
         // Phones often leave a sticker's animated flag out, so a downloaded
         // file that says it moves is played as well.
         let sticker = sticker.map(|animated| animated || crate::ui::picker::moves(ui.ctx(), path));
         if sticker == Some(true) {
-            let size = fit_sticker(
-                media.width.unwrap_or(180) as f32,
-                media.height.unwrap_or(180) as f32,
-            );
+            let size = reply_size.unwrap_or_else(|| {
+                fit_sticker(
+                    media.width.unwrap_or(180) as f32,
+                    media.height.unwrap_or(180) as f32,
+                )
+            });
             let (rect, response) = ui.allocate_exact_size(size, Sense::click());
             let mut unreadable = false;
             if ui.is_rect_visible(rect) {
@@ -11069,7 +11125,9 @@ fn picture(
         };
         let pixels_id = egui::Id::unique(("picture-pixels", path));
         let drawn = ui.ctx().data(|data| data.get_temp::<Vec2>(pixels_id));
-        let reserved = drawn.map_or_else(|| frame_size(media, None, max_width, max_height), fit);
+        let reserved = reply_size.unwrap_or_else(|| {
+            drawn.map_or_else(|| frame_size(media, None, max_width, max_height), fit)
+        });
         let position = ui.next_widget_position();
         if !ui.is_rect_visible(Rect::from_min_size(position, reserved)) {
             return ui.allocate_exact_size(reserved, Sense::hover()).0;
@@ -11086,7 +11144,16 @@ fn picture(
                     ui.ctx()
                         .data_mut(|data| data.insert_temp(pixels_id, texture.size));
                 }
-                let size = fit(texture.size);
+                let size = reply_size.unwrap_or_else(|| fit(texture.size));
+                if reply_size.is_some() && size != fit(texture.size) {
+                    // The quote already used the reserved dimensions above.
+                    // Keep its placeholder for this frame; the next one uses
+                    // the decoded size for both, without stretching the image.
+                    ui.ctx().request_repaint();
+                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                    ui.painter().rect_filled(rect, radius, palette.surface);
+                    return rect;
+                }
                 let response = ui.add(
                     image
                         .fit_to_exact_size(size)
@@ -11118,11 +11185,11 @@ fn picture(
             }
             Ok(egui::load::TexturePoll::Pending { .. }) => {
                 // A picture released while away loads again at its old size.
-                let size = match drawn {
+                let size = reply_size.unwrap_or_else(|| match drawn {
                     Some(pixels) => fit(pixels),
                     None if sticker.is_some() => Vec2::splat(STICKER_SIDE),
                     None => frame_size(media, None, max_width, max_height),
-                };
+                });
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                 if ui.is_rect_visible(rect) {
                     ui.painter().rect_filled(rect, radius, palette.surface);
@@ -11134,16 +11201,18 @@ fn picture(
                 // A sticker has nothing else to open it with, and a file that
                 // is gone has nothing to open: the bubble downloads it again,
                 // or offers to, instead of drawing a dead picture (#603).
-                let size = drawn.map_or_else(
-                    || {
-                        if sticker.is_some() {
-                            Vec2::splat(STICKER_SIDE)
-                        } else {
-                            frame_size(media, None, max_width, max_height)
-                        }
-                    },
-                    fit,
-                );
+                let size = reply_size.unwrap_or_else(|| {
+                    drawn.map_or_else(
+                        || {
+                            if sticker.is_some() {
+                                Vec2::splat(STICKER_SIDE)
+                            } else {
+                                frame_size(media, None, max_width, max_height)
+                            }
+                        },
+                        fit,
+                    )
+                });
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                 if ui.is_rect_visible(rect) {
                     ui.painter().rect_filled(rect, radius, palette.surface);
@@ -11175,7 +11244,15 @@ fn picture(
             }
         };
     }
-    let size = frame_size(media, None, max_width, max_height);
+    const RETRY_OFFSET: f32 = 34.0;
+    let retry_text = || crate::i18n::gettext(view.locale, "Download failed. Click to retry.");
+    let mut size = reply_size.unwrap_or_else(|| frame_size(media, None, max_width, max_height));
+    if reply_size.is_some() && matches!(media.state, MediaState::Failed(_)) {
+        // The retry notice starts below the centred icon. Leave room for
+        // every wrapped line before the footer, even on a short sticker.
+        let notice = tile_notice(ui, size.x, retry_text(), Color32::WHITE);
+        size.y = size.y.max(2.0 * (RETRY_OFFSET + notice.size().y));
+    }
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     if ui.is_rect_visible(rect) {
         let thumbnail = message
@@ -11213,8 +11290,8 @@ fn picture(
                 paint_tile_notice(
                     ui,
                     rect,
-                    rect.center().y + 34.0,
-                    crate::i18n::gettext(view.locale, "Download failed. Click to retry."),
+                    rect.center().y + RETRY_OFFSET,
+                    retry_text(),
                     Color32::WHITE,
                 );
             }
@@ -13846,6 +13923,291 @@ END:VCARD"
             }
         }
         assert_eq!(opened, ["newest", "older", "newest"]);
+    }
+
+    #[test]
+    fn media_replies_wrap_long_quotes_and_contain_footer_marks() {
+        fn summary_text(
+            shape: &egui::Shape,
+            summary: &str,
+        ) -> Option<std::sync::Arc<egui::Galley>> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == summary => {
+                    Some(text.galley.clone())
+                }
+                egui::Shape::Vec(shapes) => {
+                    shapes.iter().find_map(|shape| summary_text(shape, summary))
+                }
+                _ => None,
+            }
+        }
+        let summary = "A long quoted message should remain readable in full above the media, including these final words.";
+        with_still_view(|base| {
+            for palette in [
+                Palette::dark(),
+                Palette::light(),
+                Palette::messages(),
+                Palette::messages_light(),
+            ] {
+                for note in [false, true] {
+                    let ctx = egui::Context::default();
+                    crate::theme::install(&ctx);
+                    let mut message =
+                        crate::archive::tests::message("1@s.whatsapp.net", "reply", 0, true);
+                    let media = Media {
+                        mime: "image/webp".into(),
+                        size: 1,
+                        width: Some(128),
+                        height: Some(512),
+                        album: None,
+                        path: None,
+                        state: MediaState::Idle,
+                    };
+                    message.content = if note {
+                        Content::Video {
+                            media,
+                            caption: None,
+                            seconds: Some(5),
+                            gif: false,
+                            note: true,
+                        }
+                    } else {
+                        Content::Sticker {
+                            media,
+                            animated: false,
+                            audio: None,
+                        }
+                    };
+                    message.quoted = Some(crate::model::Quoted {
+                        labelled: None,
+                        chat: None,
+                        id: "original".into(),
+                        sender: "1@s.whatsapp.net".into(),
+                        sender_name: Some("Ada".into()),
+                        summary: summary.into(),
+                        mentions: Vec::new(),
+                    });
+                    let marks = HashSet::from([message.id.clone()]);
+                    let view = View {
+                        palette: palette.on_bubble(true),
+                        starred: Some(&marks),
+                        pins: Some(&marks),
+                        ..*base
+                    };
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                vec2(500.0, 1000.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            bubble_frame(
+                                ui,
+                                &view,
+                                &palette,
+                                &message,
+                                None,
+                                false,
+                                true,
+                                400.0,
+                                &mut Vec::new(),
+                            );
+                        },
+                    );
+                    output.textures_delta.clear();
+                    let id = bubble_id(&message.chat, &message.id);
+                    let bubble = ctx
+                        .data(|data| data.get_temp::<Rect>(id.with("rect")))
+                        .unwrap();
+                    let quote = ctx
+                        .data(|data| data.get_temp::<Rect>(id.with("quote")))
+                        .unwrap();
+                    let footer = ctx
+                        .data(|data| data.get_temp::<Rect>(footer_id(&message.chat, &message.id)))
+                        .unwrap();
+                    assert!(bubble.contains_rect(quote));
+                    assert!(
+                        bubble.contains_rect(footer),
+                        "the full footer, including marks, fits"
+                    );
+                    let galley = output
+                        .shapes
+                        .iter()
+                        .find_map(|shape| summary_text(&shape.shape, summary))
+                        .expect("the quote is painted");
+                    assert!(galley.rows.len() > 1, "long quotes wrap");
+                    assert!(
+                        !galley.elided,
+                        "the final words are not replaced by an ellipsis"
+                    );
+                    assert!(galley.size().x <= quote.width() - QUOTE_BAR - 17.0 + 1.0);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn failed_sticker_reply_keeps_the_retry_notice_above_the_footer() {
+        with_still_view(|view| {
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            let mut sticker = media(Some(512), Some(128));
+            sticker.state = MediaState::Failed("offline".into());
+            let mut reply = message(Content::Sticker {
+                media: sticker,
+                animated: false,
+                audio: None,
+            });
+            reply.chat = view.chat.id.clone();
+            reply.quoted = Some(crate::model::Quoted {
+                labelled: None,
+                chat: None,
+                id: "original".into(),
+                sender: reply.sender.clone(),
+                sender_name: None,
+                summary: "A quote".into(),
+                mentions: Vec::new(),
+            });
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                bubble_frame(
+                    ui,
+                    view,
+                    &view.palette,
+                    &reply,
+                    None,
+                    false,
+                    true,
+                    400.0,
+                    &mut Vec::new(),
+                );
+            });
+            output.textures_delta.clear();
+            let footer = ctx
+                .data(|data| data.get_temp::<Rect>(footer_id(&reply.chat, &reply.id)))
+                .unwrap();
+            let notice = crate::i18n::gettext(view.locale, "Download failed. Click to retry.");
+            let bottom = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == notice => {
+                        Some(text.pos.y + text.galley.size().y)
+                    }
+                    _ => None,
+                })
+                .expect("the retry notice is painted");
+            assert!(
+                bottom <= footer.top(),
+                "notice ends at {bottom}, footer starts at {}",
+                footer.top()
+            );
+        });
+    }
+
+    #[test]
+    fn sticker_reply_quote_width_matches_pending_downloaded_and_decoded_media() {
+        struct StickerImages(std::sync::Arc<std::sync::atomic::AtomicBool>);
+        impl egui::load::ImageLoader for StickerImages {
+            fn id(&self) -> &str {
+                "sticker-reply-test"
+            }
+            fn load(
+                &self,
+                _ctx: &egui::Context,
+                _uri: &str,
+                _hint: egui::load::SizeHint,
+            ) -> egui::load::ImageLoadResult {
+                if self.0.load(std::sync::atomic::Ordering::Relaxed) {
+                    Ok(egui::load::ImagePoll::Ready {
+                        image: std::sync::Arc::new(egui::ColorImage::filled(
+                            [128, 512],
+                            Color32::WHITE,
+                        )),
+                    })
+                } else {
+                    Ok(egui::load::ImagePoll::Pending { size: None })
+                }
+            }
+            fn forget(&self, _uri: &str) {}
+            fn forget_all(&self) {}
+            fn byte_size(&self) -> usize {
+                0
+            }
+        }
+        with_still_view(|view| {
+            let ctx = egui::Context::default();
+            let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            ctx.add_image_loader(std::sync::Arc::new(StickerImages(ready.clone())));
+            let path = PathBuf::from("synthetic-sticker.png");
+            let mut message = crate::archive::tests::message("1@s.whatsapp.net", "reply", 0, false);
+            message.quoted = Some(crate::model::Quoted {
+                labelled: None,
+                chat: None,
+                id: "original".into(),
+                sender: message.sender.clone(),
+                sender_name: None,
+                summary: "A quote".into(),
+                mentions: Vec::new(),
+            });
+            for state in 0..4 {
+                let media = Media {
+                    mime: "image/png".into(),
+                    size: 1,
+                    width: Some(256),
+                    height: Some(512),
+                    album: None,
+                    path: (state > 0).then(|| path.clone()),
+                    state: MediaState::Idle,
+                };
+                message.content = Content::Sticker {
+                    media: media.clone(),
+                    animated: false,
+                    audio: None,
+                };
+                ready.store(state >= 2, std::sync::atomic::Ordering::Relaxed);
+                if state == 2 {
+                    ctx.forget_image(&format!("file://{}", path.display()));
+                }
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(400.0, 400.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let width = settled_width(ui, view, &message, 320.0).unwrap();
+                        let drawn = picture(
+                            ui,
+                            view,
+                            &message,
+                            &media,
+                            width,
+                            Some(false),
+                            &mut Vec::new(),
+                        );
+                        assert!(
+                            (width
+                                - drawn.width().max(footer_width(
+                                    ui,
+                                    view.locale,
+                                    &message,
+                                    false,
+                                    false
+                                )))
+                            .abs()
+                                < 0.1,
+                            "state {state}"
+                        );
+                        assert_eq!(drawn.width(), if state == 3 { 45.0 } else { 90.0 });
+                    },
+                );
+                output.textures_delta.clear();
+            }
+        });
     }
 
     #[test]
