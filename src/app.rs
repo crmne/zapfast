@@ -1147,6 +1147,15 @@ pub enum Pending {
     Document(PathBuf),
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DraftPreview {
+    Text(String),
+    Photo,
+    Video,
+    Audio,
+    Document,
+}
+
 /// What names a staged attachment. It is handed out when the attachment is
 /// staged and never changes afterwards, so work that finishes later can say
 /// which attachment it belongs to instead of which place in the strip it sat
@@ -4066,10 +4075,10 @@ impl App {
         }
     }
 
-    /// A chat's unsent text on one line, or its first staged attachment, for
+    /// A chat's unsent text on one line, or the kind of its first attachment, for
     /// its row in the chat list. The open chat's draft is in the composer,
     /// where the reader sees it.
-    pub fn draft_preview(&self, chat: &str) -> Option<String> {
+    pub(crate) fn draft_preview(&self, chat: &str) -> Option<DraftPreview> {
         if self.open_chat.as_deref() == Some(chat) {
             return None;
         }
@@ -4079,20 +4088,25 @@ impl App {
             .map(|draft| draft.split_whitespace().collect::<Vec<_>>().join(" "))
             .unwrap_or_default();
         if !line.is_empty() {
-            return Some(line);
+            return Some(DraftPreview::Text(line));
         }
         let attachment = &self.attachment_drafts.get(chat)?.pending.first()?.item;
         Some(match attachment {
-            Pending::File(path) | Pending::Document(path) => path.file_name().map_or_else(
-                || "📎".to_owned(),
-                |name| {
-                    name.to_string_lossy()
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                },
-            ),
-            Pending::Picture { .. } => crate::i18n::gettext(self.locale, "Image").into_owned(),
+            Pending::File(path) => {
+                let mime = mime_guess2::from_path(path).first_or_octet_stream();
+                let mime = mime.as_ref();
+                if crate::backend::whatsapp_image_mime(mime) {
+                    DraftPreview::Photo
+                } else if crate::backend::whatsapp_video_mime(mime) {
+                    DraftPreview::Video
+                } else if crate::backend::whatsapp_audio_mime(mime).is_some() {
+                    DraftPreview::Audio
+                } else {
+                    DraftPreview::Document
+                }
+            }
+            Pending::Document(_) => DraftPreview::Document,
+            Pending::Picture { .. } => DraftPreview::Photo,
         })
     }
 
@@ -15284,13 +15298,27 @@ mod tests {
         let mut app = app();
         let chat = "preview-fixture@s.whatsapp.net";
         app.chats.push(Chat::new(chat.into(), "Fixture".into()));
+        let ctx = egui::Context::default();
+        for (filename, expected) in [
+            ("b0ffad59ce7d5c4b90e4e028-filename.jpg", DraftPreview::Photo),
+            ("Video.mp4", DraftPreview::Video),
+            ("Recording.m4a", DraftPreview::Audio),
+            ("Synthetic document.pdf", DraftPreview::Document),
+            ("Original video.mov", DraftPreview::Document),
+            ("Original audio.wav", DraftPreview::Document),
+        ] {
+            app.open_chat(chat.into());
+            app.pending.clear();
+            app.stage_files(vec![filename.into()]);
+            app.apply(Action::CloseChat, &ctx);
+            assert_eq!(app.draft_preview(chat), Some(expected), "{filename}");
+        }
         app.open_chat(chat.into());
-        app.stage_files(vec!["Synthetic document.pdf".into()]);
-        app.apply(Action::CloseChat, &egui::Context::default());
-        assert_eq!(
-            app.draft_preview(chat).as_deref(),
-            Some("Synthetic document.pdf")
-        );
+        app.pending.clear();
+        app.stage_documents(vec!["Original picture.jpg".into()]);
+        app.apply(Action::CloseChat, &ctx);
+        assert_eq!(app.draft_preview(chat), Some(DraftPreview::Document));
+
         app.attachment_drafts.get_mut(chat).unwrap().pending = vec![Staged {
             id: 1,
             item: Pending::Picture {
@@ -15301,7 +15329,7 @@ mod tests {
             },
             preview: None,
         }];
-        assert_eq!(app.draft_preview(chat).as_deref(), Some("Image"));
+        assert_eq!(app.draft_preview(chat), Some(DraftPreview::Photo));
         app.open_chat(chat.into());
         app.pending.clear();
         app.composer = "Active text stays in the composer".into();
