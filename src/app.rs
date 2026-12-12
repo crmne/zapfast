@@ -519,7 +519,6 @@ pub struct App {
     /// Whether palette changes are revealed. Off in tests, whose frames send
     /// no screenshots and would hold the old palette.
     pub reveal_theme_changes: bool,
-    zoom_applied: bool,
     /// The wallpaper image named in the settings, decoded off this thread.
     pub wallpaper_image: crate::wallpaper::CustomImage,
 
@@ -1671,7 +1670,6 @@ impl App {
             applied_dark: None,
             theme_transition: fastframe_theme::Transition::default(),
             reveal_theme_changes: !cfg!(test),
-            zoom_applied: false,
             wallpaper_image: crate::wallpaper::CustomImage::default(),
             scroll_chats_to_top: false,
             stale_images: Vec::new(),
@@ -2945,7 +2943,6 @@ impl App {
             .ok();
         self.applied_dark = None;
         self.theme_transition = fastframe_theme::Transition::default();
-        self.zoom_applied = false;
         self.window_hidden = false;
         self.paste_keys = PasteKeys::default();
         self.hide_intent = false;
@@ -8014,10 +8011,21 @@ impl App {
                 }
             },
         );
-        if !self.zoom_applied {
-            ctx.set_zoom_factor(self.settings.zoom);
-            self.zoom_applied = true;
+        // The settings are the only source of the interface zoom. egui's own
+        // zoom is off, but should anything change it behind the app's back
+        // (a shortcut it took itself, a gesture), it is put back here rather
+        // than leaving the window zoomed with the settings saying otherwise
+        // until a restart (#1008). A call with the zoom already in place is a
+        // no-op. The line is logged only when the two differ, so the next
+        // report of a stray zoom shows what changed it, never once a frame.
+        let zoom = ctx.zoom_factor();
+        if zoom != self.settings.zoom {
+            log::info!(
+                "interface zoom {zoom} differs from the setting {}; applying the setting",
+                self.settings.zoom
+            );
         }
+        ctx.set_zoom_factor(self.settings.zoom);
         // winit reports no system theme on Linux, so "Follow system" falls
         // back to what the desktop portal says, for our palette and egui's
         // own controls alike.
@@ -11024,12 +11032,10 @@ impl App {
             }
             Action::ZoomBy(delta) => {
                 self.settings.zoom = (self.settings.zoom + delta).clamp(0.6, 2.0);
-                self.zoom_applied = false;
                 self.mark_settings_dirty();
             }
             Action::ResetZoom => {
                 self.settings.zoom = 1.0;
-                self.zoom_applied = false;
                 self.mark_settings_dirty();
             }
             Action::PairWithPhone(phone) => {
@@ -21338,6 +21344,33 @@ mod tests {
         app.apply_theme(&ctx);
         assert_eq!(ctx.theme(), egui::Theme::Light, "a chosen theme wins");
         assert_eq!(app.palette, Palette::light());
+    }
+
+    /// The settings own the interface zoom, so a zoom egui changed on its own
+    /// is put back on the next frame instead of staying until a restart, and
+    /// the Settings control keeps working (#1008).
+    #[test]
+    fn a_zoom_egui_changed_is_put_back_to_the_setting() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let frame = |app: &mut App| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.apply_theme(ui.ctx()));
+            output.textures_delta.clear();
+        };
+        frame(&mut app);
+        assert_eq!(ctx.zoom_factor(), 1.0);
+
+        // Something outside the settings zooms the interface.
+        ctx.set_zoom_factor(1.5);
+        frame(&mut app);
+        frame(&mut app);
+        assert_eq!(ctx.zoom_factor(), app.settings.zoom);
+
+        // And a zoom picked in Settings still applies.
+        app.settings.zoom = 0.8;
+        frame(&mut app);
+        frame(&mut app);
+        assert_eq!(ctx.zoom_factor(), 0.8);
     }
 
     /// A change of colours keeps the old palette while the window's picture
