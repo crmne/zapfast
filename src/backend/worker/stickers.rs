@@ -516,29 +516,42 @@ impl Worker {
         }
     }
 
-    /// Removes a favorite here and on the phone. The picture stays unless its
-    /// hash could be read, and its sound goes first, so a removal that fails
-    /// cannot leave one behind.
+    /// Removes a favorite here and on the phone. The picture is read first, so
+    /// one that cannot be read keeps its sound, and removed before the sound,
+    /// so a sound that cannot go puts the picture back and nothing changes.
     pub(super) fn unfavorite_sticker(&mut self, path: &Path) {
         // Restrict deletion to files in the favorites directory.
         if !path.starts_with(self.dirs.saved_sticker_dir()) {
             return;
         }
-        let hash = match std::fs::read(path) {
-            Ok(bytes) => super::super::sticker_store::content_hash(&bytes),
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
             Err(error) => {
                 self.favorite_removal_failed(&error.to_string());
                 return;
             }
         };
+        let hash = super::super::sticker_store::content_hash(&bytes);
+        if let Err(error) = std::fs::remove_file(path) {
+            self.favorite_removal_failed(&error.to_string());
+            return;
+        }
         if let Err(error) =
             super::super::sticker_store::remove_sound(&self.dirs.saved_sticker_dir(), &hash)
         {
-            self.favorite_removal_failed(&error);
-            return;
-        }
-        if let Err(error) = std::fs::remove_file(path) {
-            self.favorite_removal_failed(&error.to_string());
+            // Put the picture back unless another file took its name, so the
+            // favorite stays whole instead of silent.
+            let restore = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .and_then(|mut file| std::io::Write::write_all(&mut file, &bytes));
+            self.favorite_removal_failed(&match restore {
+                Ok(()) => format!("its sound could not be removed: {error}"),
+                Err(restore) => format!(
+                    "its sound could not be removed: {error}, and its picture could not be put back: {restore}"
+                ),
+            });
             return;
         }
         self.favorite_changed_here(hash, false, now_millis());
@@ -553,11 +566,6 @@ impl Worker {
         sound: Option<super::super::sticker_store::SavedSound>,
         pending: Option<&PendingFavorite>,
     ) {
-        if let Some(pending) = pending
-            && !self.pending_favorite_current(pending)
-        {
-            return;
-        }
         let dir = self.dirs.saved_sticker_dir();
         let bytes = match std::fs::read(path) {
             Ok(bytes) => bytes,
@@ -637,6 +645,11 @@ impl Worker {
         pending: PendingFavorite,
         result: Result<PathBuf, String>,
     ) {
+        // A later phone change or request replaced this download, so even its
+        // failure is stale. A reader who asked to play it is still answered.
+        if !self.pending_favorite_current(&pending) {
+            return;
+        }
         match result {
             Ok(path) => match std::fs::read(&path) {
                 Ok(bytes) => {
@@ -706,15 +719,59 @@ impl Worker {
     }
 
     /// Shows a favorite failure, which must never leave a silent favorite, and
-    /// lets go of the pending request it belongs to.
+    /// lets go of the pending request it belongs to. A phone favorite whose
+    /// sound failed still gets its picture back as the phone's own copy, and a
+    /// removal made meanwhile is not undone.
     fn favorite_failed(&mut self, pending: Option<&PendingFavorite>, error: &str) {
+        let restore = pending
+            .filter(|pending| self.pending_favorite_current(pending))
+            .map(|pending| pending.hash.clone())
+            .filter(|hash| {
+                self.archive
+                    .favorite_sticker(hash)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|known| known.favorite && known.pushed)
+            });
         if let Some(pending) = pending {
             self.forget_pending(pending);
+        }
+        if let Some(hash) = restore {
+            self.restore_favorite(&hash);
         }
         self.emit(Event::Error(
             crate::i18n::gettext(self.locale, "Could not add to favorites: {error}")
                 .replace("{error}", &redacted(error)),
         ));
+    }
+
+    /// Whether a phone favorite's picture may be restored here: it is not here
+    /// yet, no download will save it, and any sound a failed removal left is
+    /// gone. A sound that cannot go is reported and stops the restore.
+    fn favorite_restorable(&mut self, hash: &str) -> bool {
+        let dir = self.dirs.saved_sticker_dir();
+        if dir.join(format!("{hash}.webp")).exists() || self.favorite_pending.contains_key(hash) {
+            return false;
+        }
+        match super::super::sticker_store::remove_sound(&dir, hash) {
+            Ok(()) => true,
+            Err(error) => {
+                self.favorite_removal_failed(&format!("its sound could not be cleared: {error}"));
+                false
+            }
+        }
+    }
+
+    /// Puts a phone favorite's picture back, from a copy on this computer or
+    /// from the servers, through the queue.
+    fn restore_favorite(&mut self, hash: &str) {
+        if !self.favorite_restorable(hash) {
+            return;
+        }
+        if !self.copy_local_favorite(hash) {
+            self.sticker_pace.push(hash.to_owned());
+            self.pump_favorite_stickers();
+        }
     }
 
     /// Shows a failed removal, so a picture that stayed does not look removed.
@@ -925,36 +982,34 @@ impl Worker {
             }
             return;
         }
-        // A sound still downloading saves the picture and sound together.
-        let saved = self.dirs.saved_sticker_dir().join(format!("{hash}.webp"));
-        if saved.exists() || self.favorite_pending.contains_key(&hash) {
-            return;
-        }
-        // Retry a sound a failed removal may have left, so a restored silent
-        // picture cannot reuse it. Restoring waits until it is gone.
-        if let Err(error) =
-            super::super::sticker_store::remove_sound(&self.dirs.saved_sticker_dir(), &hash)
-        {
-            self.favorite_removal_failed(&format!("its sound could not be cleared: {error}"));
-            return;
-        }
-        // Through the queue: a snapshot of the phone's favorites replays
-        // every one of them here at once.
-        if !self.copy_local_favorite(&hash) {
-            self.sticker_pace.push(hash);
-            self.pump_favorite_stickers();
-        }
+        // A sound still downloading saves the picture and sound together, and
+        // a sound a failed removal left must not come back with it.
+        self.restore_favorite(&hash);
+    }
+
+    /// Whether the archive still has this sticker as a favorite, so work
+    /// queued before a removal stays off.
+    fn is_favorite(&self, hash: &str) -> bool {
+        self.archive
+            .favorite_sticker(hash)
+            .ok()
+            .flatten()
+            .is_some_and(|known| known.favorite)
     }
 
     /// Brings a favorite's file into the favorites folder: from a copy of the
     /// same sticker already on this computer, otherwise from the CDN.
     fn fetch_favorite(&mut self, hash: String) {
-        let dir = self.dirs.saved_sticker_dir();
-        let path = dir.join(format!("{hash}.webp"));
-        if path.exists() || self.favorite_fetches.contains(&hash) || self.copy_local_favorite(&hash)
+        // A removal while it waited in line must not bring the picture back.
+        if self.favorite_fetches.contains(&hash)
+            || !self.is_favorite(&hash)
+            || !self.favorite_restorable(&hash)
+            || self.copy_local_favorite(&hash)
         {
             return;
         }
+        let dir = self.dirs.saved_sticker_dir();
+        let path = dir.join(format!("{hash}.webp"));
         let Some(file_sha256) = digest_of_hash(&hash) else {
             return;
         };
@@ -1072,6 +1127,9 @@ impl Worker {
         // Copies already on this computer first; only the rest need the servers.
         let mut owed = Vec::new();
         for hash in missing {
+            if !self.favorite_restorable(&hash) {
+                continue;
+            }
             if !self.copy_local_favorite(&hash) && !self.favorite_recently_gone(&hash) {
                 owed.push(hash);
             }
@@ -2786,6 +2844,150 @@ mod tests {
         assert!(
             !saved_image.exists(),
             "a stale sound blocks restoring the picture"
+        );
+    }
+
+    /// The phone favorited it while its sound downloaded here and the sound
+    /// failed: the picture still comes back, as the phone's own copy.
+    #[test]
+    fn a_phone_favorite_keeps_its_picture_when_its_sound_fails() {
+        let (mut worker, root, events, _commands) = sticker_worker();
+        let chat = "a@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "A").expect("chat");
+        let image = sticker_bytes("a phone favorite whose sound fails");
+        let sound = b"never arrives".to_vec();
+        let (image_path, sound_path) =
+            receive_audio_sticker(&worker, root.path(), chat, "sound-1", 10, &image, &sound);
+        std::fs::remove_file(&sound_path).expect("never played");
+        let hash = crate::backend::sticker_store::content_hash(&image);
+        let requested_at = now_millis();
+        let pending = pending_favorite(&mut worker, image_path, &hash, requested_at);
+        let stamped = requested_at + 1_000;
+        worker.favorite_sticker_update(&phone_favorite(&image, true, stamped));
+        let pack = worker.packs_dir().join("Ducks");
+        std::fs::create_dir_all(&pack).expect("pack");
+        std::fs::write(pack.join(format!("{hash}.webp")), &image).expect("writes");
+
+        finish_favorite(
+            &mut worker,
+            chat,
+            "sound-1",
+            pending,
+            Err("gone".to_owned()),
+        );
+
+        let dir = worker.dirs.saved_sticker_dir();
+        assert!(
+            dir.join(format!("{hash}.webp")).exists(),
+            "the phone's picture comes back"
+        );
+        assert!(
+            !dir.join(format!("{hash}.audio")).exists(),
+            "without a sound"
+        );
+        assert!(
+            events.try_iter().any(
+                |event| matches!(event, Event::Error(text) if text.contains("Could not add to favorites"))
+            ),
+            "the failed sound is shown"
+        );
+        let known = worker
+            .archive
+            .favorite_sticker(&hash)
+            .expect("reads")
+            .expect("the phone's change is recorded");
+        assert!(known.favorite && known.pushed, "the phone already has it");
+        assert_eq!(
+            known.updated_at, stamped,
+            "no redundant sync of the phone's own change"
+        );
+        assert!(!worker.favorite_pending.contains_key(&hash));
+    }
+
+    /// A download replaced by a later change reports nothing, even its failure.
+    #[test]
+    fn a_superseded_sound_download_reports_nothing() {
+        let (mut worker, _root, events, _commands) = sticker_worker();
+        let chat = "a@s.whatsapp.net";
+        let image = sticker_bytes("replaced while downloading");
+        let hash = crate::backend::sticker_store::content_hash(&image);
+        let pending = pending_favorite(
+            &mut worker,
+            PathBuf::from("replaced.webp"),
+            &hash,
+            now_millis(),
+        );
+        worker.favorite_sticker_update(&phone_favorite(&image, false, now_millis() + 1_000));
+
+        finish_favorite(
+            &mut worker,
+            chat,
+            "sound-1",
+            pending,
+            Err("gone".to_owned()),
+        );
+
+        assert!(
+            !events
+                .try_iter()
+                .any(|event| matches!(event, Event::Error(_))),
+            "the stale failure is not shown"
+        );
+    }
+
+    /// The next connection restores a favorite whose picture never arrived,
+    /// after clearing the sound a failed removal left behind.
+    #[test]
+    fn a_reconnect_clears_a_stale_sound_before_restoring_a_favorite() {
+        let (mut worker, _root, _events, _commands) = sticker_worker();
+        let image = sticker_bytes("a favorite restored on the next connection");
+        let hash = crate::backend::sticker_store::content_hash(&image);
+        worker
+            .archive
+            .set_favorite_sticker(&hash, true, now_millis(), None, true)
+            .expect("the phone's favorite");
+        let dir = worker.dirs.saved_sticker_dir();
+        std::fs::create_dir_all(&dir).expect("dirs");
+        let stale = dir.join(format!("{hash}.audio"));
+        std::fs::write(&stale, b"stale").expect("writes");
+        let pack = worker.packs_dir().join("Ducks");
+        std::fs::create_dir_all(&pack).expect("pack");
+        std::fs::write(pack.join(format!("{hash}.webp")), &image).expect("writes");
+
+        worker.fetch_missing_favorites();
+
+        assert_eq!(
+            std::fs::read(dir.join(format!("{hash}.webp"))).ok(),
+            Some(image),
+            "the local copy becomes the favorite"
+        );
+        assert!(
+            !stale.exists(),
+            "the stale sound does not come back with it"
+        );
+    }
+
+    /// Work queued before the phone removed the favorite restores nothing.
+    #[test]
+    fn a_removal_while_a_favorite_waits_in_line_is_not_undone() {
+        let (mut worker, _root, _events, _commands) = sticker_worker();
+        let image = sticker_bytes("queued then removed");
+        let hash = crate::backend::sticker_store::content_hash(&image);
+        worker.favorite_sticker_update(&phone_favorite(&image, true, now_millis()));
+        worker.favorite_sticker_update(&phone_favorite(&image, false, now_millis() + 1_000));
+        let pack = worker.packs_dir().join("Ducks");
+        std::fs::create_dir_all(&pack).expect("pack");
+        std::fs::write(pack.join(format!("{hash}.webp")), &image).expect("writes");
+
+        worker.fetch_favorite(hash.clone());
+
+        assert!(
+            !worker
+                .dirs
+                .saved_sticker_dir()
+                .join(format!("{hash}.webp"))
+                .exists(),
+            "the removal stands"
         );
     }
 

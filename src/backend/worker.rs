@@ -11805,6 +11805,8 @@ impl Worker {
             // The download belongs to an account or request that is gone.
             return;
         };
+        // A privacy-id mapping learned while it transferred moved the message.
+        let chat = self.canonical_str(&chat);
         let result = result.and_then(|path| {
             let saved = self.archive.put_motion_path(&chat, &id, Some(&path));
             self.record_download(path, saved)
@@ -17209,6 +17211,54 @@ mod tests {
             context
         });
         assert_eq!(classify(&wrapped), None);
+    }
+
+    /// A clip that finishes after the chat's privacy id was mapped is filed
+    /// and announced under the number the chat moved to.
+    #[test]
+    fn a_finished_clip_is_filed_under_the_canonical_chat() {
+        let (mut worker, events, _, _) = super::receipt_tests::worker();
+        let chat = "200@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "Alice").unwrap();
+        let mut message = crate::archive::tests::message(chat, "clip", 10, false);
+        message.content = Content::Image {
+            caption: None,
+            media: media(None, None, None, None),
+            motion: Some(crate::model::Motion::default()),
+        };
+        worker.archive.insert_message(&message, None).unwrap();
+        worker.learn_lid("9", "200");
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("clip.mp4");
+        std::fs::write(&path, b"clip").unwrap();
+        worker.motion_downloads.insert(
+            ("9@lid".to_owned(), "clip".to_owned()),
+            MotionDownload {
+                playback: true,
+                favorite: None,
+            },
+        );
+
+        worker.motion_downloaded("9@lid".to_owned(), "clip".to_owned(), Ok(path.clone()));
+
+        let stored = worker.archive.message(chat, "clip").unwrap().unwrap();
+        let Content::Image {
+            motion: Some(motion),
+            ..
+        } = stored.content
+        else {
+            panic!("the photo keeps its clip");
+        };
+        assert_eq!(motion.path.as_deref(), Some(path.as_path()));
+        let announced = events
+            .try_iter()
+            .find_map(|event| match event {
+                Event::Motion { chat, result, .. } => Some((chat, result)),
+                _ => None,
+            })
+            .expect("the reader who asked to play it is answered");
+        assert_eq!(announced.0, chat);
+        assert!(announced.1.is_ok());
     }
 
     #[test]
