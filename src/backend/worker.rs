@@ -1392,6 +1392,7 @@ pub async fn run(
         recent_hashes: HashMap::new(),
         emoji_cache: HashMap::new(),
         favorite_fetches: HashSet::new(),
+        favorite_pending: HashMap::new(),
         sticker_pace: Default::default(),
         sticker_failed: HashSet::new(),
         sticker_download_failed: HashSet::new(),
@@ -2037,6 +2038,8 @@ struct Worker {
     emoji_cache: HashMap<PathBuf, EmojiStamp>,
     /// Favorite stickers being fetched from the phone's list, by hash.
     favorite_fetches: HashSet<String>,
+    /// Each sound a favorite is waiting for, by the picture's content hash.
+    favorite_pending: HashMap<String, Arc<()>>,
     /// Favorites waiting for their turn, and the pause the server asked for.
     sticker_pace: sticker_pace::Pace,
     /// Recent stickers whose download failed this session, not asked again.
@@ -5445,6 +5448,8 @@ impl Worker {
         self.presence_subscribed.clear();
         self.read_sync = ReadSync::default();
         self.favorite_chats = Default::default();
+        // Sounds still downloading belong to the account that just left.
+        self.favorite_pending.clear();
         self.poll_sending.clear();
         self.interactive_sending.clear();
         self.poll_history = Default::default();
@@ -13767,11 +13772,24 @@ fn spell_out_content(content: &mut Content, names: &[(String, String)]) {
     }
 }
 
+/// The body inside an audio sticker's wrapper, which carries its own context.
+fn audio_sticker_inner_mut(message: &mut wa::Message) -> Option<&mut wa::Message> {
+    message
+        .audio_sticker_message
+        .as_option_mut()?
+        .message
+        .as_option_mut()
+}
+
 fn apply_ephemeral_expiration(message: &mut wa::Message, expiration: Option<u32>) -> Option<u32> {
     let expiration = expiration.filter(|expiration| *expiration > 0)?;
-    message
-        .set_ephemeral_expiration(expiration)
-        .then_some(expiration)
+    // An audio sticker's body lives inside a future-proof wrapper, which the
+    // library's own setter does not reach.
+    let set = match audio_sticker_inner_mut(message) {
+        Some(inner) => inner.set_ephemeral_expiration(expiration),
+        None => message.set_ephemeral_expiration(expiration),
+    };
+    set.then_some(expiration)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -15826,14 +15844,17 @@ fn attach_quote(
     };
     // An audio sticker's body lives inside a future-proof wrapper, where the
     // quote must be attached.
-    if let Some(wrapper) = message.audio_sticker_message.as_option_mut()
-        && let Some(inner) = wrapper.message.as_option_mut()
-    {
-        if !inner.set_context_info(context) {
-            return Err("Could not attach the reply context".to_owned());
+    match audio_sticker_inner_mut(message) {
+        Some(inner) => {
+            if !inner.set_context_info(context) {
+                return Err("Could not attach the reply context".to_owned());
+            }
         }
-    } else if !message.set_context_info(context) {
-        return Err("Could not attach the reply context".to_owned());
+        None => {
+            if !message.set_context_info(context) {
+                return Err("Could not attach the reply context".to_owned());
+            }
+        }
     }
     Ok(Some(shown))
 }
@@ -22873,6 +22894,7 @@ mod receipt_tests {
             recent_hashes: HashMap::new(),
             emoji_cache: HashMap::new(),
             favorite_fetches: HashSet::new(),
+            favorite_pending: HashMap::new(),
             sticker_pace: Default::default(),
             sticker_failed: HashSet::new(),
             sticker_download_failed: HashSet::new(),

@@ -169,6 +169,11 @@ pub struct SendTurn {
 pub struct PendingFavorite {
     /// The picture the person favorited.
     pub source: PathBuf,
+    /// Its content hash, the identity of the favorite the download serves.
+    pub hash: String,
+    /// This request's claim on that favorite. A later change or request
+    /// replaces it, so a download that finishes late is discarded.
+    pub token: Arc<()>,
     pub mime: String,
     pub seconds: Option<u32>,
     /// When the person asked for the favorite, in Unix milliseconds.

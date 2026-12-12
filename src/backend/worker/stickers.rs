@@ -482,7 +482,7 @@ impl Worker {
     /// silent copy by mistake.
     pub(super) fn favorite_sticker(&mut self, path: &Path) {
         match self.archived_sticker_sound(path) {
-            Err(error) => self.favorite_failed(&error),
+            Err(error) => self.favorite_failed(None, &error),
             Ok(None) => self.save_favorite(path, None, None),
             Ok(Some(FavoriteSound::Saved(sound))) => self.save_favorite(path, Some(sound), None),
             Ok(Some(FavoriteSound::Download {
@@ -491,14 +491,26 @@ impl Worker {
                 mime,
                 seconds,
             })) => {
+                let hash = match std::fs::read(path) {
+                    Ok(bytes) => super::super::sticker_store::content_hash(&bytes),
+                    Err(error) => {
+                        self.favorite_failed(None, &error.to_string());
+                        return;
+                    }
+                };
+                let token = Arc::new(());
+                self.favorite_pending.insert(hash.clone(), token.clone());
                 let pending = PendingFavorite {
                     source: path.to_owned(),
+                    hash: hash.clone(),
+                    token,
                     mime,
                     seconds,
                     requested_at: now_millis(),
                 };
                 if let Err(error) = self.start_motion_download(chat, id, Some(pending)) {
-                    self.favorite_failed(&error);
+                    self.favorite_pending.remove(&hash);
+                    self.favorite_failed(None, &error);
                 }
             }
         }
@@ -516,8 +528,11 @@ impl Worker {
         if std::fs::remove_file(path).is_err() {
             return;
         }
-        if let Some(hash) = &hash {
-            super::super::sticker_store::remove_sound(&self.dirs.saved_sticker_dir(), hash);
+        if let Some(hash) = &hash
+            && let Err(error) =
+                super::super::sticker_store::remove_sound(&self.dirs.saved_sticker_dir(), hash)
+        {
+            log::warn!("could not remove a favorite's sound: {error}");
         }
         match hash {
             Some(hash) => self.favorite_changed_here(hash, false, now_millis()),
@@ -526,38 +541,33 @@ impl Worker {
     }
 
     /// Saves a sticker as a favorite, with its sound when it has one. A
-    /// pending favorite whose sound took a while gives way to any change made
-    /// at or after the request, such as a phone unfavorite.
+    /// pending favorite whose sound took a while gives way to any later
+    /// change, such as a phone unfavorite or a newer request.
     fn save_favorite(
         &mut self,
         path: &Path,
         sound: Option<super::super::sticker_store::SavedSound>,
-        requested_at: Option<i64>,
+        pending: Option<&PendingFavorite>,
     ) {
+        if let Some(pending) = pending
+            && !self.pending_favorite_current(pending)
+        {
+            return;
+        }
         let dir = self.dirs.saved_sticker_dir();
         let bytes = match std::fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) => {
-                self.favorite_failed(&error.to_string());
+                self.favorite_failed(pending, &error.to_string());
                 return;
             }
         };
         let hash = super::super::sticker_store::content_hash(&bytes);
-        if let Some(requested_at) = requested_at {
-            match self.archive.favorite_sticker(&hash) {
-                Ok(Some(known)) if known.updated_at >= requested_at => return,
-                Ok(_) => {}
-                Err(error) => {
-                    self.favorite_failed(&error.to_string());
-                    return;
-                }
-            }
-        }
         let existed = dir.join(format!("{hash}.webp")).exists();
         let hash = match super::super::sticker_store::save(&dir, path) {
             Ok(hash) => hash,
             Err(error) => {
-                self.favorite_failed(&error);
+                self.favorite_failed(pending, &error);
                 return;
             }
         };
@@ -569,14 +579,38 @@ impl Worker {
                     if !existed {
                         let _ = std::fs::remove_file(dir.join(format!("{hash}.webp")));
                     }
-                    self.favorite_failed(&error);
+                    self.favorite_failed(pending, &error);
                     return;
                 }
             }
             // An identical picture sent without a sound keeps none.
-            None => super::super::sticker_store::remove_sound(&dir, &hash),
+            None => {
+                if let Err(error) = super::super::sticker_store::remove_sound(&dir, &hash) {
+                    if !existed {
+                        let _ = std::fs::remove_file(dir.join(format!("{hash}.webp")));
+                    }
+                    self.favorite_failed(pending, &error);
+                    return;
+                }
+            }
         }
-        self.favorite_changed_here(hash, true, requested_at.unwrap_or_else(now_millis));
+        let at = pending.map_or_else(now_millis, |pending| pending.requested_at);
+        self.favorite_changed_here(hash, true, at);
+    }
+
+    /// Whether this download still serves the favorite, rather than one a
+    /// later phone update, local change or request has replaced.
+    fn pending_favorite_current(&self, pending: &PendingFavorite) -> bool {
+        self.favorite_pending
+            .get(&pending.hash)
+            .is_some_and(|token| Arc::ptr_eq(token, &pending.token))
+    }
+
+    /// Drops this download's claim, unless something newer replaced it.
+    fn forget_pending(&mut self, pending: &PendingFavorite) {
+        if self.pending_favorite_current(pending) {
+            self.favorite_pending.remove(&pending.hash);
+        }
     }
 
     /// A favorite's sound arrived: keep it with the picture and save.
@@ -591,20 +625,23 @@ impl Worker {
             Ok(path) => match std::fs::read(&path) {
                 Ok(bytes) => {
                     // Keep it playable in its chat too.
-                    let _ = self.archive.put_motion_path(&chat, &id, Some(&path));
-                    self.save_favorite(
-                        &pending.source,
-                        Some(super::super::sticker_store::SavedSound {
-                            bytes,
-                            mime: pending.mime,
-                            seconds: pending.seconds,
-                        }),
-                        Some(pending.requested_at),
-                    );
+                    if self
+                        .archive
+                        .put_motion_path(&chat, &id, Some(&path))
+                        .is_ok_and(|written| written)
+                    {
+                        self.emit_message(&chat, &id);
+                    }
+                    let sound = super::super::sticker_store::SavedSound {
+                        bytes,
+                        mime: pending.mime.clone(),
+                        seconds: pending.seconds,
+                    };
+                    self.save_favorite(&pending.source, Some(sound), Some(&pending));
                 }
-                Err(error) => self.favorite_failed(&error.to_string()),
+                Err(error) => self.favorite_failed(Some(&pending), &error.to_string()),
             },
-            Err(error) => self.favorite_failed(&error),
+            Err(error) => self.favorite_failed(Some(&pending), &error),
         }
     }
 
@@ -660,8 +697,12 @@ impl Worker {
         }
     }
 
-    /// Shows a favorite failure, which must never leave a silent favorite.
-    fn favorite_failed(&mut self, error: &str) {
+    /// Shows a favorite failure, which must never leave a silent favorite, and
+    /// lets go of the pending request it belongs to.
+    fn favorite_failed(&mut self, pending: Option<&PendingFavorite>, error: &str) {
+        if let Some(pending) = pending {
+            self.forget_pending(pending);
+        }
         self.emit(Event::Error(
             crate::i18n::gettext(self.locale, "Could not add to favorites: {error}")
                 .replace("{error}", &redacted(error)),
@@ -669,6 +710,7 @@ impl Worker {
     }
 
     fn favorite_changed_here(&mut self, hash: String, favorite: bool, at: i64) {
+        self.favorite_pending.remove(&hash);
         if let Err(error) = self
             .archive
             .set_favorite_sticker(&hash, favorite, at, None, false)
@@ -837,6 +879,8 @@ impl Worker {
             log::info!("kept a newer favorite sticker change made here over one from the {source}");
             return;
         }
+        // Its sound may still be downloading; that result must give way.
+        self.favorite_pending.remove(&hash);
         let at = if stamped > 0 { stamped } else { now_millis() };
         // Removing a favorite carries no references; keep the ones we know.
         let action = fetchable(&update.action).then(|| update.action.encode_to_vec());
@@ -853,7 +897,11 @@ impl Worker {
         if !favorite {
             let path = self.dirs.saved_sticker_dir().join(format!("{hash}.webp"));
             let removed = std::fs::remove_file(&path).is_ok();
-            super::super::sticker_store::remove_sound(&self.dirs.saved_sticker_dir(), &hash);
+            if let Err(error) =
+                super::super::sticker_store::remove_sound(&self.dirs.saved_sticker_dir(), &hash)
+            {
+                log::warn!("could not remove a favorite's sound: {error}");
+            }
             if removed {
                 self.emit_stickers();
             }
@@ -2239,6 +2287,42 @@ mod tests {
     }
 
     #[test]
+    fn a_silent_copy_that_cannot_drop_a_stale_sound_is_not_saved() {
+        let (mut worker, root, events, _commands) = sticker_worker();
+        let chat = "a@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "A").expect("chat");
+        let image = sticker_bytes("a silent copy whose stale sound cannot go");
+        let hash = crate::backend::sticker_store::content_hash(&image);
+        let dir = worker.dirs.saved_sticker_dir();
+        std::fs::create_dir_all(&dir).expect("dirs");
+        // A directory at the sound's path makes its removal fail whatever the user.
+        std::fs::create_dir(dir.join(format!("{hash}.audio"))).expect("dir");
+
+        let silent = root.path().join("silent.webp");
+        std::fs::write(&silent, &image).expect("writes");
+        worker.favorite_sticker(&silent);
+
+        assert!(
+            !dir.join(format!("{hash}.webp")).exists(),
+            "the picture written for it does not stay"
+        );
+        assert!(
+            worker
+                .archive
+                .favorite_sticker(&hash)
+                .expect("reads")
+                .is_none(),
+            "nothing is recorded"
+        );
+        assert!(
+            events.try_iter().any(
+                |event| matches!(event, Event::Error(text) if text.contains("Could not add to favorites"))
+            ),
+            "the failure is shown"
+        );
+    }
+
+    #[test]
     fn an_unplayed_sound_is_not_saved_silently() {
         let (mut worker, root, events, _commands) = sticker_worker();
         let chat = "a@s.whatsapp.net";
@@ -2265,7 +2349,7 @@ mod tests {
 
     #[test]
     fn a_pending_sound_completes_the_favorite() {
-        let (mut worker, root, _events, _commands) = sticker_worker();
+        let (mut worker, root, events, _commands) = sticker_worker();
         let chat = "a@s.whatsapp.net";
         worker.archive.ensure_chat(chat, "A").expect("chat");
         let image = sticker_bytes("a sound that arrives later");
@@ -2279,15 +2363,43 @@ mod tests {
         let dir = worker.dirs.saved_sticker_dir();
         assert!(!dir.join(format!("{hash}.webp")).exists());
         let requested_at = now_millis();
+        let token = Arc::new(());
+        worker.favorite_pending.insert(hash.clone(), token.clone());
 
         std::fs::write(&sound_path, &sound).expect("fetched");
         let pending = PendingFavorite {
             source: image_path,
+            hash: hash.clone(),
+            token,
             mime: "audio/ogg; codecs=opus".into(),
             seconds: Some(2),
             requested_at,
         };
-        worker.favorite_sound_downloaded(chat.into(), "sound-1".into(), pending, Ok(sound_path));
+        worker.favorite_sound_downloaded(
+            chat.into(),
+            "sound-1".into(),
+            pending,
+            Ok(sound_path.clone()),
+        );
+
+        let updated = events
+            .try_iter()
+            .find_map(|event| match event {
+                Event::MessageUpdated(message) => Some(message),
+                _ => None,
+            })
+            .expect("the chat's message updates with its cached sound");
+        let crate::model::Content::Sticker {
+            audio: Some(audio), ..
+        } = &updated.content
+        else {
+            panic!("the updated message is still the sticker");
+        };
+        assert_eq!(
+            audio.path.as_deref(),
+            Some(sound_path.as_path()),
+            "the transcript has the sound without a play"
+        );
 
         let saved = crate::backend::sticker_store::sound(&dir, &hash)
             .expect("reads")
@@ -2302,6 +2414,10 @@ mod tests {
         assert_eq!(
             known.updated_at, requested_at,
             "the change keeps the time the person asked"
+        );
+        assert!(
+            !worker.favorite_pending.contains_key(&hash),
+            "the completed request lets go"
         );
     }
 
@@ -2319,11 +2435,15 @@ mod tests {
 
         worker.favorite_sticker(&image_path);
         let requested_at = now_millis();
+        let token = Arc::new(());
+        worker.favorite_pending.insert(hash.clone(), token.clone());
         worker.favorite_sticker_update(&phone_favorite(&image, false, requested_at + 1_000));
 
         std::fs::write(&sound_path, &sound).expect("fetched");
         let pending = PendingFavorite {
             source: image_path,
+            hash: hash.clone(),
+            token,
             mime: "audio/ogg; codecs=opus".into(),
             seconds: Some(2),
             requested_at,
@@ -2334,6 +2454,52 @@ mod tests {
         assert!(
             !dir.join(format!("{hash}.webp")).exists(),
             "the late download does not bring the picture back"
+        );
+        assert!(!dir.join(format!("{hash}.audio")).exists(), "nor its sound");
+        let known = worker
+            .archive
+            .favorite_sticker(&hash)
+            .expect("reads")
+            .expect("the phone's change is recorded");
+        assert!(!known.favorite, "the phone's unfavorite stays");
+        assert!(known.pushed, "the phone made it");
+    }
+
+    /// The phone's clock may read earlier than ours. Its change arrives later
+    /// in the sync, so it still wins over a sound downloading here.
+    #[test]
+    fn a_phone_unfavorite_stamped_early_wins_over_a_pending_sound() {
+        let (mut worker, root, _events, _commands) = sticker_worker();
+        let chat = "a@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "A").expect("chat");
+        let image = sticker_bytes("a favorite removed with an early stamp");
+        let sound = b"the downloaded sound".to_vec();
+        let (image_path, sound_path) =
+            receive_audio_sticker(&worker, root.path(), chat, "sound-1", 10, &image, &sound);
+        std::fs::remove_file(&sound_path).expect("never played");
+        let hash = crate::backend::sticker_store::content_hash(&image);
+
+        worker.favorite_sticker(&image_path);
+        let requested_at = now_millis();
+        let token = Arc::new(());
+        worker.favorite_pending.insert(hash.clone(), token.clone());
+        worker.favorite_sticker_update(&phone_favorite(&image, false, requested_at - 1_000));
+
+        std::fs::write(&sound_path, &sound).expect("fetched");
+        let pending = PendingFavorite {
+            source: image_path,
+            hash: hash.clone(),
+            token,
+            mime: "audio/ogg; codecs=opus".into(),
+            seconds: Some(2),
+            requested_at,
+        };
+        worker.favorite_sound_downloaded(chat.into(), "sound-1".into(), pending, Ok(sound_path));
+
+        let dir = worker.dirs.saved_sticker_dir();
+        assert!(
+            !dir.join(format!("{hash}.webp")).exists(),
+            "the early stamp does not let the late download win"
         );
         assert!(!dir.join(format!("{hash}.audio")).exists(), "nor its sound");
         let known = worker
@@ -2411,19 +2577,20 @@ mod tests {
             mentions: Vec::new(),
         };
         attach_quote(&mut message, Some((context, quote))).expect("quote attached");
+        // The disappearing timer lands in the same inner message.
+        assert_eq!(
+            apply_ephemeral_expiration(&mut message, Some(86_400)),
+            Some(86_400)
+        );
         let sticker = message
             .audio_sticker_message
             .as_option()
             .and_then(|wrapper| wrapper.message.as_option())
             .and_then(|inner| inner.sticker_message.as_option())
             .expect("wrapped sticker");
-        assert_eq!(
-            sticker
-                .context_info
-                .as_option()
-                .and_then(|context| context.stanza_id.as_deref()),
-            Some("quoted")
-        );
+        let context = sticker.context_info.as_option().expect("wrapped context");
+        assert_eq!(context.stanza_id.as_deref(), Some("quoted"));
+        assert_eq!(context.expiration, Some(86_400));
     }
 
     #[test]
