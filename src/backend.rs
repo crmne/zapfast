@@ -1144,8 +1144,6 @@ pub enum Command {
     MotionDownloaded {
         chat: ChatId,
         id: String,
-        /// The favorite waiting for this sound, if it was not playback.
-        favorite: Option<PendingFavorite>,
         result: Result<PathBuf, String>,
     },
     /// Internal recent-sticker download result.

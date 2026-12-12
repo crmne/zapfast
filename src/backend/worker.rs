@@ -1410,6 +1410,7 @@ pub async fn run(
         stars_recovered,
         stars_recovering: false,
         downloads: HashSet::new(),
+        motion_downloads: HashMap::new(),
         status_downloads: HashSet::new(),
         read_sync: ReadSync::default(),
         favorite_chats: Default::default(),
@@ -1839,6 +1840,16 @@ struct PendingAvatar {
     force: bool,
 }
 
+/// A motion clip or audio-sticker sound downloading, with who waits for it,
+/// so playback and a favorite share one transfer.
+#[derive(Default)]
+struct MotionDownload {
+    /// Someone asked to play it, so its result is an `Event::Motion`.
+    playback: bool,
+    /// A favorite that needs the sound saved before it can be added.
+    favorite: Option<PendingFavorite>,
+}
+
 struct Worker {
     /// Cached files whose removal waits for the open archive batch to
     /// commit: should it roll back, their messages still point at them.
@@ -2078,6 +2089,8 @@ struct Worker {
     stars_recovering: bool,
     /// Active attachment downloads by chat, message id, and carousel card.
     downloads: HashSet<(ChatId, String, Option<usize>)>,
+    /// Motion clips and audio-sticker sounds downloading, by chat and message.
+    motion_downloads: HashMap<(ChatId, String), MotionDownload>,
     /// Status pictures downloading now, by status id.
     status_downloads: HashSet<String>,
     /// Serial forward in flight. The next send waits for the running one.
@@ -5450,6 +5463,7 @@ impl Worker {
         self.favorite_chats = Default::default();
         // Sounds still downloading belong to the account that just left.
         self.favorite_pending.clear();
+        self.motion_downloads.clear();
         self.poll_sending.clear();
         self.interactive_sending.clear();
         self.poll_history = Default::default();
@@ -10119,27 +10133,8 @@ impl Worker {
                 result,
             } => self.downloaded(chat, id, card, result),
             Command::DownloadMotion { chat, message } => self.download_motion(chat, message),
-            Command::MotionDownloaded {
-                chat,
-                id,
-                favorite,
-                result,
-            } => {
-                if let Some(pending) = favorite {
-                    self.favorite_sound_downloaded(chat, id, pending, result);
-                    return;
-                }
-                let result = result
-                    .and_then(|path| {
-                        let saved = self.archive.put_motion_path(&chat, &id, Some(&path));
-                        self.record_download(path, saved)
-                    })
-                    .map_err(|error| failure_text(self.locale, &error));
-                self.emit(Event::Motion {
-                    chat,
-                    message: id,
-                    result,
-                });
+            Command::MotionDownloaded { chat, id, result } => {
+                self.motion_downloaded(chat, id, result)
             }
             Command::AvatarFetched { id, full, path } => {
                 self.emit(Event::Avatar { id, full, path })
@@ -11793,7 +11788,7 @@ impl Worker {
     /// cache. It is fetched like any attachment: verified, under the size
     /// limit, and within the deadline.
     fn download_motion(&mut self, chat: ChatId, id: String) {
-        if let Err(error) = self.start_motion_download(chat.clone(), id.clone(), None) {
+        if let Err(error) = self.start_motion_download(chat.clone(), id.clone(), true, None) {
             self.emit(Event::Motion {
                 chat,
                 message: id,
@@ -11802,14 +11797,53 @@ impl Worker {
         }
     }
 
-    /// Starts the download, answering why it could not start so a favorite
-    /// waiting for the sound can show it.
+    /// Fulfils a finished transfer once: files it for the photo or sticker,
+    /// drops the file when its message is gone, then answers the favorite
+    /// waiting for it and the reader who asked to play it.
+    fn motion_downloaded(&mut self, chat: ChatId, id: String, result: Result<PathBuf, String>) {
+        let Some(download) = self.motion_downloads.remove(&(chat.clone(), id.clone())) else {
+            // The download belongs to an account or request that is gone.
+            return;
+        };
+        let result = result.and_then(|path| {
+            let saved = self.archive.put_motion_path(&chat, &id, Some(&path));
+            self.record_download(path, saved)
+        });
+        let result = result.map_err(|error| failure_text(self.locale, &error));
+        // A favorite-only download shows the cached sound without playing it.
+        if download.favorite.is_some() && !download.playback && result.is_ok() {
+            self.emit_message(&chat, &id);
+        }
+        if let Some(pending) = download.favorite {
+            self.favorite_sound_downloaded(pending, result.clone());
+        }
+        if download.playback {
+            self.emit(Event::Motion {
+                chat,
+                message: id,
+                result,
+            });
+        }
+    }
+
+    /// Starts the download, or joins the one already running for the same
+    /// message, answering why it could not start so a favorite waiting for
+    /// the sound can show it.
     fn start_motion_download(
         &mut self,
         chat: ChatId,
         id: String,
+        playback: bool,
         favorite: Option<PendingFavorite>,
     ) -> Result<(), String> {
+        let key = (chat.clone(), id.clone());
+        if let Some(download) = self.motion_downloads.get_mut(&key) {
+            download.playback |= playback;
+            if favorite.is_some() {
+                download.favorite = favorite;
+            }
+            return Ok(());
+        }
         let clip = self.archive.motion_clip(&chat, &id).ok().flatten();
         let video = clip
             .and_then(|raw| wa::Message::decode_from_slice(&raw).ok())
@@ -11863,6 +11897,8 @@ impl Worker {
         };
         let dir = self.dirs.media_cache_dir();
         let commands = self.commands.clone();
+        self.motion_downloads
+            .insert(key, MotionDownload { playback, favorite });
         tokio::spawn(async move {
             let path = media_path(&dir, &chat, &format!("{id}-{suffix}"), &mime, None);
             let result = with_attachment_deadline(attachment_deadline(size), async {
@@ -11898,12 +11934,7 @@ impl Worker {
                 download_attachment(&client, &audio, &dir, &path, ATTACHMENT_DOWNLOAD_LIMIT).await
             })
             .await;
-            let _ = commands.send(Command::MotionDownloaded {
-                chat,
-                id,
-                favorite,
-                result,
-            });
+            let _ = commands.send(Command::MotionDownloaded { chat, id, result });
         });
         Ok(())
     }
@@ -22912,6 +22943,7 @@ mod receipt_tests {
             stars_recovered: true,
             stars_recovering: false,
             downloads: HashSet::new(),
+            motion_downloads: HashMap::new(),
             status_downloads: HashSet::new(),
             read_sync: ReadSync::default(),
             favorite_chats: Default::default(),
@@ -30079,11 +30111,17 @@ mod saved_download_tests {
     async fn finish(worker: &mut Worker, target: Target, result: Result<PathBuf, String>) {
         let message = fixture(target);
         if target == Target::Motion {
+            worker.motion_downloads.insert(
+                (message.chat.clone(), message.id.clone()),
+                MotionDownload {
+                    playback: true,
+                    favorite: None,
+                },
+            );
             worker
                 .handle_command(Command::MotionDownloaded {
                     chat: message.chat,
                     id: message.id,
-                    favorite: None,
                     result,
                 })
                 .await;
