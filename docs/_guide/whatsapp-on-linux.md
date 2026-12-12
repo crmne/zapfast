@@ -32,16 +32,18 @@ Web and its Chromium processes. [See the measurements](/benchmarks/).
 
 ## Install it
 
-Every Linux package is on the [download page](/download/#linux). In short:
+Run this in a terminal:
 
-| Distribution | How |
-| --- | --- |
-| Arch, Manjaro, CachyOS, Omarchy | `yay -S zapfast-bin` from the AUR |
-| Fedora | `sudo dnf copr enable paolino/zapfast`, then `sudo dnf install zapfast` |
-| Debian, Ubuntu, Linux Mint, Pop!_OS | the `.deb` from the download page: `sudo apt install ./zapfast_*_amd64.deb` |
-| Other RPM distributions | the `.rpm` from the download page |
-| NixOS and Nix | `nix profile install github:crmne/zapfast`, or the Home Manager module |
-| Any distribution | the Flatpak bundle, or the AppImage |
+```sh
+curl -fsSL https://zapfast.rocks/install | sh
+```
+
+It adds Plenty's signed package repository to apt, dnf, zypper or pacman and
+installs ZapFast, so it updates with the rest of your system. It works on
+Debian, Ubuntu, Linux Mint, Pop!_OS, Fedora, openSUSE, Arch, Manjaro,
+CachyOS and Omarchy. If it doesn't work for you, the download page has
+[every other way to install](/download/#if-the-installer-doesnt-work): the
+AUR, Nix and Home Manager, Flatpak, the AppImage and more.
 
 Then open ZapFast and link it from your phone, under **Linked devices**,
 with the QR code or a code sent to your number. [Getting started](/getting-started/)
@@ -73,9 +75,8 @@ the way WhatsApp Web does.
 
 ### How do I use WhatsApp on Ubuntu?
 
-Download the `.deb` from the [download page](/download/#linux), install it
-with `sudo apt install ./zapfast_*_amd64.deb`, open ZapFast from your apps,
-and scan the QR code with your phone under **Linked devices**.
+Run `curl -fsSL https://zapfast.rocks/install | sh` in a terminal, open
+ZapFast from your apps, and scan the QR code with your phone under **Linked devices**.
 
 ### Does my phone need to stay on?
 
