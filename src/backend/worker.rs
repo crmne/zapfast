@@ -5590,8 +5590,7 @@ impl Worker {
                 // The receipt time is when the phone read, not the position
                 // it read through. A delayed receipt must leave newer messages.
                 let mut read = vec![chat.clone()];
-                let live_elsewhere =
-                    !receipt.offline && !self.syncing && !receipt.source.chat.is_status_broadcast();
+                let live_elsewhere = !receipt.offline && !receipt.source.chat.is_status_broadcast();
                 let mut elsewhere: Vec<(ChatId, Vec<String>, Option<i64>)> = Vec::new();
                 for id in &receipt.message_ids {
                     // A contact's broadcast-list message is filed in the chat
@@ -26684,6 +26683,22 @@ mod receipt_tests {
                 read_through: Some(200),
             } if chat == PEER && ids == &vec!["m2".to_owned()]
         )));
+
+        // Live receipts still cancel existing pending alerts during history sync.
+        worker.set_syncing(true);
+        worker.store_message(incoming("m_sync", 250), None, None);
+        while events.try_recv().is_ok() {}
+        worker.on_receipt(&receipt(PEER, &["m_sync"], ReceiptType::ReadSelf));
+        let emitted: Vec<_> = events.try_iter().collect();
+        assert!(emitted.iter().any(|event| matches!(
+            event,
+            Event::ReadElsewhere {
+                chat,
+                ids,
+                read_through: Some(250),
+            } if chat == PEER && ids == &vec!["m_sync".to_owned()]
+        )));
+        worker.set_syncing(false);
 
         let mut offline = receipt(PEER, &["m3"], ReceiptType::ReadSelf);
         offline.offline = true;
