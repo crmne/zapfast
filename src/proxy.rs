@@ -399,6 +399,7 @@ pub fn agent() -> ureq::Agent {
     }
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .proxy(ureq_proxy())
+        .tls_config(crate::tls::ureq_config())
         .build()
         .into();
     configured()

@@ -9186,6 +9186,7 @@ dependencies = [
  "symphonia",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tokio-websockets",
  "tray-icon",
  "unicode-bidi",
