@@ -3586,9 +3586,12 @@ impl App {
         let number_name = |name: &str| crate::model::is_number_only(name.trim_start_matches('~'));
         let unknown = crate::i18n::gettext(self.locale, "Unknown");
         let mut name = self.display_name_or(id, hint.filter(|name| !number_name(name)));
+        let mut original_number = None;
         if id != sender && (name == unknown || number_name(&name)) {
             let original = self.display_name(sender);
-            if original != unknown && !number_name(&original) {
+            if number_name(&original) {
+                original_number = Some(original);
+            } else if original != unknown {
                 name = original;
             }
         }
@@ -3606,6 +3609,7 @@ impl App {
                             hint,
                             Some(name.as_str()),
                             self.chat(id).map(|chat| chat.name.as_str()),
+                            original_number.as_deref(),
                         ]
                         .into_iter()
                         .flatten()
@@ -29226,6 +29230,38 @@ mod name_tests {
         );
         app.chats.push(Chat::new(cached.into(), old_mask.into()));
         assert_eq!(app.group_sender_labels(&chat, cached, None).name, old_mask);
+    }
+
+    #[test]
+    fn group_sender_keeps_an_older_privacy_id_mask_after_mapping() {
+        let mut app = app();
+        let sender = "900@lid";
+        let phone = "15550000009@s.whatsapp.net";
+        let mut chat = Chat::new("fixture@g.us".into(), "Group".into());
+        chat.group_settings = Some(crate::model::GroupSettings {
+            member_aliases: [(sender.into(), phone.into())].into(),
+            ..Default::default()
+        });
+        app.contacts.insert(
+            sender.into(),
+            Contact {
+                id: sender.into(),
+                full_name: None,
+                first_name: None,
+                push_name: Some("+1∙∙∙∙∙∙∙09".into()),
+                saved: false,
+            },
+        );
+        let label = app.group_sender_labels(&chat, sender, None);
+        assert_eq!(label.name, "+1∙∙∙∙∙∙∙09");
+        assert!(label.detail.is_none());
+
+        let newer_mask = "+15∙∙∙∙∙∙09";
+        app.chats.push(Chat::new(phone.into(), newer_mask.into()));
+        assert_eq!(
+            app.group_sender_labels(&chat, sender, None).name,
+            newer_mask
+        );
     }
 
     #[test]
