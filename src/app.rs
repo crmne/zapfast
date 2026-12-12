@@ -11005,11 +11005,22 @@ impl App {
                 if value == self.settings.proxy {
                     return;
                 }
-                if !value.is_empty()
-                    && let Err(error) = crate::proxy::checked(&value)
-                {
-                    self.toast_error(error);
-                    return;
+                if !value.is_empty() {
+                    let refused = match crate::proxy::Proxy::parse(&value) {
+                        Ok(proxy) if proxy.carries_downloads() => None,
+                        Ok(_) => Some(
+                            crate::i18n::gettext(
+                                self.locale,
+                                "This proxy address can't be used for downloads. Check the user name and password.",
+                            )
+                            .into_owned(),
+                        ),
+                        Err(error) => Some(error),
+                    };
+                    if let Some(error) = refused {
+                        self.toast_error(error);
+                        return;
+                    }
                 }
                 self.settings.proxy = value.clone();
                 self.mark_settings_dirty();

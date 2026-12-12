@@ -256,10 +256,12 @@ name or description, in the interface language or in English.
   expects), `socks5://host:port`, and `http://host:port`, each with an optional
   `user:password@`; a bare `host:port` is an HTTP proxy. Changing it reconnects
   at once. Empty uses `ALL_PROXY` or `HTTPS_PROXY` from the environment and
-  honors `NO_PROXY`. An address that cannot carry these requests makes ZapFast
-  refuse them rather than connect directly. A call's signaling goes through
-  the proxy, but its audio and video do not: they travel over UDP straight to
-  WhatsApp's call relays, which see this computer's address.
+  honors `NO_PROXY`. Downloads are refused, never sent directly, through an
+  address they cannot use, such as one whose password is not valid text. A
+  saved value that is not a proxy address at all is ignored. A call's
+  signaling goes through the proxy, but its audio and video do not: they
+  travel over UDP straight to WhatsApp's call relays, which see this
+  computer's address.
 - **GIPHY API key**: for GIF search, unless the build includes one. Set
   `ZAPFAST_GIPHY_KEY` at compile time to include a default key. The earlier
   `FASTSAPP_GIPHY_KEY` remains a fallback for existing builds.

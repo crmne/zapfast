@@ -115,6 +115,12 @@ impl Proxy {
         &self.url
     }
 
+    /// Whether every HTTP client here can use this address: parsing accepts
+    /// some they refuse, and saving one would block all downloads.
+    pub fn carries_downloads(&self) -> bool {
+        ureq_from(self).is_ok() && reqwest_from(self).is_ok()
+    }
+
     /// The URL without its password, for logs and Settings.
     pub fn redacted(&self) -> String {
         match (&self.auth, self.url.split_once('@')) {
@@ -322,29 +328,47 @@ fn bypassed(host: &str, no_proxy: &str) -> bool {
     })
 }
 
-pub(crate) fn from_env(host: &str) -> Option<Proxy> {
-    let no_proxy = std::env::var("NO_PROXY")
+/// The hosts the environment exempts from its proxy.
+fn env_no_proxy() -> String {
+    std::env::var("NO_PROXY")
         .or_else(|_| std::env::var("no_proxy"))
-        .unwrap_or_default();
-    if bypassed(host, &no_proxy) {
-        return None;
-    }
+        .unwrap_or_default()
+}
+
+/// The environment's proxy address as it is written there.
+fn env_value() -> Option<String> {
     ENV_VARS
         .iter()
         .filter_map(|name| std::env::var(name).ok())
         .find(|value| !value.trim().is_empty())
-        .and_then(|value| match Proxy::parse(&value) {
-            Ok(proxy) => Some(proxy),
-            Err(error) => {
-                log::warn!("ignoring the proxy environment variable: {error}");
-                None
-            }
-        })
+}
+
+pub(crate) fn from_env(host: &str) -> Option<Proxy> {
+    if bypassed(host, &env_no_proxy()) {
+        return None;
+    }
+    env_value().and_then(|value| match Proxy::parse(&value) {
+        Ok(proxy) => Some(proxy),
+        Err(error) => {
+            log::warn!("ignoring the proxy environment variable: {error}");
+            None
+        }
+    })
 }
 
 struct Configured {
     setting: String,
     agent: Option<ureq::Agent>,
+}
+
+impl Configured {
+    /// Keeps an agent built for `setting`, unless the setting changed while it
+    /// was being built: the old proxy, or its refusal, would outlive it.
+    fn keep(&mut self, setting: &str, agent: &ureq::Agent) {
+        if self.setting == setting {
+            self.agent = Some(agent.clone());
+        }
+    }
 }
 
 fn configured() -> &'static RwLock<Configured> {
@@ -398,50 +422,50 @@ fn reqwest_from(proxy: &Proxy) -> Result<reqwest::Proxy, String> {
 ///
 /// A proxy that parses can still be one ureq refuses, and going direct then
 /// would show this computer's address while the WhatsApp connection hides
-/// it. Takes the Settings proxy, the environment proxy the connection uses,
-/// and ureq's own reading of the environment as arguments, so tests need
-/// neither the process environment nor `configure`'s cache.
+/// it. `environment` is the address the connection would take from the
+/// environment, and `read` is ureq's own reading of it, which skips an address
+/// it cannot use for the next variable's, or for none. Both are arguments so
+/// tests need neither the process environment nor `configure`'s cache.
 fn chosen(
     settings: Option<&Proxy>,
-    environment: Option<&Proxy>,
-    from_env: Option<ureq::Proxy>,
+    environment: Option<&str>,
+    read: Option<ureq::Proxy>,
 ) -> Result<Option<ureq::Proxy>, String> {
     if let Some(settings) = settings {
         return ureq_from(settings).map(Some);
     }
-    match (from_env, environment) {
-        (Some(proxy), _) => Ok(Some(proxy)),
-        // The connection uses an environment proxy ureq skipped.
-        (None, Some(_)) => Err(UNUSABLE.to_owned()),
-        (None, None) => Ok(None),
+    if let Some(value) = environment
+        && Proxy::parse(value).is_ok()
+        && ureq::Proxy::new(value).is_err()
+    {
+        return Err(UNUSABLE.to_owned());
     }
+    Ok(read)
 }
 
 /// This process's inputs for [`chosen`].
+///
+/// `NO_PROXY` may exempt WhatsApp alone, so it does not decide whether other
+/// hosts may go direct. Only exempting every host leaves the environment's
+/// proxy out.
 fn choice() -> Result<Option<ureq::Proxy>, String> {
-    match from_settings() {
-        Some(settings) => chosen(Some(&settings), None, None),
-        None => {
-            let environment = for_whatsapp();
-            chosen(None, environment.as_ref(), ureq::Proxy::try_from_env())
-        }
-    }
+    let settings = from_settings();
+    let environment = env_value().filter(|_| !exempts_all(&env_no_proxy()));
+    chosen(
+        settings.as_ref(),
+        environment.as_deref(),
+        ureq::Proxy::try_from_env(),
+    )
+}
+
+/// Whether `NO_PROXY` exempts every host.
+fn exempts_all(no_proxy: &str) -> bool {
+    no_proxy.split(',').any(|entry| entry.trim() == "*")
 }
 
 /// Whether downloads are refused over the proxy in use.
 pub fn downloads_blocked() -> bool {
     choice().is_err()
-}
-
-/// A Settings value that downloads can use, or why not.
-///
-/// [`Proxy::parse`] accepts addresses ureq refuses, and saving one would
-/// leave the connection proxied while media went direct.
-pub fn checked(value: &str) -> Result<Proxy, String> {
-    let proxy = Proxy::parse(value)?;
-    ureq_from(&proxy)?;
-    reqwest_from(&proxy)?;
-    Ok(proxy)
 }
 
 /// Fails a request before any name lookup or connection.
@@ -478,14 +502,18 @@ pub(crate) fn agent_from(
 /// A shared HTTP agent for downloads. A proxy it cannot use fails every
 /// request instead.
 pub fn agent() -> ureq::Agent {
-    if let Some(agent) = &configured().read().unwrap_or_else(|e| e.into_inner()).agent {
-        return agent.clone();
-    }
+    let setting = {
+        let configured = configured().read().unwrap_or_else(|e| e.into_inner());
+        if let Some(agent) = &configured.agent {
+            return agent.clone();
+        }
+        configured.setting.clone()
+    };
     let agent = agent_from(ureq::Agent::config_builder());
     configured()
         .write()
         .unwrap_or_else(|e| e.into_inner())
-        .agent = Some(agent.clone());
+        .keep(&setting, &agent);
     agent
 }
 
@@ -585,7 +613,7 @@ mod tests {
         let error = chosen(Some(&proxy), None, None).unwrap_err();
         assert_eq!(error, UNUSABLE);
         assert!(!error.contains("aladdin") && !error.contains("s3cret"));
-        assert!(checked(value).is_err(), "Settings refuses it too");
+        assert!(!proxy.carries_downloads(), "Settings refuses it too");
     }
 
     #[test]
@@ -624,21 +652,43 @@ mod tests {
                 chosen(Some(&proxy), None, None).unwrap().is_some(),
                 "{value}"
             );
-            assert!(checked(value).is_ok(), "{value}");
+            assert!(proxy.carries_downloads(), "{value}");
         }
     }
 
     #[test]
     fn an_environment_proxy_ureq_skips_is_refused() {
-        let proxy = Proxy::parse("socks5h://aladdin:s3cret%FF@127.0.0.1:9050").unwrap();
-        assert!(chosen(None, Some(&proxy), None).is_err());
-        let from_env = ureq::Proxy::new("http://127.0.0.1:3128").unwrap();
-        assert!(
-            chosen(None, Some(&proxy), Some(from_env))
-                .unwrap()
-                .is_some(),
-            "ureq's own reading of the environment is taken as it is"
+        let unusable = Some("socks5h://aladdin:s3cret%FF@127.0.0.1:9050");
+        assert!(chosen(None, unusable, None).is_err());
+        // ureq goes on to the next variable, a proxy the connection does not
+        // use.
+        let next = ureq::Proxy::new("http://127.0.0.1:3128").unwrap();
+        assert!(chosen(None, unusable, Some(next.clone())).is_err());
+        assert_eq!(
+            chosen(None, Some("http://127.0.0.1:3128"), Some(next.clone())).unwrap(),
+            Some(next)
         );
+    }
+
+    #[test]
+    fn only_exempting_every_host_leaves_the_environment_proxy_out() {
+        assert!(exempts_all("localhost, *"));
+        assert!(!exempts_all("web.whatsapp.com"));
+        assert!(!exempts_all("*.whatsapp.com"));
+        assert!(!exempts_all(""));
+    }
+
+    #[test]
+    fn an_agent_for_an_old_setting_is_not_kept() {
+        let mut configured = Configured {
+            setting: "http://127.0.0.1:3128".to_owned(),
+            agent: None,
+        };
+        let refusing = guarded(ureq::Agent::config_builder(), Err(UNUSABLE.to_owned()));
+        configured.keep("socks5h://aladdin:s3cret%FF@127.0.0.1:9050", &refusing);
+        assert!(configured.agent.is_none());
+        configured.keep("http://127.0.0.1:3128", &refusing);
+        assert!(configured.agent.is_some());
     }
 
     #[test]
