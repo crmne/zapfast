@@ -37,6 +37,8 @@ pub struct Text {
     placements: Vec<String>,
     /// Character ranges linked to web addresses.
     pub links: Vec<(Range<usize>, String)>,
+    /// Character ranges linked to a person's mention token.
+    pub mentions: Vec<(Range<usize>, String)>,
     /// Whether the message is emoji-only and should use a larger size.
     pub big: bool,
     accessible_text: String,
@@ -65,7 +67,7 @@ struct Span {
     strike: bool,
     mono: bool,
     link: Option<String>,
-    mention: bool,
+    mention: Option<String>,
     /// Paints a quoted line's bar and indent.
     quote: bool,
 }
@@ -180,18 +182,19 @@ fn prepare(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) -> Pr
     let mut job = LayoutJob::default();
     let mut placements = Vec::new();
     let mut links = Vec::new();
+    let mut mention_ranges = Vec::new();
     let mut characters = 0;
     for span in parse(text, mentions) {
         let font_id = if span.mono {
             FontId::monospace(size * 0.95)
-        } else if span.bold || span.mention {
+        } else if span.bold || span.mention.is_some() {
             theme::bold(size)
         } else {
             theme::regular(size)
         };
         let color = if span.link.is_some() {
             style.link
-        } else if span.mention {
+        } else if span.mention.is_some() {
             style.mention
         } else if span.quote && span.text.starts_with('▎') {
             style.secondary
@@ -219,6 +222,11 @@ fn prepare(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) -> Pr
         if let Some(url) = span.link {
             links.push((before..after, url));
         }
+        if let Some(user) = span.mention
+            && user != crate::mentions::ALL_USER
+        {
+            mention_ranges.push((before..after, user));
+        }
         characters = after;
     }
     if job.text.is_empty() {
@@ -232,6 +240,7 @@ fn prepare(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) -> Pr
         job,
         placements,
         links,
+        mentions: mention_ranges,
         big,
         accessible_text: plain(text, mentions),
     }
@@ -636,7 +645,7 @@ fn link_and_mention(span: Span, mentions: &[Mention]) -> Vec<Span> {
                 push_plain(&mut out, &span, &text[plain_start..i]);
                 out.push(Span {
                     text: format!("@{}", mention.name),
-                    mention: true,
+                    mention: Some(mention.user.clone()),
                     quote: span.quote,
                     ..Default::default()
                 });
@@ -732,7 +741,7 @@ fn push_plain(out: &mut Vec<Span>, template: &Span, text: &str) {
         out.push(Span {
             text: text.to_owned(),
             link: None,
-            mention: false,
+            mention: None,
             ..template.clone()
         });
     }
@@ -1489,7 +1498,10 @@ mod tests {
             name: "+49 176 31141665".into(),
         }];
         let spans = parse("20:00 @174057861464188 (no pronouns)", &mentions);
-        let mention = spans.iter().find(|span| span.mention).expect("mention");
+        let mention = spans
+            .iter()
+            .find(|span| span.mention.is_some())
+            .expect("mention");
         assert_eq!(mention.text, "@+49 176 31141665");
         assert_eq!(
             plain("hi @174057861464188", &mentions),
@@ -1505,17 +1517,20 @@ mod tests {
             name: "all".into(),
         }];
         let spans = parse("heading over @all tonight", &everyone);
-        let mention = spans.iter().find(|span| span.mention).expect("mention");
+        let mention = spans
+            .iter()
+            .find(|span| span.mention.is_some())
+            .expect("mention");
         assert_eq!(mention.text, "@all");
         assert!(
             parse("heading over @all tonight", &[])
                 .iter()
-                .all(|span| !span.mention)
+                .all(|span| span.mention.is_none())
         );
         assert!(
             parse("mail@all.com and @alligator", &everyone)
                 .iter()
-                .all(|span| !span.mention)
+                .all(|span| span.mention.is_none())
         );
         assert_eq!(plain("ping @all", &everyone), "ping @all");
     }
