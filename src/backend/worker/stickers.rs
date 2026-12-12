@@ -165,6 +165,13 @@ pub(super) const FAVORITES_RECOVERED: &str = "favorite_stickers_recovered_v1";
 /// from before ZapFast followed it consumed it, so it needs the same replay.
 pub(super) const UNARCHIVE_SETTING_RECOVERED: &str = "unarchive_setting_recovered_v1";
 
+/// A staging file for a favorite's download, in its folder, closed so the
+/// download can replace it by rename. Creates the folder on a first sync.
+fn staged_favorite(dir: &Path) -> std::io::Result<tempfile::TempPath> {
+    std::fs::create_dir_all(dir)?;
+    tempfile::NamedTempFile::new_in(dir).map(tempfile::NamedTempFile::into_temp_path)
+}
+
 /// A favorite sticker the phone told us about, fetched by its references.
 /// The filehash is the plaintext SHA-256, which an unencrypted sticker (one
 /// the phone has no media key for) needs to be fetched at all.
@@ -540,12 +547,16 @@ impl Worker {
             super::super::sticker_store::remove_sound(&self.dirs.saved_sticker_dir(), &hash)
         {
             // Put the picture back unless another file took its name, so the
-            // favorite stays whole instead of silent.
-            let restore = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)
-                .and_then(|mut file| std::io::Write::write_all(&mut file, &bytes));
+            // favorite stays whole instead of silent. It is staged beside the
+            // favorites first, so a failed write never leaves half a picture.
+            let restore = tempfile::NamedTempFile::new_in(self.dirs.saved_sticker_dir()).and_then(
+                |mut file| {
+                    std::io::Write::write_all(&mut file, &bytes)?;
+                    file.persist_noclobber(path)
+                        .map(|_| ())
+                        .map_err(|error| error.error)
+                },
+            );
             self.favorite_removal_failed(&match restore {
                 Ok(()) => format!("its sound could not be removed: {error}"),
                 Err(restore) => format!(
@@ -1001,7 +1012,7 @@ impl Worker {
     /// same sticker already on this computer, otherwise from the CDN.
     fn fetch_favorite(&mut self, hash: String) {
         // A removal while it waited in line must not bring the picture back.
-        if self.favorite_fetches.contains(&hash)
+        if self.favorite_fetches.contains_key(&hash)
             || !self.is_favorite(&hash)
             || !self.favorite_restorable(&hash)
             || self.copy_local_favorite(&hash)
@@ -1009,7 +1020,6 @@ impl Worker {
             return;
         }
         let dir = self.dirs.saved_sticker_dir();
-        let path = dir.join(format!("{hash}.webp"));
         let Some(file_sha256) = digest_of_hash(&hash) else {
             return;
         };
@@ -1039,20 +1049,47 @@ impl Worker {
             log::info!("a favorite sticker will be fetched once connected");
             return;
         };
-        self.favorite_fetches.insert(hash.clone());
+        // The bytes land beside the favorite, never on its final name, so a
+        // removal during the transfer cannot bring the picture back.
+        let staging = match staged_favorite(&dir) {
+            Ok(staging) => staging,
+            Err(error) => {
+                log::warn!("could not fetch a favorite sticker: {error}");
+                return;
+            }
+        };
+        let staging_path = staging.to_path_buf();
+        let session = self.star_session;
+        let key = hash.clone();
         let commands = self.commands.clone();
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let mut result = Err("no download references".to_owned());
             for download in &candidates {
-                result =
-                    download_attachment(&client, download, &dir, &path, ATTACHMENT_DOWNLOAD_LIMIT)
-                        .await;
+                result = download_attachment(
+                    &client,
+                    download,
+                    &dir,
+                    &staging_path,
+                    ATTACHMENT_DOWNLOAD_LIMIT,
+                )
+                .await;
                 if result.is_ok() {
                     break;
                 }
             }
-            let _ = commands.send(Command::FavoriteFetched { hash, result });
+            let _ = commands.send(Command::FavoriteFetched {
+                hash,
+                session,
+                result,
+            });
         });
+        self.favorite_fetches.insert(
+            key,
+            FavoriteFetch {
+                staging,
+                task: Some(task),
+            },
+        );
     }
 
     /// Saves a favorite from a copy of the same sticker already on this
@@ -1174,20 +1211,49 @@ impl Worker {
             })
     }
 
-    /// Keeps a fetched favorite only when it is the sticker the phone named.
-    pub(super) fn favorite_fetched(&mut self, hash: &str, result: Result<PathBuf, String>) {
-        self.favorite_fetches.remove(hash);
+    /// Keeps a fetched favorite only when it is the sticker the phone named and
+    /// is still wanted, publishing it under its final name.
+    pub(super) fn favorite_fetched(
+        &mut self,
+        hash: &str,
+        session: u64,
+        result: Result<PathBuf, String>,
+    ) {
+        // A transfer from the account that left must not touch the next
+        // account's transfer for the same sticker.
+        if self.star_session != session {
+            return;
+        }
+        let Some(fetch) = self.favorite_fetches.remove(hash) else {
+            return;
+        };
         match result {
             Ok(path) => {
                 let matches = std::fs::read(&path)
                     .is_ok_and(|bytes| super::super::sticker_store::content_hash(&bytes) == hash);
-                if matches {
-                    log::info!("favorite sticker fetched from the phone");
-                } else {
+                if !matches {
                     log::warn!("a favorite sticker did not match its hash");
-                    let _ = std::fs::remove_file(&path);
+                    return;
                 }
-                self.emit_stickers();
+                // The phone may have removed it while it downloaded.
+                if !self.is_favorite(hash) {
+                    log::info!("a removed favorite sticker is not kept");
+                    return;
+                }
+                let target = self.dirs.saved_sticker_dir().join(format!("{hash}.webp"));
+                match fetch.staging.persist_noclobber(&target) {
+                    Ok(_) => {
+                        log::info!("favorite sticker fetched from the phone");
+                        self.emit_stickers();
+                    }
+                    Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        self.emit_stickers();
+                    }
+                    Err(error) => log::warn!(
+                        "could not save a fetched favorite sticker: {}",
+                        redacted(&error.error.to_string())
+                    ),
+                }
             }
             Err(error) if super::sticker_pace::rate_limited(&error) => {
                 log::warn!("favorite sticker downloads paused: the server asked to slow down");
@@ -1585,6 +1651,22 @@ mod tests {
                 _ => None,
             })
             .last()
+    }
+
+    /// Starts a favorite fetch as the worker does, without a connection: its
+    /// bytes wait in a staging file in the favorites folder.
+    fn fetching(worker: &mut Worker, hash: &str) -> PathBuf {
+        let dir = worker.dirs.saved_sticker_dir();
+        let staging = staged_favorite(&dir).expect("staging");
+        let path = staging.to_path_buf();
+        worker.favorite_fetches.insert(
+            hash.to_owned(),
+            FavoriteFetch {
+                staging,
+                task: None,
+            },
+        );
+        path
     }
 
     #[tokio::test]
@@ -2001,6 +2083,39 @@ mod tests {
         assert!(worker.sticker_download_failed.is_empty());
     }
 
+    /// Sounds and favorites still transferring are cancelled with the account
+    /// they belong to, never left to land in the next one.
+    #[tokio::test]
+    async fn logging_out_cancels_sound_and_favorite_downloads() {
+        let (mut worker, _root, _events, _commands) = sticker_worker();
+        let chat = "a@s.whatsapp.net";
+        worker.motion_downloads.insert(
+            (chat.to_owned(), "sound-1".to_owned()),
+            MotionDownload {
+                playback: true,
+                favorite: None,
+                task: Some(tokio::spawn(std::future::pending::<()>())),
+            },
+        );
+        let staging = fetching(&mut worker, "abcd");
+        worker
+            .favorite_fetches
+            .get_mut("abcd")
+            .expect("inserted")
+            .task = Some(tokio::spawn(std::future::pending::<()>()));
+
+        tokio::time::timeout(std::time::Duration::from_secs(10), worker.on_logged_out())
+            .await
+            .expect("logout cancels the transfers instead of waiting on them");
+
+        assert!(worker.motion_downloads.is_empty());
+        assert!(worker.favorite_fetches.is_empty());
+        assert!(
+            !staging.exists(),
+            "the staged favorite leaves with the account"
+        );
+    }
+
     /// Archives a sticker someone sent in `chat`, with its file on disk.
     fn receive_sticker(
         worker: &Worker,
@@ -2143,7 +2258,13 @@ mod tests {
         let bytes = sticker_bytes("not on this computer yet");
         let hash = crate::backend::sticker_store::content_hash(&bytes);
         worker.favorite_sticker_update(&phone_favorite(&bytes, true, now_millis()));
-        worker.favorite_fetched(&hash, Err("HTTP 410 https://mmg.example/v/x".to_owned()));
+        fetching(&mut worker, &hash);
+        let session = worker.star_session;
+        worker.favorite_fetched(
+            &hash,
+            session,
+            Err("HTTP 410 https://mmg.example/v/x".to_owned()),
+        );
         assert_eq!(
             worker
                 .archive
@@ -2183,8 +2304,11 @@ mod tests {
                 crate::backend::sticker_store::content_hash(&bytes)
             })
             .collect();
+        fetching(&mut worker, &hashes[0]);
+        let session = worker.star_session;
         worker.favorite_fetched(
             &hashes[0],
+            session,
             Err("Download media not found/expired with status: 410".to_owned()),
         );
         worker.sticker_pace = Default::default();
@@ -2470,9 +2594,11 @@ mod tests {
             MotionDownload {
                 playback: false,
                 favorite: Some(pending),
+                task: None,
             },
         );
-        worker.motion_downloaded(chat.into(), id.into(), result);
+        let session = worker.star_session;
+        worker.motion_downloaded(chat.into(), id.into(), session, result);
     }
 
     #[test]
@@ -2647,6 +2773,7 @@ mod tests {
             MotionDownload {
                 playback: true,
                 favorite: None,
+                task: None,
             },
         );
         let pending = pending_favorite(&mut worker, PathBuf::from("a.webp"), "aa", 1);
@@ -2661,6 +2788,7 @@ mod tests {
             MotionDownload {
                 playback: false,
                 favorite: Some(pending),
+                task: None,
             },
         );
         worker
@@ -2967,13 +3095,18 @@ mod tests {
         );
     }
 
-    /// Work queued before the phone removed the favorite restores nothing.
+    /// Work queued before the phone removed the favorite restores nothing,
+    /// and a fetch that was already on its way is dropped when it lands.
     #[test]
     fn a_removal_while_a_favorite_waits_in_line_is_not_undone() {
         let (mut worker, _root, _events, _commands) = sticker_worker();
         let image = sticker_bytes("queued then removed");
         let hash = crate::backend::sticker_store::content_hash(&image);
         worker.favorite_sticker_update(&phone_favorite(&image, true, now_millis()));
+        // The fetch is already on its way when the phone removes it.
+        let staging = fetching(&mut worker, &hash);
+        std::fs::write(&staging, &image).expect("staged");
+        let session = worker.star_session;
         worker.favorite_sticker_update(&phone_favorite(&image, false, now_millis() + 1_000));
         let pack = worker.packs_dir().join("Ducks");
         std::fs::create_dir_all(&pack).expect("pack");
@@ -2981,13 +3114,43 @@ mod tests {
 
         worker.fetch_favorite(hash.clone());
 
+        let saved = worker.dirs.saved_sticker_dir().join(format!("{hash}.webp"));
+        assert!(!saved.exists(), "the removal stands");
+
+        // Its bytes arrive after the removal: they are dropped, not published.
+        worker.favorite_fetched(&hash, session, Ok(staging.clone()));
         assert!(
-            !worker
-                .dirs
-                .saved_sticker_dir()
-                .join(format!("{hash}.webp"))
-                .exists(),
-            "the removal stands"
+            !saved.exists(),
+            "the late fetch does not bring the picture back"
+        );
+        assert!(!staging.exists(), "and leaves no staging file");
+    }
+
+    /// A first sync has no favorites folder yet: the fetch creates it, the
+    /// download publishes onto the staging name by rename, and the bytes land
+    /// under the favorite's final name.
+    #[tokio::test]
+    async fn a_first_sync_creates_the_folder_and_keeps_the_favorite() {
+        let (mut worker, _root, _events, _commands) = sticker_worker();
+        let image = sticker_bytes("first sync favorite");
+        let hash = crate::backend::sticker_store::content_hash(&image);
+        worker.favorite_sticker_update(&phone_favorite(&image, true, now_millis()));
+        let dir = worker.dirs.saved_sticker_dir();
+        assert!(!dir.exists(), "the folder is absent on a first sync");
+
+        let staging = fetching(&mut worker, &hash);
+        let downloaded = dir.join("downloaded.webp");
+        std::fs::write(&downloaded, &image).expect("downloads");
+        super::super::publish_attachment(&downloaded, &staging)
+            .await
+            .expect("publishes onto the staging name");
+        let session = worker.star_session;
+        worker.favorite_fetched(&hash, session, Ok(staging));
+
+        assert_eq!(
+            std::fs::read(dir.join(format!("{hash}.webp"))).ok(),
+            Some(image),
+            "the favorite is kept under its final name"
         );
     }
 

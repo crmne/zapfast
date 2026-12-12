@@ -1391,7 +1391,7 @@ pub async fn run(
         sticker_downloads: HashSet::new(),
         recent_hashes: HashMap::new(),
         emoji_cache: HashMap::new(),
-        favorite_fetches: HashSet::new(),
+        favorite_fetches: HashMap::new(),
         favorite_pending: HashMap::new(),
         sticker_pace: Default::default(),
         sticker_failed: HashSet::new(),
@@ -1848,6 +1848,19 @@ struct MotionDownload {
     playback: bool,
     /// A favorite that needs the sound saved before it can be added.
     favorite: Option<PendingFavorite>,
+    /// The transfer itself, cancelled with the account it belongs to.
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// A favorite's file downloading into the favorites folder. The verified bytes
+/// wait in `staging`, off its final name, until it is known the favorite is
+/// still wanted.
+struct FavoriteFetch {
+    /// Dropping it without publishing removes the staged file. Closed, so the
+    /// download can publish onto this name by rename.
+    staging: tempfile::TempPath,
+    /// The transfer itself, cancelled with the account it belongs to.
+    task: Option<tokio::task::JoinHandle<()>>,
 }
 
 struct Worker {
@@ -2048,7 +2061,7 @@ struct Worker {
     /// Sticker emojis by file, with the size and time they were read at.
     emoji_cache: HashMap<PathBuf, EmojiStamp>,
     /// Favorite stickers being fetched from the phone's list, by hash.
-    favorite_fetches: HashSet<String>,
+    favorite_fetches: HashMap<String, FavoriteFetch>,
     /// Each sound a favorite is waiting for, by the picture's content hash.
     favorite_pending: HashMap<String, Arc<()>>,
     /// Favorites waiting for their turn, and the pause the server asked for.
@@ -5461,9 +5474,22 @@ impl Worker {
         self.presence_subscribed.clear();
         self.read_sync = ReadSync::default();
         self.favorite_chats = Default::default();
-        // Sounds still downloading belong to the account that just left.
+        // Sounds and favorites still downloading belong to the account that
+        // just left: stop them before their folders are purged, so none
+        // recreates a file afterwards or answers for the next account.
         self.favorite_pending.clear();
-        self.motion_downloads.clear();
+        for (_, fetch) in self.favorite_fetches.drain() {
+            if let Some(task) = fetch.task {
+                task.abort();
+                let _ = task.await;
+            }
+        }
+        for (_, download) in self.motion_downloads.drain() {
+            if let Some(task) = download.task {
+                task.abort();
+                let _ = task.await;
+            }
+        }
         self.poll_sending.clear();
         self.interactive_sending.clear();
         self.poll_history = Default::default();
@@ -8609,7 +8635,11 @@ impl Worker {
                 result,
             } => self.favorite_pushed(&hash, updated_at, result),
             Command::FavoritesPushed => self.favorites_pushed(),
-            Command::FavoriteFetched { hash, result } => self.favorite_fetched(&hash, result),
+            Command::FavoriteFetched {
+                hash,
+                session,
+                result,
+            } => self.favorite_fetched(&hash, session, result),
             Command::FavoritesRecovered { complete } => self.favorites_recovered(complete),
             Command::FirstNamesRecovered { complete } => self.first_names_recovered(complete),
             Command::BotNames {
@@ -10133,9 +10163,12 @@ impl Worker {
                 result,
             } => self.downloaded(chat, id, card, result),
             Command::DownloadMotion { chat, message } => self.download_motion(chat, message),
-            Command::MotionDownloaded { chat, id, result } => {
-                self.motion_downloaded(chat, id, result)
-            }
+            Command::MotionDownloaded {
+                chat,
+                id,
+                session,
+                result,
+            } => self.motion_downloaded(chat, id, session, result),
             Command::AvatarFetched { id, full, path } => {
                 self.emit(Event::Avatar { id, full, path })
             }
@@ -11800,7 +11833,18 @@ impl Worker {
     /// Fulfils a finished transfer once: files it for the photo or sticker,
     /// drops the file when its message is gone, then answers the favorite
     /// waiting for it and the reader who asked to play it.
-    fn motion_downloaded(&mut self, chat: ChatId, id: String, result: Result<PathBuf, String>) {
+    fn motion_downloaded(
+        &mut self,
+        chat: ChatId,
+        id: String,
+        session: u64,
+        result: Result<PathBuf, String>,
+    ) {
+        // A transfer from the account that left must not touch the next
+        // account's transfer for the same message.
+        if self.star_session != session {
+            return;
+        }
         let Some(download) = self.motion_downloads.remove(&(chat.clone(), id.clone())) else {
             // The download belongs to an account or request that is gone.
             return;
@@ -11899,9 +11943,8 @@ impl Worker {
         };
         let dir = self.dirs.media_cache_dir();
         let commands = self.commands.clone();
-        self.motion_downloads
-            .insert(key, MotionDownload { playback, favorite });
-        tokio::spawn(async move {
+        let session = self.star_session;
+        let task = tokio::spawn(async move {
             let path = media_path(&dir, &chat, &format!("{id}-{suffix}"), &mime, None);
             let result = with_attachment_deadline(attachment_deadline(size), async {
                 let error = match download_attachment(
@@ -11936,8 +11979,21 @@ impl Worker {
                 download_attachment(&client, &audio, &dir, &path, ATTACHMENT_DOWNLOAD_LIMIT).await
             })
             .await;
-            let _ = commands.send(Command::MotionDownloaded { chat, id, result });
+            let _ = commands.send(Command::MotionDownloaded {
+                chat,
+                id,
+                session,
+                result,
+            });
         });
+        self.motion_downloads.insert(
+            key,
+            MotionDownload {
+                playback,
+                favorite,
+                task: Some(task),
+            },
+        );
         Ok(())
     }
 
@@ -17236,10 +17292,17 @@ mod tests {
             MotionDownload {
                 playback: true,
                 favorite: None,
+                task: None,
             },
         );
 
-        worker.motion_downloaded("9@lid".to_owned(), "clip".to_owned(), Ok(path.clone()));
+        let session = worker.star_session;
+        worker.motion_downloaded(
+            "9@lid".to_owned(),
+            "clip".to_owned(),
+            session,
+            Ok(path.clone()),
+        );
 
         let stored = worker.archive.message(chat, "clip").unwrap().unwrap();
         let Content::Image {
@@ -22974,7 +23037,7 @@ mod receipt_tests {
             sticker_downloads: HashSet::new(),
             recent_hashes: HashMap::new(),
             emoji_cache: HashMap::new(),
-            favorite_fetches: HashSet::new(),
+            favorite_fetches: HashMap::new(),
             favorite_pending: HashMap::new(),
             sticker_pace: Default::default(),
             sticker_failed: HashSet::new(),
@@ -29820,6 +29883,39 @@ mod chat_removal_tests {
             .await;
         assert!(worker.archive.pinned_ids(CHAT, 200).unwrap().is_empty());
     }
+
+    /// A motion download that outlives a logout belongs to the account that
+    /// left: it must not consume the next account's transfer for the same
+    /// message.
+    #[tokio::test]
+    async fn a_motion_answer_from_the_previous_account_is_dropped() {
+        let (mut worker, _events, _, _) = receipt_tests::worker();
+        const CHAT: &str = "1@s.whatsapp.net";
+        worker.motion_downloads.insert(
+            (CHAT.to_owned(), "m1".to_owned()),
+            MotionDownload {
+                playback: true,
+                favorite: None,
+                task: None,
+            },
+        );
+        let previous = worker.star_session;
+        worker.star_session = previous.wrapping_add(1);
+        worker
+            .handle_command(Command::MotionDownloaded {
+                chat: CHAT.into(),
+                id: "m1".into(),
+                session: previous,
+                result: Ok(PathBuf::from("clip.mp4")),
+            })
+            .await;
+        assert!(
+            worker
+                .motion_downloads
+                .contains_key(&(CHAT.to_owned(), "m1".to_owned())),
+            "the next account's transfer is untouched"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -30166,12 +30262,14 @@ mod saved_download_tests {
                 MotionDownload {
                     playback: true,
                     favorite: None,
+                    task: None,
                 },
             );
             worker
                 .handle_command(Command::MotionDownloaded {
                     chat: message.chat,
                     id: message.id,
+                    session: worker.star_session,
                     result,
                 })
                 .await;
