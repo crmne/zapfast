@@ -123,7 +123,7 @@ name or description, in the interface language or in English.
 
 **Appearance**
 
-- **Theme**: dark, light, follow the system, Messages, or a local JSON
+- **Theme**: dark, light, follow the system, Messages, WhatsApp, or a local JSON
   palette from the themes folder. See [Making a theme]({{ '/themes/' | relative_url }}).
   **Messages** follows the system's light or dark appearance in macOS's
   greys, with bubbles shaped, spaced and coloured as Messages on the Mac
@@ -138,6 +138,9 @@ name or description, in the interface language or in English.
   the window is opaque in the theme's colours; it turns translucent from
   the next window. On macOS, changing between an opaque and translucent
   theme replaces the window while keeping the current chat and connection.
+  **WhatsApp** follows the system's light or dark appearance in WhatsApp
+  Desktop's current neutral greys and green, with plain rounded bubbles that
+  carry no tail.
 - **Wallpaper**: WhatsApp's light and dark chat wallpaper colours, with or
   without doodles.
 - **Zoom**: interface scale, also `Ctrl+Plus`, `Ctrl+Minus` and `Ctrl+0`.

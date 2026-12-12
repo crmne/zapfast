@@ -36,13 +36,22 @@ pub enum ThemeChoice {
     /// macOS's greys, light or dark as the system is, with bubbles shaped as
     /// Messages draws them.
     Messages,
+    /// WhatsApp Desktop's current neutral greys and green, light or dark as
+    /// the system is, with plain rounded bubbles that carry no tail.
+    WhatsApp,
 }
 
 impl ThemeChoice {
     /// The choices Settings offers, on every platform. Messages shows the
     /// desktop through its window where the platform can, and is opaque in
     /// its own colours elsewhere (see [`crate::backdrop`]).
-    pub const ALL: &[ThemeChoice] = &[Self::System, Self::Light, Self::Dark, Self::Messages];
+    pub const ALL: &[ThemeChoice] = &[
+        Self::System,
+        Self::Light,
+        Self::Dark,
+        Self::Messages,
+        Self::WhatsApp,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -50,6 +59,7 @@ impl ThemeChoice {
             Self::Light => "Light",
             Self::System => "Follow system",
             Self::Messages => "Messages",
+            Self::WhatsApp => "WhatsApp",
         }
     }
 
@@ -427,6 +437,9 @@ pub struct Settings {
     /// system instead of rejecting the whole file; this marks the rest.
     #[serde(skip_serializing)]
     pub(crate) messages_theme: bool,
+    /// Whether a `"system"` theme is really WhatsApp, marked as Messages is.
+    #[serde(skip_serializing)]
+    pub(crate) whatsapp_theme: bool,
     /// The interface's typeface.
     pub font: FontChoice,
     /// Windows and Linux: draw ZapFast's own title bar and window buttons
@@ -567,6 +580,7 @@ impl Default for Settings {
             version: SETTINGS_VERSION,
             theme: ThemeChoice::System,
             messages_theme: false,
+            whatsapp_theme: false,
             font: FontChoice::System,
             custom_titlebar: false,
             interface_language: None,
@@ -735,15 +749,21 @@ impl Settings {
         serde_json::to_string_pretty(&self.to_file()?).map_err(std::io::Error::other)
     }
 
-    /// The settings as the file stores them: Messages is written as Follow
-    /// system plus a mark, so older releases still read the file.
+    /// The settings as the file stores them: Messages and WhatsApp are
+    /// written as Follow system plus a mark, so older releases still read the
+    /// file.
     fn to_file(&self) -> std::io::Result<serde_json::Value> {
         let mut value = serde_json::to_value(self).map_err(std::io::Error::other)?;
-        if self.theme == ThemeChoice::Messages
+        let mark = match self.theme {
+            ThemeChoice::Messages => Some("messages_theme"),
+            ThemeChoice::WhatsApp => Some("whatsapp_theme"),
+            _ => None,
+        };
+        if let Some(mark) = mark
             && let Some(fields) = value.as_object_mut()
         {
             fields.insert("theme".into(), serde_json::to_value(ThemeChoice::System)?);
-            fields.insert("messages_theme".into(), true.into());
+            fields.insert(mark.into(), true.into());
         }
         Ok(value)
     }
@@ -754,6 +774,9 @@ impl Settings {
     fn migrate(&mut self) {
         if std::mem::take(&mut self.messages_theme) && self.theme == ThemeChoice::System {
             self.theme = ThemeChoice::Messages;
+        }
+        if std::mem::take(&mut self.whatsapp_theme) && self.theme == ThemeChoice::System {
+            self.theme = ThemeChoice::WhatsApp;
         }
         if self.version < 1 {
             // Old files store every field, so a default colour cannot be told
@@ -1028,6 +1051,7 @@ mod tests {
             ThemeChoice::Light,
             ThemeChoice::System,
             ThemeChoice::Messages,
+            ThemeChoice::WhatsApp,
         ] {
             let settings = Settings {
                 theme,
@@ -1105,6 +1129,25 @@ mod tests {
         cached.as_object_mut().unwrap().remove("bubbles");
         let cached: crate::theme::Palette = serde_json::from_value(cached).unwrap();
         assert_eq!(cached.bubbles, crate::theme::BubbleStyle::WhatsApp);
+    }
+
+    /// The WhatsApp theme is written as Follow system plus its own mark, so
+    /// releases before it still read the file.
+    #[test]
+    fn whatsapp_theme_is_saved_as_follow_system_with_a_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let settings = Settings {
+            theme: ThemeChoice::WhatsApp,
+            ..Settings::default()
+        };
+        settings.save(&path).unwrap();
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(written["theme"], "system");
+        assert_eq!(written["whatsapp_theme"], true);
+        assert!(written.get("messages_theme").is_none());
+        assert_eq!(Settings::load(&path).theme, ThemeChoice::WhatsApp);
     }
 
     #[test]
