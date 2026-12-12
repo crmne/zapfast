@@ -7,12 +7,15 @@ use std::time::Duration;
 
 use crate::model::{ComposedPreview, LinkPreview};
 
-const USER_AGENT: &str = concat!("ZapFast/", env!("CARGO_PKG_VERSION"));
+/// Matches WhatsApp's own link-preview crawler so sites like Facebook,
+/// YouTube, TikTok, Reddit and Amazon serve Open Graph metadata instead of
+/// login walls, bot challenges or oversized SPA shells.
+const USER_AGENT: &str = "WhatsApp/2.25.12.75 A";
 /// Page and picture together.
-const TOTAL_TIME: Duration = Duration::from_secs(5);
-const MAX_PAGE: usize = 512 * 1024;
-const MAX_IMAGE: usize = 2 * 1024 * 1024;
-const MAX_REDIRECTS: usize = 5;
+const TOTAL_TIME: Duration = Duration::from_secs(10);
+const MAX_PAGE: usize = 1024 * 1024;
+const MAX_IMAGE: usize = 4 * 1024 * 1024;
+const MAX_REDIRECTS: usize = 8;
 const THUMB_SIDE: u32 = 300;
 const MIN_SIDE: u32 = 16;
 /// The widest or tallest picture worth decoding, and the most memory its
@@ -37,11 +40,7 @@ pub(super) struct PageMeta {
 pub(super) fn parse_page(html: &str, base: &reqwest::Url) -> PageMeta {
     // ASCII lowercasing keeps byte offsets, so searches on `lower` index `html`.
     let lower = html.to_ascii_lowercase();
-    let end = ["</head>", "<body"]
-        .iter()
-        .filter_map(|marker| lower.find(marker))
-        .min()
-        .unwrap_or(html.len());
+    let end = html.len();
 
     let mut metas: Vec<(String, String)> = Vec::new();
     let mut title_tag = None;
@@ -50,7 +49,25 @@ pub(super) fn parse_page(html: &str, base: &reqwest::Url) -> PageMeta {
         let start = at + found;
         at = start + 1;
         let rest = &lower[start..end];
-        if tag_is(rest, "<meta") {
+        if rest.starts_with("<!--") {
+            at = lower[start + 4..end]
+                .find("-->")
+                .map_or(end, |n| start + 4 + n + 3);
+        } else if tag_is(rest, "<script") {
+            let Some(open) = rest.find('>') else { break };
+            let body = start + open + 1;
+            at = lower[body..end]
+                .find("</script")
+                .map_or(end, |n| body + n + 8);
+        } else if tag_is(rest, "<style") {
+            let Some(open) = rest.find('>') else { break };
+            let body = start + open + 1;
+            at = lower[body..end]
+                .find("</style")
+                .map_or(end, |n| body + n + 7);
+        } else if tag_is(rest, "</head") || tag_is(rest, "<body") {
+            break;
+        } else if tag_is(rest, "<meta") {
             let (attrs, used) = attributes(&html[start + 5..end]);
             at = start + 5 + used;
             let mut key = None;
@@ -89,7 +106,15 @@ pub(super) fn parse_page(html: &str, base: &reqwest::Url) -> PageMeta {
         &["og:description", "twitter:description", "description"],
         DESCRIPTION_CHARS,
     );
-    let image = ["og:image", "twitter:image"].iter().find_map(|wanted| {
+    let image = [
+        "og:image",
+        "og:image:secure_url",
+        "og:image:url",
+        "twitter:image",
+        "twitter:image:src",
+    ]
+    .iter()
+    .find_map(|wanted| {
         metas
             .iter()
             .filter(|(key, _)| key == wanted)
@@ -421,6 +446,32 @@ async fn read_body(mut response: reqwest::Response, limit: usize) -> Option<(Vec
     Some((body, false))
 }
 
+/// Whether `window` contains `</head>` in any ASCII case.
+fn contains_head_close(window: &[u8]) -> bool {
+    window
+        .windows(7)
+        .any(|slice| slice.eq_ignore_ascii_case(b"</head>"))
+}
+
+/// Reads HTML chunks until `</head>` appears or `limit` bytes have been read,
+/// avoiding downloading large page bodies we never parse.
+async fn read_head(mut response: reqwest::Response, limit: usize) -> Option<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        let prev = body.len();
+        body.extend_from_slice(&chunk);
+        if body.len() > limit {
+            body.truncate(limit);
+            return Some(body);
+        }
+        // Check only the newly arrived bytes plus 6 bytes of overlap for `</head>`.
+        if contains_head_close(&body[prev.saturating_sub(6)..]) {
+            return Some(body);
+        }
+    }
+    Some(body)
+}
+
 /// Makes SOCKS proxies resolve the target name themselves, so it is never
 /// looked up on this computer. Credentials and other schemes are unchanged.
 fn proxy_url_for_preview(url: &str) -> String {
@@ -479,7 +530,15 @@ async fn fetch_inner(url: String) -> Option<ComposedPreview> {
     }
     let client = client(&parsed)?;
 
-    let response = client.get(parsed).send().await.ok()?;
+    let response = client
+        .get(parsed)
+        .header(
+            reqwest::header::ACCEPT,
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        )
+        .send()
+        .await
+        .ok()?;
     if !response.status().is_success() {
         return None;
     }
@@ -488,16 +547,14 @@ async fn fetch_inner(url: String) -> Option<ComposedPreview> {
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| {
-            value
-                .trim_start()
-                .to_ascii_lowercase()
-                .starts_with("text/html")
+            let mime = value.trim_start().to_ascii_lowercase();
+            mime.starts_with("text/html") || mime.starts_with("application/xhtml+xml")
         });
     if !is_html {
         return None;
     }
     let base = response.url().clone();
-    let (bytes, _) = read_body(response, MAX_PAGE).await?;
+    let bytes = read_head(response, MAX_PAGE).await?;
     // Parsing a large page is CPU work no timeout or abort can interrupt.
     let meta =
         tokio::task::spawn_blocking(move || parse_page(&String::from_utf8_lossy(&bytes), &base))
@@ -527,7 +584,12 @@ async fn fetch_image(client: &reqwest::Client, url: &str) -> Option<Vec<u8>> {
     if !literal_host_allowed(&url) {
         return None;
     }
-    let response = client.get(url).send().await.ok()?;
+    let response = client
+        .get(url)
+        .header(reqwest::header::ACCEPT, "image/*,*/*;q=0.8")
+        .send()
+        .await
+        .ok()?;
     if !response.status().is_success() {
         return None;
     }
@@ -647,6 +709,42 @@ mod tests {
     fn stops_at_the_body() {
         let html = r#"<head></head><body><meta property="og:title" content="late">"#;
         assert_eq!(parse_page(html, &base()).title, None);
+    }
+
+    #[test]
+    fn ignores_head_and_body_markers_in_scripts_styles_and_comments() {
+        let html = r#"<html><head>
+            <!-- </head><body> -->
+            <script>const html = "</head><body>";</script>
+            <style>/* <body> */</style>
+            <meta property="og:title" content="After Script">
+            <meta property="og:image:secure_url" content="/secure.jpg">
+            </head><body><meta property="og:description" content="late"></body></html>"#;
+        let meta = parse_page(html, &base());
+        assert_eq!(meta.title.as_deref(), Some("After Script"));
+        assert_eq!(meta.image.as_deref(), Some("https://ex.com/secure.jpg"));
+        assert_eq!(meta.description, None);
+    }
+
+    #[test]
+    fn supports_fallback_image_meta_keys() {
+        let meta = parse_page(
+            r#"<head><meta property="og:image:url" content="/url.jpg"></head>"#,
+            &base(),
+        );
+        assert_eq!(meta.image.as_deref(), Some("https://ex.com/url.jpg"));
+        let meta = parse_page(
+            r#"<head><meta name="twitter:image:src" content="/tw.jpg"></head>"#,
+            &base(),
+        );
+        assert_eq!(meta.image.as_deref(), Some("https://ex.com/tw.jpg"));
+    }
+
+    #[test]
+    fn detects_head_close_case_insensitively() {
+        assert!(contains_head_close(b"abc</HEAD>def"));
+        assert!(contains_head_close(b"</head>"));
+        assert!(!contains_head_close(b"</head"));
     }
 
     #[test]
