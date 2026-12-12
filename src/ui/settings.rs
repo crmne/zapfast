@@ -467,6 +467,14 @@ fn sections(app: &App) -> Vec<Section> {
         keyed(translated(locale, "When off, Ctrl+Enter sends.")),
         |settings| &mut settings.enter_sends,
     );
+    chats.toggle(
+        translated(locale, "Capitalize messages"),
+        translated(
+            locale,
+            "Capitalize the first letter of new text messages when you send them.",
+        ),
+        |settings| &mut settings.capitalize_messages,
+    );
     chats.account_toggle(
         translated(locale, "Download files automatically"),
         translated(

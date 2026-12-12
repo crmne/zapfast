@@ -366,6 +366,7 @@ mod tests {
         worker
             .handle_command(Command::SendText {
                 chat: PEER.into(),
+                capitalize: true,
                 text: "Fixture draft".into(),
                 quoting: None,
                 mentions: vec![],

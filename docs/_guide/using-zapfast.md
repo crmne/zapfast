@@ -16,7 +16,7 @@ ZapFast reconnects by itself after a lost connection, within about five
 seconds once it notices. Text refused while offline goes back to its chat's
 composer, unless that chat already has other text there.
 
-Builds with the optional `capitalize-messages` feature capitalize the initial
+Turn on **Settings → Chats → Capitalize messages** to capitalize the first
 letter of new text messages when you send them, including after opening
 quotes or Spanish ¿ and ¡. Drafts, edits and attachment captions stay as typed.
 

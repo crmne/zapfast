@@ -382,8 +382,6 @@ harness = false
 [features]
 # Sample data, layout tests, and screenshots. Not used in release builds.
 demo = []
-# Opt in to capitalizing new text messages at send time.
-capitalize-messages = []
 
 [profile.release]
 lto = "thin"

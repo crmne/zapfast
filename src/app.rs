@@ -7477,6 +7477,7 @@ impl App {
         self.backend.send(Command::SendText {
             chat,
             text,
+            capitalize: self.settings.capitalize_messages,
             quoting,
             mentions,
             preview,
@@ -23773,6 +23774,7 @@ mod tests {
     fn a_refused_text_reply_returns_to_the_composer_with_its_reply() {
         let root = tempfile::tempdir().unwrap();
         let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        app.settings.capitalize_messages = true;
         let (backend, mut commands, events) = Backend::recording_with_events();
         app.backend = backend;
         let chat = "fixture@s.whatsapp.net";

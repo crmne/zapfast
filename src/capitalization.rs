@@ -1,6 +1,9 @@
 //! Optional capitalization for new, manually sent text messages.
 
-pub(crate) fn capitalize_message(mut text: String) -> String {
+pub(crate) fn capitalize_message(mut text: String, enabled: bool) -> String {
+    if !enabled {
+        return text;
+    }
     let start = text.trim_start_matches(|c: char| c.is_whitespace() || "¿¡(\"'«“‘".contains(c));
     let word = start.split_whitespace().next().unwrap_or_default();
     let is_uri = word
@@ -37,7 +40,7 @@ fn capitalize_message_examples() {
         ("hola Ana, uso WhatsApp", "Hola Ana, uso WhatsApp"),
         ("hola\nqué tal", "Hola\nqué tal"),
     ] {
-        assert_eq!(capitalize_message(input.into()), expected);
+        assert_eq!(capitalize_message(input.into(), true), expected);
     }
     for input in [
         "",
@@ -61,6 +64,6 @@ fn capitalize_message_examples() {
         "🙂 hola",
         "`code`",
     ] {
-        assert_eq!(capitalize_message(input.into()), input);
+        assert_eq!(capitalize_message(input.into(), true), input);
     }
 }

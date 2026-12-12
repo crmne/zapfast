@@ -8218,10 +8218,11 @@ impl Worker {
             Command::SendText {
                 chat,
                 text,
+                capitalize,
                 quoting,
                 mentions,
                 preview,
-            } => self.send_text(chat, text, quoting, mentions, preview),
+            } => self.send_text(chat, text, capitalize, quoting, mentions, preview),
             Command::FetchLinkPreview { url } => self.fetch_link_preview(url),
             Command::SendLocation {
                 chat,
@@ -10812,6 +10813,7 @@ impl Worker {
         &mut self,
         chat: ChatId,
         text: String,
+        capitalize: bool,
         quoting: Option<crate::model::ReplyTarget>,
         mentions: Vec<String>,
         preview: Option<crate::model::ComposedPreview>,
@@ -10833,7 +10835,7 @@ impl Worker {
             crate::mentions::push_everyone_id(&mut mentions);
         }
         let (mut message, content, thumbnail) =
-            self.compose_text(text, context, &mentions, preview);
+            self.compose_text(text, capitalize, context, &mentions, preview);
         let expiration = self.apply_ephemeral(&chat, &mut message);
         let mentions = self.mentions_of(&mentions);
         let id = client.generate_message_id().into_string();
@@ -10875,14 +10877,14 @@ impl Worker {
     fn compose_text(
         &self,
         text: String,
+        capitalize: bool,
         context: Option<wa::ContextInfo>,
         mentions: &[String],
         preview: Option<crate::model::ComposedPreview>,
     ) -> (wa::Message, Content, Option<Vec<u8>>) {
         // Refused sends must return the original draft, so capitalize only after
         // the connection and quote checks in send_text have succeeded.
-        #[cfg(feature = "capitalize-messages")]
-        let text = crate::capitalization::capitalize_message(text);
+        let text = crate::capitalization::capitalize_message(text, capitalize);
         let mut message = outgoing_text(text.clone(), context, mentions);
         let matched = preview
             .filter(|_| !self.link_previews_disabled)
@@ -18917,6 +18919,7 @@ mod tests {
         worker
             .handle_command(Command::SendText {
                 chat: "fixture@newsletter".into(),
+                capitalize: false,
                 text: "Fixture".into(),
                 quoting: None,
                 mentions: Vec::new(),
@@ -20530,11 +20533,10 @@ mod tests {
         assert_eq!(context.mentioned_jid, mentions);
     }
 
-    #[cfg(feature = "capitalize-messages")]
     #[tokio::test]
     async fn capitalize_message_for_both_delivery_and_local_history() {
         let (worker, _events, _, _) = receipt_tests::worker();
-        let (message, content, _) = worker.compose_text("¿hola Ana?".into(), None, &[], None);
+        let (message, content, _) = worker.compose_text("¿hola Ana?".into(), true, None, &[], None);
         assert_eq!(message.text_content(), Some("¿Hola Ana?"));
         assert!(matches!(content, Content::Text { text, .. } if text == "¿Hola Ana?"));
     }
@@ -20544,7 +20546,7 @@ mod tests {
         let (mut worker, _events, _, _) = receipt_tests::worker();
         let text = "see https://ex.com/a, ok".to_owned();
         let (message, content, thumbnail) =
-            worker.compose_text(text.clone(), None, &[], Some(composed_preview()));
+            worker.compose_text(text.clone(), false, None, &[], Some(composed_preview()));
         assert!(message.extended_text_message.is_set());
         assert!(matches!(
             content,
@@ -20557,6 +20559,7 @@ mod tests {
         // A text whose first link changed carries no stale card.
         let (message, content, thumbnail) = worker.compose_text(
             "see https://other.com/".into(),
+            false,
             None,
             &[],
             Some(composed_preview()),
@@ -20566,7 +20569,7 @@ mod tests {
         assert_eq!(thumbnail, None);
         worker.link_previews_disabled = true;
         let (message, _, thumbnail) =
-            worker.compose_text(text, None, &[], Some(composed_preview()));
+            worker.compose_text(text, false, None, &[], Some(composed_preview()));
         assert!(!message.extended_text_message.is_set());
         assert_eq!(thumbnail, None);
     }
@@ -27128,6 +27131,7 @@ mod receipt_tests {
             (
                 Command::SendText {
                     chat: PEER.into(),
+                    capitalize: true,
                     text: "hola Ana".into(),
                     quoting: quoting.clone(),
                     mentions: Vec::new(),
