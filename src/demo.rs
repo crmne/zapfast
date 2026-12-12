@@ -1233,6 +1233,98 @@ fn quote_sample(app: &mut App) {
     }
 }
 
+/// Incoming and outgoing replies with text, a sticker, a GIF and a round video.
+fn media_reply_sample(app: &mut App, only_kind: Option<&str>) {
+    let chat = SAMPLES[0].id;
+    let now = crate::util::now();
+    let (_, sticker) = sample_files(app);
+    let quoted = Quoted {
+        labelled: None,
+        chat: None,
+        id: "reply-original".into(),
+        sender: chat.into(),
+        sender_name: Some("Ada Lovelace".into()),
+        summary: "See you at the launch!".into(),
+        mentions: Vec::new(),
+    };
+    let mut rows = vec![message(
+        chat,
+        &quoted.id,
+        false,
+        now - 300,
+        Content::text(&quoted.summary),
+    )];
+    for (kind, content) in [
+        ("text", Content::text("Looking forward to it!")),
+        (
+            "sticker",
+            Content::Sticker {
+                media: Media {
+                    path: Some(sticker),
+                    ..media(
+                        "image/webp",
+                        stock::ANIMATED_STICKER.len() as u64,
+                        Some(256),
+                        Some(256),
+                    )
+                },
+                animated: true,
+                audio: None,
+            },
+        ),
+        (
+            "gif",
+            Content::Video {
+                caption: None,
+                media: media("video/mp4", 820_000, Some(320), Some(180)),
+                seconds: Some(5),
+                gif: true,
+                note: false,
+            },
+        ),
+        (
+            "round-video",
+            Content::Video {
+                caption: None,
+                media: media("video/mp4", 820_000, Some(256), Some(256)),
+                seconds: Some(5),
+                gif: false,
+                note: true,
+            },
+        ),
+    ] {
+        if only_kind.is_some_and(|selected| selected != kind && kind != "text") {
+            continue;
+        }
+        for own in [false, true] {
+            let id = format!("reply-{kind}-{own}");
+            let mut row = message(chat, &id, own, now - 60, content.clone());
+            row.quoted = Some(quoted.clone());
+            if matches!(row.content, Content::Video { .. }) {
+                row.thumbnail = Some(stock::thumbnail(stock::LAUNCH));
+            }
+            rows.push(row);
+        }
+    }
+    if let Some(chat) = app.chats.iter_mut().find(|entry| entry.id == chat) {
+        let last = rows.last().unwrap();
+        chat.last_activity = last.timestamp;
+        chat.last = Some(crate::model::LastMessage {
+            labelled: last.content.labelled(),
+            from_me: last.from_me,
+            sender: last.sender.clone(),
+            sender_name: last.sender_name.clone(),
+            summary: last.summary(),
+            full: last.content.full_summary(),
+            status: last.status,
+        });
+    }
+    app.conversations.get_mut(chat).unwrap().messages = rows;
+    app.open_chat = Some(chat.into());
+    app.typing.clear();
+    app.scroll_to_bottom = true;
+}
+
 /// A chat with Meta AI: a question and a rich reply, drawn as the text the
 /// worker makes of it (#253).
 fn meta_ai_sample(app: &mut App) {
@@ -3504,6 +3596,8 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     app.selection = Some((chat, ids));
                 }
             }
+            "media-replies" => media_reply_sample(app, None),
+            "sticker-replies" => media_reply_sample(app, Some("sticker")),
             "quotes" => {
                 quote_sample(app);
                 app.scroll_to_bottom = false;
@@ -24620,6 +24714,105 @@ mod tests {
         );
         assert_eq!(app.open_chat.as_ref(), Some(&original));
         assert_eq!(app.composer, "unsent draft");
+    }
+
+    #[test]
+    fn media_reply_demos_update_the_chat_preview_and_activity() {
+        for page in ["media-replies", "sticker-replies"] {
+            let mut app = app();
+            apply_flags(&mut app, Some(page));
+            let chat = app
+                .chats
+                .iter()
+                .find(|chat| chat.id == SAMPLES[0].id)
+                .unwrap();
+            let last = app.conversations[SAMPLES[0].id].messages.last().unwrap();
+            let preview = chat.last.as_ref().unwrap();
+            assert_eq!(chat.last_activity, last.timestamp);
+            assert_eq!(preview.summary, last.summary());
+            assert_eq!(preview.full, last.content.full_summary());
+            assert_eq!(preview.status, last.status);
+        }
+    }
+
+    #[test]
+    fn sticker_and_round_video_replies_stay_loose_under_a_quote_card() {
+        fn has_backdrop(shape: &egui::Shape, target: egui::Rect) -> bool {
+            match shape {
+                egui::Shape::Rect(rect) => rect.rect == target && rect.fill.is_opaque(),
+                egui::Shape::Mesh(mesh) if mesh.texture_id == egui::TextureId::default() => {
+                    let bounds = mesh.calc_bounds();
+                    (bounds.top() - target.top()).abs() < 1.5
+                        && (bounds.bottom() - target.bottom()).abs() < 1.5
+                        && bounds.contains(target.center())
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().any(|shape| has_backdrop(shape, target)),
+                _ => false,
+            }
+        }
+        for theme in ["chat", "light", "messages", "messages-light"] {
+            for kind in ["text", "sticker", "gif", "round-video"] {
+                let mut app = app();
+                apply_flags(&mut app, Some(&format!("media-replies,{theme}")));
+                // Keep both directions visible at an ordinary window size.
+                app.conversations
+                    .get_mut(SAMPLES[0].id)
+                    .unwrap()
+                    .messages
+                    .retain(|row| {
+                        row.id == "reply-original" || row.id.starts_with(&format!("reply-{kind}-"))
+                    });
+                let ctx = egui::Context::default();
+                app.attach(&ctx);
+                let mut shapes = Vec::new();
+                for _ in 0..3 {
+                    shapes = frame_sized(&mut app, &ctx, 900.0, Vec::new());
+                }
+                let backdrop = |target: egui::Rect| {
+                    shapes
+                        .iter()
+                        .any(|clipped| has_backdrop(&clipped.shape, target))
+                };
+                for own in [false, true] {
+                    let id = format!("reply-{kind}-{own}");
+                    let bubble_id = crate::ui::conversation::bubble_id(SAMPLES[0].id, &id);
+                    let rect = |key: &str| {
+                        ctx.data(|data| data.get_temp::<egui::Rect>(bubble_id.with(key)))
+                    };
+                    let quote = rect("quote").expect("the reply quote is drawn");
+                    let bubble = rect("rect").expect("the message is drawn");
+                    assert!(bubble.contains_rect(quote));
+                    if matches!(kind, "text" | "gif") {
+                        assert!(backdrop(bubble), "{theme}: {id} keeps its bubble");
+                        continue;
+                    }
+                    assert!(!backdrop(bubble), "{theme}: {id} has no bubble around it");
+                    let card = rect("reply-card").expect("the quote has a card");
+                    assert!(card.contains_rect(quote));
+                    assert!(backdrop(card), "{theme}: {id}'s quote sits on a card");
+                    // The card sits at the top, above the media, on the
+                    // message's own side, within the bubble's margin (13
+                    // points in the Messages style).
+                    assert!(card.center().y < bubble.center().y, "{theme}: {id}");
+                    assert!(card.height() * 2.0 < bubble.height());
+                    if own {
+                        assert!(bubble.right() - card.right() < 16.0, "{theme}: {id}");
+                    } else {
+                        assert!(card.left() - bubble.left() < 16.0, "{theme}: {id}");
+                    }
+                    let footer = ctx
+                        .data(|data| {
+                            data.get_temp::<egui::Rect>(crate::ui::conversation::footer_id(
+                                SAMPLES[0].id,
+                                &id,
+                            ))
+                        })
+                        .expect("the time is drawn");
+                    assert!(footer.top() > card.bottom());
+                    assert!(bubble.contains_rect(footer));
+                }
+            }
+        }
     }
 
     #[test]

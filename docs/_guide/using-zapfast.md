@@ -84,6 +84,9 @@ opens the full emoji picker. Hover over a reaction to see who added it; in
 released builds, clicking it adds that reaction or removes your own. When
 someone reacts to one of your messages, the chat moves to the top of the list.
 
+A sticker or round video message sent as a reply stays free of a bubble, as
+WhatsApp draws it: the quote sits on a small card of its own just above it.
+
 **Development builds** show a compact badge with the three most-used reaction
 emojis and the total count. Hover for a quick list, or click the badge to see
 every person grouped by emoji, each with their emoji at the right when people

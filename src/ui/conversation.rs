@@ -6163,6 +6163,23 @@ fn bubble_frame(
             None
         } else {
             match settled {
+                Some(width) if loose_reply(message) => {
+                    if let Some(quoted) = &message.quoted {
+                        reply_card(ui, view, message, quoted, width, actions);
+                    }
+                    let media = ui
+                        .scope(|ui| content(ui, view, message, width, reserve, actions))
+                        .response
+                        .rect;
+                    // The time stays under the loose media, at its outer
+                    // edge, however wide the quote's card above it is.
+                    let (row, _) = ui.allocate_exact_size(
+                        vec2(ui.min_rect().width().max(reserve), FOOTER_HEIGHT),
+                        Sense::hover(),
+                    );
+                    let right = media.right().max(row.left() + reserve).min(row.right());
+                    Some(Rect::from_x_y_ranges(row.left()..=right, row.y_range()))
+                }
                 Some(width) => {
                     if let Some(quoted) = &message.quoted {
                         quote_block(ui, view, message, quoted, width, actions);
@@ -6556,8 +6573,14 @@ const CAROUSEL_CARD_WIDTH: f32 = 280.0;
 const LOCATION_CARD_WIDTH: f32 = 300.0;
 const CAROUSEL_GAP: f32 = 8.0;
 
-/// Returns the shared card width, bounded by [`CARD_WIDTH`] and `cap`.
+/// Returns the shared card width, bounded by [`CARD_WIDTH`] and `cap`. A
+/// sticker's or round video's reply settles on its quote card's width.
 fn settled_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f32) -> Option<f32> {
+    if let Some(quoted) = &message.quoted
+        && let Some(media) = loose_media_width(message)
+    {
+        return Some(reply_card_width(ui, view, quoted, media, cap));
+    }
     if matches!(
         message.content,
         Content::Location { .. } | Content::LiveLocation { .. }
@@ -6641,6 +6664,111 @@ fn natural_text_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f3
     } else {
         widest
     })
+}
+
+/// Width of the media a message draws loose, without a bubble around it,
+/// even when it replies: a sticker or a round video.
+fn loose_media_width(message: &Message) -> Option<f32> {
+    match &message.content {
+        Content::Sticker { media, .. } => Some(
+            fit_sticker(
+                media.width.unwrap_or(STICKER_SIDE as u32) as f32,
+                media.height.unwrap_or(STICKER_SIDE as u32) as f32,
+            )
+            .x,
+        ),
+        Content::Video { note: true, .. } => Some(NOTE_SIDE),
+        _ => None,
+    }
+}
+
+/// Whether `message` is a sticker or round video replying to another: as
+/// in WhatsApp, the media stays loose and only its quote sits on a card in
+/// the bubble's colour, above it.
+fn loose_reply(message: &Message) -> bool {
+    message.quoted.is_some() && loose_media_width(message).is_some()
+}
+
+/// Room between a loose reply's card and the quote inside it.
+const REPLY_CARD_PAD: f32 = 4.0;
+
+/// A loose reply's card width: the quote on one line, no narrower than the
+/// media under it, so a short quote lines up with both its edges, and no
+/// wider than the quote of any other reply.
+fn reply_card_width(
+    ui: &egui::Ui,
+    view: &View<'_>,
+    quoted: &crate::model::Quoted,
+    media: f32,
+    cap: f32,
+) -> f32 {
+    let who = quoted_sender_name(view, quoted, &crate::i18n::gettext(view.locale, "You"));
+    let summary = markup::plain(
+        &quoted.summary_in(view.locale),
+        &quote_mentions(view, quoted),
+    );
+    let line = |text: &str, font| {
+        widgets::line(ui, text, font, view.palette.text, cap.max(1.0), 1)
+            .size()
+            .x
+    };
+    let text = line(&who, theme::semibold(12.5)).max(line(&summary, theme::regular(12.5)));
+    let natural = text + QUOTE_BAR + 17.0 + 2.0 * REPLY_CARD_PAD;
+    natural
+        .max(media.min(cap))
+        .min(CARD_WIDTH.min(cap))
+        .max(0.0)
+}
+
+/// Draws a loose reply's quote on a card of its own in the bubble's colour.
+fn reply_card(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    quoted: &crate::model::Quoted,
+    width: f32,
+    actions: &mut Vec<Action>,
+) {
+    let palette = view.palette;
+    let fill = if message.from_me {
+        palette.bubble_out
+    } else {
+        palette.bubble_in
+    };
+    let backdrop = ui.painter().add(egui::Shape::Noop);
+    let rect = Frame::new()
+        .inner_margin(Margin::same(REPLY_CARD_PAD as i8))
+        .show(ui, |ui| {
+            quote_block(
+                ui,
+                view,
+                message,
+                quoted,
+                (width - 2.0 * REPLY_CARD_PAD).max(0.0),
+                actions,
+            );
+        })
+        .response
+        .rect;
+    if ui.is_rect_visible(rect) {
+        ui.painter().set(
+            backdrop,
+            widgets::bubble_shape(
+                &palette,
+                rect,
+                fill,
+                None,
+                ui.ctx().pixels_per_point(),
+                ui.clip_rect().y_range(),
+            ),
+        );
+    }
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(
+            bubble_id(&view.chat.id, &message.id).with("reply-card"),
+            rect,
+        );
+    });
 }
 
 /// Width of a quote's accent bar.
@@ -13846,6 +13974,68 @@ END:VCARD"
             }
         }
         assert_eq!(opened, ["newest", "older", "newest"]);
+    }
+
+    #[test]
+    fn a_loose_reply_card_spans_its_media_and_grows_only_to_a_quote_width() {
+        with_still_view(|view| {
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            let quoted = |summary: &str| crate::model::Quoted {
+                labelled: None,
+                chat: None,
+                id: "original".into(),
+                sender: "1@s.whatsapp.net".into(),
+                sender_name: Some("Ada".into()),
+                summary: summary.into(),
+                mentions: Vec::new(),
+            };
+            let long = "A long quoted message that runs well past the sticker under it.".repeat(3);
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                assert_eq!(
+                    reply_card_width(ui, view, &quoted("Ok"), STICKER_SIDE, 600.0),
+                    STICKER_SIDE
+                );
+                assert_eq!(
+                    reply_card_width(ui, view, &quoted(&long), STICKER_SIDE, 600.0),
+                    CARD_WIDTH
+                );
+                // A narrow window narrows the card with the media.
+                assert_eq!(
+                    reply_card_width(ui, view, &quoted(&long), NOTE_SIDE, 150.0),
+                    150.0
+                );
+            });
+            output.textures_delta.clear();
+        });
+        let mut message = crate::archive::tests::message("1@s.whatsapp.net", "reply", 0, false);
+        message.content = Content::Sticker {
+            media: Media {
+                mime: "image/webp".into(),
+                size: 1,
+                width: Some(128),
+                height: Some(512),
+                album: None,
+                path: None,
+                state: MediaState::Idle,
+            },
+            animated: false,
+            audio: None,
+        };
+        assert_eq!(loose_media_width(&message), Some(STICKER_SIDE / 4.0));
+        assert!(!loose_reply(&message), "a sticker without a quote");
+        message.quoted = Some(crate::model::Quoted {
+            labelled: None,
+            chat: None,
+            id: "original".into(),
+            sender: "1@s.whatsapp.net".into(),
+            sender_name: None,
+            summary: "Hi".into(),
+            mentions: Vec::new(),
+        });
+        assert!(loose_reply(&message));
+        message.content = Content::text("Hi");
+        assert!(!loose_reply(&message), "a text reply keeps its bubble");
     }
 
     #[test]
