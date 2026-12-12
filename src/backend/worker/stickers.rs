@@ -1951,6 +1951,95 @@ mod tests {
         assert!(known.favorite && !known.pushed, "still to be sent");
     }
 
+    /// Archives an audio sticker someone sent, with its picture and sound on
+    /// disk, as the phone delivered it.
+    fn receive_audio_sticker(
+        worker: &Worker,
+        root: &Path,
+        chat: &str,
+        id: &str,
+        at: i64,
+        image: &[u8],
+        sound: &[u8],
+    ) -> (PathBuf, PathBuf) {
+        use crate::model::{Content, Media, MediaState, Motion};
+        use sha2::{Digest, Sha256};
+        let image_path = root.join(format!("{id}.webp"));
+        let sound_path = root.join(format!("{id}.ogg"));
+        std::fs::write(&image_path, image).expect("writes");
+        std::fs::write(&sound_path, sound).expect("writes");
+        let mut message = crate::archive::tests::message(chat, id, at, false);
+        message.content = Content::Sticker {
+            media: Media {
+                mime: "image/webp".into(),
+                size: image.len() as u64,
+                width: Some(512),
+                height: Some(512),
+                album: None,
+                path: Some(image_path.clone()),
+                state: MediaState::Idle,
+            },
+            animated: false,
+            audio: Some(Motion {
+                path: Some(sound_path.clone()),
+                state: MediaState::Idle,
+            }),
+        };
+        let raw = {
+            let mut audio = wa::message::AudioMessage::default();
+            audio.mimetype = Some("audio/ogg; codecs=opus".into());
+            audio.seconds = Some(2);
+            audio.file_length = Some(sound.len() as u64);
+            let mut sticker = wa::message::StickerMessage::default();
+            sticker.file_sha256 = Some(Sha256::digest(image).to_vec());
+            sticker.mimetype = Some("image/webp".into());
+            sticker.audio = Some(wa::message::sticker_message::Audio::AudioMessage(Box::new(
+                audio,
+            )));
+            let mut nested = wa::Message::default();
+            nested.sticker_message = MessageField::some(sticker);
+            let mut wrapper = wa::message::FutureProofMessage::default();
+            wrapper.message = MessageField::some(nested);
+            let mut outer = wa::Message::default();
+            outer.audio_sticker_message = MessageField::some(wrapper);
+            outer
+        }
+        .encode_to_vec();
+        worker
+            .archive
+            .insert_message(&message, Some(&raw))
+            .expect("inserted");
+        (image_path, sound_path)
+    }
+
+    /// Regression: a favorite saved only the picture, so its sound disappeared
+    /// with the original message's cached file.
+    #[test]
+    fn a_favorite_keeps_its_audio_stickers_sound() {
+        let (mut worker, root, _events, _commands) = sticker_worker();
+        let chat = "a@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "A").expect("chat");
+        let image = sticker_bytes("audio sticker picture");
+        let sound = b"an audio sticker's sound".to_vec();
+        let (image_path, sound_path) =
+            receive_audio_sticker(&worker, root.path(), chat, "sound-1", 10, &image, &sound);
+        let hash = crate::backend::sticker_store::content_hash(&image);
+
+        worker.favorite_sticker(&image_path);
+        std::fs::remove_file(&sound_path).expect("the original cache copy goes");
+        std::fs::remove_file(&image_path).expect("the original cache copy goes");
+
+        let saved = worker
+            .dirs
+            .saved_sticker_dir()
+            .join(format!("{hash}.audio"));
+        assert_eq!(
+            std::fs::read(&saved).ok().as_deref(),
+            Some(sound.as_slice()),
+            "the favorite keeps the sound"
+        );
+    }
+
     /// The filehash is the plaintext SHA-256, which a sticker the phone holds
     /// no media key for needs to be fetched and checked by.
     #[test]
