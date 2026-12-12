@@ -573,8 +573,32 @@ fn new_chat(app: &mut App, ui: &mut egui::Ui) {
                     palette.secondary,
                 );
             }
+            // Rows a list's height or more away from view only take their
+            // room: drawing hundreds of unseen contacts each frame stalled
+            // the dialog. Those near it stay, for Tab to reach the next.
+            let near = ui.clip_rect().expand2(vec2(0.0, list_height));
             for (index, contact) in contacts.into_iter().enumerate() {
                 let selected = index == 0 && !needle.is_empty();
+                let row = Rect::from_min_size(
+                    ui.cursor().min,
+                    vec2(ui.available_width(), theme::ROW_HEIGHT),
+                );
+                if !selected && !near.intersects(row) {
+                    // A skipped row still lets go of the scroll it was given
+                    // as the first match, as a drawn one does, so the same
+                    // search again brings it back into view.
+                    let revealed = super::chats::revealed_row_id();
+                    if ui
+                        .ctx()
+                        .data(|data| data.get_temp::<String>(revealed))
+                        .as_deref()
+                        == Some(contact.id.as_str())
+                    {
+                        ui.ctx().data_mut(|data| data.remove::<String>(revealed));
+                    }
+                    ui.allocate_space(row.size());
+                    continue;
+                }
                 ui.push_id(&contact.id, |ui| {
                     super::chats::contact_row(app, ui, &contact, selected)
                 });
@@ -598,23 +622,29 @@ pub(super) fn contact_choices(app: &App, needle: &str) -> Vec<crate::model::Cont
                 });
         }
     }
+    // Each name's search key is worked out once: sorting asked for it on
+    // every comparison, which with many contacts stalled every frame.
     let mut contacts: Vec<_> = contacts
         .into_values()
         .filter(|contact| {
             crate::model::phone_of(&contact.id).is_some()
                 && app.me.as_deref() != Some(contact.id.as_str())
                 && !app.chat(&contact.id).is_some_and(|chat| chat.locked)
-                && (needle.is_empty()
-                    || crate::util::search_matches(
-                        &crate::util::search_key(&app.display_name(&contact.id)),
-                        needle,
-                    )
-                    || crate::model::phone_of(&contact.id)
-                        .is_some_and(|phone| phone.contains(needle)))
+        })
+        .map(|contact| {
+            (
+                crate::util::search_key(&app.display_name(&contact.id)),
+                contact,
+            )
+        })
+        .filter(|(key, contact)| {
+            needle.is_empty()
+                || crate::util::search_matches(key, needle)
+                || crate::model::phone_of(&contact.id).is_some_and(|phone| phone.contains(needle))
         })
         .collect();
-    contacts.sort_by_key(|contact| crate::util::search_key(&app.display_name(&contact.id)));
-    contacts
+    contacts.sort_by(|(a, _), (b, _)| a.cmp(b));
+    contacts.into_iter().map(|(_, contact)| contact).collect()
 }
 
 /// Draws recipient selection or, for two or more recipients, their

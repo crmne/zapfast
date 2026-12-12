@@ -11608,6 +11608,61 @@ mod tests {
         press_at(app, ctx, rect.center());
     }
 
+    /// New chat with hundreds of contacts draws the rows near the view only,
+    /// in name order, and a skipped row lets go of the first-match scroll it
+    /// was given, so the same search again brings that match back into view.
+    #[test]
+    fn new_chat_draws_only_the_rows_near_view() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("new-chat"));
+        render(&mut app, &ctx);
+        let id = |index: usize| format!("4915{index:08}@s.whatsapp.net");
+        for index in 0..300 {
+            app.contacts.insert(
+                id(index),
+                crate::model::Contact {
+                    id: id(index),
+                    full_name: Some(format!("Abe {index:03}")),
+                    ..Default::default()
+                },
+            );
+        }
+        let revealed = crate::ui::chats::revealed_row_id();
+        ctx.data_mut(|data| data.insert_temp(revealed, id(299)));
+        for _ in 0..8 {
+            render(&mut app, &ctx);
+        }
+        let labels = accessible_labels(&mut app, &ctx);
+        let zeds: Vec<_> = labels
+            .iter()
+            .filter(|label| label.starts_with("Abe "))
+            .collect();
+        assert!(!zeds.is_empty(), "rows in view are drawn: {labels:?}");
+        assert!(zeds.len() < 100, "{} of 300 rows drawn", zeds.len());
+        assert!(!labels.iter().any(|label| label.starts_with("Abe 299")));
+        let mut sorted = zeds.clone();
+        sorted.sort();
+        assert_eq!(zeds, sorted, "in name order");
+        assert_eq!(
+            ctx.data(|data| data.get_temp::<String>(revealed)),
+            None,
+            "a skipped row lets go of its scroll"
+        );
+        // A search still finds a far row, highlighted and drawn.
+        app.new_chat_search = "Abe 299".into();
+        for _ in 0..4 {
+            render(&mut app, &ctx);
+        }
+        let labels = accessible_labels(&mut app, &ctx);
+        assert!(
+            labels.iter().any(|label| label.starts_with("Abe 299")),
+            "{labels:?}"
+        );
+    }
+
     /// New chat's New group row gives the contacts check boxes; picked people
     /// become chips, Next asks for the name, and Create sends the group.
     #[test]
