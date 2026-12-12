@@ -17,6 +17,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// Longest proxy reply header accepted for an HTTP tunnel.
 const MAX_REPLY: usize = 8 * 1024;
 const ENV_VARS: [&str; 4] = ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy"];
+/// Said of a proxy that parses here but cannot carry a request. It never
+/// names the address, which may hold credentials.
+const UNUSABLE: &str =
+    "This proxy address can't be used for downloads. Check the user name and password.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scheme {
@@ -380,27 +384,104 @@ pub fn for_whatsapp() -> Option<Proxy> {
     from_settings().or_else(|| from_env("web.whatsapp.com"))
 }
 
-/// The ureq proxy: Settings, then the environment's proxy variables.
-pub fn ureq_proxy() -> Option<ureq::Proxy> {
-    match from_settings().map(|proxy| ureq::Proxy::new(&proxy.url)) {
-        Some(Ok(proxy)) => Some(proxy),
-        Some(Err(error)) => {
-            log::warn!("the proxy is not usable for downloads: {error}");
-            None
-        }
-        None => ureq::Proxy::try_from_env(),
+/// The ureq proxy for an address, or why downloads cannot use it.
+fn ureq_from(proxy: &Proxy) -> Result<ureq::Proxy, String> {
+    ureq::Proxy::new(proxy.url()).map_err(|_| UNUSABLE.to_owned())
+}
+
+/// The reqwest proxy for an address, or why update checks cannot use it.
+fn reqwest_from(proxy: &Proxy) -> Result<reqwest::Proxy, String> {
+    reqwest::Proxy::all(proxy.url()).map_err(|_| UNUSABLE.to_owned())
+}
+
+/// The proxy downloads should use, or why they are refused.
+///
+/// A proxy that parses can still be one ureq refuses, and going direct then
+/// would show this computer's address while the WhatsApp connection hides
+/// it. Takes the Settings proxy, the environment proxy the connection uses,
+/// and ureq's own reading of the environment as arguments, so tests need
+/// neither the process environment nor `configure`'s cache.
+fn chosen(
+    settings: Option<&Proxy>,
+    environment: Option<&Proxy>,
+    from_env: Option<ureq::Proxy>,
+) -> Result<Option<ureq::Proxy>, String> {
+    if let Some(settings) = settings {
+        return ureq_from(settings).map(Some);
+    }
+    match (from_env, environment) {
+        (Some(proxy), _) => Ok(Some(proxy)),
+        // The connection uses an environment proxy ureq skipped.
+        (None, Some(_)) => Err(UNUSABLE.to_owned()),
+        (None, None) => Ok(None),
     }
 }
 
-/// A shared HTTP agent that uses [`ureq_proxy`].
+/// This process's inputs for [`chosen`].
+fn choice() -> Result<Option<ureq::Proxy>, String> {
+    match from_settings() {
+        Some(settings) => chosen(Some(&settings), None, None),
+        None => {
+            let environment = for_whatsapp();
+            chosen(None, environment.as_ref(), ureq::Proxy::try_from_env())
+        }
+    }
+}
+
+/// Whether downloads are refused over the proxy in use.
+pub fn downloads_blocked() -> bool {
+    choice().is_err()
+}
+
+/// A Settings value that downloads can use, or why not.
+///
+/// [`Proxy::parse`] accepts addresses ureq refuses, and saving one would
+/// leave the connection proxied while media went direct.
+pub fn checked(value: &str) -> Result<Proxy, String> {
+    let proxy = Proxy::parse(value)?;
+    ureq_from(&proxy)?;
+    reqwest_from(&proxy)?;
+    Ok(proxy)
+}
+
+/// Fails a request before any name lookup or connection.
+fn refuse(
+    _request: ureq::http::Request<ureq::SendBody>,
+    _next: ureq::middleware::MiddlewareNext<'_>,
+) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    Err(ureq::Error::Other(Box::new(std::io::Error::other(
+        UNUSABLE,
+    ))))
+}
+
+/// An agent built from `config`, with the download proxy or a refusal.
+fn guarded(
+    config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
+    proxy: Result<Option<ureq::Proxy>, String>,
+) -> ureq::Agent {
+    match proxy {
+        Ok(proxy) => config.proxy(proxy).build().into(),
+        Err(_) => {
+            log::warn!("the proxy cannot carry downloads, so they are blocked");
+            config.middleware(refuse).build().into()
+        }
+    }
+}
+
+/// An agent from `config` that cannot fall back to a direct connection.
+pub(crate) fn agent_from(
+    config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
+) -> ureq::Agent {
+    guarded(config, choice())
+}
+
+/// A shared HTTP agent for downloads. A proxy it cannot use fails every
+/// request instead.
 pub fn agent() -> ureq::Agent {
     if let Some(agent) = &configured().read().unwrap_or_else(|e| e.into_inner()).agent {
         return agent.clone();
     }
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .proxy(ureq_proxy())
-        .build()
-        .into();
+    let agent = agent_from(ureq::Agent::config_builder());
     configured()
         .write()
         .unwrap_or_else(|e| e.into_inner())
@@ -417,8 +498,10 @@ pub fn https_ready() {
 
 /// The Settings proxy as a reqwest proxy. reqwest reads the environment
 /// itself when this is `None`.
-pub fn reqwest_proxy() -> Option<reqwest::Proxy> {
-    from_settings().and_then(|proxy| reqwest::Proxy::all(&proxy.url).ok())
+pub fn reqwest_proxy() -> Result<Option<reqwest::Proxy>, String> {
+    from_settings()
+        .map(|proxy| reqwest_from(&proxy))
+        .transpose()
 }
 
 /// Opens the WhatsApp WebSocket through a proxy.
@@ -491,6 +574,96 @@ mod tests {
         assert!(bypassed("web.whatsapp.com", "web.whatsapp.com"));
         assert!(!bypassed("web.whatsapp.com", "app.com,,"));
         assert!(!bypassed("web.whatsapp.com", ""));
+    }
+
+    #[test]
+    fn credentials_that_are_not_utf8_are_refused() {
+        // Proxy::parse takes them; ureq cannot. A direct request would then
+        // show this computer's address while the connection is proxied.
+        let value = "socks5h://aladdin:s3cret%FF@127.0.0.1:9050";
+        let proxy = Proxy::parse(value).unwrap();
+        let error = chosen(Some(&proxy), None, None).unwrap_err();
+        assert_eq!(error, UNUSABLE);
+        assert!(!error.contains("aladdin") && !error.contains("s3cret"));
+        assert!(checked(value).is_err(), "Settings refuses it too");
+    }
+
+    #[test]
+    fn a_refused_proxy_fails_before_the_network() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let proxy = Proxy::parse(&format!("http://aladdin:s3cret%FF@{address}")).unwrap();
+        // A direct request would wait for a reply this listener never sends,
+        // so the wait is bounded: an old fallback then fails rather than hangs.
+        let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(2)));
+        let agent = guarded(config, chosen(Some(&proxy), None, None));
+        let error = agent
+            .get(format!("http://{address}/avatar"))
+            .call()
+            .unwrap_err();
+        let said = error.to_string();
+        assert!(said.contains(UNUSABLE), "{said}");
+        assert!(!said.contains("aladdin") && !said.contains("s3cret"));
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "the request never reached the network"
+        );
+    }
+
+    #[test]
+    fn a_usable_settings_proxy_is_taken() {
+        for value in [
+            "socks5h://127.0.0.1:9050",
+            "socks5://me:pw@127.0.0.1:1080",
+            "http://proxy.lan:3128",
+        ] {
+            let proxy = Proxy::parse(value).unwrap();
+            assert!(
+                chosen(Some(&proxy), None, None).unwrap().is_some(),
+                "{value}"
+            );
+            assert!(checked(value).is_ok(), "{value}");
+        }
+    }
+
+    #[test]
+    fn an_environment_proxy_ureq_skips_is_refused() {
+        let proxy = Proxy::parse("socks5h://aladdin:s3cret%FF@127.0.0.1:9050").unwrap();
+        assert!(chosen(None, Some(&proxy), None).is_err());
+        let from_env = ureq::Proxy::new("http://127.0.0.1:3128").unwrap();
+        assert!(
+            chosen(None, Some(&proxy), Some(from_env))
+                .unwrap()
+                .is_some(),
+            "ureq's own reading of the environment is taken as it is"
+        );
+    }
+
+    #[test]
+    fn without_a_proxy_a_download_goes_direct() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0u8; 512];
+            let _ = socket.read(&mut request);
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .unwrap();
+        });
+        let agent = guarded(ureq::Agent::config_builder(), chosen(None, None, None));
+        let body = agent
+            .get(format!("http://{address}/"))
+            .call()
+            .unwrap()
+            .body_mut()
+            .read_to_string()
+            .unwrap();
+        assert_eq!(body, "ok");
+        server.join().unwrap();
     }
 
     #[tokio::test]

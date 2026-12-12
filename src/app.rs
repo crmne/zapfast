@@ -11006,7 +11006,7 @@ impl App {
                     return;
                 }
                 if !value.is_empty()
-                    && let Err(error) = crate::proxy::Proxy::parse(&value)
+                    && let Err(error) = crate::proxy::checked(&value)
                 {
                     self.toast_error(error);
                     return;
@@ -17050,6 +17050,23 @@ mod tests {
             std::iter::from_fn(|| commands.try_recv().ok())
                 .any(|command| matches!(command, Command::SetKeepChatsArchived(false))),
             "the hidden account unarchives on new messages too"
+        );
+    }
+
+    /// A saved address that downloads cannot use would leave the connection
+    /// proxied while media went direct, so it is refused like a parse error.
+    #[test]
+    fn a_proxy_downloads_cannot_use_is_not_saved() {
+        let mut app = app();
+        app.apply(
+            Action::SetProxy("socks5h://aladdin:s3cret%FF@127.0.0.1:9050".into()),
+            &egui::Context::default(),
+        );
+        assert!(app.settings.proxy.is_empty(), "the value is not saved");
+        assert!(
+            app.toasts.iter().any(|toast| toast.kind == ToastKind::Error
+                && toast.message.contains("can't be used for downloads")),
+            "the window says why"
         );
     }
 

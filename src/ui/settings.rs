@@ -767,19 +767,23 @@ fn sections(app: &App) -> Vec<Section> {
         .is_empty()
         .then(crate::proxy::for_whatsapp)
         .flatten();
-    let description = match environment {
-        Some(proxy) => {
-            let redacted = proxy.redacted();
-            let text = translated(locale, "Using {proxy} from the environment.");
-            Text {
-                shown: text.shown.replace("{proxy}", &redacted).into(),
-                source: text.source.replace("{proxy}", &redacted).into(),
-            }
+    let description = if crate::proxy::downloads_blocked() {
+        translated(
+            locale,
+            "This proxy address can't be used for downloads, so they are blocked. Check the user name and password.",
+        )
+    } else if let Some(proxy) = environment {
+        let redacted = proxy.redacted();
+        let text = translated(locale, "Using {proxy} from the environment.");
+        Text {
+            shown: text.shown.replace("{proxy}", &redacted).into(),
+            source: text.source.replace("{proxy}", &redacted).into(),
         }
-        None => translated(
+    } else {
+        translated(
             locale,
             "For WhatsApp, media, and updates. Empty uses ALL_PROXY or HTTPS_PROXY.",
-        ),
+        )
     };
     system.row(translated(locale, "Proxy"), description, move |ui, app| {
         let id = egui::Id::unique("settings-proxy-draft");
