@@ -269,8 +269,13 @@ pub fn sound_for(path: &Path, dir: &Path, bytes: &[u8]) -> Result<Option<SavedSo
 }
 
 /// Forgets a favorite's sound, so an identical silent picture cannot keep it.
-pub fn remove_sound(dir: &Path, hash: &str) {
-    let _ = std::fs::remove_file(sound_path(dir, hash));
+/// One already absent is fine; one that cannot be removed is an error.
+pub fn remove_sound(dir: &Path, hash: &str) -> Result<(), String> {
+    match std::fs::remove_file(sound_path(dir, hash)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 #[cfg(test)]
@@ -387,5 +392,14 @@ mod tests {
 
         std::fs::write(saved_dir.join(format!("{hash}.audio")), b"not a sound").expect("writes");
         assert!(sound_for(&own, &saved_dir, bytes).is_err());
+    }
+
+    #[test]
+    fn a_sound_that_cannot_go_is_an_error_but_a_missing_one_is_not() {
+        let root = tempfile::tempdir().expect("temp");
+        let dir = root.path().join("saved");
+        std::fs::create_dir_all(dir.join("blocked.audio")).expect("dir");
+        assert!(remove_sound(&dir, "blocked").is_err());
+        assert_eq!(remove_sound(&dir, "absent"), Ok(()));
     }
 }
