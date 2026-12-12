@@ -340,13 +340,13 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         } else if app.info_visible() && app.contact_edit.is_some() {
             actions.push(Action::CloseContactEdit);
         } else if app.info_visible() {
-            // After what the composer was in the middle of: the media view
-            // goes back to the overview, and the overview closes the panel.
-            let media = matches!(
+            // After what the composer was in the middle of: sub-views
+            // go back to the overview, and the overview closes the panel.
+            let subview = matches!(
                 app.info.as_ref().map(|info| info.view),
-                Some(InfoView::Media(_))
+                Some(InfoView::Media(_) | InfoView::Members)
             );
-            actions.push(if media {
+            actions.push(if subview {
                 Action::ShowInfo(InfoView::Overview)
             } else {
                 Action::CloseInfo
