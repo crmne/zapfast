@@ -5,6 +5,7 @@
 use egui::{Align2, CornerRadius, Rect, Sense, Vec2, pos2, vec2};
 
 use crate::app::App;
+use crate::bidi::{PainterExt as _, ResponseExt as _};
 use crate::i18n::gettext;
 use crate::model::{AccountId, Action};
 use crate::theme::{self, Icon};
@@ -56,7 +57,7 @@ pub fn avatar_button(app: &mut App, ui: &mut egui::Ui, size: f32) -> egui::Respo
         (None, false) => name.clone(),
     };
     let response = response
-        .on_hover_text(tooltip)
+        .bidi_hover_text(tooltip)
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     if let Some(step) = wheel_step(app, ui, &response) {
         app.actions.push(Action::CycleAccount(step));
@@ -305,7 +306,7 @@ fn account_row(app: &App, ui: &mut egui::Ui, entry: &Entry) -> Option<RowClick> 
         }
     }
     let bell_clicked = bell.clicked();
-    bell.on_hover_text(bell_label(app, entry))
+    bell.bidi_hover_text(bell_label(app, entry))
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let clicked = response.clicked();
     if !entry.current {
@@ -384,13 +385,13 @@ pub fn login_choices(app: &mut App, ui: &mut egui::Ui) {
         let remove = (!app.adding_account).then(|| gettext(app.locale, "Remove this account"));
         let width = ui
             .painter()
-            .layout_no_wrap(back.clone(), theme::medium(13.0), palette.link)
+            .bidi_layout_no_wrap(back.clone(), theme::medium(13.0), palette.link)
             .size()
             .x
             + remove.as_ref().map_or(0.0, |remove| {
                 24.0 + ui
                     .painter()
-                    .layout_no_wrap(remove.to_string(), theme::medium(13.0), palette.link)
+                    .bidi_layout_no_wrap(remove.to_string(), theme::medium(13.0), palette.link)
                     .size()
                     .x
             });

@@ -41,6 +41,7 @@ use egui::{Align2, CornerRadius, Frame, Margin, Stroke, vec2};
 
 use crate::app::App;
 use crate::backend::LinkStatus;
+use crate::bidi::PainterExt as _;
 use crate::model::{Action, Page, SidebarDisplayMode, ToastKind};
 use crate::theme::{self, Icon};
 
@@ -754,7 +755,7 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
                     .show(ui, |ui| {
                         // Size to the message up to a readable maximum.
                         let font = theme::medium(13.5);
-                        let laid = ui.painter().layout(
+                        let laid = ui.painter().bidi_layout(
                             toast.message.clone(),
                             font.clone(),
                             palette.text,

@@ -8,6 +8,7 @@
 use egui::{Align, Color32, Frame, Key, Layout, Margin, Rect, RichText, Sense, Vec2, pos2, vec2};
 
 use crate::app::App;
+use crate::bidi::{PainterExt as _, ResponseExt as _, TextEditExt as _};
 use crate::i18n::{Locale, gettext};
 use crate::model::{Action, ChatId, Content, STATUS_LIFE_SECS, StatusUpdate};
 use crate::theme::{self, Icon, Palette};
@@ -273,9 +274,9 @@ fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action
     } else {
         (palette.dim, palette.dim)
     };
-    let stamp = ui
-        .painter()
-        .layout_no_wrap(stamp, theme::regular(layout::STAMP_SIZE), stamp_color);
+    let stamp =
+        ui.painter()
+            .bidi_layout_no_wrap(stamp, theme::regular(layout::STAMP_SIZE), stamp_color);
     let name_top = rect.top() + layout::NAME_TOP;
     ui.painter().galley(
         pos2(right - stamp.size().x, name_top + 1.0),
@@ -1003,11 +1004,13 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
                                 caption,
                             });
                         }
+                        let hint = gettext(locale, "Caption");
                         ui.add(
                             egui::TextEdit::singleline(&mut app.status_caption)
-                                .hint_text(gettext(locale, "Caption").as_ref())
+                                .bidi_hint_text(ui, &*hint, egui::FontSelection::Default)
                                 .desired_width(ui.available_width()),
-                        );
+                        )
+                        .bidi_hint(&hint);
                     });
                 },
             );
@@ -1016,19 +1019,23 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
         ui.painter()
             .rect_filled(card, radius, background_color(app.status_background));
         let mut field = ui.new_child(egui::UiBuilder::new().max_rect(card.shrink(PAD)));
-        field.add(
-            egui::TextEdit::multiline(&mut app.status_text)
-                .hint_text(
-                    RichText::new(gettext(locale, "Type a status").as_ref())
-                        .color(Color32::from_white_alpha(160)),
-                )
-                .text_color(Color32::WHITE)
-                .font(theme::semibold(18.0))
-                .align(egui::Align2::CENTER_TOP)
-                .min_size(card.shrink(PAD).size())
-                .desired_width(f32::INFINITY)
-                .frame(egui::Frame::NONE),
-        );
+        let hint = gettext(locale, "Type a status");
+        field
+            .add(
+                egui::TextEdit::multiline(&mut app.status_text)
+                    .bidi_hint_text(
+                        ui,
+                        RichText::new(&*hint).color(Color32::from_white_alpha(160)),
+                        theme::semibold(18.0),
+                    )
+                    .text_color(Color32::WHITE)
+                    .font(theme::semibold(18.0))
+                    .align(egui::Align2::CENTER_TOP)
+                    .min_size(card.shrink(PAD).size())
+                    .desired_width(f32::INFINITY)
+                    .frame(egui::Frame::NONE),
+            )
+            .bidi_hint(&hint);
         ui.allocate_ui_with_layout(
             vec2(ui.available_width(), CONTROLS),
             Layout::left_to_right(Align::Center),
@@ -1090,7 +1097,7 @@ fn swatch(app: &mut App, ui: &mut egui::Ui, background: u32) {
     });
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(name.as_ref());
+        .bidi_hover_text(name.as_ref());
     ui.painter()
         .circle_filled(rect.center(), 11.0, background_color(background));
     if selected {
