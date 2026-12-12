@@ -3450,11 +3450,26 @@ impl App {
         let contact = self.contacts.get(id);
         let present = |name: Option<&str>| name.filter(|name| !name.is_empty()).map(str::to_owned);
         let saved = present(contact.and_then(|contact| contact.full_name.as_deref()));
+        // Saved contact names always come first, even for @bot chats.
+        if let Some(name) = saved {
+            return name;
+        }
         let called = present(contact.and_then(|contact| contact.push_name.as_deref()))
             .or_else(|| present(hint));
-        // Saved names first, as WhatsApp does; a profile name wears a tilde.
-        if let Some(name) = saved.or_else(|| called.map(|name| format!("~{name}"))) {
-            return name;
+        let placeholder = crate::i18n::gettext(self.locale, "AI assistant");
+        if crate::model::is_bot(id)
+            && let Some(chat) = chat.or_else(|| self.chat(id))
+            && !chat.name.is_empty()
+            && !chat.name.starts_with('~')
+            && !chat.name.chars().all(|c| c.is_ascii_digit())
+            && !chat.name.eq_ignore_ascii_case("AI assistant")
+            && chat.name != placeholder.as_ref()
+        {
+            return chat.name.clone();
+        }
+        // A profile push name wears a tilde.
+        if let Some(name) = called {
+            return format!("~{name}");
         }
         // A name of digits alone is no name. When the id carries the number,
         // neither is one as `util::phone` grouped it when the chat was filed,
@@ -29394,6 +29409,60 @@ mod name_tests {
         assert_eq!(app.display_name("1807000000000002@bot"), "AI assistant");
         app.chats.last_mut().unwrap().name = "Fixture AI".into();
         assert_eq!(app.chat_title_of(id), "Fixture AI");
+    }
+
+    #[test]
+    fn a_bot_chat_profile_name_outranks_push_name() {
+        let mut app = app();
+        let id = "1807000000000001@bot";
+        app.chats.push(Chat::new(id.into(), "Muse".into()));
+        app.contacts.insert(
+            id.into(),
+            Contact {
+                id: id.into(),
+                full_name: None,
+                first_name: None,
+                push_name: Some("Meta AI".into()),
+            },
+        );
+        assert_eq!(app.chat_title_of(id), "Muse");
+        assert_eq!(app.display_name(id), "Muse");
+    }
+
+    #[test]
+    fn a_bot_chat_saved_contact_name_outranks_profile_name() {
+        let mut app = app();
+        let id = "1807000000000001@bot";
+        app.chats.push(Chat::new(id.into(), "Muse".into()));
+        app.contacts.insert(
+            id.into(),
+            Contact {
+                id: id.into(),
+                full_name: Some("My AI Assistant".into()),
+                first_name: None,
+                push_name: Some("Meta AI".into()),
+            },
+        );
+        assert_eq!(app.chat_title_of(id), "My AI Assistant");
+        assert_eq!(app.display_name(id), "My AI Assistant");
+    }
+
+    #[test]
+    fn a_bot_chat_placeholder_name_does_not_hide_push_name() {
+        let mut app = app();
+        let id = "1807000000000001@bot";
+        app.chats.push(Chat::new(id.into(), "AI assistant".into()));
+        app.contacts.insert(
+            id.into(),
+            Contact {
+                id: id.into(),
+                full_name: None,
+                first_name: None,
+                push_name: Some("Meta AI".into()),
+            },
+        );
+        assert_eq!(app.chat_title_of(id), "~Meta AI");
+        assert_eq!(app.display_name(id), "~Meta AI");
     }
 
     #[test]
