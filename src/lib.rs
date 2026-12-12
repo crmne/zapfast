@@ -21,6 +21,8 @@ pub mod call_diag;
 pub mod call_tones;
 pub mod calls;
 pub mod camera;
+#[cfg(feature = "capitalize-messages")]
+mod capitalization;
 #[cfg(target_os = "linux")]
 pub mod clipboard;
 #[cfg(any(test, feature = "demo"))]

@@ -10879,6 +10879,10 @@ impl Worker {
         mentions: &[String],
         preview: Option<crate::model::ComposedPreview>,
     ) -> (wa::Message, Content, Option<Vec<u8>>) {
+        // Refused sends must return the original draft, so capitalize only after
+        // the connection and quote checks in send_text have succeeded.
+        #[cfg(feature = "capitalize-messages")]
+        let text = crate::capitalization::capitalize_message(text);
         let mut message = outgoing_text(text.clone(), context, mentions);
         let matched = preview
             .filter(|_| !self.link_previews_disabled)
@@ -20526,6 +20530,15 @@ mod tests {
         assert_eq!(context.mentioned_jid, mentions);
     }
 
+    #[cfg(feature = "capitalize-messages")]
+    #[tokio::test]
+    async fn capitalize_message_for_both_delivery_and_local_history() {
+        let (worker, _events, _, _) = receipt_tests::worker();
+        let (message, content, _) = worker.compose_text("¿hola Ana?".into(), None, &[], None);
+        assert_eq!(message.text_content(), Some("¿Hola Ana?"));
+        assert!(matches!(content, Content::Text { text, .. } if text == "¿Hola Ana?"));
+    }
+
     #[tokio::test]
     async fn outgoing_preview_is_attached_and_stored_only_for_the_first_link() {
         let (mut worker, _events, _, _) = receipt_tests::worker();
@@ -27115,12 +27128,12 @@ mod receipt_tests {
             (
                 Command::SendText {
                     chat: PEER.into(),
-                    text: "Reply fixture".into(),
+                    text: "hola Ana".into(),
                     quoting: quoting.clone(),
                     mentions: Vec::new(),
                     preview: None,
                 },
-                Unsent::Text("Reply fixture".into()),
+                Unsent::Text("hola Ana".into()),
             ),
             (
                 Command::SendVoice {

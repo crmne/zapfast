@@ -1,12 +1,16 @@
 //! Optional capitalization for new, manually sent text messages.
 
-pub(super) fn capitalize_message(mut text: String) -> String {
+pub(crate) fn capitalize_message(mut text: String) -> String {
     let start = text.trim_start_matches(|c: char| c.is_whitespace() || "¿¡(\"'«“‘".contains(c));
     let word = start.split_whitespace().next().unwrap_or_default();
     if let Some(first) = word.chars().next()
         && first.is_lowercase()
         && !word.contains('@')
         && !word.contains("://")
+        && !matches!(
+            word.split_once(':'),
+            Some(("tel" | "sms" | "magnet" | "mailto" | "geo", _))
+        )
         && crate::markup::links(word).is_empty()
     {
         let offset = text.len() - start.len();
@@ -20,6 +24,10 @@ pub(super) fn capitalize_message(mut text: String) -> String {
 #[test]
 fn capitalize_message_examples() {
     for (input, expected) in [
+        ("¿¡  «árbol»!?", "¿¡  «Árbol»!?"),
+        ("a\u{301}nimo", "A\u{301}nimo"),
+        ("hola https://example.org/a", "Hola https://example.org/a"),
+        ("nota: hola", "Nota: hola"),
         ("hola, qué tal", "Hola, qué tal"),
         ("¿cómo estás?", "¿Cómo estás?"),
         ("«¡ánimo!»", "«¡Ánimo!»"),
@@ -32,6 +40,13 @@ fn capitalize_message_examples() {
     for input in [
         "",
         "Vale",
+        "tel:123",
+        "sms:12345",
+        "geo:40.4,-3.7",
+        "magnet:?xt=urn:example",
+        "«https://example.org/a»",
+        "¿@ana hola?",
+        "🙂hola",
         "¿¡",
         "https://example.org/a",
         "example.org/path",

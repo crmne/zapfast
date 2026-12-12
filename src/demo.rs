@@ -14116,9 +14116,12 @@ mod tests {
         } else {
             "hello\nthere"
         };
-        assert!(app.backend.take_demo_commands().iter().any(|command| {
-            matches!(command, crate::backend::Command::SendText { text, .. } if text == expected)
-        }));
+        crate::demo::tour::respond(&mut app);
+        let chat = app.open_chat.as_ref().unwrap();
+        let sent = app.conversations[chat].messages.last().unwrap();
+        assert!(
+            matches!(&sent.content, crate::model::Content::Text { text, .. } if text == expected)
+        );
     }
 
     #[test]

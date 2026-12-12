@@ -82,6 +82,8 @@ pub fn respond(app: &mut App) {
                 preview,
             } => {
                 let quoted = quoting.and_then(|id| quote(app, &chat, id));
+                #[cfg(feature = "capitalize-messages")]
+                let text = crate::capitalization::capitalize_message(text);
                 let (content, thumbnail) = match preview {
                     Some(preview) => (
                         Content::Text {
