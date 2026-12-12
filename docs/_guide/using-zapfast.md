@@ -98,7 +98,8 @@ edit, the message keeps its earlier text.
 you click its time or ticks, as on WhatsApp.
 
 Forwarding opens a recipient picker. Its search finds chats by name or number,
-ignoring case and accents. Select up to five writable chats, as on
+ignoring case and accents. In a large list, more results can appear while the
+search is still running. Select up to five writable chats, as on
 WhatsApp; a message labelled as forwarded many times goes to one chat at a
 time. With one chat selected, **Forward** sends it straight away. With
 several, **Review recipients** lists them for you to confirm, and **Back**
