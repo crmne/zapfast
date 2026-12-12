@@ -5043,6 +5043,7 @@ fn reaction_affordance(
     ui: &mut egui::Ui,
     view: &View<'_>,
     message: &Message,
+    album: Option<&[Message]>,
     bubble: &egui::Response,
     tiles: &[(Rect, String)],
     actions: &mut Vec<Action>,
@@ -5098,8 +5099,14 @@ fn reaction_affordance(
     // reply, and reply's own place where it cannot, so every message the
     // forward dialog accepts offers the control.
     let forward_rect = rect.translate(vec2(outward * if reply_fits { 2.0 } else { 1.0 }, 0.0));
-    let forward_fits =
-        crate::app::can_select(&message.content) && bounds.contains_rect(forward_rect);
+    // In an album Forward acts on the member last hovered (kept below), so
+    // that member decides whether it is offered.
+    let album_target = bubble.id.with("album-hover-target");
+    let hovered = ui.ctx().data(|data| data.get_temp::<String>(album_target));
+    let target = hovered
+        .and_then(|id| album?.iter().find(|member| member.id == id))
+        .unwrap_or(message);
+    let forward_fits = crate::app::can_forward(target) && bounds.contains_rect(forward_rect);
     let reach = if forward_fits {
         rect.union(forward_rect)
     } else if reply_fits {
@@ -5117,7 +5124,6 @@ fn reaction_affordance(
     // else in the bubble, such as a caption, and once the controls are hidden,
     // so Forward falls back to the message the row draws instead of forwarding
     // an item from an earlier hover.
-    let album_target = bubble.id.with("album-hover-target");
     if !revealed {
         ui.ctx()
             .data_mut(|data| data.remove::<String>(album_target));
@@ -6271,7 +6277,7 @@ fn bubble_frame(
         palette: *chat_palette,
         ..*view
     };
-    reaction_affordance(ui, beside, message, &bubble, &tiles, actions);
+    reaction_affordance(ui, beside, message, album, &bubble, &tiles, actions);
     // Read right-click from input because inner widgets own their responses.
     // The whole row counts, the empty strip beside the bubble included, as in
     // other messaging apps (#240). Count only the part inside the transcript's
@@ -7863,12 +7869,8 @@ fn selection_can_revoke(messages: &[Message], selected: &[String], now: i64) -> 
         selected.iter().map(String::as_str).collect();
     for message in messages {
         if remaining.remove(message.id.as_str()) {
-            if !message.from_me
-                || matches!(
-                    message.content,
-                    Content::Revoked | Content::DisappearingTimer { .. }
-                )
-                || now - message.timestamp > crate::app::REVOKE_WINDOW.as_secs() as i64
+            if matches!(message.content, Content::DisappearingTimer { .. })
+                || revoke_blocker(message, now).is_some()
             {
                 return false;
             }
@@ -8071,7 +8073,9 @@ fn context_menu(
     } else {
         crate::i18n::gettext(view.locale, "Star")
     };
-    if !matches!(message.content, Content::Revoked) && item(ui, Icon::Star, &star_label) {
+    // WhatsApp stars and pins only what it holds.
+    let markable = !matches!(message.content, Content::Revoked) && !message.unsent_media();
+    if markable && item(ui, Icon::Star, &star_label) {
         actions.push(Action::SetStar {
             chat: chat.clone(),
             message: message.id.clone(),
@@ -8085,14 +8089,14 @@ fn context_menu(
     } else {
         crate::i18n::gettext(view.locale, "Pin message")
     };
-    if !matches!(message.content, Content::Revoked) && item(ui, Icon::Pin, &pin_label) {
+    if markable && item(ui, Icon::Pin, &pin_label) {
         actions.push(Action::SetMessagePinned {
             chat: chat.clone(),
             message: message.id.clone(),
             pinned: !pinned,
         });
     }
-    if crate::app::can_select(&message.content)
+    if crate::app::can_forward(message)
         && item(
             ui,
             Icon::Forward,
@@ -8574,12 +8578,13 @@ pub(crate) fn delete_for_everyone_action(chat: &str, message: &str) -> Action {
 pub(crate) enum RevokeBlocker {
     NotOurs,
     Deleted,
+    Unsent,
     TooOld,
 }
 
 impl RevokeBlocker {
     #[cfg(test)]
-    const ALL: [Self; 3] = [Self::NotOurs, Self::Deleted, Self::TooOld];
+    const ALL: [Self; 4] = [Self::NotOurs, Self::Deleted, Self::Unsent, Self::TooOld];
 
     /// The reason, translated, as Shift+Delete says it.
     fn said(self, locale: crate::i18n::Locale) -> String {
@@ -8587,6 +8592,7 @@ impl RevokeBlocker {
         match self {
             Self::NotOurs => gettext(locale, "Only messages you sent"),
             Self::Deleted => gettext(locale, "This message was deleted"),
+            Self::Unsent => gettext(locale, "It has not been sent yet"),
             Self::TooOld => gettext(locale, "The time limit has passed"),
         }
         .into_owned()
@@ -8600,6 +8606,8 @@ pub(crate) fn revoke_blocker(message: &Message, now: i64) -> Option<RevokeBlocke
         Some(RevokeBlocker::NotOurs)
     } else if matches!(message.content, Content::Revoked) {
         Some(RevokeBlocker::Deleted)
+    } else if message.unsent_media() {
+        Some(RevokeBlocker::Unsent)
     } else if now - message.timestamp > crate::app::REVOKE_WINDOW.as_secs() as i64 {
         Some(RevokeBlocker::TooOld)
     } else {
@@ -12741,8 +12749,16 @@ fn selection_bar(app: &mut App, ui: &mut egui::Ui, chat: &str, selected: &[Strin
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             // The selection stays open with nothing in it, as its check
             // boxes do; there is nothing to forward until one is ticked.
+            let can_forward = !selected.is_empty()
+                && app.conversations.get(chat).is_some_and(|conversation| {
+                    conversation
+                        .messages
+                        .iter()
+                        .filter(|message| selected.contains(&message.id))
+                        .all(crate::app::can_forward)
+                });
             let forward = ui
-                .add_enabled_ui(!selected.is_empty(), |ui| {
+                .add_enabled_ui(can_forward, |ui| {
                     theme::pill_button(
                         ui,
                         &palette,

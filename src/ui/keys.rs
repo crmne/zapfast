@@ -625,7 +625,7 @@ fn message_keys(app: &mut App, ctx: &egui::Context, chat: &str, id: &str) -> Vec
             let names = |mention: &str| app.mention_name(mention);
             actions.extend(view::copy_key_action(message, &names));
         } else if take_plain(input, Key::F) {
-            if crate::app::can_select(&message.content) {
+            if crate::app::can_forward(message) {
                 actions.push(view::forward_action(chat, id));
             }
         } else if take_delete(input, Modifiers::SHIFT) {
