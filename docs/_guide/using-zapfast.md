@@ -18,7 +18,9 @@ composer, unless that chat already has other text there.
 
 Turn on **Settings → Chats → Capitalize messages** to capitalize the first
 letter of new text messages when you send them, including after opening
-quotes or Spanish ¿ and ¡. Drafts, edits and attachment captions stay as typed.
+quotes or Spanish ¿ and ¡. For example, `*hola*` becomes `*Hola*`, while
+`🙂 hola` stays as typed. Leading links, email addresses, mentions and code
+are left alone, as are drafts, edits and attachment captions.
 
 Enter sends and Shift+Enter adds a line. Turn off **Enter sends** in Settings
 to make Enter add a line and send with Ctrl+Enter (Command+Enter on macOS).

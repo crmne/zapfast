@@ -4,16 +4,21 @@ pub(crate) fn capitalize_message(mut text: String, enabled: bool) -> String {
     if !enabled {
         return text;
     }
-    let start = text.trim_start_matches(|c: char| c.is_whitespace() || "¿¡(\"'«“‘".contains(c));
-    let word = start.split_whitespace().next().unwrap_or_default();
+    let opening = |c: char| c.is_whitespace() || "¿¡(\"'«“‘".contains(c);
+    let start =
+        crate::markup::opening_text(text.trim_start_matches(opening)).trim_start_matches(opening);
+    let word = start
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(['*', '_', '~', '»', '”', '’']);
     let is_uri = word
         .split_once(':')
         .is_some_and(|(_, body)| !body.is_empty() && reqwest::Url::parse(word).is_ok());
     if let Some(first) = word.chars().next()
         && first.is_lowercase()
-        && !word.contains('@')
         && !is_uri
-        && crate::markup::links(word).is_empty()
+        && !crate::markup::starts_with_link(word)
     {
         let offset = text.len() - start.len();
         let initial = offset..offset + first.len_utf8();
@@ -29,6 +34,14 @@ fn capitalize_message_examples() {
         ("¿¡  «árbol»!?", "¿¡  «Árbol»!?"),
         ("a\u{301}nimo", "A\u{301}nimo"),
         ("hola https://example.org/a", "Hola https://example.org/a"),
+        ("*hola*", "*Hola*"),
+        ("_hola Ana_", "_Hola Ana_"),
+        ("~hola~", "~Hola~"),
+        ("*_¿cómo estás?_*", "*_¿Cómo estás?_*"),
+        ("¿*hola*?", "¿*Hola*?"),
+        ("hello,@ana", "Hello,@ana"),
+        ("hola,@ana y Luis", "Hola,@ana y Luis"),
+        ("*hola,@ana*", "*Hola,@ana*"),
         ("nota: hola", "Nota: hola"),
         ("tel: call me", "Tel: call me"),
         ("sms:", "Sms:"),
@@ -63,6 +76,17 @@ fn capitalize_message_examples() {
         "@ana hola",
         "🙂 hola",
         "`code`",
+        "```hola```",
+        "*`hola`*",
+        "_variable",
+        "*_variable*",
+        "«_ana@example.org_»",
+        "*sin cerrar",
+        "*https://example.org/a*",
+        "_example.org_",
+        "*ana@example.org*",
+        "ana+tag@example.org",
+        "*@ana hola*",
     ] {
         assert_eq!(capitalize_message(input.into(), true), input);
     }

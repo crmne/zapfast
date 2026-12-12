@@ -288,6 +288,28 @@ pub fn paint_selectable(
     }
 }
 
+/// Skip only paired emphasis markers, leaving code and literal prefixes intact.
+pub(crate) fn opening_text(text: &str) -> &str {
+    if !text.starts_with(['*', '_', '~']) {
+        return text;
+    }
+    let line = text.lines().next().unwrap_or_default();
+    let Some(span) = inline(line).into_iter().next() else {
+        return text;
+    };
+    text.trim_start_matches(|c| match c {
+        '*' => span.bold,
+        '_' => span.italic,
+        '~' => span.strike,
+        _ => false,
+    })
+}
+
+/// Includes email addresses, unlike the web links used for previews.
+pub(crate) fn starts_with_link(word: &str) -> bool {
+    LinkScan::default().link_at(word, 0).is_some()
+}
+
 /// The web addresses in `text`, each once, in reading order, found the way
 /// a bubble underlines them. Mail addresses are left out: they do not open
 /// in a browser.
