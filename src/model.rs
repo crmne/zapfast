@@ -157,6 +157,14 @@ impl CommunityInfo {
     }
 }
 
+/// One participant across a community's linked groups.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommunityMember {
+    pub id: ChatId,
+    pub is_admin: bool,
+    pub is_owner: bool,
+}
+
 /// Chat-list filter chosen from the chips under the search field.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ChatFilter {
@@ -2821,6 +2829,38 @@ pub enum Dialog {
         token: String,
         video: bool,
     },
+    /// Creates a new WhatsApp Community.
+    CreateCommunity,
+    /// Links one or more existing groups to a WhatsApp Community.
+    LinkCommunityGroups(ChatId),
+    /// Creates a new group inside a WhatsApp Community.
+    CreateCommunitySubgroup(ChatId),
+    /// Confirms unlinking a group from its WhatsApp Community.
+    ConfirmUnlinkCommunitySubgroup {
+        community: ChatId,
+        subgroup: ChatId,
+    },
+    /// Confirms deactivating a WhatsApp Community.
+    ConfirmDeactivateCommunity(ChatId),
+    /// Edits a WhatsApp Community's name and description.
+    EditCommunityInfo(ChatId),
+    /// Adds contacts as members of a WhatsApp Community.
+    AddCommunityMembers(ChatId),
+    /// Confirms removing a member from a WhatsApp Community and all its linked groups.
+    ConfirmRemoveCommunityMember {
+        community: ChatId,
+        member: ChatId,
+    },
+    /// Lists all members across a WhatsApp Community's linked groups.
+    CommunityMembers(ChatId),
+}
+
+/// Admin mutation on a WhatsApp Community member.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommunityMemberChange {
+    Promote,
+    Demote,
+    Remove,
 }
 
 /// One recipient's receipts for one of our group messages.
@@ -3527,6 +3567,60 @@ pub enum Action {
         community: ChatId,
         subgroup: ChatId,
     },
+    /// Creates a new WhatsApp Community.
+    CreateCommunity {
+        name: String,
+        description: String,
+        create_general_chat: bool,
+    },
+    /// Links existing groups into a community.
+    LinkCommunitySubgroups {
+        community: ChatId,
+        subgroups: Vec<ChatId>,
+    },
+    /// Creates a new group linked to a community.
+    CreateCommunitySubgroup {
+        community: ChatId,
+        name: String,
+        participants: Vec<ChatId>,
+    },
+    /// Unlinks a subgroup from its community.
+    UnlinkCommunitySubgroup {
+        community: ChatId,
+        subgroup: ChatId,
+        remove_orphan_members: bool,
+    },
+    /// Deactivates a community while keeping its subgroups as standalone groups.
+    DeactivateCommunity(ChatId),
+    /// Updates a community's name and/or description (`None` leaves the field unchanged;
+    /// `Some("")` for `description` clears it).
+    UpdateCommunityInfo {
+        community: ChatId,
+        name: Option<String>,
+        description: Option<String>,
+    },
+    /// Adds contacts to a community.
+    AddCommunityMembers {
+        community: ChatId,
+        members: Vec<ChatId>,
+    },
+    /// Promotes, demotes, or removes a member of a community.
+    ChangeCommunityMember {
+        community: ChatId,
+        member: ChatId,
+        change: CommunityMemberChange,
+    },
+    /// Loads participants across all linked groups of a community.
+    LoadCommunityMembers(ChatId),
+    /// Pins or unpins a community in the Communities tab.
+    TogglePinCommunity(ChatId),
+    /// Collapses or expands a community card in the Communities tab.
+    ToggleCollapseCommunity(ChatId),
+    /// Reorders a pinned community up or down in the Communities tab.
+    MovePinnedCommunity {
+        community: ChatId,
+        up: bool,
+    },
     /// Replaces the labels worn by one chat.
     SetChatLabels {
         chat: ChatId,
@@ -3602,6 +3696,8 @@ pub enum Action {
     FocusSearch,
     /// Focuses the search field on the Settings page.
     FocusSettingsSearch,
+    /// Focuses the search field on the Communities page.
+    FocusCommunitiesSearch,
     /// Filters the Settings page to the rows matching this text.
     SearchSettings(String),
     FocusComposer,

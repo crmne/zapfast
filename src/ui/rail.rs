@@ -371,11 +371,7 @@ fn destination_button(
             ),
         ),
         Destination::Communities => {
-            badge = app
-                .communities
-                .iter()
-                .map(|c| app.community_unread(c))
-                .sum::<usize>() as u32;
+            badge = app.communities_unread() as u32;
             (
                 Icon::Users,
                 Stop::Communities,
