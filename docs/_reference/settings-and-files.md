@@ -10,19 +10,19 @@ ZapFast follows each platform's conventions. Each linked number has its own
 folder, `<id>` below, so files, caches, and keys never mix between numbers.
 On Linux:
 
-| What | Where | Notes |
-| --- | --- | --- |
-| Settings | `~/.config/zapfast/settings.json` | JSON, safe to edit, or declared with the [Home Manager module](/download/); the app lock password and the locked-chats code are kept only as salted verifiers |
-| Account list | `~/.config/zapfast/accounts.json` | Which numbers are linked here and which one is showing |
-| Session keys | `~/.local/state/zapfast/accounts/<id>/session.db` | Deleting it unlinks that number |
-| Message archive | `~/.local/state/zapfast/accounts/<id>/archive.db` | Encrypted; the only copy of history WhatsApp will not send again |
-| Per-number settings | `~/.local/state/zapfast/accounts/<id>/settings.json` | Notifications, receipts, typing, automatic downloads, background history, the last open chat, the chat-list chip or label, and the wallpaper |
-| Stickers and packs | `~/.local/state/zapfast/accounts/<id>/stickers/` | Plain WebP files; each pack is a folder |
-| Wallpaper image | `~/.local/state/zapfast/accounts/<id>/wallpaper.jpg` | Copy of the chosen picture (or `.png`, `.webp`, `.gif`) |
-| Attachments, avatars | `~/.cache/zapfast/accounts/<id>/` | Safe to delete; available files download again when viewed |
-| Last run's log | `~/.local/state/zapfast/zapfast.log` | `--verbose` for more |
-| The run before's log | `~/.local/state/zapfast/zapfast.previous.log` | Kept for one more start |
-| Crash log | `~/.local/state/zapfast/panic.log` | Safe to delete |
+| What                 | Where                                                | Notes                                                                                                                                                         |
+| -------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Settings             | `~/.config/zapfast/settings.json`                    | JSON, safe to edit, or declared with the [Home Manager module](/download/); the app lock password and the locked-chats code are kept only as salted verifiers |
+| Account list         | `~/.config/zapfast/accounts.json`                    | Which numbers are linked here and which one is showing                                                                                                        |
+| Session keys         | `~/.local/state/zapfast/accounts/<id>/session.db`    | Deleting it unlinks that number                                                                                                                               |
+| Message archive      | `~/.local/state/zapfast/accounts/<id>/archive.db`    | Encrypted; the only copy of history WhatsApp will not send again                                                                                              |
+| Per-number settings  | `~/.local/state/zapfast/accounts/<id>/settings.json` | Notifications, receipts, typing, automatic downloads, background history, the last open chat, the chat-list chip or label, and the wallpaper                  |
+| Stickers and packs   | `~/.local/state/zapfast/accounts/<id>/stickers/`     | Plain WebP files; each pack is a folder                                                                                                                       |
+| Wallpaper image      | `~/.local/state/zapfast/accounts/<id>/wallpaper.jpg` | Copy of the chosen picture (or `.png`, `.webp`, `.gif`)                                                                                                       |
+| Attachments, avatars | `~/.cache/zapfast/accounts/<id>/`                    | Safe to delete; available files download again when viewed                                                                                                    |
+| Last run's log       | `~/.local/state/zapfast/zapfast.log`                 | `--verbose` for more                                                                                                                                          |
+| The run before's log | `~/.local/state/zapfast/zapfast.previous.log`        | Kept for one more start                                                                                                                                       |
+| Crash log            | `~/.local/state/zapfast/panic.log`                   | Safe to delete                                                                                                                                                |
 
 Back up the archive if you need its history. WhatsApp sends only recent
 history to a new device, although ZapFast can request some older messages from
@@ -142,11 +142,15 @@ name or description, in the interface language or in English.
   without doodles.
 - **Zoom**: interface scale, also `Ctrl+Plus`, `Ctrl+Minus` and `Ctrl+0`.
 - **Language**: the interface language, or **Auto** to follow the system.
-  Brazilian Portuguese, European Portuguese, German, Spanish, Italian, French,
+  Arabic, Brazilian Portuguese, European Portuguese, German, Spanish, Italian, French,
   Russian, Simplified Chinese, Traditional Chinese, Turkish, Indonesian,
   Javanese, Sundanese, Dutch, and Polish are available; otherwise English. Auto picks Brazilian Portuguese
   for a Brazilian system and European Portuguese for any other Portuguese one.
-  Message contents, names, and logs are never translated.
+  Choosing Arabic mirrors the interface right to left: the navigation rail and
+  chat list move to the right, the conversation and composer read from the
+  right, and dialogs and menus follow, while message text keeps its own
+  direction. Chips, menus, tooltips and labels put their words in the order
+  Arabic reads them. Message contents, names, and logs are never translated.
 - **Custom title bar** (Windows and Linux, off by default): ZapFast draws
   its own title bar instead of the desktop's. The window buttons sit in the
   top corner of whichever pane is there (the open chat's header, the info
