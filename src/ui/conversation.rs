@@ -10918,7 +10918,7 @@ fn paint_cover(ui: &egui::Ui, uri: String, rect: Rect, radius: f32) {
 /// margin on each side, so a narrow picture keeps it inside (#1191).
 fn tile_notice(
     ui: &egui::Ui,
-    rect: Rect,
+    width: f32,
     text: impl Into<String>,
     color: Color32,
 ) -> std::sync::Arc<egui::Galley> {
@@ -10926,7 +10926,7 @@ fn tile_notice(
         text.into(),
         theme::regular(11.5),
         color,
-        (rect.width() - 2.0 * TILE_NOTICE_MARGIN).max(1.0),
+        (width - 2.0 * TILE_NOTICE_MARGIN).max(1.0),
     );
     job.halign = Align::Center;
     ui.painter().layout_job(job)
@@ -10943,7 +10943,7 @@ fn paint_tile_notice(
     text: impl Into<String>,
     color: Color32,
 ) {
-    let galley = tile_notice(ui, rect, text, color);
+    let galley = tile_notice(ui, rect.width(), text, color);
     let first = galley.rows.first().map_or(0.0, |row| row.height());
     ui.painter().galley(
         pos2(rect.center().x, line_middle - first / 2.0),
@@ -11244,7 +11244,15 @@ fn picture(
             }
         };
     }
-    let size = reply_size.unwrap_or_else(|| frame_size(media, None, max_width, max_height));
+    const RETRY_OFFSET: f32 = 34.0;
+    let retry_text = || crate::i18n::gettext(view.locale, "Download failed. Click to retry.");
+    let mut size = reply_size.unwrap_or_else(|| frame_size(media, None, max_width, max_height));
+    if reply_size.is_some() && matches!(media.state, MediaState::Failed(_)) {
+        // The retry notice starts below the centred icon. Leave room for
+        // every wrapped line before the footer, even on a short sticker.
+        let notice = tile_notice(ui, size.x, retry_text(), Color32::WHITE);
+        size.y = size.y.max(2.0 * (RETRY_OFFSET + notice.size().y));
+    }
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     if ui.is_rect_visible(rect) {
         let thumbnail = message
@@ -11282,8 +11290,8 @@ fn picture(
                 paint_tile_notice(
                     ui,
                     rect,
-                    rect.center().y + 34.0,
-                    crate::i18n::gettext(view.locale, "Download failed. Click to retry."),
+                    rect.center().y + RETRY_OFFSET,
+                    retry_text(),
                     Color32::WHITE,
                 );
             }
@@ -14037,6 +14045,64 @@ END:VCARD"
                     assert!(galley.size().x <= quote.width() - QUOTE_BAR - 17.0 + 1.0);
                 }
             }
+        });
+    }
+
+    #[test]
+    fn failed_sticker_reply_keeps_the_retry_notice_above_the_footer() {
+        with_still_view(|view| {
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            let mut sticker = media(Some(512), Some(128));
+            sticker.state = MediaState::Failed("offline".into());
+            let mut reply = message(Content::Sticker {
+                media: sticker,
+                animated: false,
+                audio: None,
+            });
+            reply.chat = view.chat.id.clone();
+            reply.quoted = Some(crate::model::Quoted {
+                labelled: None,
+                chat: None,
+                id: "original".into(),
+                sender: reply.sender.clone(),
+                sender_name: None,
+                summary: "A quote".into(),
+                mentions: Vec::new(),
+            });
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                bubble_frame(
+                    ui,
+                    view,
+                    &view.palette,
+                    &reply,
+                    None,
+                    false,
+                    true,
+                    400.0,
+                    &mut Vec::new(),
+                );
+            });
+            output.textures_delta.clear();
+            let footer = ctx
+                .data(|data| data.get_temp::<Rect>(footer_id(&reply.chat, &reply.id)))
+                .unwrap();
+            let notice = crate::i18n::gettext(view.locale, "Download failed. Click to retry.");
+            let bottom = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == notice => {
+                        Some(text.pos.y + text.galley.size().y)
+                    }
+                    _ => None,
+                })
+                .expect("the retry notice is painted");
+            assert!(
+                bottom <= footer.top(),
+                "notice ends at {bottom}, footer starts at {}",
+                footer.top()
+            );
         });
     }
 
