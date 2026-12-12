@@ -64,6 +64,19 @@ fn visible_subgroups<'a>(app: &App, community: &'a CommunityInfo) -> Vec<&'a Com
         .collect()
 }
 
+/// Returns the live title for a community subgroup, preferring the synced chat
+/// subject when available so group renames reflect immediately in Communities.
+fn subgroup_title(app: &App, sg: &CommunitySubgroup) -> String {
+    if !sg.is_default_sub_group
+        && let Some(chat) = app.chat(&sg.id)
+        && !chat.name.trim().is_empty()
+        && (chat.group_subject_known || chat.name != "Group")
+    {
+        return chat.name.clone();
+    }
+    sg.name.clone()
+}
+
 /// Returns the community's Announcements subgroup when it is not locked.
 fn visible_announcements<'a>(
     app: &App,
@@ -195,7 +208,7 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
             app.name_matches(&community.name, &needle)
                 || visible_subgroups(app, community)
                     .into_iter()
-                    .any(|sg| app.name_matches(&sg.name, &needle))
+                    .any(|sg| app.name_matches(&subgroup_title(app, sg), &needle))
         })
         .map(|community| {
             let pin = app.pinned_community_index(&community.id);
@@ -622,7 +635,7 @@ fn community_rows(
         .iter()
         .filter(|sg| !sg.is_default_sub_group)
         .filter(|sg| is_joined(app, &sg.id))
-        .filter(|sg| needle.is_empty() || app.name_matches(&sg.name, needle))
+        .filter(|sg| needle.is_empty() || app.name_matches(&subgroup_title(app, sg), needle))
         .collect();
     joined.sort_by_key(|sg| {
         std::cmp::Reverse(visible_chat(app, &sg.id).map_or(0, |chat| chat.last_activity))
@@ -707,7 +720,7 @@ fn subgroup_row(
     let title = if is_announcements {
         gettext(locale, "Announcements").into_owned()
     } else {
-        sg.name.clone()
+        subgroup_title(app, sg)
     };
     let line = match &chat {
         Some(chat) => chat
@@ -743,7 +756,7 @@ fn subgroup_row(
                 Lead::Announcements
             } else {
                 Lead::Avatar {
-                    name: &sg.name,
+                    name: &title,
                     id: &sg.id,
                 }
             },
@@ -1952,7 +1965,7 @@ pub fn link_groups_dialog(app: &mut App, ui: &mut egui::Ui, community_id: &str) 
                 .filter(|chat| chat.can_manage_group())
                 .map(|chat| chat.id.clone())
                 .collect();
-            let candidates: Vec<(String, String, usize, bool)> = linkable
+            let mut candidates: Vec<(String, String, usize, bool)> = linkable
                 .into_iter()
                 .filter_map(|chat| {
                     let title = app.chat_title(chat);
@@ -1971,6 +1984,15 @@ pub fn link_groups_dialog(app: &mut App, ui: &mut egui::Ui, community_id: &str) 
             app.community_ui
                 .link_selected
                 .retain(|id| eligible_ids.contains(id));
+            candidates.sort_by(|a, b| {
+                let a_sel = a.3 && app.community_ui.link_selected.contains(&a.0);
+                let b_sel = b.3 && app.community_ui.link_selected.contains(&b.0);
+                b_sel
+                    .cmp(&a_sel)
+                    .then_with(|| b.3.cmp(&a.3))
+                    .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
 
             if candidates.is_empty() {
                 widgets::empty_state(
@@ -2249,8 +2271,11 @@ pub fn create_subgroup_dialog(app: &mut App, ui: &mut egui::Ui, community_id: &s
                 })
                 .collect();
             contacts.sort_by(|a, b| {
-                a.1.to_lowercase()
-                    .cmp(&b.1.to_lowercase())
+                let a_sel = app.community_ui.subgroup_selected.contains(&a.0);
+                let b_sel = app.community_ui.subgroup_selected.contains(&b.0);
+                b_sel
+                    .cmp(&a_sel)
+                    .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
                     .then_with(|| a.0.cmp(&b.0))
             });
 
@@ -3119,8 +3144,11 @@ pub fn add_members_dialog(app: &mut App, ui: &mut egui::Ui, community_id: &str) 
                 })
                 .collect();
             contacts.sort_by(|a, b| {
-                a.1.to_lowercase()
-                    .cmp(&b.1.to_lowercase())
+                let a_sel = app.community_ui.add_members_selected.contains(&a.0);
+                let b_sel = app.community_ui.add_members_selected.contains(&b.0);
+                b_sel
+                    .cmp(&a_sel)
+                    .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
                     .then_with(|| a.0.cmp(&b.0))
             });
 
@@ -5113,5 +5141,145 @@ mod tests {
             vec![Action::OpenCommunity("comm@g.us".into())],
             "clicking the community row outside the chevron must open its overview"
         );
+    }
+
+    #[test]
+    fn created_community_subgroup_skips_phone_history_sync_and_modal_error_avoids_duplicate_toast()
+    {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        let dialog = Some(Dialog::CreateCommunitySubgroup("comm@g.us".into()));
+        let request = app.community_ui.start_request(dialog.clone());
+        app.dialog = dialog;
+
+        events
+            .send(crate::backend::Event::CommunitySubgroupCreated {
+                request,
+                community: "comm@g.us".into(),
+                subgroup: Some("new-sub@g.us".into()),
+                error: None,
+            })
+            .unwrap();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.background_frame(&ctx);
+        assert!(
+            app.conversations
+                .get("new-sub@g.us")
+                .is_some_and(|conv| conv.phone_exhausted),
+            "newly created subgroup must mark phone_exhausted so it does not fetch older history"
+        );
+        app.open_chat = Some("new-sub@g.us".into());
+        events
+            .send(crate::backend::Event::Messages {
+                chat: "new-sub@g.us".into(),
+                messages: Vec::new(),
+                older: false,
+                complete: true,
+            })
+            .unwrap();
+        app.background_frame(&ctx);
+        assert!(
+            app.conversations
+                .get("new-sub@g.us")
+                .is_some_and(|conv| !conv.fetching_phone),
+            "newly created empty subgroup must not start fetching older messages from phone"
+        );
+
+        // Open AddCommunityMembers modal: an error must appear inline without duplicating a toast.
+        app.toasts.clear();
+        let add_dialog = Some(Dialog::AddCommunityMembers("comm@g.us".into()));
+        let add_req = app.community_ui.start_request(add_dialog.clone());
+        app.dialog = add_dialog;
+        events
+            .send(crate::backend::Event::CommunityMembersAdded {
+                request: add_req,
+                community: "comm@g.us".into(),
+                added: 0,
+                refused: Vec::new(),
+                error: Some("server rejected request".into()),
+            })
+            .unwrap();
+        app.background_frame(&ctx);
+        assert_eq!(
+            app.community_ui.error.as_deref(),
+            Some("server rejected request")
+        );
+        assert!(
+            app.toasts.is_empty(),
+            "inline modal error must not also spawn a duplicate toast"
+        );
+    }
+
+    #[test]
+    fn community_member_pickers_sort_selected_contacts_to_top() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        for (id, name) in [
+            ("1@s.whatsapp.net", "Alice"),
+            ("2@s.whatsapp.net", "Bob"),
+            ("3@s.whatsapp.net", "Zara"),
+        ] {
+            app.contacts.insert(
+                id.into(),
+                crate::model::Contact {
+                    id: id.into(),
+                    full_name: Some(name.into()),
+                    first_name: None,
+                    push_name: None,
+                    saved: true,
+                },
+            );
+        }
+        app.community_ui
+            .add_members_selected
+            .insert("3@s.whatsapp.net".into());
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let mut labels = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(440.0, 500.0))),
+                ..Default::default()
+            },
+            |ui| {
+                add_members_dialog(&mut app, ui, "comm@g.us");
+            },
+        );
+        out.textures_delta.clear();
+        for shape in out.shapes {
+            if let egui::epaint::Shape::Text(text) = shape.shape {
+                let s = text.galley.text().to_owned();
+                if matches!(s.as_str(), "Alice" | "Bob" | "Zara") {
+                    labels.push(s);
+                }
+            }
+        }
+        assert_eq!(
+            labels,
+            vec!["Zara", "Alice", "Bob"],
+            "selected contact Zara must be sorted to the top of Add members list"
+        );
+    }
+
+    #[test]
+    fn subgroup_title_prefers_live_renamed_chat_name() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        let mut chat = Chat::new("sub@g.us".into(), "[DEV] QC/BUG REPORT".into());
+        chat.group_subject_known = true;
+        app.chats.push(chat);
+        let sg = CommunitySubgroup {
+            id: "sub@g.us".into(),
+            name: "[Testing] Grup Matkul 2".into(),
+            participant_count: Some(2),
+            is_default_sub_group: false,
+            is_general_chat: false,
+            is_hidden_group: false,
+        };
+        assert_eq!(subgroup_title(&app, &sg), "[DEV] QC/BUG REPORT");
     }
 }

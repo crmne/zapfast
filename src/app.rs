@@ -4490,9 +4490,8 @@ impl App {
                     }
                 } else if let Some(error) = error {
                     if owns_dialog {
-                        self.community_ui.error = Some(error.clone());
-                    }
-                    if live {
+                        self.community_ui.error = Some(error);
+                    } else if live {
                         self.toast_error(error);
                     }
                 }
@@ -4507,9 +4506,8 @@ impl App {
                 let owns_dialog = self.finish_community_request(request);
                 if let Some(error) = error {
                     if owns_dialog {
-                        self.community_ui.error = Some(error.clone());
-                    }
-                    if live {
+                        self.community_ui.error = Some(error);
+                    } else if live {
                         self.toast_error(error);
                     }
                 } else if linked > 0 {
@@ -4549,9 +4547,8 @@ impl App {
                     )
                     .into_owned();
                     if owns_dialog {
-                        self.community_ui.error = Some(message.clone());
-                    }
-                    if live {
+                        self.community_ui.error = Some(message);
+                    } else if live {
                         self.toast_error(message);
                     }
                 }
@@ -4564,6 +4561,10 @@ impl App {
             } => {
                 let owns_dialog = self.finish_community_request(request);
                 if let Some(subgroup_id) = subgroup {
+                    self.conversations
+                        .entry(subgroup_id.clone())
+                        .or_default()
+                        .phone_exhausted = true;
                     if live {
                         if owns_dialog {
                             self.dialog = None;
@@ -4576,9 +4577,8 @@ impl App {
                     }
                 } else if let Some(error) = error {
                     if owns_dialog {
-                        self.community_ui.error = Some(error.clone());
-                    }
-                    if live {
+                        self.community_ui.error = Some(error);
+                    } else if live {
                         self.toast_error(error);
                     }
                 }
@@ -4594,9 +4594,8 @@ impl App {
                 self.unlinking_subgroups.remove(&subgroup);
                 if let Some(error) = error {
                     if owns_dialog {
-                        self.community_ui.error = Some(error.clone());
-                    }
-                    if live {
+                        self.community_ui.error = Some(error);
+                    } else if live {
                         self.toast_error(error);
                     }
                 } else if live {
@@ -4622,9 +4621,8 @@ impl App {
                 let owns_dialog = self.finish_community_request(request);
                 if let Some(error) = error {
                     if owns_dialog {
-                        self.community_ui.error = Some(error.clone());
-                    }
-                    if live {
+                        self.community_ui.error = Some(error);
+                    } else if live {
                         self.toast_error(error);
                     }
                 } else {
@@ -4685,9 +4683,8 @@ impl App {
                 }
                 if let Some(error) = error {
                     if owns_dialog {
-                        self.community_ui.error = Some(error.clone());
-                    }
-                    if live {
+                        self.community_ui.error = Some(error);
+                    } else if live {
                         self.toast_error(error);
                     }
                 } else if live {
@@ -4752,9 +4749,8 @@ impl App {
                     );
                     if owns_dialog {
                         self.community_ui.add_members_selected = refused.into_iter().collect();
-                        self.community_ui.error = Some(msg.clone());
-                    }
-                    if live {
+                        self.community_ui.error = Some(msg);
+                    } else if live {
                         self.toast_error(msg);
                     }
                 } else if let Some(error) = error {
@@ -4762,9 +4758,8 @@ impl App {
                         if !refused.is_empty() {
                             self.community_ui.add_members_selected = refused.into_iter().collect();
                         }
-                        self.community_ui.error = Some(error.clone());
-                    }
-                    if live {
+                        self.community_ui.error = Some(error);
+                    } else if live {
                         self.toast_error(error);
                     }
                 } else if live {
@@ -4788,9 +4783,8 @@ impl App {
                 let owns_dialog = self.finish_community_request(request);
                 if let Some(error) = error {
                     if owns_dialog {
-                        self.community_ui.error = Some(error.clone());
-                    }
-                    if live {
+                        self.community_ui.error = Some(error);
+                    } else if live {
                         self.toast_error(error);
                     }
                 } else {
