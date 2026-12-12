@@ -5,6 +5,7 @@ use egui::{
 };
 
 use crate::app::App;
+use crate::bidi::PainterExt as _;
 use crate::i18n::{Locale, gettext, ngettext};
 use crate::model::{Action, Chat, CommunityInfo, CommunitySubgroup};
 use crate::theme::{self, Icon, Palette};
@@ -308,7 +309,7 @@ fn entry_row(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> egui::Respon
         .unread
         .is_some_and(|(count, marked, _)| count > 0 || marked);
     let stamp_color = if unread { palette.accent } else { palette.dim };
-    let stamp = ui.painter().layout_no_wrap(
+    let stamp = ui.painter().bidi_layout_no_wrap(
         entry.stamp,
         theme::regular(row_layout::STAMP_SIZE),
         stamp_color,
@@ -1037,7 +1038,7 @@ pub fn switcher_popup(
                         );
                         badge_right -= w + 6.0;
                     } else if !joined {
-                        let tag = ui.painter().layout_no_wrap(
+                        let tag = ui.painter().bidi_layout_no_wrap(
                             gettext(locale, "Join").into_owned(),
                             theme::medium(11.0),
                             palette.accent,

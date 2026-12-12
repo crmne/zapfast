@@ -9,6 +9,7 @@ use egui::{
 use std::path::Path;
 
 use crate::app::App;
+use crate::bidi::{PainterExt as _, ResponseExt as _};
 use crate::image_preview::PreviewState;
 use crate::model::MediaItem;
 use crate::model::{Action, Dialog};
@@ -413,7 +414,7 @@ fn header(
                     )
                 };
                 if theme::soft_button(ui, &palette, None, &label, false)
-                    .on_hover_text(hint)
+                    .bidi_hover_text(hint)
                     .clicked()
                 {
                     actions.push(action);
@@ -778,12 +779,17 @@ fn still(
                 canvas,
                 Layout::centered_and_justified(egui::Direction::TopDown),
                 |ui| {
-                    ui.label(crate::i18n::gettext(
-                        app.locale,
-                        "This image could not be displayed in ZapFast.",
-                    ));
+                    crate::bidi::label(
+                        ui,
+                        crate::i18n::gettext(
+                            app.locale,
+                            "This image could not be displayed in ZapFast.",
+                        ),
+                    );
+                    let open = crate::i18n::gettext(app.locale, "Open externally");
                     if ui
-                        .button(crate::i18n::gettext(app.locale, "Open externally"))
+                        .button(crate::bidi::atom(&*open))
+                        .bidi_name(&open)
                         .clicked()
                     {
                         app.actions.push(Action::OpenFile(path.clone()));
@@ -838,7 +844,7 @@ fn pending(
         vec2(160.0, 32.0),
     );
     if let crate::model::MediaState::Failed(error) = state {
-        ui.painter().text(
+        ui.painter().bidi_text(
             pos2(stage.center().x, disc.bottom() + 12.0),
             egui::Align2::CENTER_CENTER,
             error,
@@ -854,7 +860,7 @@ fn pending(
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.painter().rect_filled(button, 6.0, palette.surface_hover);
-    ui.painter().text(
+    ui.painter().bidi_text(
         button.center(),
         egui::Align2::CENTER_CENTER,
         crate::i18n::gettext(app.locale, "Download"),
@@ -1012,7 +1018,7 @@ fn video(
             // Inside the frame. A wide window makes the 16:9 rectangle as
             // tall as the stage, and the body is clipped to the stage, so a
             // line below the frame is never seen.
-            ui.painter().text(
+            ui.painter().bidi_text(
                 pos2(media.center().x, media.bottom() - 18.0),
                 egui::Align2::CENTER_CENTER,
                 error,

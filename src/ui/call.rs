@@ -12,6 +12,7 @@ use std::time::Instant;
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, Rect, TextureOptions, Vec2, vec2};
 
 use crate::app::{App, CallPerson};
+use crate::bidi::{PainterExt as _, ResponseExt as _};
 use crate::calls::{CallOutcome, CallPhase, CallUpdate, PeerAudio, SilenceReason};
 use crate::i18n::{Locale, gettext};
 use crate::model::Action;
@@ -141,14 +142,15 @@ pub fn strip(app: &mut App, ui: &mut egui::Ui) {
                     }
                     let back = gettext(locale, "Return to the call").into_owned();
                     let response = ui.add(
-                        egui::Button::new(
+                        egui::Button::new(crate::bidi::atom(
                             egui::RichText::new(&back)
                                 .font(theme::semibold(13.0))
                                 .color(palette.on_accent),
-                        )
+                        ))
                         .frame(false),
                     );
                     if response
+                        .bidi_name(&back)
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
                     {
@@ -235,12 +237,16 @@ fn live(
     } else {
         // Over a picture, the name and the length sit on a plate of their own,
         // as wide as they are.
-        let name =
-            ui.painter()
-                .layout_no_wrap(peer.to_owned(), theme::semibold(15.0), Color32::WHITE);
-        let line =
-            ui.painter()
-                .layout_no_wrap(status(locale, call), theme::medium(13.0), Color32::WHITE);
+        let name = ui.painter().bidi_layout_no_wrap(
+            peer.to_owned(),
+            theme::semibold(15.0),
+            Color32::WHITE,
+        );
+        let line = ui.painter().bidi_layout_no_wrap(
+            status(locale, call),
+            theme::medium(13.0),
+            Color32::WHITE,
+        );
         let inner = vec2(
             name.size().x.max(line.size().x),
             name.size().y + line.size().y,
@@ -695,26 +701,35 @@ impl Picker<'_> {
                 theme::icon(ui, self.icon, 13.0, self.palette.secondary);
                 theme::text(ui, self.title, theme::medium(12.0), self.palette.secondary);
             });
-            egui::ComboBox::from_id_salt(self.salt)
-                .selected_text(label)
+            let picker = egui::ComboBox::from_id_salt(self.salt)
+                .selected_text(crate::bidi::atom(label.as_str()))
                 .width(PICKER)
                 .truncate()
                 .show_ui(ui, |ui| {
                     if ui
-                        .selectable_label(self.current.is_none(), self.default_label)
+                        .selectable_label(
+                            self.current.is_none(),
+                            crate::bidi::atom(self.default_label),
+                        )
+                        .bidi_name(self.default_label)
                         .clicked()
                     {
                         actions.push(action(None));
                     }
                     for (id, name) in self.devices {
                         if ui
-                            .selectable_label(self.current == Some(id.as_str()), name)
+                            .selectable_label(
+                                self.current == Some(id.as_str()),
+                                crate::bidi::atom(name.as_str()),
+                            )
+                            .bidi_name(name)
                             .clicked()
                         {
                             actions.push(action(Some(id.clone())));
                         }
                     }
                 });
+            picker.response.bidi_selected(&label);
         });
     }
 }
@@ -855,7 +870,7 @@ fn faces(ui: &mut egui::Ui, palette: &Palette, people: &[&CallPerson]) {
             .circle_filled(at.center(), FACE / 2.0 + 2.0, palette.window);
         ui.painter()
             .circle_filled(at.center(), FACE / 2.0, palette.surface_active);
-        ui.painter().text(
+        ui.painter().bidi_text(
             at.center(),
             egui::Align2::CENTER_CENTER,
             format!("+{extra}"),
@@ -1064,7 +1079,7 @@ fn group_live(
             Tile::More(rest) => {
                 ui.painter()
                     .rect_filled(rect, CornerRadius::same(14), tile_fill(palette));
-                ui.painter().text(
+                ui.painter().bidi_text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
                     format!("+{rest}"),
@@ -1132,23 +1147,33 @@ fn video_tile(ui: &mut egui::Ui, name: &str, texture: egui::TextureId, uv: Rect,
         .uv(uv)
         .corner_radius(CornerRadius::same(14))
         .paint_at(ui, rect);
-    let label = ui
-        .painter()
-        .layout_no_wrap(name.to_owned(), theme::semibold(13.0), Color32::WHITE);
-    let width = label.size().x.min(rect.width() - 36.0).max(0.0);
+    // Cut to the plate's width by its end, so a long name keeps its start.
+    let width = rect.width() - 36.0;
+    let label = super::widgets::line(
+        ui,
+        name,
+        theme::semibold(13.0),
+        Color32::WHITE,
+        width.max(0.0),
+        1,
+    );
+    // A tile too narrow for even the ellipsis shows no plate, rather than
+    // one that runs off its edge.
+    if label.size().x > width + 0.5 {
+        return;
+    }
     let plate = Rect::from_min_size(
         egui::pos2(
             rect.left() + 10.0,
             rect.bottom() - 10.0 - label.size().y - 8.0,
         ),
-        vec2(width + 16.0, label.size().y + 8.0),
+        label.size() + vec2(16.0, 8.0),
     );
     ui.painter()
         .rect_filled(plate, CornerRadius::same(8), VIDEO_SCRIM);
-    let clip = ui.painter().with_clip_rect(plate.shrink2(vec2(8.0, 0.0)));
-    clip.galley(
+    label.paint(
+        ui,
         egui::pos2(plate.left() + 8.0, plate.top() + 4.0),
-        label,
         Color32::WHITE,
     );
 }
@@ -1375,5 +1400,38 @@ mod tests {
         assert!((tall.width() - 1.0).abs() < 1e-6);
         assert!((tall.center().y - 0.5).abs() < 1e-6);
         assert!(tall.height() < 1.0);
+    }
+
+    /// A name plate stays on its tile: a tile too narrow for even the
+    /// ellipsis of an Arabic name shows none, and a wide one shows it.
+    #[test]
+    fn a_name_plate_never_leaves_its_tile() {
+        for (width, plate) in [(30.0, false), (300.0, true)] {
+            let ctx = egui::Context::default();
+            let tile = Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(width, 200.0));
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                video_tile(
+                    ui,
+                    "سارة عبد الله",
+                    egui::TextureId::default(),
+                    WHOLE_PICTURE,
+                    tile,
+                );
+            });
+            output.textures_delta.clear();
+            let shapes: Vec<_> = output
+                .shapes
+                .iter()
+                .map(|clipped| clipped.shape.visual_bounding_rect())
+                .filter(|bounds| bounds.is_positive())
+                .collect();
+            assert_eq!(shapes.len() > 1, plate, "{width}: {shapes:?}");
+            for bounds in shapes {
+                assert!(
+                    tile.expand(0.5).contains_rect(bounds),
+                    "{width}: {bounds:?}"
+                );
+            }
+        }
     }
 }

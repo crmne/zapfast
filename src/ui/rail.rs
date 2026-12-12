@@ -9,6 +9,7 @@
 use egui::{Frame, Margin, Rect, Sense, Vec2, vec2};
 
 use crate::app::App;
+use crate::bidi::ResponseExt as _;
 use crate::i18n::gettext;
 use crate::model::{Action, Page};
 use crate::theme::{self, Icon, Palette};
@@ -467,7 +468,7 @@ fn destination_button(
             );
         }
     }
-    let response = response.on_hover_text(label).tab_stop(stop);
+    let response = response.bidi_hover_text(label).tab_stop(stop);
     if response.clicked() {
         let actions = destination.actions(app);
         app.actions.extend(actions);
