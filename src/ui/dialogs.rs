@@ -78,6 +78,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::AddGroupMembers(_) => 420.0,
                 Dialog::ConfirmResetInviteLink(_)
                 | Dialog::ConfirmRemoveMember { .. }
+                | Dialog::ConfirmCallWithoutProxy { .. }
                 | Dialog::ConfirmJoinCallLink { .. } => 380.0,
             });
             ui.spacing_mut().item_spacing.y = 8.0;
@@ -148,9 +149,14 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::ConfirmRemoveMember { chat, member } => {
                     confirm_remove_member(app, ui, &chat, &member)
                 }
-                Dialog::ConfirmJoinCallLink { token, video } => {
-                    confirm_join_call_link(app, ui, token, video)
+                Dialog::ConfirmCallWithoutProxy { chat, video, proxy } => {
+                    confirm_call_without_proxy(app, ui, chat, video, proxy)
                 }
+                Dialog::ConfirmJoinCallLink {
+                    token,
+                    video,
+                    proxy,
+                } => confirm_join_call_link(app, ui, token, video, proxy),
             }
         });
     #[cfg(any(test, feature = "demo"))]
@@ -1739,9 +1745,59 @@ fn confirm_reset_invite_link(app: &mut App, ui: &mut egui::Ui, chat: &str) {
     );
 }
 
+/// What a call says while a proxy is set, before it is placed, before a
+/// call link is joined, and while it rings. The literal stays inside
+/// `gettext` so the catalogs pick it up.
+pub(crate) fn proxy_skipped_by_calls(locale: crate::i18n::Locale) -> String {
+    crate::i18n::gettext(
+        locale,
+        "Calls don't use your proxy. WhatsApp's call servers will see this computer's address.",
+    )
+    .into_owned()
+}
+
+/// Asks before a call while a proxy is set: the call's audio and video go
+/// around it, straight to WhatsApp's call servers.
+fn confirm_call_without_proxy(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    chat: crate::model::ChatId,
+    video: bool,
+    proxy: crate::proxy::CallProxyKey,
+) {
+    let palette = app.palette;
+    let locale = app.locale;
+    title(
+        ui,
+        app,
+        crate::i18n::gettext(locale, "Call without the proxy?").as_ref(),
+    );
+    theme::paragraph(
+        ui,
+        proxy_skipped_by_calls(locale),
+        theme::regular(13.5),
+        palette.text,
+    );
+    ui.add_space(10.0);
+    confirm_buttons(
+        app,
+        ui,
+        crate::i18n::gettext(locale, "Call anyway").as_ref(),
+        Action::CallWithoutProxy { chat, video, proxy },
+    );
+}
+
 /// Asks before joining a call link: the message, button or preview that
 /// held it may have said anything, and joining turns on the microphone.
-fn confirm_join_call_link(app: &mut App, ui: &mut egui::Ui, token: String, video: bool) {
+/// While a proxy is set it says the call goes around it too, so a link
+/// asks once.
+fn confirm_join_call_link(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    token: String,
+    video: bool,
+    proxy: Option<crate::proxy::CallProxyKey>,
+) {
     let palette = app.palette;
     let locale = app.locale;
     title(
@@ -1761,12 +1817,25 @@ fn confirm_join_call_link(app: &mut App, ui: &mut egui::Ui, token: String, video
         )
     };
     theme::paragraph(ui, said, theme::regular(13.5), palette.text);
+    if proxy.is_some() {
+        ui.add_space(4.0);
+        theme::paragraph(
+            ui,
+            proxy_skipped_by_calls(locale),
+            theme::regular(13.5),
+            palette.text,
+        );
+    }
     ui.add_space(10.0);
     confirm_buttons(
         app,
         ui,
         crate::i18n::gettext(locale, "Join").as_ref(),
-        Action::JoinCallLink { token, video },
+        Action::JoinCallLink {
+            token,
+            video,
+            proxy,
+        },
     );
 }
 

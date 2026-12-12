@@ -2814,12 +2814,20 @@ pub enum Dialog {
         chat: ChatId,
         member: ChatId,
     },
+    /// Asks before placing a call while a proxy is set: call audio and
+    /// video travel over UDP straight to WhatsApp's relays, around it.
+    ConfirmCallWithoutProxy {
+        chat: ChatId,
+        video: bool,
+        proxy: crate::proxy::CallProxyKey,
+    },
     /// Asks before joining a call link, whose text or button may say
     /// something else, since joining turns on the microphone (and the
     /// camera for a video link).
     ConfirmJoinCallLink {
         token: String,
         video: bool,
+        proxy: Option<crate::proxy::CallProxyKey>,
     },
 }
 
@@ -3027,8 +3035,16 @@ pub enum Action {
     FetchStatusVideo {
         id: String,
     },
+    /// Places a call the reader agreed may skip the proxy.
+    CallWithoutProxy {
+        chat: ChatId,
+        video: bool,
+        proxy: crate::proxy::CallProxyKey,
+    },
     /// Answers the ringing incoming call.
     AnswerCall,
+    /// Confirms answering this generation around the proxy.
+    AnswerCallWithoutProxy(u64, crate::proxy::CallProxyKey),
     /// Declines the ringing incoming call.
     DeclineCall,
     /// Ends the current call.
@@ -3278,6 +3294,7 @@ pub enum Action {
     JoinCallLink {
         token: String,
         video: bool,
+        proxy: Option<crate::proxy::CallProxyKey>,
     },
     CopyText(String),
     CopyImage(PathBuf),

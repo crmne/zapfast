@@ -514,6 +514,9 @@ pub struct Settings {
     /// Proxy for WhatsApp, media, and updates, such as
     /// `socks5h://127.0.0.1:9050`. Empty follows `ALL_PROXY` / `HTTPS_PROXY`.
     pub proxy: String,
+    /// The current proxy endpoint the reader agreed calls may bypass.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remembered_call_proxy: Option<crate::proxy::CallProxyKey>,
     /// Ask GitHub once a day whether a newer release exists.
     pub check_for_updates: bool,
     /// Download verified updates in the background; restarting remains explicit.
@@ -599,6 +602,7 @@ impl Default for Settings {
             download_folder: None,
             keep_chats_archived: true,
             proxy: String::new(),
+            remembered_call_proxy: None,
             check_for_updates: true,
             download_updates_automatically: false,
             save_contacts_to_phone: true,
