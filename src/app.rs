@@ -1047,6 +1047,9 @@ pub struct App {
     /// the shell lends the app out only by reference before that window.
     window_activation: std::cell::Cell<Option<crate::notify::ActivationToken>>,
     notifications: crate::notify::Notifications,
+    /// Incoming notifications briefly held back so a live read receipt from
+    /// the phone or another device can cancel them before ringing.
+    pending_notifications: Vec<PendingNotification>,
     /// Unread count on the taskbar icon, where the desktop reads it. `None`
     /// for demo and test runs, which must not touch the real taskbar.
     badge: Option<crate::notify::Badge>,
@@ -1367,6 +1370,17 @@ const TRAY_WAIT: Duration = Duration::from_secs(30);
 /// How long changed settings wait before they are saved, so a burst of
 /// changes is written once.
 const SETTINGS_SAVE_DELAY: Duration = Duration::from_secs(2);
+
+/// How long a new message's desktop notification waits for a read receipt
+/// from the phone or another linked device before ringing here.
+const READ_SYNC_GRACE: Duration = Duration::from_secs(1);
+
+struct PendingNotification {
+    account: AccountId,
+    chat: ChatId,
+    message: Message,
+    due: Instant,
+}
 
 /// How long quitting waits for the accounts' runtimes to finish their
 /// work and disconnect.
@@ -1908,6 +1922,7 @@ impl App {
             notification_opens: Default::default(),
             window_activation: Default::default(),
             notifications: Default::default(),
+            pending_notifications: Vec::new(),
             badge: None,
             app_lock,
             announcer: Default::default(),
@@ -2276,6 +2291,7 @@ impl App {
         // The backend ends its call on the way out; the surface goes with it.
         let removed = self.accounts[index].id.clone();
         self.forget_call_of(&removed);
+        self.clear_account_notifications(&removed);
         let dirs = self.accounts[index].dirs.clone();
         // The key outlives the archive only by mistake: forget it once the
         // archive is gone, never before.
@@ -2421,13 +2437,18 @@ impl App {
         let settings = self
             .settings_dirty
             .then(|| self.last_settings_save + SETTINGS_SAVE_DELAY);
+        let pending_notifications = self
+            .pending_notifications
+            .iter()
+            .map(|pending| pending.due)
+            .min();
         #[cfg(windows)]
         let tray_colour = self
             .tray_colour_checked
             .map(|checked| checked + TRAY_COLOUR_EVERY);
         #[cfg(not(windows))]
         let tray_colour = None;
-        [tray_wait, settings, tray_colour]
+        [tray_wait, settings, pending_notifications, tray_colour]
             .into_iter()
             .flatten()
             .min()
@@ -2704,9 +2725,40 @@ impl App {
         self.window_activation.take()
     }
 
+    fn clear_chat_notifications_through(&mut self, chat: &str, through: i64) {
+        let account = self.account().id.clone();
+        self.notifications.clear(&account, chat);
+        self.pending_notifications.retain(|pending| {
+            pending.account != account
+                || pending.chat != chat
+                || pending.message.timestamp > through
+        });
+    }
+
+    fn rekey_pending_notifications(&mut self, from: &str, to: &str) {
+        if self.pending_notifications.is_empty() {
+            return;
+        }
+        let account = self.account().id.clone();
+        for pending in &mut self.pending_notifications {
+            if pending.account == account && pending.chat == from {
+                pending.chat = to.to_owned();
+                pending.message.chat = to.to_owned();
+            }
+        }
+    }
+
+    fn clear_account_notifications(&mut self, account: &AccountId) {
+        self.notifications.clear_account(account);
+        self.pending_notifications
+            .retain(|pending| &pending.account != account);
+    }
+
     fn clear_chat_notifications(&mut self, chat: &str) {
         let account = self.account().id.clone();
         self.notifications.clear(&account, chat);
+        self.pending_notifications
+            .retain(|pending| pending.account != account || pending.chat != chat);
     }
 
     /// The chat was looked at, so its next message may notify at once.
@@ -2715,8 +2767,159 @@ impl App {
         self.notifications.reset_throttle(&account, chat);
     }
 
+    fn cancel_read_elsewhere(&mut self, chat: &str, ids: &[String], read_through: Option<i64>) {
+        if (ids.is_empty() && read_through.is_none()) || self.pending_notifications.is_empty() {
+            return;
+        }
+        let account = self.account().id.clone();
+        let tie_cutoff = read_through.and_then(|through| {
+            self.pending_notifications
+                .iter()
+                .enumerate()
+                .filter(|(_, pending)| {
+                    pending.account == account
+                        && pending.chat == chat
+                        && pending.message.timestamp == through
+                        && ids.iter().any(|id| id == &pending.message.id)
+                })
+                .map(|(index, _)| index)
+                .max()
+        });
+        let mut index = 0usize;
+        self.pending_notifications.retain(|pending| {
+            let current = index;
+            index += 1;
+            if pending.account != account || pending.chat != chat {
+                return true;
+            }
+            let cancelled = ids.iter().any(|id| id == &pending.message.id)
+                || read_through.is_some_and(|through| {
+                    pending.message.timestamp < through
+                        || (pending.message.timestamp == through
+                            && tie_cutoff.is_some_and(|cut| current <= cut))
+                });
+            !cancelled
+        });
+    }
+
+    fn update_pending_notification(&mut self, message: &Message) {
+        if self.pending_notifications.is_empty() {
+            return;
+        }
+        let account = self.account().id.clone();
+        if matches!(message.content, Content::Revoked) {
+            self.pending_notifications.retain(|pending| {
+                pending.account != account
+                    || pending.chat != message.chat
+                    || pending.message.id != message.id
+            });
+            return;
+        }
+        for pending in &mut self.pending_notifications {
+            if pending.account == account
+                && pending.chat == message.chat
+                && pending.message.id == message.id
+            {
+                pending.message = message.clone();
+            }
+        }
+    }
+
+    fn cancel_pending_message(&mut self, chat: &str, id: &str) {
+        if self.pending_notifications.is_empty() {
+            return;
+        }
+        let account = self.account().id.clone();
+        self.pending_notifications.retain(|pending| {
+            pending.account != account || pending.chat != chat || pending.message.id != id
+        });
+    }
+
+    fn queue_notification(&mut self, chat_id: &str, message: &Message, now: Instant) {
+        if !self.account().settings.notifications || self.power.conditions().display_off {
+            return;
+        }
+        let Some(chat) = self.chat(chat_id) else {
+            return;
+        };
+        if !notification_eligible(chat, crate::util::now(), message.timestamp) {
+            return;
+        }
+        let reading = !self.events_hidden
+            && !self.window_hidden
+            && self.window_focused
+            && self.chat_view()
+            && self.open_chat.as_deref() == Some(chat_id);
+        if reading {
+            return;
+        }
+        self.pending_notifications.push(PendingNotification {
+            account: self.account().id.clone(),
+            chat: chat_id.to_owned(),
+            message: message.clone(),
+            due: now + READ_SYNC_GRACE,
+        });
+    }
+
+    fn next_pending_notification(&self, now: Instant) -> Option<Duration> {
+        self.pending_notifications
+            .iter()
+            .map(|pending| pending.due.saturating_duration_since(now))
+            .min()
+    }
+
+    #[cfg(test)]
+    fn flush_pending_notifications(&mut self, now: Instant) {
+        self.flush_pending_notifications_with_focus(now, self.window_focused);
+    }
+
+    fn flush_pending_notifications_with_focus(&mut self, now: Instant, window_focused: bool) {
+        if self.pending_notifications.is_empty() {
+            return;
+        }
+        let mut due = Vec::new();
+        let mut waiting = Vec::with_capacity(self.pending_notifications.len());
+        for pending in std::mem::take(&mut self.pending_notifications) {
+            if pending.due <= now {
+                due.push(pending);
+            } else {
+                waiting.push(pending);
+            }
+        }
+        self.pending_notifications = waiting;
+        if due.is_empty() {
+            return;
+        }
+        let real_active = self.active;
+        let prev_hidden = self.events_hidden;
+        for pending in due {
+            if let Some(index) = self
+                .accounts
+                .iter()
+                .position(|account| account.id == pending.account)
+            {
+                self.active = index;
+                self.events_hidden = index != real_active;
+                self.deliver_notification(&pending.chat, &pending.message, false, window_focused);
+            }
+        }
+        self.active = real_active;
+        self.events_hidden = prev_hidden;
+    }
+
     /// Sends a desktop notification for an unseen incoming message.
+    #[cfg(test)]
     fn maybe_notify(&mut self, chat_id: &str, message: &Message) {
+        self.deliver_notification(chat_id, message, true, self.window_focused);
+    }
+
+    fn deliver_notification(
+        &mut self,
+        chat_id: &str,
+        message: &Message,
+        check_age: bool,
+        window_focused: bool,
+    ) {
         if !self.account().settings.notifications || self.power.conditions().display_off {
             return;
         }
@@ -2724,12 +2927,17 @@ impl App {
             return;
         };
         let now = crate::util::now();
-        if !notification_eligible(chat, now, message.timestamp) {
+        let eligible = if check_age {
+            notification_eligible(chat, now, message.timestamp)
+        } else {
+            chat_notifiable(chat, now)
+        };
+        if !eligible {
             return;
         }
         let reading = !self.events_hidden
             && !self.window_hidden
-            && self.window_focused
+            && window_focused
             && self.chat_view()
             && self.open_chat.as_deref() == Some(chat_id);
         if reading {
@@ -3013,6 +3221,7 @@ impl App {
     /// send it to, and it clears `last_chat` so a restart does not reopen it.
     fn forget_chat(&mut self, id: &str) {
         self.leave_chat(id);
+        self.clear_chat_notifications(id);
         self.chats.retain(|chat| chat.id != id);
         self.conversations.remove(id);
         // The recorded places belong to the account on screen, and chat ids
@@ -4276,6 +4485,7 @@ impl App {
                 state,
             } => {
                 self.rekey_typing(&from, &to);
+                self.rekey_pending_notifications(&from, &to);
                 if !self.events_hidden
                     && let Some(Dialog::ConfirmBlock { chat, .. }) = &mut self.dialog
                     && chat == &from
@@ -4725,8 +4935,15 @@ impl App {
                 // not notify, but it still ends the dots.
                 self.end_typing(&chat, &message.sender, message.timestamp);
                 if notify {
-                    self.maybe_notify(&chat, &message);
+                    self.queue_notification(&chat, &message, Instant::now());
                 }
+            }
+            Event::ReadElsewhere {
+                chat,
+                ids,
+                read_through,
+            } => {
+                self.cancel_read_elsewhere(&chat, &ids, read_through);
             }
             Event::Picked {
                 chat,
@@ -4831,6 +5048,7 @@ impl App {
             }
             Event::MessageUpdated(message) => {
                 let message = *message;
+                self.update_pending_notification(&message);
                 // The starred panel holds its own copy. An edit has to
                 // replace that row, or the open list keeps the old text.
                 let in_starred = self.starred.iter().any(|entry| {
@@ -5038,6 +5256,7 @@ impl App {
                 }
             }
             Event::MessageDeleted { chat, id } => {
+                self.cancel_pending_message(&chat, &id);
                 // The current message deleted, the list's cursor goes to the
                 // one after it, or before it when it was the newest, so the
                 // reader stays where they were rather than at the newest.
@@ -5827,7 +6046,7 @@ impl App {
                 self.interactive_sending.clear();
                 self.poll_creating = false;
                 self.poll_draft = Default::default();
-                self.notifications.clear_account(&account);
+                self.clear_account_notifications(&account);
                 self.chats.clear();
                 self.conversations.clear();
                 self.contacts.clear();
@@ -6043,7 +6262,7 @@ impl App {
         if matches!(&self.dialog, Some(Dialog::ConfirmClearChat(chat)) if chat == id) {
             self.dialog = None;
         }
-        self.clear_chat_notifications(id);
+        self.clear_chat_notifications_through(id, through);
         // Clearing a chat also removes its stored draft.
         self.drafts.remove(id);
         self.draft_mentions.remove(id);
@@ -7024,6 +7243,9 @@ impl App {
             self.search.clear();
             self.search_hits.clear();
         }
+        let account = self.account().id.clone();
+        self.pending_notifications
+            .retain(|pending| pending.account != account || pending.chat != id);
         self.reset_notification_throttle(&id);
         if self.open_chat.as_deref() != Some(id.as_str()) {
             self.invalidate_composer_undo();
@@ -11619,6 +11841,14 @@ impl App {
         self.tick_audio(ctx);
         self.tick_video(ctx);
         self.apply_actions(ctx);
+        let focused_now = !self.window_hidden
+            && !self.app_lock.is_locked()
+            && (self.window_focused || ctx.input(|input| input.viewport().focused) == Some(true));
+        let now = Instant::now();
+        self.flush_pending_notifications_with_focus(now, focused_now);
+        if let Some(wait) = self.next_pending_notification(now) {
+            ctx.request_repaint_after(wait);
+        }
         self.sync_chat_export_permission();
         self.sync_prefetch();
         self.hold_media();
@@ -13822,11 +14052,12 @@ impl PendingMaximize {
     }
 }
 
+fn chat_notifiable(chat: &Chat, now: i64) -> bool {
+    !chat.archived && chat.unread > 0 && !chat.muted(now) && !chat.locked
+}
+
 fn notification_eligible(chat: &Chat, now: i64, message_at: i64) -> bool {
-    if chat.archived || chat.unread == 0 || chat.muted(now) || chat.locked {
-        return false;
-    }
-    now - message_at <= 60
+    chat_notifiable(chat, now) && now - message_at <= 60
 }
 
 mod calls;
@@ -30122,6 +30353,578 @@ mod app_lock_tests {
         app.lock_app();
         app.maybe_notify(CHAT, &message);
         assert_eq!(app.notifications.shown.len(), 1);
+    }
+
+    #[test]
+    fn incoming_message_waits_for_read_sync_before_notifying() {
+        let mut app = unlocked_app();
+        let message = incoming(&mut app);
+        app.apply_backend_event(
+            Event::Incoming {
+                chat: CHAT.into(),
+                message: Box::new(message),
+                notify: true,
+            },
+            true,
+        );
+        assert!(
+            app.notifications.shown.is_empty(),
+            "wait briefly for a read receipt from another device before notifying"
+        );
+        let due = app.pending_notifications[0].due;
+        let queued_at = due - READ_SYNC_GRACE;
+        assert_eq!(
+            app.next_pending_notification(queued_at),
+            Some(READ_SYNC_GRACE)
+        );
+        let deadline = app
+            .next_clock_deadline(queued_at)
+            .expect("clock deadline includes the pending notification");
+        assert!(deadline <= READ_SYNC_GRACE);
+    }
+
+    #[test]
+    fn message_read_on_another_device_during_grace_period_never_notifies() {
+        let mut app = unlocked_app();
+        let message = incoming(&mut app);
+        app.apply_backend_event(
+            Event::Incoming {
+                chat: CHAT.into(),
+                message: Box::new(message),
+                notify: true,
+            },
+            true,
+        );
+        let mut read = app.chats[0].clone();
+        read.unread = 0;
+        app.handle_chat_updated(read, true);
+        let after = Instant::now();
+        assert!(app.notifications.shown.is_empty());
+        assert_eq!(
+            app.next_clock_deadline(after),
+            None,
+            "reading elsewhere cancels the pending notification"
+        );
+        app.flush_pending_notifications(after + READ_SYNC_GRACE + Duration::from_secs(1));
+        assert!(app.notifications.shown.is_empty());
+    }
+
+    #[test]
+    fn opening_chat_during_grace_period_cancels_pending_notification() {
+        let mut app = unlocked_app();
+        let message = incoming(&mut app);
+        app.apply_backend_event(
+            Event::Incoming {
+                chat: CHAT.into(),
+                message: Box::new(message),
+                notify: true,
+            },
+            true,
+        );
+        app.open_chat(CHAT.into());
+        let after = Instant::now();
+        assert!(app.notifications.shown.is_empty());
+        assert_eq!(
+            app.next_pending_notification(after),
+            None,
+            "opening the chat here cancels the pending notification"
+        );
+        app.flush_pending_notifications(after + READ_SYNC_GRACE + Duration::from_secs(1));
+        assert!(app.notifications.shown.is_empty());
+    }
+
+    #[test]
+    fn pending_notification_fires_once_grace_period_elapses() {
+        let mut app = unlocked_app();
+        let message = incoming(&mut app);
+        app.apply_backend_event(
+            Event::Incoming {
+                chat: CHAT.into(),
+                message: Box::new(message),
+                notify: true,
+            },
+            true,
+        );
+        let due = app.pending_notifications[0].due;
+        app.flush_pending_notifications(due - Duration::from_millis(1));
+        assert!(app.notifications.shown.is_empty());
+
+        app.flush_pending_notifications(due);
+        assert_eq!(app.notifications.shown.len(), 1);
+        assert_eq!(app.notifications.shown[0].title, "Ada Lovelace");
+        assert_eq!(app.notifications.shown[0].body, "the engine is ready");
+        assert_eq!(app.next_pending_notification(due), None);
+    }
+
+    #[test]
+    fn reading_on_phone_during_grace_period_does_not_consume_repeat_limit() {
+        let mut app = unlocked_app();
+        app.account_mut().settings.limit_notifications = crate::settings::NotificationLimit::Direct;
+        let first = incoming(&mut app);
+        let second = Message {
+            id: "m2".into(),
+            timestamp: first.timestamp + 1,
+            content: Content::text("still there?"),
+            ..first.clone()
+        };
+        app.chats[0].unread = 2;
+        for message in [first.clone(), second] {
+            app.apply_backend_event(
+                Event::Incoming {
+                    chat: CHAT.into(),
+                    message: Box::new(message),
+                    notify: true,
+                },
+                true,
+            );
+        }
+        // Cancelling only `first` via ReadElsewhere keeps unread > 0 so the
+        // throttle is not reset by handle_chat_updated.
+        app.apply_backend_event(
+            Event::ReadElsewhere {
+                chat: CHAT.into(),
+                ids: vec![first.id],
+                read_through: Some(first.timestamp),
+            },
+            true,
+        );
+        let due = app.pending_notifications[0].due;
+        app.flush_pending_notifications(due);
+        assert_eq!(
+            app.notifications.shown.len(),
+            1,
+            "a read message never consumes the repeat limit"
+        );
+        assert_eq!(app.notifications.shown[0].body, "still there?");
+    }
+
+    #[test]
+    fn partial_read_elsewhere_cancels_only_read_messages() {
+        let mut app = unlocked_app();
+        let now_ts = crate::util::now();
+        let mut m1 = incoming(&mut app);
+        m1.id = "m1".into();
+        m1.timestamp = now_ts;
+        m1.content = Content::text("first");
+        let m2 = Message {
+            id: "m2".into(),
+            timestamp: now_ts,
+            content: Content::text("second"),
+            ..m1.clone()
+        };
+        let m3 = Message {
+            id: "m3".into(),
+            timestamp: now_ts + 1,
+            content: Content::text("third"),
+            ..m1.clone()
+        };
+        for message in [m1, m2, m3] {
+            app.apply_backend_event(
+                Event::Incoming {
+                    chat: CHAT.into(),
+                    message: Box::new(message),
+                    notify: true,
+                },
+                true,
+            );
+        }
+        app.apply_backend_event(
+            Event::ReadElsewhere {
+                chat: CHAT.into(),
+                ids: vec!["m2".into()],
+                read_through: Some(now_ts),
+            },
+            true,
+        );
+        let after = Instant::now();
+        app.flush_pending_notifications(after + READ_SYNC_GRACE + Duration::from_millis(10));
+        assert_eq!(app.notifications.shown.len(), 1);
+        assert_eq!(app.notifications.shown[0].body, "third");
+    }
+
+    #[test]
+    fn locking_app_during_grace_period_delivers_hidden_content() {
+        let mut app = unlocked_app();
+        let message = incoming(&mut app);
+        app.apply_backend_event(
+            Event::Incoming {
+                chat: CHAT.into(),
+                message: Box::new(message),
+                notify: true,
+            },
+            true,
+        );
+        app.lock_app();
+        let after = Instant::now();
+        app.flush_pending_notifications(after + READ_SYNC_GRACE + Duration::from_millis(10));
+        assert_eq!(app.notifications.shown.len(), 1);
+        assert_eq!(app.notifications.shown[0].title, "ZapFast");
+        assert_eq!(app.notifications.shown[0].body, "New message");
+    }
+
+    #[test]
+    fn hidden_account_pending_notification_delivers_and_clears_on_logout() {
+        let directory = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::under(directory.path());
+        let mut app = App::headless(dirs.clone(), Settings::default()).0;
+        let (mut second, _rx) = Account::detached(
+            &dirs,
+            AccountId::parse("2").unwrap(),
+            crate::settings::AccountSettings::default(),
+        )
+        .unwrap();
+        let mut second_chat = Chat::new("2@s.whatsapp.net".into(), "Bob".into());
+        second_chat.unread = 1;
+        second.chats.push(second_chat);
+        app.accounts.push(second);
+        app.active = 0;
+
+        let now_ts = crate::util::now();
+        let mut first_chat = Chat::new(CHAT.into(), "Ada Lovelace".into());
+        first_chat.unread = 1;
+        app.accounts[0].chats.push(first_chat);
+
+        let first_msg = Message {
+            id: "m-first".into(),
+            chat: CHAT.into(),
+            sender: CHAT.into(),
+            sender_name: None,
+            from_me: false,
+            timestamp: now_ts,
+            content: Content::text("from first"),
+            status: Delivery::None,
+            delivered_at: None,
+            read_at: None,
+            quoted: None,
+            reactions: Vec::new(),
+            history_order: None,
+            edited: false,
+            mentions: Vec::new(),
+            forwarded: false,
+            thumbnail: None,
+        };
+        let second_msg = Message {
+            id: "m-second".into(),
+            chat: "2@s.whatsapp.net".into(),
+            sender: "2@s.whatsapp.net".into(),
+            content: Content::text("from second"),
+            ..first_msg.clone()
+        };
+
+        // Deliver a pending notification queued on a hidden account.
+        app.active = 1;
+        app.events_hidden = true;
+        app.apply_backend_event(
+            Event::Incoming {
+                chat: "2@s.whatsapp.net".into(),
+                message: Box::new(second_msg.clone()),
+                notify: true,
+            },
+            false,
+        );
+        app.events_hidden = false;
+        app.active = 0;
+
+        let after = Instant::now();
+        app.flush_pending_notifications(after + READ_SYNC_GRACE + Duration::from_millis(10));
+        assert_eq!(app.notifications.shown.len(), 1);
+        assert_eq!(app.notifications.shown[0].body, "from second");
+        assert_eq!(app.active, 0);
+
+        // Logging out the hidden account drops only its own pending entries.
+        app.notifications.shown.clear();
+        app.apply_backend_event(
+            Event::Incoming {
+                chat: CHAT.into(),
+                message: Box::new(first_msg),
+                notify: true,
+            },
+            true,
+        );
+        app.active = 1;
+        app.events_hidden = true;
+        app.apply_backend_event(
+            Event::Incoming {
+                chat: "2@s.whatsapp.net".into(),
+                message: Box::new(second_msg),
+                notify: true,
+            },
+            false,
+        );
+        app.apply_backend_event(Event::Link(LinkStatus::LoggedOut), false);
+        app.events_hidden = false;
+        app.active = 0;
+
+        let logout_after = Instant::now();
+        app.flush_pending_notifications(logout_after + READ_SYNC_GRACE + Duration::from_millis(10));
+        assert_eq!(app.notifications.shown.len(), 1);
+        assert_eq!(app.notifications.shown[0].body, "from first");
+    }
+
+    #[test]
+    fn delayed_older_read_elsewhere_keeps_newer_pending_notification() {
+        let mut app = unlocked_app();
+        let now_ts = crate::util::now();
+        let mut m_new = incoming(&mut app);
+        m_new.id = "m_new".into();
+        m_new.timestamp = now_ts + 5;
+        m_new.content = Content::text("newer");
+        let m_old = Message {
+            id: "m_old".into(),
+            timestamp: now_ts,
+            content: Content::text("older"),
+            ..m_new.clone()
+        };
+
+        for message in [m_new, m_old] {
+            app.apply_backend_event(
+                Event::Incoming {
+                    chat: CHAT.into(),
+                    message: Box::new(message),
+                    notify: true,
+                },
+                true,
+            );
+        }
+        app.apply_backend_event(
+            Event::ReadElsewhere {
+                chat: CHAT.into(),
+                ids: vec!["m_old".into()],
+                read_through: Some(now_ts),
+            },
+            true,
+        );
+        let after = Instant::now();
+        app.flush_pending_notifications(after + READ_SYNC_GRACE + Duration::from_millis(10));
+        assert_eq!(app.notifications.shown.len(), 1);
+        assert_eq!(app.notifications.shown[0].body, "newer");
+    }
+
+    #[test]
+    fn pending_notification_updates_on_edit_and_cancels_on_revoke_or_delete() {
+        let mut app = unlocked_app();
+        let now_ts = crate::util::now();
+        let mut m1 = incoming(&mut app);
+        m1.id = "m1".into();
+        m1.timestamp = now_ts;
+        m1.content = Content::text("typo");
+        app.apply_backend_event(
+            Event::Incoming {
+                chat: CHAT.into(),
+                message: Box::new(m1.clone()),
+                notify: true,
+            },
+            true,
+        );
+        let mut edited = m1.clone();
+        edited.content = Content::text("fixed");
+        edited.edited = true;
+        app.apply_backend_event(Event::MessageUpdated(Box::new(edited)), true);
+        let after = Instant::now();
+        app.flush_pending_notifications(after + READ_SYNC_GRACE + Duration::from_millis(10));
+        assert_eq!(app.notifications.shown.len(), 1);
+        assert_eq!(app.notifications.shown[0].body, "fixed");
+
+        app.notifications.shown.clear();
+        let m2 = Message {
+            id: "m2".into(),
+            content: Content::text("will revoke"),
+            ..m1.clone()
+        };
+        app.apply_backend_event(
+            Event::Incoming {
+                chat: CHAT.into(),
+                message: Box::new(m2.clone()),
+                notify: true,
+            },
+            true,
+        );
+        let mut revoked = m2;
+        revoked.content = Content::Revoked;
+        app.apply_backend_event(Event::MessageUpdated(Box::new(revoked)), true);
+        let revoke_after = Instant::now();
+        assert_eq!(app.next_pending_notification(revoke_after), None);
+        app.flush_pending_notifications(revoke_after + READ_SYNC_GRACE + Duration::from_millis(10));
+        assert!(app.notifications.shown.is_empty());
+
+        let m3 = Message {
+            id: "m3".into(),
+            content: Content::text("will delete"),
+            ..m1
+        };
+        app.apply_backend_event(
+            Event::Incoming {
+                chat: CHAT.into(),
+                message: Box::new(m3),
+                notify: true,
+            },
+            true,
+        );
+        app.apply_backend_event(
+            Event::MessageDeleted {
+                chat: CHAT.into(),
+                id: "m3".into(),
+            },
+            true,
+        );
+        let delete_after = Instant::now();
+        assert_eq!(app.next_pending_notification(delete_after), None);
+        app.flush_pending_notifications(delete_after + READ_SYNC_GRACE + Duration::from_millis(10));
+        assert!(app.notifications.shown.is_empty());
+
+        // Account isolation: deleting in another account leaves the active account's entry.
+        let directory = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::under(directory.path());
+        let mut multi = App::headless(dirs.clone(), Settings::default()).0;
+        let (mut second, _rx) = Account::detached(
+            &dirs,
+            AccountId::parse("2").unwrap(),
+            crate::settings::AccountSettings::default(),
+        )
+        .unwrap();
+        let mut first_chat = Chat::new(CHAT.into(), "Ada Lovelace".into());
+        first_chat.unread = 1;
+        multi.accounts[0].chats.push(first_chat);
+        let mut second_chat = Chat::new(CHAT.into(), "Ada Two".into());
+        second_chat.unread = 1;
+        second.chats.push(second_chat);
+        multi.accounts.push(second);
+        multi.active = 0;
+
+        let shared = Message {
+            id: "shared-id".into(),
+            chat: CHAT.into(),
+            sender: CHAT.into(),
+            sender_name: None,
+            from_me: false,
+            timestamp: now_ts,
+            content: Content::text("keep me"),
+            status: Delivery::None,
+            delivered_at: None,
+            read_at: None,
+            quoted: None,
+            reactions: Vec::new(),
+            history_order: None,
+            edited: false,
+            mentions: Vec::new(),
+            forwarded: false,
+            thumbnail: None,
+        };
+        multi.apply_backend_event(
+            Event::Incoming {
+                chat: CHAT.into(),
+                message: Box::new(shared),
+                notify: true,
+            },
+            true,
+        );
+        multi.active = 1;
+        multi.events_hidden = true;
+        multi.apply_backend_event(
+            Event::MessageDeleted {
+                chat: CHAT.into(),
+                id: "shared-id".into(),
+            },
+            false,
+        );
+        multi.events_hidden = false;
+        multi.active = 0;
+        let multi_after = Instant::now();
+        multi
+            .flush_pending_notifications(multi_after + READ_SYNC_GRACE + Duration::from_millis(10));
+        assert_eq!(multi.notifications.shown.len(), 1);
+        assert_eq!(multi.notifications.shown[0].body, "keep me");
+    }
+
+    #[test]
+    fn blocklist_mapped_rekeys_pending_notification() {
+        const LID: &str = "167650256810092@lid";
+        let mut app = unlocked_app();
+        let mut message = incoming(&mut app);
+        app.chats = vec![Chat::new(LID.into(), "Ada Lovelace".into())];
+        app.chats[0].unread = 1;
+        message.chat = LID.into();
+        message.sender = LID.into();
+        app.apply_backend_event(
+            Event::Incoming {
+                chat: LID.into(),
+                message: Box::new(message),
+                notify: true,
+            },
+            true,
+        );
+        let due = app.pending_notifications[0].due;
+        let mut mapped_chat = Chat::new(CHAT.into(), "Ada Lovelace".into());
+        mapped_chat.unread = 1;
+        app.apply_backend_event(
+            Event::BlocklistMapped {
+                from: LID.into(),
+                to: CHAT.into(),
+                chats: vec![mapped_chat],
+                state: Default::default(),
+            },
+            true,
+        );
+        app.flush_pending_notifications(due);
+        assert_eq!(app.notifications.shown.len(), 1);
+        assert_eq!(app.notifications.shown[0].title, "Ada Lovelace");
+        assert_eq!(app.notifications.shown[0].body, "the engine is ready");
+    }
+
+    #[test]
+    fn chat_cleared_keeps_pending_notifications_newer_than_boundary() {
+        let mut app = unlocked_app();
+        let now_ts = crate::util::now();
+        let mut old = incoming(&mut app);
+        old.id = "old".into();
+        old.timestamp = now_ts;
+        old.content = Content::text("cleared");
+        let newer = Message {
+            id: "newer".into(),
+            timestamp: now_ts + 5,
+            content: Content::text("after clear"),
+            ..old.clone()
+        };
+        for message in [old, newer] {
+            app.apply_backend_event(
+                Event::Incoming {
+                    chat: CHAT.into(),
+                    message: Box::new(message),
+                    notify: true,
+                },
+                true,
+            );
+        }
+        let due = app.pending_notifications[1].due;
+        app.apply_backend_event(
+            Event::ChatCleared {
+                chat: CHAT.into(),
+                through: now_ts,
+            },
+            true,
+        );
+        app.flush_pending_notifications(due);
+        assert_eq!(app.notifications.shown.len(), 1);
+        assert_eq!(app.notifications.shown[0].body, "after clear");
+    }
+
+    #[test]
+    fn message_at_age_limit_still_delivers_after_grace_wait() {
+        let mut app = unlocked_app();
+        let mut message = incoming(&mut app);
+        message.timestamp = crate::util::now() - 60;
+        app.apply_backend_event(
+            Event::Incoming {
+                chat: CHAT.into(),
+                message: Box::new(message),
+                notify: true,
+            },
+            true,
+        );
+        let due = app.pending_notifications[0].due;
+        app.flush_pending_notifications(due);
+        assert_eq!(app.notifications.shown.len(), 1);
+        assert_eq!(app.notifications.shown[0].body, "the engine is ready");
     }
 
     #[test]

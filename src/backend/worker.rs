@@ -2399,6 +2399,7 @@ impl Worker {
                     | Event::Messages { .. }
                     | Event::MessageUpdated(_)
                     | Event::Incoming { .. }
+                    | Event::ReadElsewhere { .. }
                     | Event::Contacts(_)
                     | Event::SearchHits { .. }
                     | Event::Labels(_)
@@ -5589,6 +5590,8 @@ impl Worker {
                 // The receipt time is when the phone read, not the position
                 // it read through. A delayed receipt must leave newer messages.
                 let mut read = vec![chat.clone()];
+                let live_elsewhere = !receipt.offline && !receipt.source.chat.is_status_broadcast();
+                let mut elsewhere: Vec<(ChatId, Vec<String>, Option<i64>)> = Vec::new();
                 for id in &receipt.message_ids {
                     // A contact's broadcast-list message is filed in the chat
                     // with them, while its read names the list.
@@ -5607,6 +5610,23 @@ impl Worker {
                             if played {
                                 self.store_played(&chat, id);
                             }
+                            if live_elsewhere {
+                                if let Some((_, ids, read_through)) =
+                                    elsewhere.iter_mut().find(|(c, _, _)| *c == chat)
+                                {
+                                    ids.push(id.to_string());
+                                    *read_through =
+                                        Some(read_through.map_or(message.timestamp, |current| {
+                                            current.max(message.timestamp)
+                                        }));
+                                } else {
+                                    elsewhere.push((
+                                        chat.clone(),
+                                        vec![id.to_string()],
+                                        Some(message.timestamp),
+                                    ));
+                                }
+                            }
                         }
                         // Offline, messages are filed in batches after their
                         // receipts: the read applies once the message is.
@@ -5621,6 +5641,13 @@ impl Worker {
                 }
                 for chat in read {
                     self.emit_chat(&chat);
+                }
+                for (chat, ids, read_through) in elsewhere {
+                    self.emit(Event::ReadElsewhere {
+                        chat,
+                        ids,
+                        read_through,
+                    });
                 }
                 return;
             }
@@ -26625,6 +26652,82 @@ mod receipt_tests {
         );
         worker.on_receipt(&receipt(PEER, &["third"], ReceiptType::ReadSelf));
         assert_eq!(unread(&worker), 0);
+    }
+
+    #[test]
+    fn live_read_self_and_played_self_emit_read_elsewhere() {
+        let (mut worker, events, _inbox, _wa) = worker();
+        worker.store_message(incoming("m1", 100), None, None);
+        worker.store_message(incoming("m2", 200), None, None);
+        worker.store_message(incoming("m3", 300), None, None);
+        while events.try_recv().is_ok() {}
+
+        worker.on_receipt(&receipt(PEER, &["m1"], ReceiptType::ReadSelf));
+        let emitted: Vec<_> = events.try_iter().collect();
+        assert!(emitted.iter().any(|event| matches!(
+            event,
+            Event::ReadElsewhere {
+                chat,
+                ids,
+                read_through: Some(100),
+            } if chat == PEER && ids == &vec!["m1".to_owned()]
+        )));
+
+        worker.on_receipt(&receipt(PEER, &["m2"], ReceiptType::PlayedSelf));
+        let emitted: Vec<_> = events.try_iter().collect();
+        assert!(emitted.iter().any(|event| matches!(
+            event,
+            Event::ReadElsewhere {
+                chat,
+                ids,
+                read_through: Some(200),
+            } if chat == PEER && ids == &vec!["m2".to_owned()]
+        )));
+
+        // Live receipts still cancel existing pending alerts during history sync.
+        worker.set_syncing(true);
+        worker.store_message(incoming("m_sync", 250), None, None);
+        while events.try_recv().is_ok() {}
+        worker.on_receipt(&receipt(PEER, &["m_sync"], ReceiptType::ReadSelf));
+        let emitted: Vec<_> = events.try_iter().collect();
+        assert!(emitted.iter().any(|event| matches!(
+            event,
+            Event::ReadElsewhere {
+                chat,
+                ids,
+                read_through: Some(250),
+            } if chat == PEER && ids == &vec!["m_sync".to_owned()]
+        )));
+        worker.set_syncing(false);
+
+        let mut offline = receipt(PEER, &["m3"], ReceiptType::ReadSelf);
+        offline.offline = true;
+        worker.on_receipt(&offline);
+        assert!(
+            !events
+                .try_iter()
+                .any(|event| matches!(event, Event::ReadElsewhere { .. })),
+            "offline receipts do not emit ReadElsewhere"
+        );
+
+        worker.on_receipt(&receipt("status@broadcast", &["s1"], ReceiptType::ReadSelf));
+        assert!(
+            !events
+                .try_iter()
+                .any(|event| matches!(event, Event::ReadElsewhere { .. })),
+            "status receipts stay out of ReadElsewhere"
+        );
+
+        worker.store_message(incoming("m4", 400), None, None);
+        while events.try_recv().is_ok() {}
+        worker.privacy_ready = false;
+        worker.on_receipt(&receipt(PEER, &["m4"], ReceiptType::ReadSelf));
+        assert!(
+            !events
+                .try_iter()
+                .any(|event| matches!(event, Event::ReadElsewhere { .. })),
+            "privacy recovery holds ReadElsewhere back"
+        );
     }
 
     #[test]

@@ -1505,6 +1505,15 @@ pub enum Event {
         /// during history sync.
         notify: bool,
     },
+    /// Live read or played receipts from another of our devices, so a desktop
+    /// notification still waiting for read sync can be cancelled without waiting
+    /// for the whole chat to become read.
+    ReadElsewhere {
+        chat: ChatId,
+        ids: Vec<String>,
+        /// Timestamp of the newest known message named in `ids`, when archived.
+        read_through: Option<i64>,
+    },
     Contacts(Vec<Contact>),
     /// Message search results with their query, newest first.
     SearchHits {

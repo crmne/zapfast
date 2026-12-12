@@ -1145,6 +1145,9 @@ on Wayland to bring it forward, the window uses the activation token the
 desktop sent with the click, so GNOME's busy cursor stops as soon as it
 appears.
 Reading a chat removes its tracked notifications, including Windows toasts.
+New message notifications wait briefly (about one second) for read sync from
+your phone or another linked device so a chat you are already reading elsewhere
+stays quiet.
 On Windows, while every display is off, ZapFast leaves new-message notifications
 to the phone instead of queuing desktop banners to appear when the display turns on.
 Fastframe provides the same delivery and cancellation interface on each platform. macOS
