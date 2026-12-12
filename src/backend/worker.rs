@@ -1659,8 +1659,9 @@ impl Worker {
             RuntimeEvent::LabelsRead {
                 generation,
                 complete,
+                fatal,
             } => {
-                self.labels_read(generation, complete);
+                self.labels_read(generation, complete, fatal);
             }
             RuntimeEvent::LinkPreviewsRead {
                 generation,
@@ -1706,7 +1707,11 @@ enum RuntimeEvent {
     /// The one-time read of the phone's favorite chats finished.
     FavoriteChatsRead { generation: u64, complete: bool },
     /// The one-time read of the phone's custom lists and labels finished.
-    LabelsRead { generation: u64, complete: bool },
+    LabelsRead {
+        generation: u64,
+        complete: bool,
+        fatal: bool,
+    },
     /// The one-time read of the phone's link preview setting finished.
     LinkPreviewsRead { generation: u64, complete: bool },
 }
@@ -4972,7 +4977,7 @@ impl Worker {
                 self.pump_read_sync();
                 self.pump_favorite_chats();
                 let _ = self.archive.retry_failed_label_sync();
-                self.label_sync.wake();
+                self.label_sync.on_connected();
                 self.pump_labels();
                 self.poll_history.reconnect(Instant::now());
                 self.push_favorites();

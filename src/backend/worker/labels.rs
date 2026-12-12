@@ -78,6 +78,10 @@ pub(super) struct LabelSync {
     /// Set once the snapshot is complete and all outbound queues are observed
     /// empty so the periodic worker tick does not poll SQLite while idle.
     idle: bool,
+    /// Set when the `regular` snapshot fails with a fatal app-state error
+    /// (such as a MAC mismatch) so we stop re-triggering recovery loops until
+    /// the next connection.
+    snapshot_fatal: bool,
     retry_at: Option<Instant>,
     failures: u32,
 }
@@ -87,8 +91,14 @@ impl LabelSync {
         self.idle = false;
     }
 
+    pub(super) fn on_connected(&mut self) {
+        self.snapshot_fatal = false;
+        self.idle = false;
+    }
+
     fn ready(&self, now: Instant) -> bool {
         !self.idle
+            && !self.snapshot_fatal
             && !self.reading
             && !self.sending
             && self.retry_at.is_none_or(|retry| now >= retry)
@@ -230,7 +240,7 @@ impl Worker {
             self.label_sync.settle(true, Instant::now());
         }
         let _ = self.archive.retry_failed_label_sync();
-        self.label_sync.wake();
+        self.label_sync.on_connected();
         self.pump_labels();
     }
 
@@ -547,22 +557,28 @@ impl Worker {
                 let generation = self.privacy_generation;
                 tokio::spawn(async move {
                     use whatsapp_rust::WAPatchName;
-                    let complete = match client
+                    let (complete, fatal) = match client
                         .resync_app_state(
                             [WAPatchName::Regular],
                             whatsapp_rust::AppStateResyncMode::Snapshot,
                         )
                         .await
                     {
-                        Ok(report) => report.synced.contains(&WAPatchName::Regular),
+                        Ok(report) => (
+                            report.synced.contains(&WAPatchName::Regular),
+                            report.fatal.contains(&WAPatchName::Regular),
+                        ),
                         Err(error) => {
-                            log::warn!("could not read labels from the phone: {error}");
-                            false
+                            let message = error.to_string();
+                            let fatal = message.contains("MAC mismatch");
+                            log::warn!("could not read labels from the phone: {message}");
+                            (false, fatal)
                         }
                     };
                     let _ = sender.send(RuntimeEvent::LabelsRead {
                         generation,
                         complete,
+                        fatal,
                     });
                 });
                 return;
@@ -704,7 +720,7 @@ impl Worker {
 
     /// Completes the one-time `regular` snapshot recovery for labels only if
     /// the collection synced and every inbound label write succeeded.
-    pub(super) fn labels_read(&mut self, generation: u64, complete: bool) {
+    pub(super) fn labels_read(&mut self, generation: u64, complete: bool, fatal: bool) {
         if generation != self.privacy_generation {
             return;
         }
@@ -715,6 +731,13 @@ impl Worker {
         let has_linked_remote_labels = self.archive.has_linked_remote_labels().unwrap_or(true);
         let ok = complete && !had_error && (snapshot_served || !has_linked_remote_labels);
         if !ok {
+            if fatal {
+                self.label_sync.snapshot_fatal = true;
+                log::warn!(
+                    "label sync paused after fatal app-state error; retrying on the next connection"
+                );
+                return;
+            }
             if complete && !had_error && !snapshot_served {
                 log::debug!("regular label snapshot was not served; keeping recovery pending");
             }
@@ -1145,12 +1168,34 @@ mod tests {
         worker.label_sync.reading = true;
         worker.label_sync.batch_wrote_labels = true;
         worker.on_label_batch_rollback();
-        worker.labels_read(worker.privacy_generation, true);
+        worker.labels_read(worker.privacy_generation, true, false);
         assert!(
             worker.archive.labels_synced_at().unwrap().is_none(),
             "batch rollback during snapshot must keep recovery incomplete"
         );
         assert!(worker.label_sync.retry_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn fatal_snapshot_error_pauses_retries_until_reconnect() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        worker.label_sync.reading = true;
+        worker.labels_read(worker.privacy_generation, false, true);
+        let now = Instant::now();
+        assert!(
+            !worker.label_sync.ready(now),
+            "fatal snapshot MAC mismatch must pause retries for the current connection"
+        );
+        worker.label_sync.wake();
+        assert!(
+            !worker.label_sync.ready(now),
+            "ordinary wake must not re-trigger a fatal snapshot mismatch loop"
+        );
+        worker.label_sync.on_connected();
+        assert!(
+            worker.label_sync.ready(now),
+            "reconnecting must allow label snapshot sync to try again"
+        );
     }
 
     #[test]
@@ -1179,7 +1224,7 @@ mod tests {
         // Phone has no existing label records, so the snapshot completes with snapshot_served = false.
         worker.label_sync.reading = true;
         worker.label_sync.snapshot_served = false;
-        worker.labels_read(worker.privacy_generation, true);
+        worker.labels_read(worker.privacy_generation, true, false);
 
         assert!(
             worker.archive.labels_synced_at().unwrap().is_some(),
