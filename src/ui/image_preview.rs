@@ -435,15 +435,18 @@ fn header(
             // it is. A picture opened on its own has nothing to act on.
             if has_message {
                 ui.add_space(8.0);
-                if theme::icon_button(
-                    ui,
-                    Icon::Reply,
-                    18.0,
-                    palette.secondary,
-                    palette.text,
-                    crate::i18n::gettext(app.locale, "Reply").as_ref(),
-                )
-                .clicked()
+                if app
+                    .chat(chat)
+                    .is_none_or(|row| !app.is_community_announcements(row))
+                    && theme::icon_button(
+                        ui,
+                        Icon::Reply,
+                        18.0,
+                        palette.secondary,
+                        palette.text,
+                        crate::i18n::gettext(app.locale, "Reply").as_ref(),
+                    )
+                    .clicked()
                 {
                     actions.push(Action::CloseImagePreview);
                     actions.push(Action::Reply(message.clone()));

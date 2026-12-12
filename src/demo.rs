@@ -673,6 +673,8 @@ pub fn populate(app: &mut App) {
                 Content::text("Listened, agreed on *all three* points."),
             );
             row.quoted = Some(Quoted {
+                announcement_reply: false,
+                announcement_parent: None,
                 labelled: None,
                 chat: None,
                 id: "ada-voice".into(),
@@ -912,6 +914,8 @@ pub fn populate(app: &mut App) {
             row.sender = mira.0.to_owned();
             row.sender_name = Some(mira.1.to_owned());
             row.quoted = Some(Quoted {
+                announcement_reply: false,
+                announcement_parent: None,
                 labelled: None,
                 chat: None,
                 id: format!("{group}-3"),
@@ -1221,6 +1225,8 @@ fn quote_sample(app: &mut App) {
             Content::text("See you there!"),
         );
         reply.quoted = Some(Quoted {
+            announcement_reply: false,
+            announcement_parent: None,
             labelled: None,
             chat: None,
             id: "group-reply".into(),
@@ -1255,6 +1261,8 @@ fn meta_ai_sample(app: &mut App) {
         ),
     );
     reply.quoted = Some(Quoted {
+        announcement_reply: false,
+        announcement_parent: None,
         labelled: None,
         chat: None,
         id: "meta-ai-question".into(),
@@ -1366,6 +1374,8 @@ fn interactive_sample(app: &mut App, with_image: bool) {
         },
     );
     reply.quoted = Some(Quoted {
+        announcement_reply: false,
+        announcement_parent: None,
         labelled: None,
         chat: None,
         id: "interactive-card".into(),
@@ -1969,6 +1979,8 @@ fn bubbles_sample(app: &mut App) {
         message(id, "bubbles-out-4", true, 0, text("Then coffee is on me")),
     ];
     rows[4].quoted = Some(crate::model::Quoted {
+        announcement_reply: false,
+        announcement_parent: None,
         labelled: None,
         id: "bubbles-in-2".into(),
         sender: id.into(),
@@ -2237,6 +2249,73 @@ fn communities_sample(app: &mut App) {
     }
 }
 
+fn announcement_sample(app: &mut App) {
+    communities_sample(app);
+    let chat = SAMPLES[6].id;
+    let now = crate::util::now();
+    let photo = stock::VENUE;
+    let dir = app.dirs.media_cache_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let mut picture = media(
+        "image/jpeg",
+        photo.bytes.len() as u64,
+        Some(photo.width),
+        Some(photo.height),
+    );
+    picture.path = Some(stock::save_photo(&dir, photo));
+
+    let caption = "*Saturday's Rust meetup*\n\nDoors open at 14:00. Bring a project you'd like to share. We'll have tables for demos and space to pair up.";
+    let mut post = message(
+        chat,
+        "meetup",
+        false,
+        now - 300,
+        Content::Image {
+            caption: Some(caption.into()),
+            media: picture,
+            motion: None,
+        },
+    );
+    post.sender = SAMPLES[0].id.into();
+    let replies = [
+        (
+            2,
+            "projector",
+            "I'll bring the projector and an HDMI adapter.",
+        ),
+        (
+            3,
+            "demo",
+            "I'm bringing the little weather station to demo.",
+        ),
+    ];
+    let mut messages = vec![post];
+    for (sample, id, text) in replies {
+        let post = &messages[0];
+        let mut reply = message(chat, id, false, now - 120, Content::text(text));
+        reply.sender = SAMPLES[sample].id.into();
+        reply.quoted = Some(Quoted {
+            announcement_reply: true,
+            announcement_parent: None,
+            chat: None,
+            id: post.id.clone(),
+            sender: post.sender.clone(),
+            sender_name: None,
+            summary: post.summary(),
+            labelled: Some(true),
+            mentions: Vec::new(),
+        });
+        messages.push(reply);
+    }
+    app.conversations.entry(chat.into()).or_default().messages = messages;
+    if let Some(row) = app.chats.iter_mut().find(|row| row.id == chat) {
+        row.name = "Announcements".into();
+        row.unread = 0;
+    }
+    app.page = Page::Chats;
+    app.open_chat = Some(chat.into());
+}
+
 /// A synthetic dusk gradient as the wallpaper image, shown at once. The file
 /// is never written: the sample hands the decoded image over directly.
 /// Sets the demo password ("demo-password") and locks.
@@ -2411,6 +2490,8 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 let messages = &mut app.conversations.get_mut(SAMPLES[0].id).unwrap().messages;
                 for message in messages {
                     message.quoted = Some(crate::model::Quoted {
+                        announcement_reply: false,
+                        announcement_parent: None,
                         labelled: Some(false),
                         id: "synthetic-quoted-message".into(),
                         sender: SAMPLES[0].id.into(),
@@ -2436,6 +2517,8 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 let messages = &mut app.conversations.get_mut(SAMPLES[0].id).unwrap().messages;
                 messages[3].content.media_at_mut(None).unwrap().path = Some(saved);
                 messages[2].quoted = Some(crate::model::Quoted {
+                    announcement_reply: false,
+                    announcement_parent: None,
                     labelled: None,
                     id: "synthetic-quoted-message".into(),
                     sender: SAMPLES[0].id.into(),
@@ -2780,6 +2863,8 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     let mut reply =
                         message(chat, id, own, now - 60, Content::text("Reply preview test"));
                     reply.quoted = Some(Quoted {
+                        announcement_reply: false,
+                        announcement_parent: None,
                         labelled: None,
                         chat: None,
                         id: "arabic-original".into(),
@@ -2818,6 +2903,8 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                         let mut reply =
                             message(id, "rtl-reply", true, now, Content::text("שלום עולם"));
                         reply.quoted = Some(Quoted {
+                            announcement_reply: false,
+                            announcement_parent: None,
                             labelled: None,
                             chat: None,
                             id: "rtl-hebrew".into(),
@@ -2836,6 +2923,8 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                         let text = Content::text("עולה 3.14 ש״ח");
                         let mut reply = message(id, "rtl-digits-reply", false, now, text);
                         reply.quoted = Some(Quoted {
+                            announcement_reply: false,
+                            announcement_parent: None,
                             labelled: None,
                             chat: None,
                             id: "rtl-digits".into(),
@@ -4355,6 +4444,16 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.open_chat = Some(SAMPLES[1].id.to_owned());
                 if part == "community-chat" {
                     info_sample(app, SAMPLES[1].id, InfoView::Overview);
+                }
+            }
+            "community-announcements" | "announcement-replies" => {
+                announcement_sample(app);
+                if part == "announcement-replies" {
+                    app.dialog = Some(Dialog::AnnouncementReplies {
+                        chat: SAMPLES[6].id.into(),
+                        message: "meetup".into(),
+                        target_reply: None,
+                    });
                 }
             }
             "chat-search" => chat_search_sample(app, "engine"),
@@ -8764,6 +8863,8 @@ mod tests {
         let target = on.app.conversations[&on.chat].messages[0].clone();
         let conversation = on.app.conversations.get_mut(&on.chat).unwrap();
         conversation.message_mut("key-fixture").unwrap().quoted = Some(crate::model::Quoted {
+            announcement_reply: false,
+            announcement_parent: None,
             labelled: None,
             chat: None,
             id: target.id.clone(),
@@ -8790,6 +8891,8 @@ mod tests {
         );
         let conversation = on.app.conversations.get_mut(&on.chat).unwrap();
         conversation.message_mut("key-fixture").unwrap().quoted = Some(crate::model::Quoted {
+            announcement_reply: false,
+            announcement_parent: None,
             labelled: None,
             chat: None,
             id: target.id.clone(),
@@ -8975,6 +9078,8 @@ mod tests {
         let target = on.app.conversations[&on.chat].messages[0].clone();
         let conversation = on.app.conversations.get_mut(&on.chat).unwrap();
         conversation.message_mut("key-fixture").unwrap().quoted = Some(crate::model::Quoted {
+            announcement_reply: false,
+            announcement_parent: None,
             labelled: None,
             chat: None,
             id: target.id.clone(),
@@ -10542,6 +10647,9 @@ mod tests {
             "community-badges",
             "community-chat",
             "community-chat,light",
+            "community-announcements",
+            "announcement-replies",
+            "announcement-replies,light",
             "chat-search",
             "chat-search-day",
             "chat-search-rtl",
@@ -12460,6 +12568,291 @@ mod tests {
             texts(&clipped.shape, &mut drawn);
         }
         (ctx, drawn)
+    }
+
+    #[test]
+    fn announcement_replies_open_in_a_popup_and_stay_out_of_the_chat() {
+        let chat = SAMPLES[6].id;
+        let (ctx, drawn) = painted_texts("community-announcements");
+        let photo = ctx
+            .data(|data| {
+                data.get_temp::<egui::Rect>(
+                    crate::ui::conversation::bubble_id(chat, "meetup").with("picture"),
+                )
+            })
+            .unwrap();
+        let header = ctx
+            .data(|data| data.get_temp::<egui::Rect>(crate::ui::conversation::header_rect_id()))
+            .unwrap();
+        assert!(photo.width() > 400.0);
+        assert!((header.center().x - photo.center().x).abs() < 16.0);
+        assert!(drawn.iter().any(|(text, _)| text == "2 replies"));
+        assert!(!drawn.iter().any(|(text, _)| text.contains("HDMI adapter")));
+        let (_, popup) = painted_texts("announcement-replies");
+        assert!(popup.iter().any(|(text, _)| text.contains("HDMI adapter")));
+        assert!(
+            !popup
+                .iter()
+                .any(|(text, _)| matches!(text.as_str(), "Write a reply" | "Send"))
+        );
+
+        for has_post in [true, false] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            app.attach(&ctx);
+            apply_flags(&mut app, Some("community-announcements"));
+            if !has_post {
+                app.conversations.get_mut(chat).unwrap().messages.remove(0);
+            }
+            render(&mut app, &ctx);
+            let label = if has_post {
+                "2 replies"
+            } else {
+                "Earlier announcement · 2 replies"
+            };
+            click_review_button(&mut app, &ctx, label);
+            assert_eq!(
+                app.dialog,
+                Some(Dialog::AnnouncementReplies {
+                    chat: chat.into(),
+                    message: "meetup".into(),
+                    target_reply: None,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn tab_opens_announcement_replies_with_or_without_the_post() {
+        use crate::ui::focus::{Stop, control};
+        use egui::{Key, Modifiers};
+
+        let chat = SAMPLES[6].id;
+        for (has_post, activate) in [(true, Key::Enter), (false, Key::Space)] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            apply_flags(&mut app, Some("community-announcements"));
+            if !has_post {
+                app.conversations.get_mut(chat).unwrap().messages.remove(0);
+            }
+            render(&mut app, &ctx);
+
+            let list = control(&ctx, Stop::Messages).expect("message list");
+            ctx.memory_mut(|memory| memory.request_focus(list));
+            press_key(&mut app, &ctx, Key::Tab, Modifiers::NONE);
+            let replies = control(&ctx, Stop::AnnouncementReplies(0)).expect("reply count");
+            assert!(ctx.memory(|memory| memory.has_focus(replies)));
+            press_key(&mut app, &ctx, activate, Modifiers::NONE);
+            assert_eq!(
+                app.dialog,
+                Some(Dialog::AnnouncementReplies {
+                    chat: chat.into(),
+                    message: "meetup".into(),
+                    target_reply: None,
+                })
+            );
+            press_key(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+            assert!(app.dialog.is_none());
+        }
+    }
+
+    #[test]
+    fn announcement_replies_cannot_start_message_selection_from_the_popup() {
+        use egui::{Event, Modifiers, PointerButton, Rect};
+
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("announcement-replies"));
+        render(&mut app, &ctx);
+
+        let id = crate::ui::conversation::bubble_id(SAMPLES[6].id, "projector");
+        let (bubble, body) = ctx.data(|data| {
+            (
+                data.get_temp::<Rect>(id.with("rect")).unwrap(),
+                data.get_temp::<Rect>(id.with("body")).unwrap(),
+            )
+        });
+        let padding = egui::pos2(body.center().x, body.bottom().midpoint(bubble.bottom()));
+        let target = ctx
+            .read_response(id.with("body-text"))
+            .unwrap()
+            .interact_rect;
+        assert!(target.contains(padding) && !body.contains(padding));
+        for (pos, button, modifiers) in [
+            (padding, PointerButton::Primary, Modifiers::COMMAND),
+            (body.center(), PointerButton::Secondary, Modifiers::NONE),
+        ] {
+            frame_with(
+                &mut app,
+                &ctx,
+                vec![Event::PointerMoved(pos), Event::ModifiersChanged(modifiers)],
+            );
+            for pressed in [true, false] {
+                frame_with(
+                    &mut app,
+                    &ctx,
+                    vec![Event::PointerButton {
+                        pos,
+                        button,
+                        pressed,
+                        modifiers,
+                    }],
+                );
+            }
+        }
+        assert!(app.selection.is_none());
+        assert!(egui::Popup::is_id_open(&ctx, id.with("popup")));
+        let nodes = accessible_nodes(&mut app, &ctx, Vec::new());
+        assert!(nodes.iter().any(|(label, _, _)| label == "Forward"));
+        assert!(!nodes.iter().any(|(label, _, _)| label == "Select"));
+    }
+
+    #[test]
+    fn opening_a_nested_announcement_reply_with_no_visible_posts() {
+        let chat = SAMPLES[6].id;
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("community-announcements"));
+        let messages = &mut app.conversations.get_mut(chat).unwrap().messages;
+        messages.remove(0);
+        messages[1].quoted.as_mut().unwrap().id = "projector".into();
+
+        app.actions.push(crate::model::Action::OpenMessage {
+            chat: chat.into(),
+            message: "demo".into(),
+        });
+        render(&mut app, &ctx);
+        assert_eq!(
+            app.dialog,
+            Some(Dialog::AnnouncementReplies {
+                chat: chat.into(),
+                message: "projector".into(),
+                target_reply: Some("demo".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn jumping_to_an_announcement_reply_reveals_it_in_a_long_thread() {
+        let chat = SAMPLES[6].id;
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("community-announcements"));
+        let messages = &mut app.conversations.get_mut(chat).unwrap().messages;
+        let template = messages.last().unwrap().clone();
+        for index in 0..30 {
+            let mut reply = template.clone();
+            reply.id = format!("thread-reply-{index}");
+            reply.timestamp += index + 1;
+            messages.push(reply);
+        }
+        render(&mut app, &ctx);
+        let visible = |id: &str| {
+            let id = crate::ui::conversation::bubble_id(chat, id);
+            ctx.data(|data| {
+                let viewport = data
+                    .get_temp::<egui::Rect>(egui::Id::unique("announcement-replies-viewport"))
+                    .expect("reply viewport");
+                data.get_temp::<egui::Rect>(id.with("rect"))
+                    .is_some_and(|rect| viewport.contains(rect.center()))
+            })
+        };
+        click_review_button(&mut app, &ctx, "32 replies");
+        assert!(visible("thread-reply-29"));
+        assert!(!visible("thread-reply-12"));
+        press_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+
+        app.actions.push(crate::model::Action::OpenMessage {
+            chat: chat.into(),
+            message: "thread-reply-12".into(),
+        });
+        render(&mut app, &ctx);
+        assert_eq!(
+            app.dialog,
+            Some(Dialog::AnnouncementReplies {
+                chat: chat.into(),
+                message: "meetup".into(),
+                target_reply: Some("thread-reply-12".into()),
+            })
+        );
+        render(&mut app, &ctx);
+        assert!(visible("thread-reply-12"));
+    }
+
+    #[test]
+    fn page_keys_scroll_when_only_earlier_announcement_replies_are_loaded() {
+        use egui::{Key, Modifiers};
+
+        let chat = SAMPLES[6].id;
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("community-announcements"));
+        let messages = &mut app.conversations.get_mut(chat).unwrap().messages;
+        let template = messages[1].clone();
+        *messages = (0..80)
+            .map(|index| {
+                let mut reply = template.clone();
+                reply.id = format!("reply-{index}");
+                reply.quoted.as_mut().unwrap().id = format!("earlier-{index}");
+                reply.timestamp += index;
+                reply
+            })
+            .collect();
+
+        app.actions.push(crate::model::Action::ScrollToBottom);
+        render(&mut app, &ctx);
+        let (bottom, viewport_height) = scroll_metrics(&ctx, chat);
+        assert!(bottom > viewport_height);
+        let list = crate::ui::conversation::messages_list_id(chat);
+        ctx.memory_mut(|memory| memory.request_focus(list));
+
+        press_key(&mut app, &ctx, Key::PageUp, Modifiers::NONE);
+        settle_key_scroll(&mut app, &ctx);
+        let (middle, _) = scroll_metrics(&ctx, chat);
+        assert!(middle > 1.0 && middle < bottom);
+        assert!(ctx.memory(|memory| memory.has_focus(list)));
+
+        press_key(&mut app, &ctx, Key::Home, Modifiers::NONE);
+        settle_key_scroll(&mut app, &ctx);
+        assert!(scroll_metrics(&ctx, chat).0 <= 1.0);
+    }
+
+    #[test]
+    fn announcement_cards_fit_a_square_photo_and_short_text() {
+        let chat = SAMPLES[6].id;
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("community-announcements"));
+        let post = &mut app.conversations.get_mut(chat).unwrap().messages[0];
+        let Content::Image { media, .. } = &mut post.content else {
+            panic!("expected the announcement photo");
+        };
+        media.path = None;
+        media.width = Some(1000);
+        media.height = Some(1000);
+        render(&mut app, &ctx);
+        let id = crate::ui::conversation::bubble_id(chat, "meetup");
+        let rect = |key| {
+            ctx.data(|data| data.get_temp::<egui::Rect>(id.with(key)))
+                .unwrap()
+        };
+        let picture = rect("picture");
+        assert!((picture.width() - picture.height()).abs() < 1.0);
+        assert!(rect("rect").width() - picture.width() <= 26.0);
+
+        app.conversations.get_mut(chat).unwrap().messages[0].content =
+            Content::text("See you Saturday");
+        render(&mut app, &ctx);
+        assert!(rect("rect").width() < 260.0);
     }
 
     /// The community overview's header is the chat header's height, and its
@@ -23096,6 +23489,8 @@ mod tests {
             );
             if kind == "quote" {
                 row.quoted = Some(Quoted {
+                    announcement_reply: false,
+                    announcement_parent: None,
                     labelled: None,
                     chat: None,
                     id: "original".into(),
@@ -24407,6 +24802,8 @@ mod tests {
                 Content::text("See you there"),
             );
             reply.quoted = Some(Quoted {
+                announcement_reply: false,
+                announcement_parent: None,
                 labelled: Some(original.content.labelled()),
                 chat: Some(group.into()),
                 id: original.id,

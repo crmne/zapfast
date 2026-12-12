@@ -374,14 +374,25 @@ pub(crate) fn can_select(content: &Content) -> bool {
 /// Adds the messages from `anchor` to `to` to a selection, in either
 /// direction, keeping the chat's order and skipping content that cannot
 /// be forwarded.
-fn add_range(messages: &[Message], ids: &mut Vec<String>, anchor: &str, to: &str) {
+fn add_range(
+    messages: &[Message],
+    ids: &mut Vec<String>,
+    anchor: &str,
+    to: &str,
+    replies: Option<&crate::ui::conversation::AnnouncementReplies<'_>>,
+) {
     let position = |id: &str| messages.iter().position(|message| message.id == id);
     let (Some(from), Some(to)) = (position(anchor), position(to)) else {
         return;
     };
     let (from, to) = (from.min(to), from.max(to));
     for message in &messages[from..=to] {
-        if can_select(&message.content) && !ids.contains(&message.id) {
+        if can_select(&message.content)
+            && replies
+                .and_then(|replies| replies.parent(message))
+                .is_none()
+            && !ids.contains(&message.id)
+        {
             ids.push(message.id.clone());
         }
     }
@@ -2858,10 +2869,13 @@ impl App {
             .iter()
             .any(|mention| crate::mentions::names_us(mention, &ours));
         mentioned
-            || message
-                .quoted
-                .as_ref()
-                .is_some_and(|quoted| is_us(&quoted.sender))
+            || message.quoted.as_ref().is_some_and(|quoted| {
+                is_us(&quoted.sender)
+                    && (!quoted.announcement_reply
+                        || self
+                            .chat(&message.chat)
+                            .is_some_and(|chat| self.is_community_announcements(chat)))
+            })
     }
 
     /// Binds attachment paste to the new window's existing Wayland data device.
@@ -3072,7 +3086,7 @@ impl App {
             ) if chat == id
         ) || matches!(
             &self.dialog,
-            Some(Dialog::Forward { chat, .. } | Dialog::ConfirmDeleteMessage { chat, .. } | Dialog::ConfirmDeleteSelection { chat, .. })
+            Some(Dialog::Forward { chat, .. } | Dialog::ConfirmDeleteMessage { chat, .. } | Dialog::ConfirmDeleteSelection { chat, .. } | Dialog::AnnouncementReplies { chat, .. })
                 if chat == id
         ) {
             self.dialog = None;
@@ -5710,10 +5724,16 @@ impl App {
             return;
         };
         let conversation = self.conversations.get(chat.as_str());
+        let announcements = self
+            .chat(&chat)
+            .is_some_and(|chat| self.is_community_announcements(chat));
         let selectable = |id: &str| {
             conversation
                 .and_then(|conversation| conversation.message(id))
-                .is_some_and(|message| can_select(&message.content))
+                .is_some_and(|message| {
+                    can_select(&message.content)
+                        && (!announcements || message.announcement_parent().is_none())
+                })
         };
         let ids: Vec<String> = ids.into_iter().filter(|id| selectable(id)).collect();
         let anchor_gone = self
@@ -7365,17 +7385,30 @@ impl App {
             return false;
         };
         let messages = &conversation.messages;
+        let replies = self.announcement_replies(chat, messages);
         // The newest row, which may be an album of several messages.
-        let starts = crate::ui::conversation::row_starts(messages, self.selecting_in(chat));
+        let starts = crate::ui::conversation::row_starts(
+            messages,
+            self.selecting_in(chat),
+            replies.as_ref(),
+        );
         let Some(&newest) = starts.last() else {
             return false;
         };
         self.message_cursor.get(chat).is_none_or(|id| {
-            messages
-                .iter()
-                .position(|message| &message.id == id)
+            crate::ui::conversation::message_index(messages, id, replies.as_ref())
                 .is_none_or(|index| index >= newest)
         })
+    }
+
+    pub(crate) fn announcement_replies<'a>(
+        &self,
+        chat: &str,
+        messages: &'a [Message],
+    ) -> Option<crate::ui::conversation::AnnouncementReplies<'a>> {
+        self.chat(chat)
+            .filter(|chat| self.is_community_announcements(chat))
+            .map(|_| crate::ui::conversation::AnnouncementReplies::new(messages))
     }
 
     /// Whether messages are being selected in `chat`, which draws an album's
@@ -9042,6 +9075,12 @@ impl App {
                 }
             }
             Action::Reply(id) => {
+                if self
+                    .current_chat()
+                    .is_some_and(|chat| self.is_community_announcements(chat))
+                {
+                    return;
+                }
                 // Replying while editing starts a new message: the edited
                 // text must not go out as the reply.
                 if self.editing.take().is_some() {
@@ -9238,7 +9277,14 @@ impl App {
                 };
                 let anchor = self.selection_anchor.clone().unwrap_or_else(|| id.clone());
                 let mut ids = ids;
-                add_range(&conversation.messages, &mut ids, &anchor, &id);
+                let replies = self.announcement_replies(&chat, &conversation.messages);
+                add_range(
+                    &conversation.messages,
+                    &mut ids,
+                    &anchor,
+                    &id,
+                    replies.as_ref(),
+                );
                 self.selection = Some((chat, ids));
                 self.selection_anchor = Some(id);
             }
@@ -9279,7 +9325,14 @@ impl App {
                     .unwrap_or_default();
                 let range = self.conversations.get(chat.as_str()).map(|conversation| {
                     let mut ids = base;
-                    add_range(&conversation.messages, &mut ids, &anchor, &to);
+                    let replies = self.announcement_replies(&chat, &conversation.messages);
+                    add_range(
+                        &conversation.messages,
+                        &mut ids,
+                        &anchor,
+                        &to,
+                        replies.as_ref(),
+                    );
                     ids
                 });
                 let Some(ids) = range else {
@@ -10095,6 +10148,11 @@ impl App {
             Action::ShowDialog(dialog) => {
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();
+                if matches!(&dialog, Dialog::AnnouncementReplies { .. }) {
+                    ctx.data_mut(|data| {
+                        data.insert_temp(crate::ui::conversation::announcement_scroll_id(), ());
+                    });
+                }
                 if dialog == Dialog::BlockedContacts {
                     self.backend.send(Command::FetchBlocklist);
                 }
@@ -10487,18 +10545,36 @@ impl App {
                     return;
                 };
                 let messages = &conversation.messages;
+                let replies = self.announcement_replies(&chat, messages);
                 // The cursor steps through the list's rows, an album being
                 // one, as the list resolves it: a cursor naming no loaded
                 // message stands on the newest.
-                let starts =
-                    crate::ui::conversation::row_starts(messages, self.selecting_in(&chat));
+                let starts = crate::ui::conversation::row_starts(
+                    messages,
+                    self.selecting_in(&chat),
+                    replies.as_ref(),
+                );
                 let current = self
                     .message_cursor
                     .get(&chat)
-                    .and_then(|id| messages.iter().position(|message| &message.id == id))
+                    .and_then(|id| {
+                        crate::ui::conversation::message_index(messages, id, replies.as_ref())
+                    })
                     .map(|index| crate::ui::conversation::row_of(&starts, index))
                     .or(starts.len().checked_sub(1));
                 let Some(row) = crate::ui::list_nav::step(current, starts.len(), step) else {
+                    // Earlier announcement controls have no cursor rows. Keep
+                    // the transcript scrollable while these are all it shows.
+                    if replies.is_some() && !messages.is_empty() {
+                        let scroll = match step {
+                            Step::First => Scroll::Top,
+                            Step::Last => Scroll::Bottom,
+                            Step::PageUp(_) => Scroll::PageUp,
+                            Step::PageDown(_) => Scroll::PageDown,
+                            Step::Previous | Step::Next => return,
+                        };
+                        self.apply(Action::ScrollPage(scroll), ctx);
+                    }
                     return;
                 };
                 let id = messages[starts[row]].id.clone();
@@ -21702,6 +21778,51 @@ mod tests {
     }
 
     #[test]
+    fn selection_drops_replies_hidden_by_late_announcement_metadata() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let chat = "announcements@g.us";
+        let mut group = Chat::new(chat.into(), "Test group".into());
+        app.chats.push(group.clone());
+        app.open_chat = Some(chat.into());
+
+        let mut reply = message(chat, "reply", 2);
+        reply.quoted = Some(crate::model::Quoted {
+            chat: None,
+            announcement_reply: true,
+            announcement_parent: None,
+            id: "post".into(),
+            sender: reply.sender.clone(),
+            sender_name: None,
+            summary: String::new(),
+            labelled: None,
+            mentions: Vec::new(),
+        });
+        app.conversations.entry(chat.into()).or_default().merge(
+            vec![message(chat, "post", 1), reply, message(chat, "visible", 3)],
+            false,
+        );
+        app.apply(Action::SelectMessage("reply".into()), &ctx);
+        app.apply(
+            Action::SweepMessages {
+                anchor: "visible".into(),
+                to: "reply".into(),
+            },
+            &ctx,
+        );
+        assert_eq!(
+            app.selection,
+            Some((chat.into(), vec!["reply".into(), "visible".into()]))
+        );
+
+        group.is_default_sub_group = true;
+        app.apply_backend_event(Event::Chats(vec![group]), true);
+        assert_eq!(app.selection, Some((chat.into(), vec!["visible".into()])));
+        assert_eq!(app.selection_anchor.as_deref(), Some("visible"));
+        assert!(app.sweep.as_ref().unwrap().base.is_empty());
+    }
+
+    #[test]
     fn selection_rejects_messages_that_cannot_be_forwarded() {
         let mut app = app();
         let ctx = egui::Context::default();
@@ -21895,6 +22016,8 @@ mod tests {
         assert!(!app.addresses_us(&someone_else));
 
         let quote = |sender: &str| crate::model::Quoted {
+            announcement_reply: false,
+            announcement_parent: None,
             labelled: None,
             chat: None,
             id: "earlier".into(),
@@ -30089,6 +30212,8 @@ mod app_lock_tests {
         }];
         let mut reply = plain.clone();
         reply.quoted = Some(crate::model::Quoted {
+            announcement_reply: false,
+            announcement_parent: None,
             labelled: None,
             chat: None,
             id: "earlier".into(),

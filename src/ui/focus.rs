@@ -1,6 +1,6 @@
 //! Deliberate Tab navigation for the main chat view. Message text and chat rows
-//! remain pointer/accessibility targets; phone links join the primary cycle, and
-//! the message list as a whole is one stop.
+//! remain pointer and accessibility targets. Phone links and announcement reply
+//! counts join the primary cycle, and the message list as a whole is one stop.
 
 use egui::{Context, FocusDirection, Id, Response};
 
@@ -32,6 +32,8 @@ pub enum Stop {
     InfoControl(u8),
     /// The open chat's message list: one stop, the arrows walk its messages.
     Messages,
+    /// Announcement reply counts, in conversation order.
+    AnnouncementReplies(usize),
     /// The rail on the left, top to bottom, then the list header's Back
     /// and buttons. Show the chat list takes the rail's top while the
     /// list is hidden, and keeps Hide the chat list's place in the order.
@@ -123,6 +125,18 @@ pub(crate) fn phone_link(response: Response) -> Response {
             .map_or(0, |index| index.saturating_add(1))
     });
     response.tab_stop(Stop::PhoneLink(index))
+}
+
+/// Register reply counts in draw order, including those for earlier announcements.
+pub(crate) fn announcement_replies(response: Response) -> Response {
+    let index = response.ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<Order>(order_id())
+            .controls
+            .iter()
+            .filter(|(stop, _)| matches!(stop, Stop::AnnouncementReplies(_)))
+            .count()
+    });
+    response.tab_stop(Stop::AnnouncementReplies(index))
 }
 
 /// The widget last registered for `stop`, such as an icon button without

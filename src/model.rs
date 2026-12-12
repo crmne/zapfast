@@ -682,6 +682,24 @@ pub struct ComposedPreview {
 }
 
 impl Message {
+    /// The post that WhatsApp associated with this comment. The conversation
+    /// uses this link only once the chat is known to be an announcement group.
+    pub fn announcement_parent(&self) -> Option<&str> {
+        let reply = self.quoted.as_ref()?;
+        let parent = reply.announcement_parent.as_deref().or_else(|| {
+            (reply.announcement_reply && reply.chat.as_ref().is_none_or(|chat| *chat == self.chat))
+                .then_some(reply.id.as_str())
+        })?;
+        (!parent.is_empty() && parent != self.id).then_some(parent)
+    }
+
+    /// A quote belonging to the message body.
+    pub fn quote(&self) -> Option<&Quoted> {
+        self.quoted
+            .as_ref()
+            .filter(|quote| !quote.announcement_reply)
+    }
+
     /// Whether WhatsApp also holds this row under an id it can be named by. A
     /// send still pending or failed here may never have reached it, and a
     /// disappearing-timer notice is filed under an id it never issued. Neither
@@ -796,6 +814,12 @@ pub struct Quoted {
     /// Source chat for a cross-chat quote, absent for ordinary replies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<ChatId>,
+    /// This record holds only an announcement parent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub announcement_reply: bool,
+    /// The announcement parent when the body also has a quote of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub announcement_parent: Option<String>,
     pub id: String,
     pub sender: String,
     pub sender_name: Option<String>,
@@ -2787,6 +2811,11 @@ pub enum Dialog {
         chat: ChatId,
         message: String,
     },
+    AnnouncementReplies {
+        chat: ChatId,
+        message: String,
+        target_reply: Option<String>,
+    },
     InteractiveList {
         chat: ChatId,
         message: String,
@@ -3874,6 +3903,7 @@ mod tests {
         let old = r#"{"id":"original","sender":"sender@lid","sender_name":null,"summary":"Fixture","mentions":[]}"#;
         let mut quote: super::Quoted = serde_json::from_str(old).unwrap();
         assert_eq!(quote.chat, None);
+        assert!(!quote.announcement_reply);
         quote.chat = Some("fixture@g.us".into());
         let stored = serde_json::to_string(&quote).unwrap();
         assert_eq!(
@@ -4681,6 +4711,8 @@ mod tests {
     fn stored_summaries_translate_only_their_labels() {
         use crate::i18n::Locale;
         let quote = |labelled| Quoted {
+            announcement_reply: false,
+            announcement_parent: None,
             chat: None,
             id: "quoted".into(),
             sender: "ada@s.whatsapp.net".into(),

@@ -5,6 +5,7 @@ src/model.rs
 src/util.rs
 src/ui/chats.rs
 src/ui/conversation.rs
+src/ui/conversation/announcements.rs
 src/ui/dialogs.rs
 src/ui/locations.rs
 src/ui/settings.rs

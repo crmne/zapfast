@@ -1198,6 +1198,8 @@ fn replying_to(target: usize) -> App {
     let conversation = app.conversations.get_mut(&chat).expect("its messages");
     let quoted = conversation.messages[target].clone();
     conversation.messages[399].quoted = Some(crate::model::Quoted {
+        announcement_reply: false,
+        announcement_parent: None,
         labelled: None,
         chat: None,
         id: quoted.id.clone(),

@@ -74,6 +74,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 | Dialog::MessageInfo { .. } => {
                     420.0_f32.min((ui.ctx().content_rect().width() - 64.0).max(180.0))
                 }
+                Dialog::AnnouncementReplies { .. } => {
+                    460.0_f32.min((ui.ctx().content_rect().width() - 64.0).max(1.0))
+                }
                 Dialog::Labels => 460.0,
                 Dialog::AddGroupMembers(_) => 420.0,
                 Dialog::ConfirmResetInviteLink(_)
@@ -87,6 +90,17 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::PollResults { chat, message } => {
                     super::polls::results(app, ui, &chat, &message)
                 }
+                Dialog::AnnouncementReplies {
+                    chat,
+                    message,
+                    target_reply,
+                } => super::conversation::announcement_replies(
+                    app,
+                    ui,
+                    &chat,
+                    &message,
+                    target_reply.as_deref(),
+                ),
                 Dialog::InteractiveList {
                     chat,
                     message,
