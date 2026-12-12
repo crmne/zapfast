@@ -11,26 +11,162 @@ seo:
 {% assign app = site.release_app_name %}
 {% assign base = "https://github.com/crmne/zapfast/releases/download/v" | append: v %}
 
-ZapFast was previously called FastsApp. Version 0.13.0 introduces the new
-package and executable names. Your existing session and local data move
-automatically when you first start ZapFast; quit FastsApp before upgrading.
-
-The current version is **v{{ v }}**. SHA-256 checksums are in
-[checksums.txt]({{ base }}/checksums.txt). Older versions are on the
-[releases page](https://github.com/crmne/zapfast/releases).
+The current version is **v{{ v }}**.
 
 ## Linux
 
-On Arch Linux and derivatives, install from the
-[AUR](https://aur.archlinux.org/packages/{{ name }}-bin):
+Run this in a terminal:
 
 ```sh
-yay -S {{ name }}-bin    # prebuilt
-yay -S {{ name }}        # builds from the release source
-yay -S {{ name }}-git    # builds from the latest commit
+curl -fsSL https://zapfast.rocks/install | sh
 ```
 
-With [Nix](https://nixos.org), install from the flake:
+It adds Plenty's signed package repository at `pkgs.plenty.is` to apt, dnf,
+zypper or pacman and installs {{ app }}, so it updates with the rest of your
+system. It works on Debian, Ubuntu, Fedora, openSUSE, Arch and the
+distributions built on them. It asks for your password through `sudo` and
+prints each command as it runs it. To see the commands without running them,
+add `-s -- --dry-run` after `sh`.
+
+{{ app }} needs glibc 2.36 or newer: Debian 12, Ubuntu 22.10, Fedora 37 or a
+newer release of each.
+
+## macOS
+
+Run the same command in Terminal:
+
+```sh
+curl -fsSL https://zapfast.rocks/install | sh
+```
+
+With [Homebrew](https://brew.sh) it installs {{ app }} through Homebrew.
+Without it, use the [Mac disk image](#mac-disk-image). One app runs on both
+Apple Silicon and Intel.
+
+## Windows
+
+Download and run the installer. It needs no administrator rights and adds
+{{ app }} to the Start menu. Most PCs want the first one; the second is for
+PCs with an ARM processor, such as Snapdragon laptops:
+
+- [Windows installer (most PCs)]({{ base }}/{{ name }}-v{{ v }}-x86_64-pc-windows-msvc.msi)
+- [Windows installer (ARM PCs)]({{ base }}/{{ name }}-v{{ v }}-aarch64-pc-windows-msvc.msi)
+
+It may finish without a setup wizard or a completion message. Search for
+{{ app }} in the Start menu to open it. SmartScreen may warn about an unknown
+publisher on first run: choose **More info**, then **Run anyway**.
+
+{{ app }} draws with OpenGL and needs a graphics driver with OpenGL 2.1 or
+newer. The Microsoft Basic Display Adapter, some virtual machines and some
+remote desktop sessions offer none, and Windows then shows a message instead
+of starting {{ app }}. Install the driver from the maker of your graphics chip.
+
+## If the installer doesn't work
+
+These install one release by hand. Most don't update with your system:
+{{ app }} tells you when a new version is out (see
+[Updates](/settings-and-files/#updates)). Every file is listed with its
+SHA-256 in [checksums.txt]({{ base }}/checksums.txt). Older versions are on
+the [releases page](https://github.com/crmne/zapfast/releases).
+
+### Mac disk image
+
+[Download for Mac]({{ base }}/{{ name }}-v{{ v }}-macos-universal.dmg), open
+it and drag **{{ app }}** to **Applications**. It is signed and notarized by
+Apple, so it opens without changing any security setting. Homebrew users can
+run `brew install --cask crmne/tap/zapfast` themselves.
+
+### Windows ZIP
+
+To run {{ app }} without installing it, extract a ZIP and open
+`{{ name }}.exe`.
+
+- [Windows ZIP (most PCs)]({{ base }}/{{ name }}-v{{ v }}-x86_64-pc-windows-msvc.zip)
+- [Windows ZIP (ARM PCs)]({{ base }}/{{ name }}-v{{ v }}-aarch64-pc-windows-msvc.zip)
+
+### Debian and Ubuntu
+
+- [DEB package (Intel and AMD, 64-bit)]({{ base }}/{{ name }}_{{ v }}_amd64.deb)
+- [DEB package (ARM, 64-bit)]({{ base }}/{{ name }}_{{ v }}_arm64.deb)
+
+```sh
+sudo apt install ~/Downloads/{{ name }}_{{ v }}_amd64.deb   # or _arm64.deb
+```
+
+### Fedora and openSUSE
+
+- [RPM package (Intel and AMD, 64-bit)]({{ base }}/{{ name }}-{{ v }}-1.x86_64.rpm)
+- [RPM package (ARM, 64-bit)]({{ base }}/{{ name }}-{{ v }}-1.aarch64.rpm)
+
+```sh
+sudo dnf install ~/Downloads/{{ name }}-{{ v }}-1.x86_64.rpm      # or .aarch64.rpm
+sudo zypper install ~/Downloads/{{ name }}-{{ v }}-1.x86_64.rpm   # on openSUSE
+```
+
+### Arch Linux
+
+{{ app }} is also in the [AUR](https://aur.archlinux.org/packages/{{ name }}-bin):
+
+```sh
+yay -S {{ name }}-bin    # the released build, ready made
+yay -S {{ name }}        # the release, built from source
+yay -S {{ name }}-git    # built from the latest commit
+```
+
+### Gentoo
+
+Enable and sync the [GURU overlay](https://wiki.gentoo.org/wiki/Project:GURU/Information_for_End_Users)
+first. Portage cannot find `gui-apps/zapfast` until GURU is set up:
+
+```sh
+sudo emerge --ask gui-apps/zapfast
+```
+
+### Flatpak
+
+Download the [{{ app }} Flatpak]({{ base }}/{{ name }}-v{{ v }}-x86_64.flatpak)
+(x64) and install it:
+
+```sh
+flatpak install --user ~/Downloads/{{ name }}-v{{ v }}-x86_64.flatpak
+```
+
+It runs in Flatpak's sandbox. It reaches the network, sound, the camera and
+microphone, the keyring and notifications, but not your files, which you
+attach through the system's file picker. {{ app }} is not on Flathub yet.
+
+### AppImage
+
+- [AppImage (Intel and AMD, 64-bit)]({{ base }}/{{ name }}-{{ v }}-x86_64.AppImage)
+- [AppImage (ARM, 64-bit)]({{ base }}/{{ name }}-{{ v }}-aarch64.AppImage)
+
+Make it executable and run it. It needs FUSE; without FUSE, start it with
+`--appimage-extract-and-run`. It does not update itself: download the new
+file when {{ app }} says a release is out.
+
+### Other distributions
+
+- [Linux archive (Intel and AMD, 64-bit)]({{ base }}/{{ name }}-v{{ v }}-x86_64-unknown-linux-gnu.tar.gz)
+- [Linux archive (ARM, 64-bit)]({{ base }}/{{ name }}-v{{ v }}-aarch64-unknown-linux-gnu.tar.gz)
+
+Each holds the binary, the desktop file and the icon. {{ app }} needs the
+standard egui libraries, ALSA and libpipewire 0.3.53 or newer: `libglvnd`,
+`libxkbcommon`, `wayland`, `libx11`, `alsa-lib` and `libpipewire` (on Debian
+or Ubuntu: `libasound2t64`, `libpipewire-0.3-0t64`, `libgl1`,
+`libxkbcommon0`, `libwayland-client0`). Sound goes to PipeWire, else to
+PulseAudio, else to ALSA. Emoji come from the desktop's colour emoji font
+when one is installed (`noto-fonts-emoji`, or `fonts-noto-color-emoji` on
+Debian), else from the copy {{ app }} bundles. The file picker uses
+`xdg-desktop-portal`.
+
+### Build from source
+
+Follow [Getting started](/getting-started/#install) for the toolchain,
+libraries and commands.
+
+### Nix
+
+Install from the flake:
 
 ```sh
 nix profile install github:crmne/zapfast
@@ -40,8 +176,10 @@ NixOS configurations can add the repository as a flake input and include
 `inputs.zapfast.packages.${pkgs.system}.default` in
 `environment.systemPackages`.
 
-With [Home Manager](https://github.com/nix-community/home-manager), the
-flake's module installs ZapFast and declares its settings:
+#### Home Manager
+
+The flake's [Home Manager](https://github.com/nix-community/home-manager)
+module installs {{ app }} and declares its settings:
 
 ```nix
 imports = [ inputs.zapfast.homeManagerModules.default ];
@@ -61,8 +199,8 @@ every activation, so the window size, recent emoji, and lock verifiers the app
 keeps there are left alone. A declared key that is changed in the app is reset
 on the next activation. Per-account preferences such as read receipts and
 notifications live in each account's own file and cannot be declared here.
-Restart ZapFast after activating: it reads the file at
-start, and its next save writes back the values it already had.
+Restart {{ app }} after activating: it reads the file at start, and its next
+save writes back the values it already had.
 
 Values in `settings` are copied to the Nix store, which every user on the
 computer can read, so keep secrets such as proxy credentials or a GIPHY key
@@ -73,155 +211,3 @@ decrypts. The module reads those files when it activates:
 ```nix
 programs.zapfast.secretFiles.proxy = config.sops.secrets.zapfast-proxy.path;
 ```
-
-On Debian, Ubuntu, Fedora, openSUSE and Arch, one command adds {{ app }}'s
-signed package repository at `pkgs.plenty.is` and installs it, so it updates
-with the rest of your system:
-
-```sh
-curl -fsSL https://zapfast.rocks/install | sh
-```
-
-It asks for your password through `sudo`. To see the commands first without
-running any, add `-s -- --dry-run` after `sh`. On a Mac it installs the
-Homebrew cask.
-
-To install one release by hand instead, take its package below.
-
-On Debian, Ubuntu and their derivatives, install the `.deb`; apt fetches
-the libraries it needs:
-
-```sh
-sudo apt install ./{{ name }}_{{ v }}_amd64.deb    # or _arm64.deb
-```
-
-- [{{ name }}_{{ v }}_amd64.deb]({{ base }}/{{ name }}_{{ v }}_amd64.deb)
-- [{{ name }}_{{ v }}_arm64.deb]({{ base }}/{{ name }}_{{ v }}_arm64.deb)
-
-On Fedora 44 and newer, install from the
-[COPR repository](https://copr.fedorainfracloud.org/coprs/paolino/zapfast/),
-so dnf updates {{ app }} with the rest of your system:
-
-```sh
-sudo dnf copr enable paolino/zapfast
-sudo dnf install zapfast
-```
-
-On Gentoo, enable and sync the [GURU overlay](https://wiki.gentoo.org/wiki/Project:GURU/Information_for_End_Users) before you install. Portage cannot find `gui-apps/zapfast` until GURU is set up:
-
-```sh
-sudo emerge --ask gui-apps/zapfast
-```
-
-On openSUSE and other RPM distributions, or to install one release by hand,
-take the `.rpm`:
-
-```sh
-sudo dnf install ./{{ name }}-{{ v }}-1.x86_64.rpm    # or .aarch64.rpm
-sudo zypper install ./{{ name }}-{{ v }}-1.x86_64.rpm # on openSUSE
-```
-
-- [{{ name }}-{{ v }}-1.x86_64.rpm]({{ base }}/{{ name }}-{{ v }}-1.x86_64.rpm)
-- [{{ name }}-{{ v }}-1.aarch64.rpm]({{ base }}/{{ name }}-{{ v }}-1.aarch64.rpm)
-
-A package installed by hand does not add the repository, so {{ app }} tells
-you when a release is out and you install the new package the same way.
-
-On any distribution with [Flatpak](https://flatpak.org), install the bundle.
-It runs in Flatpak's sandbox: it reaches the network, sound, your devices
-(the camera and microphone for calls and photos), the keyring and notifications, but not
-your files, which you attach through the system's file picker:
-
-```sh
-flatpak install --user ./{{ name }}-v{{ v }}-x86_64.flatpak
-```
-
-- [{{ name }}-v{{ v }}-x86_64.flatpak]({{ base }}/{{ name }}-v{{ v }}-x86_64.flatpak)
-
-For other distributions, download a tarball with the binary, desktop file,
-and icon:
-
-- [{{ name }}-v{{ v }}-x86_64-unknown-linux-gnu.tar.gz]({{ base }}/{{ name }}-v{{ v }}-x86_64-unknown-linux-gnu.tar.gz)
-- [{{ name }}-v{{ v }}-aarch64-unknown-linux-gnu.tar.gz]({{ base }}/{{ name }}-v{{ v }}-aarch64-unknown-linux-gnu.tar.gz)
-
-Or take the AppImage: one file to make executable and run, with no
-installation. It uses the same libraries as the tarball and needs FUSE (or
-run it with `--appimage-extract-and-run`). It does not update itself; download
-the new file when {{ app }} says a release is out.
-
-- [{{ name }}-{{ v }}-x86_64.AppImage]({{ base }}/{{ name }}-{{ v }}-x86_64.AppImage)
-- [{{ name }}-{{ v }}-aarch64.AppImage]({{ base }}/{{ name }}-{{ v }}-aarch64.AppImage)
-
-{{ app }} needs glibc 2.36 or newer (Debian 12, Ubuntu 22.10, Fedora 37 and
-newer), the standard egui libraries, ALSA and libpipewire 0.3.53 or newer:
-`libglvnd`, `libxkbcommon`, `wayland`, `libx11`, `alsa-lib` and `libpipewire` (on
-Debian or Ubuntu: `libasound2t64`, `libpipewire-0.3-0t64`, `libgl1`,
-`libxkbcommon0`, `libwayland-client0`). Sound goes to PipeWire itself, else to
-PulseAudio, else to ALSA.
-Emoji come from the desktop's colour emoji font when one is installed
-(`noto-fonts-emoji`, `fonts-noto-color-emoji` on Debian), else from the copy
-{{ app }} bundles. The file picker uses `xdg-desktop-portal`.
-
-{{ app }} is not on Flathub yet.
-
-## macOS
-
-One download for both Apple Silicon and Intel:
-
-- [{{ name }}-v{{ v }}-macos-universal.dmg]({{ base }}/{{ name }}-v{{ v }}-macos-universal.dmg)
-
-Open it and drag **{{ app }}** to Applications.
-
-If you use [Homebrew](https://brew.sh), you can install it with:
-
-```sh
-brew install --cask crmne/tap/zapfast
-```
-
-For an existing Homebrew installation, quit {{ app }} and update it with:
-
-```sh
-brew update
-brew upgrade --cask crmne/tap/zapfast
-```
-
-Open {{ app }} again after the upgrade. Homebrew installations update through
-Homebrew rather than the [in-app updater](/settings-and-files/#updates).
-
-The app is signed with Developer ID and notarized by Apple. The DMG includes
-a validated notarization ticket.
-
-When upgrading from FastsApp, remove the old FastsApp application bundle
-after installing ZapFast.
-
-## Windows
-
-The installer is a Windows Installer package (`.msi`). It adds {{ app }} to
-the Start menu and needs no administrator rights. Choose x86_64 for most PCs
-or aarch64 for Windows on ARM:
-
-- [{{ name }}-v{{ v }}-x86_64-pc-windows-msvc.msi]({{ base }}/{{ name }}-v{{ v }}-x86_64-pc-windows-msvc.msi)
-- [{{ name }}-v{{ v }}-aarch64-pc-windows-msvc.msi]({{ base }}/{{ name }}-v{{ v }}-aarch64-pc-windows-msvc.msi)
-
-Double-click the downloaded `.msi` to install {{ app }}. Installation may
-finish without a setup wizard or a completion message. To open {{ app }},
-search for it in the Windows Start menu and select it.
-
-If you installed {{ app }} with the older setup program (`-setup.exe`), 0.20.0
-and later move to the package through their own updates. On 0.19.0 or earlier,
-run the `.msi` once: it installs into the same folder and replaces the old
-installer's entry in Settings > Apps. Your session, chats and settings stay.
-
-To run {{ app }} without installing it, download a zip, extract it, and run
-`{{ name }}.exe`.
-
-- [{{ name }}-v{{ v }}-x86_64-pc-windows-msvc.zip]({{ base }}/{{ name }}-v{{ v }}-x86_64-pc-windows-msvc.zip)
-- [{{ name }}-v{{ v }}-aarch64-pc-windows-msvc.zip]({{ base }}/{{ name }}-v{{ v }}-aarch64-pc-windows-msvc.zip)
-
-{{ app }} draws with OpenGL and needs a graphics driver with OpenGL 2.1 or
-newer. Install the driver from the maker of your graphics chip: the Microsoft
-Basic Display Adapter, some virtual machines, and some remote desktop sessions
-offer no usable OpenGL, and Windows then shows a message instead of starting.
-
-SmartScreen may warn about an unknown publisher on first run. Choose **More
-info**, then **Run anyway**.
