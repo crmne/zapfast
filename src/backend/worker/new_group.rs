@@ -106,6 +106,9 @@ impl Worker {
                     if !confirmed {
                         // The creator is an admin whatever the answer says.
                         settings.admins.extend(me.iter().cloned());
+                        // A create reply does not confirm which identities
+                        // the group exposes in its member list.
+                        settings.member_identities = None;
                     }
                     let unadded = if confirmed {
                         crate::new_group::unadded(&picked, &participants)
@@ -150,7 +153,7 @@ impl Worker {
         result: Result<CreatedGroup, CreateFailure>,
         picture: Option<PathBuf>,
     ) {
-        let group = match result {
+        let mut group = match result {
             Ok(group) => group,
             Err(failure) => {
                 log::warn!("could not create a group ({})", failure.kind());
@@ -180,6 +183,7 @@ impl Worker {
         let _ = self
             .archive
             .set_group_rights(&chat, group.info_locked, group.admin);
+        super::group_admin::add_member_aliases(&mut group.settings, &self.lid_to_pn);
         let _ = self.archive.set_group_settings(&chat, &group.settings);
         let _ = self.archive.set_group_description(&chat, "");
         let _ = self.archive.touch_activity(&chat, group.created_at);
@@ -219,6 +223,17 @@ pub(super) fn canonical_jid(jid: &Jid, lids: &HashMap<String, String>) -> String
     jid.to_non_ad_string()
 }
 
+/// Uses the same id for a member's row, admin role and tag.
+pub(super) fn member_id(participant: &GroupParticipant, lids: &HashMap<String, String>) -> ChatId {
+    canonical_jid(
+        participant
+            .phone_number
+            .as_ref()
+            .unwrap_or(&participant.jid),
+        lids,
+    )
+}
+
 /// The privacy ids WhatsApp names a phone number for in a group's members,
 /// as (privacy id, number). A member's number is otherwise only learned from
 /// their messages, and until then they show as WhatsApp's masked label.
@@ -247,11 +262,7 @@ pub(super) fn group_members(
     let mut members = Vec::new();
     let mut admin = false;
     for participant in participants {
-        let id = participant
-            .phone_number
-            .as_ref()
-            .map(|jid| canonical_jid(jid, lids))
-            .unwrap_or_else(|| canonical_jid(&participant.jid, lids));
+        let id = member_id(participant, lids);
         let mine = me.contains(&id)
             || participant
                 .lid
@@ -390,7 +401,12 @@ mod tests {
                     admin: true,
                     info_locked: false,
                     read_only: false,
-                    settings: Default::default(),
+                    settings: crate::model::GroupSettings {
+                        member_tags: Some(Default::default()),
+                        member_tags_enabled: Some(false),
+                        member_identities: Some(Default::default()),
+                        ..Default::default()
+                    },
                     created_at: 1_700_000_000,
                     unadded: vec![grace.into()],
                 }),
