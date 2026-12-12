@@ -1,8 +1,9 @@
 //! Sending a location: the spot the reader pastes, checked before it goes out.
 
-use egui::{Align, Layout};
+use egui::Align;
 
 use crate::app::App;
+use crate::bidi::{ResponseExt as _, TextEditExt as _};
 use crate::geo;
 use crate::model::Action;
 use crate::theme::{self, Icon};
@@ -17,7 +18,7 @@ pub fn send(app: &mut App, ui: &mut egui::Ui, chat: &str) {
             theme::bold(18.0),
             palette.text,
         );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             if theme::icon_button(
                 ui,
                 Icon::X,
@@ -37,11 +38,12 @@ pub fn send(app: &mut App, ui: &mut egui::Ui, chat: &str) {
     ui.add(
         egui::TextEdit::singleline(&mut app.location_draft)
             .id_salt("send-location")
-            .hint_text(hint.as_ref())
+            .bidi_hint_text(ui, hint.as_ref(), theme::regular(14.0))
             .char_limit(2048)
             .font(theme::regular(14.0))
             .desired_width(f32::INFINITY),
-    );
+    )
+    .bidi_hint(&hint);
     ui.add_space(6.0);
     // The spot is read again here and shown before it is sent: a pair read the
     // wrong way round is visible in this dialog, not in someone else's chat.

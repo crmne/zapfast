@@ -10,6 +10,7 @@
 use egui::{Align, Frame, Layout, Margin, Rect, Sense, Vec2, pos2, vec2};
 
 use crate::app::App;
+use crate::bidi::PainterExt as _;
 use crate::i18n::{Locale, gettext, ngettext};
 use crate::model::{Action, CallFilter, CallStatus, Content, Message};
 use crate::theme::{self, Icon};
@@ -284,7 +285,9 @@ pub fn filter_chip_id(filter: CallFilter) -> egui::Id {
 pub fn filter_chips(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     ui.add_space(8.0);
-    ui.horizontal(|ui| {
+    // Mirrored, the chips start at the right, as the chat list's do.
+    let rtl = super::mirror::rtl(ui.ctx());
+    super::mirror::horizontal(ui, rtl, |ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
         for filter in CallFilter::EVERY {
             let selected = app.call_filter == filter;
@@ -318,6 +321,10 @@ pub fn row_id(chat: &str, message: &str) -> egui::Id {
 /// button to call back the same way. A click opens the chat beside the
 /// list at that call.
 fn history_row(app: &mut App, ui: &mut egui::Ui, row: &[Message], actions: &mut Vec<Action>) {
+    super::mirror::row(ui, |ui| history_row_ltr(app, ui, row, actions))
+}
+
+fn history_row_ltr(app: &mut App, ui: &mut egui::Ui, row: &[Message], actions: &mut Vec<Action>) {
     let message = &row[0];
     let Some(entry) = Entry::of(message) else {
         return;
@@ -379,6 +386,8 @@ fn history_row(app: &mut App, ui: &mut egui::Ui, row: &[Message], actions: &mut 
         == crate::model::ChatKind::Group
         && crate::calls::group_calls_enabled();
     if !link && (!entry.group || group_chat) {
+        // Mirrored, the button sits, and answers, on the row's left.
+        let button_rect = super::mirror::place(ui, button_rect);
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(button_rect)
@@ -389,16 +398,18 @@ fn history_row(app: &mut App, ui: &mut egui::Ui, row: &[Message], actions: &mut 
         } else {
             (Icon::Phone, gettext(locale, "Voice call"))
         };
-        if theme::icon_button(
-            &mut child,
-            icon,
-            18.0,
-            palette.secondary,
-            palette.text,
-            tooltip.as_ref(),
-        )
-        .clicked()
-        {
+        let clicked = super::mirror::kept(ui, || {
+            theme::icon_button(
+                &mut child,
+                icon,
+                18.0,
+                palette.secondary,
+                palette.text,
+                tooltip.as_ref(),
+            )
+            .clicked()
+        });
+        if clicked {
             actions.push(if entry.video {
                 Action::StartVideoCall(message.chat.clone())
             } else {
@@ -432,7 +443,7 @@ fn history_row(app: &mut App, ui: &mut egui::Ui, row: &[Message], actions: &mut 
     let right = button_rect.left() - 6.0;
     let stamp_galley = ui
         .painter()
-        .layout_no_wrap(stamp, theme::regular(11.5), palette.dim);
+        .bidi_layout_no_wrap(stamp, theme::regular(11.5), palette.dim);
     let name_top = rect.top() + 14.0;
     ui.painter().galley(
         pos2(right - stamp_galley.size().x, name_top + 2.0),
@@ -514,7 +525,7 @@ fn paint_summary(
     let font = theme::regular(13.0);
     let measure = |text: &str| {
         ui.painter()
-            .layout_no_wrap(text.to_owned(), font.clone(), palette.secondary)
+            .bidi_layout_no_wrap(text.to_owned(), font.clone(), palette.secondary)
             .size()
             .x
     };
@@ -747,15 +758,16 @@ fn start(app: &mut App, ui: &mut egui::Ui) {
         ui.add_space(18.0);
         ui.set_max_width(360.0);
         ui.add(
-            egui::Label::new(
+            crate::bidi::label_widget(
+                ui,
                 egui::RichText::new(gettext(
                     locale,
                     "Call one person by voice or video, or choose a call in the list to see it.",
                 ))
                 .font(theme::regular(13.5))
                 .color(palette.secondary),
+                egui::TextWrapMode::Wrap,
             )
-            .wrap()
             .selectable(false),
         );
     });
@@ -1047,7 +1059,7 @@ mod tests {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             width = ui
                 .painter()
-                .layout_no_wrap(
+                .bidi_layout_no_wrap(
                     text.to_owned(),
                     crate::theme::regular(13.0),
                     egui::Color32::WHITE,

@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
 use crate::app::App;
+use crate::bidi::{PainterExt as _, ResponseExt as _, TextEditExt as _};
 use crate::i18n::Locale;
 use crate::model::{Action, Dialog, Page};
 use crate::privacy::{PrivacyChoice, PrivacyKind};
@@ -245,18 +246,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             );
             ui.ctx()
                 .data_mut(|data| data.insert_temp(column_id(), column.x_range()));
+            // Mirrored, the page reads from the right: egui starts each row
+            // inside from the side the column aligns to.
+            let rtl = super::mirror::rtl(ui.ctx());
+            let align = if rtl { Align::Max } else { Align::Min };
             ui.scope_builder(
                 egui::UiBuilder::new()
                     .max_rect(column)
-                    .layout(Layout::top_down(Align::Min)),
+                    .layout(Layout::top_down(align)),
                 |ui| {
                     ui.set_width(width);
                     ui.add_space(room.top);
                     ui.horizontal(|ui| {
-                        ui.add_space(room.left);
+                        ui.add_space(if rtl { room.right } else { room.left });
                         if theme::icon_button(
                             ui,
-                            Icon::ArrowLeft,
+                            super::mirror::icon(Icon::ArrowLeft, super::mirror::rtl(ui.ctx())),
                             20.0,
                             palette.secondary,
                             palette.text,
@@ -404,7 +409,18 @@ fn sections(app: &App) -> Vec<Section> {
             } else {
                 wallpaper_label(app.locale, app.settings.wallpaper_color_for(palette.dark))
             };
-            if theme::soft_button(ui, &palette, Some(Icon::ChevronRight), &label, false).clicked() {
+            if theme::soft_button(
+                ui,
+                &palette,
+                Some(super::mirror::icon(
+                    Icon::ChevronRight,
+                    super::mirror::rtl(ui.ctx()),
+                )),
+                &label,
+                false,
+            )
+            .clicked()
+            {
                 app.actions.push(Action::Open(Page::Wallpaper));
             }
         },
@@ -526,14 +542,17 @@ fn sections(app: &App) -> Vec<Section> {
             // stored form, so there is nothing to read it back from.
             let code_id = egui::Id::unique("settings-chat-lock-code");
             let mut code: String = ui.data_mut(|data| data.get_temp(code_id).unwrap_or_default());
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut code)
-                    .font(theme::regular(13.0))
-                    .text_color(palette.text)
-                    .desired_width(220.0)
-                    .hint_text(crate::i18n::gettext(app.locale, "Secret code"))
-                    .password(true),
-            );
+            let hint = crate::i18n::gettext(app.locale, "Secret code");
+            let response = ui
+                .add(
+                    egui::TextEdit::singleline(&mut code)
+                        .font(theme::regular(13.0))
+                        .text_color(palette.text)
+                        .desired_width(220.0)
+                        .bidi_hint_text(ui, &*hint, theme::regular(13.0))
+                        .password(true),
+                )
+                .bidi_hint(&hint);
             if response.changed() {
                 let trimmed = code.trim().to_owned();
                 app.actions.push(Action::SetChatLockCode(Some(trimmed)));
@@ -577,8 +596,9 @@ fn sections(app: &App) -> Vec<Section> {
                 let palette = app.palette;
                 let locale = app.locale;
                 let selected = app.account().settings.limit_notifications;
+                let shown = selected.label(locale);
                 let response = egui::ComboBox::from_id_salt("limit_notifications")
-                    .selected_text(selected.label(locale))
+                    .selected_text(crate::bidi::atom(&*shown))
                     .width(200.0_f32.min(ui.available_width()))
                     .show_ui(ui, |ui| {
                         for limit in crate::settings::NotificationLimit::ALL {
@@ -593,7 +613,8 @@ fn sections(app: &App) -> Vec<Section> {
                             }
                         }
                     });
-                theme::reveal_focus(&response.response);
+                let response = response.response.bidi_selected(&shown);
+                theme::reveal_focus(&response);
             },
         );
         notifications.toggle(
@@ -788,7 +809,7 @@ fn sections(app: &App) -> Vec<Section> {
             .unwrap_or_else(|| app.settings.proxy.clone());
         let response = ui.add(
             egui::TextEdit::singleline(&mut draft)
-                .hint_text("socks5h://127.0.0.1:9050")
+                .bidi_hint_text(ui, "socks5h://127.0.0.1:9050", theme::regular(13.0))
                 .font(theme::regular(13.0))
                 .text_color(palette.text)
                 .desired_width(220.0),
@@ -1002,8 +1023,9 @@ fn app_lock_rows(app: &App, privacy: &mut Section) {
             )),
             move |ui, app| {
                 let selected = app.settings.app_lock_after;
+                let shown = selected.label(app.locale);
                 let response = egui::ComboBox::from_id_salt("app_lock_after")
-                    .selected_text(selected.label(app.locale))
+                    .selected_text(crate::bidi::atom(&*shown))
                     .width(200.0_f32.min(ui.available_width()))
                     .show_ui(ui, |ui| {
                         for after in crate::settings::AutoLock::ALL {
@@ -1017,7 +1039,8 @@ fn app_lock_rows(app: &App, privacy: &mut Section) {
                             }
                         }
                     });
-                theme::reveal_focus(&response.response);
+                let response = response.response.bidi_selected(&shown);
+                theme::reveal_focus(&response);
             },
         );
     }
@@ -1074,15 +1097,17 @@ fn app_lock_form(ui: &mut egui::Ui, app: &mut App) {
         // TextEdit surrenders focus on Enter; take the key before drawing it.
         submit |= ui.memory(|memory| memory.has_focus(id))
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        let response = ui.add_enabled(
-            !busy,
-            egui::TextEdit::singleline(text)
-                .id(id)
-                .password(true)
-                .hint_text(hint)
-                .font(theme::regular(13.0))
-                .desired_width(320.0_f32.min(ui.available_width())),
-        );
+        let response = ui
+            .add_enabled(
+                !busy,
+                egui::TextEdit::singleline(text)
+                    .id(id)
+                    .password(true)
+                    .bidi_hint_text(ui, &*hint, theme::regular(13.0))
+                    .font(theme::regular(13.0))
+                    .desired_width(320.0_f32.min(ui.available_width())),
+            )
+            .bidi_hint(&hint);
         if index == 0 && focus_first && !busy {
             response.request_focus();
         }
@@ -1130,7 +1155,7 @@ fn keyed(text: Text) -> Text {
 /// The theme menu and the button that opens the themes folder.
 fn theme_picker(ui: &mut egui::Ui, app: &mut App) {
     let palette = app.palette;
-    ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+    ui.with_layout(super::mirror::down_to_end(ui), |ui| {
         let selected = app
             .settings
             .custom_theme
@@ -1229,8 +1254,9 @@ fn font_picker(ui: &mut egui::Ui, app: &mut App) {
         FontChoice::System => crate::i18n::gettext(app.locale, "System").into_owned(),
         FontChoice::Inter => choice.label().to_owned(),
     };
+    let shown = label(selected);
     let response = egui::ComboBox::from_id_salt("interface_font")
-        .selected_text(label(selected))
+        .selected_text(crate::bidi::atom(shown.as_str()))
         .width(200.0_f32.min(ui.available_width()))
         .show_ui(ui, |ui| {
             for choice in FontChoice::ALL {
@@ -1239,7 +1265,8 @@ fn font_picker(ui: &mut egui::Ui, app: &mut App) {
                 }
             }
         });
-    theme::reveal_focus(&response.response);
+    let response = response.response.bidi_selected(&shown);
+    theme::reveal_focus(&response);
 }
 
 fn language_picker(ui: &mut egui::Ui, app: &mut App) {
@@ -1250,7 +1277,7 @@ fn language_picker(ui: &mut egui::Ui, app: &mut App) {
         None => crate::i18n::gettext(app.locale, "Auto").into_owned(),
     };
     let response = egui::ComboBox::from_id_salt("interface_language")
-        .selected_text(label)
+        .selected_text(crate::bidi::atom(label.as_str()))
         .width(200.0_f32.min(ui.available_width()))
         .show_ui(ui, |ui| {
             if theme_option(
@@ -1267,7 +1294,8 @@ fn language_picker(ui: &mut egui::Ui, app: &mut App) {
                 }
             }
         });
-    theme::reveal_focus(&response.response);
+    let response = response.response.bidi_selected(&label);
+    theme::reveal_focus(&response);
 }
 
 /// Wallpaper colour picker and live preview.
@@ -1275,8 +1303,11 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
     super::banner(app, ui);
     let palette = app.palette;
     let body_height = ui.available_height().max(0.0);
+    // Mirrored, the colours are on the right and the preview on the left.
+    let rtl = app.locale.rtl();
+    let start = if rtl { Align::Max } else { Align::Min };
     ui.with_layout(
-        Layout::left_to_right(Align::Min).with_main_align(Align::Min),
+        super::mirror::start_to_end(rtl, Align::Min).with_main_align(start),
         |ui| {
             const HEADER_HEIGHT: f32 = 52.0;
             const MIN_PREVIEW_WIDTH: f32 = 180.0;
@@ -1300,14 +1331,14 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
                         egui::UiBuilder::new()
                             .max_rect(header)
                             .layout(
-                                Layout::left_to_right(Align::Center)
-                                    .with_main_align(Align::Min),
+                                super::mirror::start_to_end(rtl, Align::Center)
+                                    .with_main_align(start),
                             ),
                         |ui| {
                             ui.add_space(24.0);
                             if theme::icon_button(
                                 ui,
-                                Icon::ArrowLeft,
+                                super::mirror::icon(Icon::ArrowLeft, super::mirror::rtl(ui.ctx())),
                                 20.0,
                                 palette.secondary,
                                 palette.text,
@@ -1344,11 +1375,11 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
                                         Layout::top_down(Align::Center),
                                         |ui| {
                                             let mut doodles = app.settings.show_wallpaper;
-                                            let checkbox = ui.checkbox(
-                                                &mut doodles,
-                                                crate::i18n::gettext(app.locale, "Add doodles"),
-                                            );
-                                            checkbox.on_hover_text(crate::i18n::gettext(
+                                            let add_doodles = crate::i18n::gettext(app.locale, "Add doodles");
+                                            let checkbox = ui
+                                                .checkbox(&mut doodles, crate::bidi::atom(&*add_doodles))
+                                                .bidi_name(&add_doodles);
+                                            checkbox.bidi_hover_text(crate::i18n::gettext(
                                                 app.locale,
                                                 "Show the default doodles over the selected colour.",
                                             ));
@@ -1392,7 +1423,12 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
                     );
                 },
             );
-            let divider_x = ui.cursor().left();
+            // Between the two: where the preview starts, after the colours.
+            let divider_x = if rtl {
+                ui.cursor().right()
+            } else {
+                ui.cursor().left()
+            };
             let divider_top = ui.cursor().top();
             ui.allocate_ui_with_layout(
                 vec2(preview_width, body_height),
@@ -1404,7 +1440,7 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
                         vec2(preview_width, HEADER_HEIGHT),
                     );
                     ui.painter().rect_filled(header, 0.0, palette.panel);
-                    ui.painter().text(
+                    ui.painter().bidi_text(
                         header.center(),
                         egui::Align2::CENTER_CENTER,
                         crate::i18n::gettext(app.locale, "Wallpaper preview").as_ref(),
@@ -1486,7 +1522,7 @@ fn wallpaper_color_button(
     } else {
         egui::RichText::new(" ")
     };
-    let button = egui::Button::new(text)
+    let button = egui::Button::new(crate::bidi::atom(text))
         .min_size(Vec2::splat(80.0))
         .fill(fill)
         .stroke(if color == selected {
@@ -1498,7 +1534,7 @@ fn wallpaper_color_button(
             Stroke::NONE
         })
         .corner_radius(CornerRadius::ZERO);
-    let response = ui.add(button).on_hover_text(label.as_str());
+    let response = ui.add(button).bidi_hover_text(label.as_str());
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::Role::Button,
@@ -1525,7 +1561,7 @@ fn storage_usage(ui: &mut egui::Ui, app: &mut App) {
             theme::medium(14.0),
             palette.text,
         );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             let clearing = app.storage_clearing;
             let label = crate::i18n::gettext(locale, "Clear…");
             let clear = ui
@@ -1617,7 +1653,7 @@ fn storage_bar_row(
 ) {
     ui.horizontal(|ui| {
         theme::text(ui, label, theme::medium(14.0), palette.text);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             theme::text(
                 ui,
                 format!("{count} · {}", crate::util::bytes(bytes)),
@@ -1759,12 +1795,12 @@ fn account(app: &mut App, ui: &mut egui::Ui) {
             &change_picture,
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(change_picture.as_ref())
+        .bidi_hover_text(change_picture.as_ref())
         .clicked()
         {
             app.actions.push(Action::PickProfilePicture);
         }
-        ui.vertical(|ui| {
+        super::mirror::vertical(ui, |ui| {
             ui.set_width(name_width);
             if let Some((draft_name, draft_about)) = &mut draft {
                 submitted |= profile_field(
@@ -1816,7 +1852,7 @@ fn account(app: &mut App, ui: &mut egui::Ui) {
             }
         });
         if beside {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                 // Right to left: the last button is the rightmost.
                 for (icon, label, action) in buttons.iter().rev() {
                     if theme::soft_button(ui, &palette, Some(*icon), label, false).clicked() {
@@ -1909,7 +1945,7 @@ fn about(app: &mut App, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.x = 14.0;
         let (logo, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
         theme::mark(ui, logo.center(), 44.0);
-        ui.vertical(|ui| {
+        super::mirror::vertical(ui, |ui| {
             theme::text(
                 ui,
                 format!("ZapFast {}", env!("CARGO_PKG_VERSION")),
@@ -2099,23 +2135,30 @@ fn sound_control(ui: &mut egui::Ui, app: &mut App, mention: bool) {
         app.actions.push(Action::PreviewSound(current.clone()));
     }
     let response = egui::ComboBox::from_id_salt(("notification-sound", mention))
-        .selected_text(selected)
+        .selected_text(crate::bidi::atom(selected.as_str()))
         .width(170.0_f32.min(ui.available_width()))
         .show_ui(ui, |ui| {
             for (sound, name) in choices {
-                if ui.selectable_label(current == sound, name).clicked() {
+                if ui
+                    .selectable_label(current == sound, crate::bidi::atom(&*name))
+                    .bidi_name(&name)
+                    .clicked()
+                {
                     app.actions
                         .push(Action::SetNotificationSound { mention, sound });
                 }
             }
+            let choose = gettext(locale, "Choose a file…");
             if ui
-                .selectable_label(false, gettext(locale, "Choose a file…"))
+                .selectable_label(false, crate::bidi::atom(&*choose))
+                .bidi_name(&choose)
                 .clicked()
             {
                 app.actions.push(Action::PickNotificationSound { mention });
             }
         });
-    theme::reveal_focus(&response.response);
+    let response = response.response.bidi_selected(&selected);
+    theme::reveal_focus(&response);
 }
 
 /// One account privacy category's picker: what the phone holds, and the
@@ -2128,7 +2171,7 @@ fn privacy_control(ui: &mut egui::Ui, app: &mut App, kind: PrivacyKind) {
     let selected = current.map_or(Cow::Borrowed("\u{2014}"), |choice| choice.label(locale));
     let pending = app.account_privacy.pending(kind);
     ui.add_enabled_ui(!pending, |ui| {
-        ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+        ui.with_layout(super::mirror::down_to_end(ui), |ui| {
             let salt = format!("privacy_{}", kind.wire_name());
             let response = egui::ComboBox::from_id_salt(salt)
                 .selected_text(" ")

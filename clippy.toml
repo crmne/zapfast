@@ -1,0 +1,14 @@
+# egui lays a line's shaped runs out in the order they come in the text, so
+# right-to-left text drawn through these calls reads its words backwards.
+# crate::bidi wraps each with the reordering it needs.
+disallowed-methods = [
+  { path = "egui::Painter::text", reason = "use crate::bidi::PainterExt::bidi_text" },
+  { path = "egui::Painter::layout_no_wrap", reason = "use crate::bidi::PainterExt::bidi_layout_no_wrap" },
+  { path = "egui::Painter::layout", reason = "use crate::bidi::PainterExt::bidi_layout" },
+  { path = "egui::Painter::layout_job", reason = "use crate::bidi::PainterExt::bidi_layout_job or crate::bidi::layout_job" },
+  { path = "egui::Ui::label", reason = "use crate::bidi::label" },
+  { path = "egui::Label::new", reason = "use crate::bidi::label_widget" },
+  { path = "egui::TextEdit::hint_text", reason = "use crate::bidi::TextEditExt::bidi_hint_text" },
+  { path = "egui::Response::on_hover_text", reason = "use crate::bidi::ResponseExt::bidi_hover_text" },
+  { path = "egui::Response::on_disabled_hover_text", reason = "use crate::bidi::ResponseExt::bidi_disabled_hover_text" },
+]

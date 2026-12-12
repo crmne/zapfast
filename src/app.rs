@@ -28752,12 +28752,16 @@ mod tests {
             }
             total
         };
-        assert_eq!(count(&|ui| drop(ui.label("plain 😀"))), 1, "a label");
+        assert_eq!(
+            count(&|ui| drop(crate::bidi::label(ui, "plain 😀"))),
+            1,
+            "a label"
+        );
         assert_eq!(
             count(&|ui| {
                 egui::Area::new(egui::Id::unique("tip"))
                     .order(egui::Order::Tooltip)
-                    .show(ui.ctx(), |ui| ui.label("tip 👍🏽"));
+                    .show(ui.ctx(), |ui| crate::bidi::label(ui, "tip 👍🏽"));
             }),
             1,
             "a tooltip"

@@ -9,6 +9,7 @@
 use egui::{Frame, Margin, Rect, Sense, Vec2, vec2};
 
 use crate::app::App;
+use crate::bidi::ResponseExt as _;
 use crate::i18n::gettext;
 use crate::model::{Action, Page};
 use crate::theme::{self, Icon, Palette};
@@ -188,7 +189,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
     let palette = app.palette;
     // Its own panel id: sharing the list's would hand that resizable panel
     // this narrow width, and it would save it as the list's width.
-    let panel = egui::Panel::left("chat-rail")
+    let panel = super::start_panel(app.locale, "chat-rail")
         .resizable(false)
         .exact_size(WIDTH)
         .show_separator_line(false)
@@ -300,7 +301,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
     // No line between the rail and the list, whose shades tell them apart;
     // beside the conversation the rail ends as the list does.
     if hidden {
-        widgets::paint_edge_beside(ui, &palette, rect);
+        widgets::paint_edge_beside(ui, &palette, rect, app.locale.rtl());
     }
 }
 
@@ -467,7 +468,7 @@ fn destination_button(
             );
         }
     }
-    let response = response.on_hover_text(label).tab_stop(stop);
+    let response = response.bidi_hover_text(label).tab_stop(stop);
     if response.clicked() {
         let actions = destination.actions(app);
         app.actions.extend(actions);

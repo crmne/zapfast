@@ -23917,7 +23917,7 @@ mod tests {
                 .expect("the menu is open");
             // A galley keeps its whole text when its end is cut off: the
             // ellipsis is its last glyph.
-            fn texts<'a>(shape: &'a egui::Shape, out: &mut Vec<(&'a str, egui::Pos2, bool)>) {
+            fn texts<'a>(shape: &'a egui::Shape, out: &mut Vec<(&'a str, egui::Rect, bool)>) {
                 match shape {
                     egui::Shape::Text(text) => {
                         let cut = text
@@ -23926,7 +23926,8 @@ mod tests {
                             .last()
                             .and_then(|row| row.glyphs.last())
                             .is_some_and(|glyph| glyph.chr == '…');
-                        out.push((text.galley.text(), text.pos, cut));
+                        let rect = text.galley.rect.translate(text.pos.to_vec2());
+                        out.push((text.galley.text(), rect, cut));
                     }
                     egui::Shape::Vec(shapes) => {
                         shapes.iter().for_each(|shape| texts(shape, out));
@@ -23934,22 +23935,32 @@ mod tests {
                     _ => {}
                 }
             }
-            let drawn: Vec<(&str, egui::Pos2, bool)> =
+            let drawn: Vec<(&str, egui::Rect, bool)> =
                 shapes.iter().fold(Vec::new(), |mut out, clipped| {
                     texts(&clipped.shape, &mut out);
                     out
                 });
-            let inside = |pos: egui::Pos2| menu.contains(pos);
+            let inside = |rect: egui::Rect| menu.contains(rect.min);
+            // Where a row's label starts: its left, or its right in a
+            // mirrored menu.
+            let start = |rect: egui::Rect| {
+                if locale.rtl() {
+                    rect.right()
+                } else {
+                    rect.left()
+                }
+            };
             let delete = crate::i18n::gettext(locale, "Delete chat");
             let (_, edge, _) = drawn
                 .iter()
                 .copied()
-                .find(|(text, pos, _)| *text == delete.as_ref() && inside(*pos))
+                .find(|(text, rect, _)| *text == delete.as_ref() && inside(*rect))
                 .expect("the menu lists Delete chat");
-            // The rows share one left edge, which the list under the menu does not.
+            // The rows share one starting edge, which the list under the
+            // menu does not.
             let rows: Vec<(&str, bool)> = drawn
                 .iter()
-                .filter(|(_, pos, _)| pos.x == edge.x && inside(*pos))
+                .filter(|(_, rect, _)| (start(*rect) - start(edge)).abs() < 0.5 && inside(*rect))
                 .map(|(text, _, cut)| (*text, *cut))
                 .collect();
             assert!(

@@ -2,6 +2,7 @@
 
 use super::widgets;
 use crate::app::App;
+use crate::bidi::{PainterExt as _, ResponseExt as _, TextEditExt as _};
 use crate::model::{Action, Content, Dialog, Message, PollState};
 use crate::theme::{self, Icon, Palette};
 use egui::{Align, Layout, Sense, Stroke, pos2, vec2};
@@ -17,7 +18,7 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
             theme::bold(18.0),
             palette.text,
         );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             if theme::icon_button(
                 ui,
                 Icon::X,
@@ -53,13 +54,14 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
         ui.add(
             egui::TextEdit::singleline(&mut app.poll_draft.question)
                 .id_salt("poll-question")
-                .hint_text(question_hint)
+                .bidi_hint_text(ui, &*question_hint, theme::regular(14.0))
                 .char_limit(255)
                 .font(theme::regular(14.0))
                 .desired_width(f32::INFINITY)
                 .align(egui::Align2([question_align, egui::Align::TOP]))
                 .layouter(&mut layouter),
-        );
+        )
+        .bidi_hint(&question_hint);
         ui.add_space(8.0);
         theme::text(
             ui,
@@ -91,13 +93,14 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
                         ui.add(
                             egui::TextEdit::singleline(answer)
                                 .id_salt(("poll-answer", index))
-                                .hint_text(answer_hint)
+                                .bidi_hint_text(ui, answer_hint.as_str(), theme::regular(14.0))
                                 .char_limit(100)
                                 .font(theme::regular(14.0))
                                 .desired_width(width)
                                 .align(egui::Align2([answer_align, egui::Align::TOP]))
                                 .layouter(&mut answer_layouter),
-                        );
+                        )
+                        .bidi_hint(&answer_hint);
                         if removable
                             && theme::icon_button(
                                 ui,
@@ -263,7 +266,7 @@ pub fn ballot(
                     }
                     label.paint(ui, pos2(rect.left() + 25.0, rect.top() + 6.0), palette.text);
                     let count = state.counts.get(index).copied().unwrap_or_default();
-                    ui.painter().text(
+                    ui.painter().bidi_text(
                         pos2(rect.right() - 5.0, center.y),
                         egui::Align2::RIGHT_CENTER,
                         count.to_string(),
@@ -423,7 +426,7 @@ pub fn results_button(
         rect.top(),
         Stroke::new(1.0, palette.secondary.gamma_multiply(0.2)),
     );
-    ui.painter().text(
+    ui.painter().bidi_text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         crate::i18n::gettext(locale, "Show votes"),
@@ -457,7 +460,7 @@ pub fn results(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str) {
             theme::semibold(18.0),
             palette.text,
         );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             if theme::icon_button(
                 ui,
                 Icon::X,
@@ -563,7 +566,7 @@ pub fn results(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str) {
                             34.0,
                             picture.as_deref(),
                         );
-                        ui.vertical(|ui| {
+                        super::mirror::vertical(ui, |ui| {
                             widgets::rich_text(ui, &voter.name, theme::regular(14.0), palette.text);
                             theme::text(
                                 ui,

@@ -11,6 +11,7 @@ use egui::{
 
 use crate::animation;
 use crate::app::{App, Conversation, JumpHighlight, KeyScroll, LinkPreviewState, RowHeight};
+use crate::bidi::{PainterExt as _, ResponseExt as _, TextEditExt as _};
 use crate::geo::Spot;
 use crate::markup;
 use crate::model::{
@@ -127,12 +128,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // beside the conversation: it casts the same shadow across it, from
     // under the header down. A narrow window has no list beside it.
     if !super::narrow(ui.ctx()) {
+        let rtl = app.locale.rtl();
         widgets::paint_shadow_beside(
             ui,
             &app.palette,
-            header.left(),
+            if rtl { header.right() } else { header.left() },
             header.bottom(),
             ui.max_rect().bottom(),
+            rtl,
         );
     }
 }
@@ -288,14 +291,14 @@ fn empty(app: &mut App, ui: &mut egui::Ui) {
         palette.surface,
         palette.dim,
     );
-    ui.painter().text(
+    ui.painter().bidi_text(
         center,
         Align2::CENTER_CENTER,
         "ZapFast",
         theme::bold(24.0),
         palette.text,
     );
-    ui.painter().text(
+    ui.painter().bidi_text(
         center + vec2(0.0, 30.0),
         Align2::CENTER_CENTER,
         if app.chats.is_empty() {
@@ -307,7 +310,7 @@ fn empty(app: &mut App, ui: &mut egui::Ui) {
         palette.secondary,
     );
     if app.settings.show_shortcut_hints {
-        ui.painter().text(
+        ui.painter().bidi_text(
             center + vec2(0.0, 56.0),
             Align2::CENTER_CENTER,
             super::keys::label(
@@ -447,14 +450,24 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
             let room = super::caption_room(ui.ctx(), ui.max_rect(), HEADER_MIN_CONTENT);
             ui.add_space(room.top);
             let narrow = super::narrow(ui.ctx());
-            let row = ui.horizontal(|ui| {
+            // Mirrored, the avatar and name start on the right and the
+            // buttons end on the left; the caption buttons keep their corner.
+            let rtl = app.locale.rtl();
+            let (start_room, end_room) = if rtl {
+                (room.right, room.left)
+            } else {
+                (room.left, room.right)
+            };
+            let row = super::mirror::horizontal(ui, rtl, |ui| {
                 // Give both rows a fixed height so their contents align.
                 ui.set_min_height(HEADER_ROW);
                 // With no chat list beside it, the header clears the traffic
-                // lights itself.
-                if narrow && theme::macos_chrome(ui.ctx()) {
+                // lights itself. Mirrored, the list is on the right and
+                // `caption_room` keeps the lights' room at the left, the end.
+                if !rtl && narrow && theme::macos_chrome(ui.ctx()) {
                     ui.add_space(theme::traffic_light_inset(ui.ctx()));
-                } else if app.sidebar_mode() == crate::model::SidebarDisplayMode::CollapsedIconsOnly
+                } else if !rtl
+                    && app.sidebar_mode() == crate::model::SidebarDisplayMode::CollapsedIconsOnly
                     && app.page == crate::model::Page::Chats
                     && !super::macos_title_strip(app, ui.ctx())
                 {
@@ -462,7 +475,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                     // unless they have the strip above it.
                     ui.add_space(super::rail::lights_overhang(ui.ctx()));
                 }
-                ui.add_space(room.left);
+                ui.add_space(start_room);
                 let picture = app.avatar(&chat.id);
                 let (subtitle, color) = subtitle(app, chat);
                 let call_here = app.call_live_here(&chat.id);
@@ -478,7 +491,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                 };
                 let community = app.community_of_chat(chat).cloned();
                 let community_button = if community.is_some() { 1.0 } else { 0.0 };
-                let extra = room.right + caption_gap(room.right);
+                let extra = end_room + caption_gap(end_room);
                 let buttons = if narrow { 3.0 } else { 2.0 } + call_buttons + community_button;
                 // In a narrow pane, or on vibrant glass, which takes more room,
                 // Search and the call buttons go into More rather than push
@@ -505,7 +518,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                 (ui.available_width() - right_controls).max(80.0),
                                 HEADER_ROW,
                             ),
-                            Layout::left_to_right(Align::Center),
+                            super::mirror::start_to_end(rtl, Align::Center),
                             |ui| {
                                 let avatar_response = widgets::avatar(
                                     ui,
@@ -525,7 +538,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                 }
                                 // Room for the name's glass pill to clear the avatar.
                                 ui.add_space(if palette.vibrant() { 14.0 } else { 4.0 });
-                                ui.vertical(|ui| {
+                                super::mirror::vertical(ui, |ui| {
                                     let width = ui.available_width().max(80.0);
                                     ui.set_max_width(width);
                                     // On glass the lines centre on the avatar: the
@@ -543,7 +556,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                         // Center the name on the avatar.
                                         ui.allocate_ui_with_layout(
                                             vec2(width, 40.0),
-                                            Layout::left_to_right(Align::Center),
+                                            super::mirror::start_to_end(rtl, Align::Center),
                                             |ui| {
                                                 text = widgets::rich_text(
                                                     ui,
@@ -571,7 +584,11 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                                     40.0
                                                 },
                                             ),
-                                            Layout::top_down(Align::Min),
+                                            Layout::top_down(if rtl {
+                                                Align::Max
+                                            } else {
+                                                Align::Min
+                                            }),
                                             |ui| {
                                                 text = widgets::rich_text(
                                                     ui,
@@ -585,7 +602,11 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                                 )
                                                 .rect;
                                                 ui.with_layout(
-                                                    Layout::bottom_up(Align::Min),
+                                                    Layout::bottom_up(if rtl {
+                                                        Align::Max
+                                                    } else {
+                                                        Align::Min
+                                                    }),
                                                     |ui| {
                                                         text = text.union(
                                                             widgets::rich_text(
@@ -650,8 +671,8 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                     crate::i18n::gettext(app.locale, "Leave group")
                 };
                 let select_messages_label = crate::i18n::gettext(app.locale, "Select messages");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(room.right + caption_gap(room.right));
+                ui.with_layout(super::mirror::end_to_start(rtl, Align::Center), |ui| {
+                    ui.add_space(end_room + caption_gap(end_room));
                     // Each button on a vibrant window floats on its own glass,
                     // with room around it.
                     if palette.vibrant() {
@@ -943,7 +964,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                         };
                         let back = theme::icon_button(
                             ui,
-                            Icon::ArrowLeft,
+                            super::mirror::icon(Icon::ArrowLeft, super::mirror::rtl(ui.ctx())),
                             18.0,
                             palette.secondary,
                             palette.text,
@@ -1757,7 +1778,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
             let mut send_click = review_send.unwrap_or(false);
             let line_height = ui
                 .painter()
-                .layout_no_wrap("x".to_owned(), theme::regular(BODY_SIZE), palette.text)
+                .bidi_layout_no_wrap("x".to_owned(), theme::regular(BODY_SIZE), palette.text)
                 .size()
                 .y;
             // Every control sits in a band as tall as a one-line field at the
@@ -1805,7 +1826,9 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
             let pill = widgets::raised(ui, &palette, composer_pill(&palette), |ui| {
             ui.allocate_ui_with_layout(
                 vec2(ui.available_width(), row_height),
-                Layout::left_to_right(Align::Max),
+                // Mirrored, the plus starts on the right and Send ends on
+                // the left.
+                super::mirror::start_to_end(app.locale.rtl(), Align::Max),
                 |ui| {
                 // The plus sits in the field's rounded left end, centred as
                 // the send button is in the right one.
@@ -1911,7 +1934,13 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                     theme::regular(BODY_SIZE),
                                     palette.text,
                                 );
-                                let composer_rtl = crate::bidi::base_rtl(&app.composer);
+                                // An empty draft's hint and caret start where
+                                // the interface reads from.
+                                let composer_rtl = if app.composer.is_empty() {
+                                    app.locale.rtl()
+                                } else {
+                                    crate::bidi::base_rtl(&app.composer)
+                                };
                                 let mut layouter = |ui: &egui::Ui,
                                                     text: &dyn egui::TextBuffer,
                                                     wrap: f32| {
@@ -1930,20 +1959,17 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                 let caret_before = egui::TextEdit::load_state(ui.ctx(), id)
                                     .and_then(|state| state.cursor.char_range());
                                 let selection_before = caret_before.filter(|range| !range.is_empty());
+                                let hint = if app.pending.is_empty() {
+                                    crate::i18n::gettext(app.locale, "Type a message")
+                                } else {
+                                    crate::i18n::gettext(app.locale, "Add a caption")
+                                };
                                 let mut output = egui::TextEdit::multiline(&mut app.composer)
                                     .id(id)
                                     .frame(Frame::NONE.inner_margin(margin))
-                                    .hint_text(
-                                        egui::RichText::new(if app.pending.is_empty() {
-                                            crate::i18n::gettext(app.locale, "Type a message")
-                                                .into_owned()
-                                        } else {
-                                            crate::i18n::gettext(app.locale, "Add a caption")
-                                                .into_owned()
-                                        })
+                                    .bidi_hint_text(ui, egui::RichText::new(&*hint)
                                         .color(palette.dim)
-                                        .font(theme::regular(BODY_SIZE)),
-                                    )
+                                        .font(theme::regular(BODY_SIZE)), theme::regular(BODY_SIZE))
                                     .font(theme::regular(BODY_SIZE))
                                     .text_color(palette.text)
                                     .desired_rows(1)
@@ -2041,7 +2067,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                 if (measured - text_height).abs() > 0.5 {
                                     ui.ctx().request_discard("composer height changed");
                                 }
-                                let response = output.response.response.clone().tab_stop(Stop::Composer);
+                                let response = output.response.response.clone().tab_stop(Stop::Composer).bidi_hint(&hint);
                                 let label = crate::i18n::gettext(app.locale, "Message");
                 ui.ctx()
                     .accesskit_node_builder(response.id, |node| node.set_label(label.as_ref()));
@@ -2071,7 +2097,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                         (true, crate::i18n::gettext(app.locale, "Select all"), Action::SelectComposerAll),
                                         (true, crate::i18n::gettext(app.locale, "Paste"), Action::PasteComposer),
                                     ] {
-                                        let button = ui.add_enabled(enabled, egui::Button::new(label));
+                                        let button = ui.add_enabled(enabled, egui::Button::new(crate::bidi::atom(&*label))).bidi_name(&label);
                                         if enabled && first_item.is_none() {
                                             first_item = Some(button.id);
                                         }
@@ -2088,7 +2114,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                             (ComposerFormat::Strikethrough, crate::i18n::gettext(app.locale, "Strikethrough")),
                                             (ComposerFormat::Monospace, crate::i18n::gettext(app.locale, "Monospace")),
                                         ] {
-                                            let button = ui.button(label);
+                                            let button = ui.button(crate::bidi::atom(&*label)).bidi_name(&label);
                                             if first_item.is_none() && ui.is_visible() {
                                                 first_item = Some(button.id);
                                             }
@@ -2274,7 +2300,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 };
                 let hint = super::keys::label(hint_text.as_ref());
                 ui.add_space(2.0);
-                ui.horizontal(|ui| {
+                super::mirror::horizontal(ui, app.locale.rtl(), |ui| {
                     if theme::icon_button(
                         ui,
                         Icon::X,
@@ -2289,7 +2315,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                     }
                     theme::text(ui, &hint, theme::regular(11.0), palette.dim);
                     // Open the shortcut list without consuming typed `?`.
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.with_layout(super::mirror::end_to_start(app.locale.rtl(), Align::Center), |ui| {
                         if theme::icon_button(
                             ui,
                             Icon::Keyboard,
@@ -2387,7 +2413,10 @@ fn ink_middle(ui: &egui::Ui, line_height: f32) -> f32 {
 /// Lays out a control centred in the composer's last-line band, however
 /// tall the draft has grown, so every control shares one vertical centre.
 fn last_line<R>(ui: &mut egui::Ui, line: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.allocate_ui_with_layout(vec2(0.0, line), Layout::left_to_right(Align::Center), add)
+    // In the row's own direction: a box that starts empty grows towards the
+    // row's end, which is the left in a mirrored interface.
+    let layout = Layout::from_main_dir_and_cross_align(ui.layout().main_dir(), Align::Center);
+    ui.allocate_ui_with_layout(vec2(0.0, line), layout, add)
         .inner
 }
 
@@ -2521,10 +2550,10 @@ fn unsent_voice_strip(app: &mut App, ui: &mut egui::Ui, samples: usize) {
     let discard = crate::i18n::gettext(app.locale, "Discard voice message");
     widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
+        super::mirror::horizontal(ui, app.locale.rtl(), |ui| {
             theme::icon(ui, Icon::Mic, 16.0, palette.danger);
             theme::text(ui, &label, theme::semibold(12.5), palette.danger);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                 let button = theme::icon_button(
                     ui,
                     Icon::X,
@@ -2573,9 +2602,9 @@ fn upload_strips(app: &mut App, ui: &mut egui::Ui, chat: &str) {
         let fraction = (upload.percent > 0).then(|| f32::from(upload.percent) / 100.0);
         let _strip = widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
+            super::mirror::horizontal(ui, app.locale.rtl(), |ui| {
                 theme::progress(ui, 16.0, fraction, palette.accent);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                     let button = theme::icon_button(
                         ui,
                         Icon::X,
@@ -2600,7 +2629,7 @@ fn upload_strips(app: &mut App, ui: &mut egui::Ui, chat: &str) {
                         theme::tabular(fastframe_fonts::Weight::Regular, 12.5),
                         palette.secondary,
                     );
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.with_layout(super::mirror::from_start(ui, Align::Center), |ui| {
                         theme::text(ui, &label, theme::semibold(12.5), palette.text);
                     });
                 });
@@ -2622,9 +2651,10 @@ fn upload_strips(app: &mut App, ui: &mut egui::Ui, chat: &str) {
 
 fn edit_strip(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
+    let rtl = app.locale.rtl();
     widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
+        super::mirror::horizontal(ui, rtl, |ui| {
             theme::icon(ui, Icon::Pencil, 16.0, palette.accent);
             theme::text(
                 ui,
@@ -2632,7 +2662,7 @@ fn edit_strip(app: &mut App, ui: &mut egui::Ui) {
                 theme::semibold(12.5),
                 palette.accent,
             );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.with_layout(super::mirror::end_to_start(rtl, Align::Center), |ui| {
                 if theme::icon_button(
                     ui,
                     Icon::X,
@@ -2659,14 +2689,16 @@ fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
         app.display_name_or(&quoted.sender, quoted.sender_name.as_deref())
     };
     let summary = markup::plain(&quoted.summary_in(app.locale), &app.mention_list(quoted));
+    let rtl = app.locale.rtl();
     let strip = widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
         ui.set_width(ui.available_width().max(0.0));
-        ui.horizontal(|ui| {
+        super::mirror::horizontal(ui, rtl, |ui| {
             let (bar, _) = ui.allocate_exact_size(vec2(3.0, 34.0), Sense::hover());
             ui.painter().rect_filled(bar, 2.0, palette.accent);
-            ui.vertical(|ui| {
+            let width = (ui.available_width() - 40.0).max(0.0);
+            let align = if rtl { Align::Max } else { Align::Min };
+            ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(align), |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.set_max_width((ui.available_width() - 40.0).max(0.0));
                 widgets::rich_text(
                     ui,
                     &crate::i18n::gettext(app.locale, "Replying to {who}").replace("{who}", &who),
@@ -2675,7 +2707,7 @@ fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
                 );
                 widgets::rich_text(ui, &summary, theme::regular(12.5), palette.secondary);
             });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.with_layout(super::mirror::end_to_start(rtl, Align::Center), |ui| {
                 if theme::icon_button(
                     ui,
                     Icon::X,
@@ -2711,7 +2743,7 @@ fn link_preview_strip(app: &mut App, ui: &mut egui::Ui) {
             let loading = crate::i18n::gettext(app.locale, "Loading preview…");
             widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
                 ui.set_width(ui.available_width().max(0.0));
-                ui.horizontal(|ui| {
+                super::mirror::horizontal(ui, app.locale.rtl(), |ui| {
                     let (bar, _) = ui.allocate_exact_size(vec2(3.0, 18.0), Sense::hover());
                     ui.painter().rect_filled(bar, 2.0, palette.accent);
                     theme::text(ui, loading, theme::regular(12.5), palette.secondary);
@@ -4994,12 +5026,14 @@ fn typing_dots(ui: &mut egui::Ui, palette: &Palette) {
 const REACTION_AFFORDANCE_SIZE: f32 = 26.0;
 const REACTION_AFFORDANCE_GAP: f32 = 6.0;
 
-/// Places the hover reaction control beside the bubble, swapping sides near an edge.
-pub fn reaction_affordance_rect(bubble: Rect, bounds: Rect, own: bool) -> Rect {
+/// Places the hover reaction control beside the bubble, swapping sides near an
+/// edge. `right` says the bubble sits on the right, as a sent one does unless
+/// the interface is mirrored.
+pub fn reaction_affordance_rect(bubble: Rect, bounds: Rect, right: bool) -> Rect {
     let size = Vec2::splat(REACTION_AFFORDANCE_SIZE);
     let before = bubble.left() - REACTION_AFFORDANCE_GAP - size.x;
     let after = bubble.right() + REACTION_AFFORDANCE_GAP;
-    let (preferred, fallback) = if own {
+    let (preferred, fallback) = if right {
         (before, after)
     } else {
         (after, before)
@@ -5062,7 +5096,7 @@ fn reaction_affordance(
     if matches!(message.content, Content::Call { .. }) {
         return;
     }
-    let rect = reaction_affordance_rect(shown, bounds, message.from_me);
+    let rect = reaction_affordance_rect(shown, bounds, message.from_me != view.locale.rtl());
     let pointer = ui.input(|input| input.pointer.interact_pos());
     // Stay hidden under any floating layer, as the context menu does. The
     // affordance sits beside the bubble, so test the bubble itself rather than
@@ -5146,7 +5180,7 @@ fn reaction_affordance(
     }
     if response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(crate::i18n::gettext(view.locale, "React"))
+        .bidi_hover_text(crate::i18n::gettext(view.locale, "React"))
         .clicked()
     {
         actions.push(open_reaction_picker_action(
@@ -5173,7 +5207,7 @@ fn reaction_affordance(
         }
         if reply
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(crate::i18n::gettext(view.locale, "Reply"))
+            .bidi_hover_text(crate::i18n::gettext(view.locale, "Reply"))
             .clicked()
         {
             actions.push(Action::Reply(message.id.clone()));
@@ -5197,7 +5231,7 @@ fn reaction_affordance(
         }
         if forward
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(crate::i18n::gettext(view.locale, "Forward").as_ref())
+            .bidi_hover_text(crate::i18n::gettext(view.locale, "Forward").as_ref())
             .clicked()
         {
             // An album forwards the item the control is beside, not always
@@ -5318,15 +5352,24 @@ fn bubble(
         reply_on_double_click(&strip, message, actions);
     }
     let mut response = None;
+    // A mirrored interface puts the messages received on the right and the
+    // ones sent on the left.
+    let end = own != view.locale.rtl();
     ui.with_layout(
-        Layout::top_down(if own { Align::Max } else { Align::Min }),
+        Layout::top_down(if end { Align::Max } else { Align::Min }),
         |ui| {
             if with_avatar {
-                ui.horizontal_top(|ui| {
+                let row = if view.locale.rtl() {
+                    Layout::right_to_left(Align::Min)
+                } else {
+                    Layout::left_to_right(Align::Min)
+                };
+                ui.with_layout(row, |ui| {
                     let (space, _) =
                         ui.allocate_exact_size(Vec2::splat(SENDER_AVATAR), Sense::hover());
-                    // Keep bubble content vertically laid out inside the row.
-                    ui.vertical(|ui| {
+                    // Keep bubble content vertically laid out inside the row,
+                    // against the avatar on either side.
+                    super::mirror::vertical(ui, |ui| {
                         response = Some(bubble_frame(
                             ui,
                             view,
@@ -5863,7 +5906,7 @@ fn speed_pill(
         };
         let galley = ui
             .painter()
-            .layout_no_wrap(label, theme::medium(11.0), colour);
+            .bidi_layout_no_wrap(label, theme::medium(11.0), colour);
         ui.painter()
             .galley(rect.center() - galley.size() / 2.0, galley, colour);
     }
@@ -6052,7 +6095,7 @@ fn bubble_frame(
     let early = previous.map(|rect| ui.interact(rect, bubble_id, Sense::CLICK));
     // Painted once the contents are measured, beneath them.
     let backdrop = ui.painter().add(egui::Shape::Noop);
-    let tail = (tailed && fill != Color32::TRANSPARENT).then_some(if own {
+    let tail = (tailed && fill != Color32::TRANSPARENT).then_some(if own != view.locale.rtl() {
         widgets::Side::Right
     } else {
         widgets::Side::Left
@@ -6817,10 +6860,10 @@ fn call_entry(
     let detail = entry.detail(locale);
     let title_galley =
         ui.painter()
-            .layout_no_wrap(title.clone(), theme::medium(14.0), palette.text);
+            .bidi_layout_no_wrap(title.clone(), theme::medium(14.0), palette.text);
     let detail_galley = detail.as_ref().map(|detail| {
         ui.painter()
-            .layout_no_wrap(detail.clone(), theme::regular(12.5), palette.secondary)
+            .bidi_layout_no_wrap(detail.clone(), theme::regular(12.5), palette.secondary)
     });
     let detail_width = detail_galley.as_ref().map_or(0.0, |galley| galley.size().x);
     // The time follows the detail on its line, 8 points after it as after a
@@ -6940,7 +6983,7 @@ fn forwarded_label(
             ..Default::default()
         },
     );
-    let galley = ui.painter().layout_job(job);
+    let galley = ui.painter().bidi_layout_job(job);
     let width = FORWARDED_ICON + FORWARDED_GAP + galley.size().x;
     let (reserved, response) =
         ui.allocate_exact_size(vec2(width, FORWARDED_HEIGHT), Sense::hover());
@@ -6999,7 +7042,7 @@ const FOOTER_STAR: Color32 = Color32::from_rgb(0xEA, 0xB3, 0x08);
 /// and the one part of it that depends on the reader's clock format.
 fn clock_width(ui: &egui::Ui, message: &Message) -> f32 {
     ui.painter()
-        .layout_no_wrap(
+        .bidi_layout_no_wrap(
             crate::util::clock(message.timestamp),
             theme::regular(11.0),
             Color32::WHITE,
@@ -7020,7 +7063,7 @@ fn footer_width(
     let time = clock_width(ui, message);
     let edited = if message.edited {
         ui.painter()
-            .layout_no_wrap(
+            .bidi_layout_no_wrap(
                 crate::i18n::gettext(locale, "edited").into_owned(),
                 font,
                 Color32::WHITE,
@@ -7033,7 +7076,7 @@ fn footer_width(
     };
     let not_sent = if not_sent(message) {
         ui.painter()
-            .layout_no_wrap(
+            .bidi_layout_no_wrap(
                 crate::i18n::gettext(locale, "Not sent").into_owned(),
                 theme::medium(11.0),
                 Color32::WHITE,
@@ -7123,11 +7166,13 @@ fn footer_over_picture(
 ) {
     let palette = &view.palette;
     let font = theme::regular(11.0);
-    let time =
-        ui.painter()
-            .layout_no_wrap(crate::util::clock(message.timestamp), font, Color32::WHITE);
+    let time = ui.painter().bidi_layout_no_wrap(
+        crate::util::clock(message.timestamp),
+        font,
+        Color32::WHITE,
+    );
     let failed = not_sent(message).then(|| {
-        ui.painter().layout_no_wrap(
+        ui.painter().bidi_layout_no_wrap(
             crate::i18n::gettext(view.locale, "Not sent").into_owned(),
             theme::medium(11.0),
             Color32::WHITE,
@@ -7191,7 +7236,7 @@ fn footer_over_picture(
             "This message could not be sent, and ZapFast will not retry it. Send it again yourself.",
         );
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, hint.as_ref()));
-        response.on_hover_text(hint);
+        response.bidi_hover_text(hint);
     }
     if pinned {
         x -= FOOTER_MARK_SLOT;
@@ -7259,7 +7304,7 @@ fn status_opens_info(
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(&*label);
+        .bidi_hover_text(&*label);
     if response.clicked() {
         actions.push(Action::ShowDialog(Dialog::MessageInfo {
             chat: message.chat.clone(),
@@ -7284,13 +7329,13 @@ fn footer(
 ) {
     let palette = &view.palette;
     let font = theme::regular(11.0);
-    let time = ui.painter().layout_no_wrap(
+    let time = ui.painter().bidi_layout_no_wrap(
         crate::util::clock(message.timestamp),
         font.clone(),
         palette.secondary,
     );
     let edited = message.edited.then(|| {
-        ui.painter().layout_no_wrap(
+        ui.painter().bidi_layout_no_wrap(
             crate::i18n::gettext(view.locale, "edited").into_owned(),
             font,
             palette.dim,
@@ -7300,7 +7345,7 @@ fn footer(
     // uses the text colour: the danger red on an outgoing bubble is too faint
     // to read, and the red icon beside it already carries the alarm.
     let failed = not_sent(message).then(|| {
-        ui.painter().layout_no_wrap(
+        ui.painter().bidi_layout_no_wrap(
             crate::i18n::gettext(view.locale, "Not sent").into_owned(),
             theme::medium(11.0),
             palette.text,
@@ -7384,7 +7429,7 @@ fn footer(
             "This message could not be sent, and ZapFast will not retry it. Send it again yourself.",
         );
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, hint.as_ref()));
-        response.on_hover_text(hint);
+        response.bidi_hover_text(hint);
     }
     if starred {
         x -= FOOTER_MARK_SLOT;
@@ -7470,7 +7515,7 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
     };
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(
+        .bidi_hover_text(
             groups
                 .iter()
                 .map(|(emoji, people)| {
@@ -7546,8 +7591,12 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
                                 );
                                 if reaction.from_me {
                                     if ui
-                                        .add_enabled(view.chat.can_send(), egui::Button::new(&who))
-                                        .on_hover_text(crate::i18n::gettext(
+                                        .add_enabled(
+                                            view.chat.can_send(),
+                                            egui::Button::new(crate::bidi::atom(&who)),
+                                        )
+                                        .bidi_name(&who)
+                                        .bidi_hover_text(crate::i18n::gettext(
                                             view.locale,
                                             "Remove reaction",
                                         ))
@@ -7660,7 +7709,7 @@ fn summary_chip(
     }
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(label)
+        .bidi_hover_text(label)
         .clicked()
 }
 
@@ -7976,7 +8025,7 @@ fn context_menu(
                 line.paint(ui, rect.center() - line.size() / 2.0, palette.text);
                 let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
                 let response = if chosen {
-                    response.on_hover_text(
+                    response.bidi_hover_text(
                         crate::i18n::gettext(view.locale, "Remove your reaction").into_owned(),
                     )
                 } else {
@@ -8016,7 +8065,7 @@ fn context_menu(
             }
             if response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(more)
+                .bidi_hover_text(more)
                 .clicked()
             {
                 actions.push(Action::OpenReactionPicker {
@@ -8174,7 +8223,7 @@ fn context_menu(
             }
             let clicked = response.clicked();
             if let Some(hint) = entry.hint {
-                response.on_hover_text(hint.said(view.locale));
+                response.bidi_hover_text(hint.said(view.locale));
             }
             if clicked && let Some(action) = entry.action {
                 actions.push(action);
@@ -9652,7 +9701,7 @@ fn carousel_arrow(
     }
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(label)
+        .bidi_hover_text(label)
 }
 
 /// Draws WhatsApp's media-album items as one compact grid with one batch
@@ -9892,7 +9941,7 @@ fn album_tile(
     // Each member keeps its own failure: the others stay usable, and a click
     // on this one retries it.
     let response = if let MediaState::Failed(error) = &media.state {
-        response.on_hover_text(
+        response.bidi_hover_text(
             crate::i18n::gettext(view.locale, "{error} · Click to retry.")
                 .replace("{error}", error),
         )
@@ -10073,7 +10122,7 @@ fn carousel_picture(
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let clicked = response.clicked();
     if let MediaState::Failed(error) = &media.state {
-        response.on_hover_text(
+        response.bidi_hover_text(
             crate::i18n::gettext(view.locale, "{error} · Click to retry.")
                 .replace("{error}", error),
         );
@@ -10367,11 +10416,11 @@ fn interactive_buttons(
         }
         if !enabled {
             let reason = interactive_reason(view, message, button).said(view.locale);
-            response.on_hover_text(format!("{}\n{reason}", button.label));
+            response.bidi_hover_text(format!("{}\n{reason}", button.label));
         } else if let Some(url) = &button.url {
             if response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!("{}\n{url}", button.label))
+                .bidi_hover_text(format!("{}\n{url}", button.label))
                 .clicked()
                 && let Some(action) = interactive_action(message, index, button)
             {
@@ -10380,12 +10429,12 @@ fn interactive_buttons(
         } else {
             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
             let response = match &button.action {
-                InteractiveAction::Reply => response.on_hover_text(
+                InteractiveAction::Reply => response.bidi_hover_text(
                     crate::i18n::gettext(view.locale, "Send reply: {label}")
                         .replace("{label}", &button.label),
                 ),
                 InteractiveAction::Copy(_) => {
-                    response.on_hover_text(crate::i18n::gettext(view.locale, "Copy code"))
+                    response.bidi_hover_text(crate::i18n::gettext(view.locale, "Copy code"))
                 }
                 InteractiveAction::Select(_) | InteractiveAction::Unavailable => response,
             };
@@ -10895,7 +10944,7 @@ fn tile_notice(
         (rect.width() - 2.0 * TILE_NOTICE_MARGIN).max(1.0),
     );
     job.halign = Align::Center;
-    ui.painter().layout_job(job)
+    ui.painter().bidi_layout_job(job)
 }
 
 /// The room a tile's notice keeps from each side of its tile.
@@ -11233,7 +11282,7 @@ fn picture(
                     Color32::WHITE,
                 );
                 if sticker.is_none() {
-                    ui.painter().text(
+                    ui.painter().bidi_text(
                         rect.center() + vec2(0.0, 34.0),
                         Align2::CENTER_CENTER,
                         crate::util::bytes(media.size),
@@ -11324,7 +11373,7 @@ fn motion_clip(
         actions.push(toggle());
     }
     if let MediaState::Failed(error) = &motion.state {
-        response.on_hover_text(error);
+        response.bidi_hover_text(error);
     }
 }
 
@@ -11418,7 +11467,7 @@ pub(crate) fn sound_badge(
     if !response.hovered() {
         return response;
     }
-    response.on_hover_text(label)
+    response.bidi_hover_text(label)
 }
 
 /// The round button in a picture's top left corner: a motion photo's play
@@ -11650,7 +11699,7 @@ fn video(
                     label.push(crate::util::bytes(media.size));
                 }
                 if !label.is_empty() {
-                    let galley = ui.painter().layout_no_wrap(
+                    let galley = ui.painter().bidi_layout_no_wrap(
                         label.join(" · "),
                         theme::medium(11.5),
                         Color32::WHITE,
@@ -11796,7 +11845,7 @@ pub(crate) fn video_controls(
     if ui
         .interact(toggle, id.with("toggle"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tooltip.as_ref())
+        .bidi_hover_text(tooltip.as_ref())
         .clicked()
     {
         actions.push(Action::PlayVideo {
@@ -11828,7 +11877,7 @@ pub(crate) fn video_controls(
         if ui
             .interact(window, id.with("window"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(tooltip.as_ref())
+            .bidi_hover_text(tooltip.as_ref())
             .clicked()
         {
             actions.push(if controls.expanded {
@@ -11861,14 +11910,14 @@ pub(crate) fn video_controls(
     if ui
         .interact(sound, id.with("sound"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tooltip.as_ref())
+        .bidi_hover_text(tooltip.as_ref())
         .clicked()
     {
         actions.push(Action::ToggleVideoSound);
     }
     // The playback speed, cycled by a click as the voice message chip is.
     let speed_label = crate::audio::speed_label(controls.player.speed());
-    let speed_galley = ui.painter().layout_no_wrap(
+    let speed_galley = ui.painter().bidi_layout_no_wrap(
         speed_label,
         theme::tabular(fastframe_fonts::Weight::Medium, 11.5),
         Color32::WHITE,
@@ -11899,7 +11948,7 @@ pub(crate) fn video_controls(
         crate::util::duration(status.position.as_secs() as u32),
         crate::util::duration(status.total.as_secs() as u32)
     );
-    let galley = ui.painter().layout_no_wrap(
+    let galley = ui.painter().bidi_layout_no_wrap(
         time,
         theme::tabular(fastframe_fonts::Weight::Medium, 11.5),
         Color32::WHITE,
@@ -12057,7 +12106,7 @@ fn video_note(
                 .or_else(|| media.path.is_none().then(|| crate::util::bytes(media.size))),
         };
         if let Some(label) = label {
-            let galley = ui.painter().layout_no_wrap(
+            let galley = ui.painter().bidi_layout_no_wrap(
                 label,
                 theme::tabular(fastframe_fonts::Weight::Medium, 11.5),
                 Color32::WHITE,
@@ -12153,7 +12202,7 @@ fn attachment(
     );
     let rows = name.galley.rows.len().max(1) as f32;
     let taller = name.size().y * (rows - 1.0) / rows;
-    let cut = name.galley.elided;
+    let cut = name.elided();
     let response = Frame::new()
         .fill(palette.window.gamma_multiply(0.35))
         .corner_radius(CornerRadius::same(8))
@@ -12235,7 +12284,7 @@ fn attachment(
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let response = if cut {
-        response.on_hover_text(title)
+        response.bidi_hover_text(title)
     } else {
         response
     };
@@ -12557,7 +12606,7 @@ fn voice_player(
                         crate::audio::next_cycled_speed(speed),
                     ));
                 }
-                response.on_hover_text(if preparing {
+                response.bidi_hover_text(if preparing {
                     crate::i18n::gettext(view.locale, "Preparing playback speed")
                 } else {
                     crate::i18n::gettext(
@@ -12614,7 +12663,7 @@ fn recording_strip(app: &mut App, ui: &mut egui::Ui) {
     // height while recording.
     let line_height = ui
         .painter()
-        .layout_no_wrap("x".to_owned(), theme::regular(BODY_SIZE), palette.text)
+        .bidi_layout_no_wrap("x".to_owned(), theme::regular(BODY_SIZE), palette.text)
         .size()
         .y;
     let row_height = (line_height + COMPOSER_PADDING)
@@ -12716,7 +12765,7 @@ fn select_box(ui: &egui::Ui, palette: &Palette, rect: Rect, checked: bool) {
 fn selection_bar(app: &mut App, ui: &mut egui::Ui, chat: &str, selected: &[String]) {
     let palette = app.palette;
     let locale = app.locale;
-    ui.horizontal(|ui| {
+    super::mirror::horizontal(ui, app.locale.rtl(), |ui| {
         if theme::icon_button(
             ui,
             Icon::X,
@@ -12738,7 +12787,7 @@ fn selection_bar(app: &mut App, ui: &mut egui::Ui, chat: &str, selected: &[Strin
         )
         .replace("{count}", &selected.len().to_string());
         theme::text(ui, &count, theme::medium(14.5), palette.text);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             // The selection stays open with nothing in it, as its check
             // boxes do; there is nothing to forward until one is ticked.
             let forward = ui
@@ -13427,7 +13476,7 @@ END:VCARD"
             egui::TextFormat::simple(theme::regular(BODY_SIZE), Color32::WHITE),
         );
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let galley = ui.painter().layout_job(job.clone());
+            let galley = ui.painter().bidi_layout_job(job.clone());
             let ink = margin.top as f32 + fastframe_ui::paint::cap_middle(&ctx, &galley);
             let bubble = (margin.top + margin.bottom) as f32 / 2.0 + galley.rect.height() / 2.0;
             assert!(
@@ -15363,7 +15412,7 @@ fn view_once_button(app: &App, ui: &mut egui::Ui) -> egui::Response {
     }
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(crate::i18n::gettext(
+        .bidi_hover_text(crate::i18n::gettext(
             app.locale,
             "The recipient can open this photo only once, on their phone.",
         ))
