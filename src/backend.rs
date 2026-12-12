@@ -171,6 +171,8 @@ pub struct PendingFavorite {
     pub source: PathBuf,
     pub mime: String,
     pub seconds: Option<u32>,
+    /// When the person asked for the favorite, in Unix milliseconds.
+    pub requested_at: i64,
 }
 
 #[derive(Debug)]

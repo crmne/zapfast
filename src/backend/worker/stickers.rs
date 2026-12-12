@@ -483,8 +483,8 @@ impl Worker {
     pub(super) fn favorite_sticker(&mut self, path: &Path) {
         match self.archived_sticker_sound(path) {
             Err(error) => self.favorite_failed(&error),
-            Ok(None) => self.save_favorite(path, None),
-            Ok(Some(FavoriteSound::Saved(sound))) => self.save_favorite(path, Some(sound)),
+            Ok(None) => self.save_favorite(path, None, None),
+            Ok(Some(FavoriteSound::Saved(sound))) => self.save_favorite(path, Some(sound), None),
             Ok(Some(FavoriteSound::Download {
                 chat,
                 id,
@@ -495,6 +495,7 @@ impl Worker {
                     source: path.to_owned(),
                     mime,
                     seconds,
+                    requested_at: now_millis(),
                 };
                 if let Err(error) = self.start_motion_download(chat, id, Some(pending)) {
                     self.favorite_failed(&error);
@@ -519,22 +520,40 @@ impl Worker {
             super::super::sticker_store::remove_sound(&self.dirs.saved_sticker_dir(), hash);
         }
         match hash {
-            Some(hash) => self.favorite_changed_here(hash, false),
+            Some(hash) => self.favorite_changed_here(hash, false, now_millis()),
             None => self.emit_stickers(),
         }
     }
 
-    /// Saves a sticker as a favorite, with its sound when it has one.
+    /// Saves a sticker as a favorite, with its sound when it has one. A
+    /// pending favorite whose sound took a while gives way to any change made
+    /// at or after the request, such as a phone unfavorite.
     fn save_favorite(
         &mut self,
         path: &Path,
         sound: Option<super::super::sticker_store::SavedSound>,
+        requested_at: Option<i64>,
     ) {
         let dir = self.dirs.saved_sticker_dir();
-        let existed = std::fs::read(path)
-            .ok()
-            .map(|bytes| super::super::sticker_store::content_hash(&bytes))
-            .is_some_and(|hash| dir.join(format!("{hash}.webp")).exists());
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.favorite_failed(&error.to_string());
+                return;
+            }
+        };
+        let hash = super::super::sticker_store::content_hash(&bytes);
+        if let Some(requested_at) = requested_at {
+            match self.archive.favorite_sticker(&hash) {
+                Ok(Some(known)) if known.updated_at >= requested_at => return,
+                Ok(_) => {}
+                Err(error) => {
+                    self.favorite_failed(&error.to_string());
+                    return;
+                }
+            }
+        }
+        let existed = dir.join(format!("{hash}.webp")).exists();
         let hash = match super::super::sticker_store::save(&dir, path) {
             Ok(hash) => hash,
             Err(error) => {
@@ -557,7 +576,7 @@ impl Worker {
             // An identical picture sent without a sound keeps none.
             None => super::super::sticker_store::remove_sound(&dir, &hash),
         }
-        self.favorite_changed_here(hash, true);
+        self.favorite_changed_here(hash, true, requested_at.unwrap_or_else(now_millis));
     }
 
     /// A favorite's sound arrived: keep it with the picture and save.
@@ -580,6 +599,7 @@ impl Worker {
                             mime: pending.mime,
                             seconds: pending.seconds,
                         }),
+                        Some(pending.requested_at),
                     );
                 }
                 Err(error) => self.favorite_failed(&error.to_string()),
@@ -648,11 +668,10 @@ impl Worker {
         ));
     }
 
-    fn favorite_changed_here(&mut self, hash: String, favorite: bool) {
-        let now = now_millis();
+    fn favorite_changed_here(&mut self, hash: String, favorite: bool, at: i64) {
         if let Err(error) = self
             .archive
-            .set_favorite_sticker(&hash, favorite, now, None, false)
+            .set_favorite_sticker(&hash, favorite, at, None, false)
         {
             log::warn!("could not record a favorite sticker: {error}");
         }
@@ -2259,12 +2278,14 @@ mod tests {
         worker.favorite_sticker(&image_path);
         let dir = worker.dirs.saved_sticker_dir();
         assert!(!dir.join(format!("{hash}.webp")).exists());
+        let requested_at = now_millis();
 
         std::fs::write(&sound_path, &sound).expect("fetched");
         let pending = PendingFavorite {
             source: image_path,
             mime: "audio/ogg; codecs=opus".into(),
             seconds: Some(2),
+            requested_at,
         };
         worker.favorite_sound_downloaded(chat.into(), "sound-1".into(), pending, Ok(sound_path));
 
@@ -2272,6 +2293,56 @@ mod tests {
             .expect("reads")
             .expect("the completed favorite keeps its sound");
         assert_eq!(saved.bytes, sound);
+        let known = worker
+            .archive
+            .favorite_sticker(&hash)
+            .expect("reads")
+            .expect("the favorite is recorded");
+        assert!(known.favorite);
+        assert_eq!(
+            known.updated_at, requested_at,
+            "the change keeps the time the person asked"
+        );
+    }
+
+    #[test]
+    fn a_phone_unfavorite_wins_over_a_pending_sound() {
+        let (mut worker, root, _events, _commands) = sticker_worker();
+        let chat = "a@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "A").expect("chat");
+        let image = sticker_bytes("a favorite removed while its sound downloads");
+        let sound = b"the downloaded sound".to_vec();
+        let (image_path, sound_path) =
+            receive_audio_sticker(&worker, root.path(), chat, "sound-1", 10, &image, &sound);
+        std::fs::remove_file(&sound_path).expect("never played");
+        let hash = crate::backend::sticker_store::content_hash(&image);
+
+        worker.favorite_sticker(&image_path);
+        let requested_at = now_millis();
+        worker.favorite_sticker_update(&phone_favorite(&image, false, requested_at + 1_000));
+
+        std::fs::write(&sound_path, &sound).expect("fetched");
+        let pending = PendingFavorite {
+            source: image_path,
+            mime: "audio/ogg; codecs=opus".into(),
+            seconds: Some(2),
+            requested_at,
+        };
+        worker.favorite_sound_downloaded(chat.into(), "sound-1".into(), pending, Ok(sound_path));
+
+        let dir = worker.dirs.saved_sticker_dir();
+        assert!(
+            !dir.join(format!("{hash}.webp")).exists(),
+            "the late download does not bring the picture back"
+        );
+        assert!(!dir.join(format!("{hash}.audio")).exists(), "nor its sound");
+        let known = worker
+            .archive
+            .favorite_sticker(&hash)
+            .expect("reads")
+            .expect("the phone's change is recorded");
+        assert!(!known.favorite, "the phone's unfavorite stays");
+        assert!(known.pushed, "the phone made it");
     }
 
     #[test]
