@@ -71,11 +71,13 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let area = egui::Area::new(modal_id())
         .order(egui::Order::Foreground)
         .fixed_pos(screen.min);
+    let opened = super::anim::appear(ctx, modal_id(), super::anim::OPEN);
     let response = egui::Modal::new(modal_id())
         .area(area)
-        .frame(egui::Frame::new().fill(palette.overlay))
-        .backdrop_color(palette.shadow)
+        .frame(egui::Frame::new().fill(palette.overlay.gamma_multiply(opened)))
+        .backdrop_color(palette.shadow.gamma_multiply(opened))
         .show(ctx, |ui| {
+            ui.multiply_opacity(opened);
             // Sized to the window with no margin around it, so the field runs
             // edge to edge.
             ui.set_min_size(screen.size());
@@ -1561,7 +1563,7 @@ pub fn show_sticker(app: &mut App, ctx: &egui::Context) {
     let side = sticker_side(viewport, labels.len());
     let card = Frame::new()
         .fill(palette.overlay)
-        .stroke(Stroke::new(1.0, palette.outline))
+        .stroke(palette.edge())
         .corner_radius(CornerRadius::same(theme::RADIUS + 4))
         .inner_margin(Margin::same(20))
         .shadow(palette.modal_shadow());

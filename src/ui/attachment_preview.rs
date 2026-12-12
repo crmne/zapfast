@@ -195,10 +195,12 @@ fn add_tile(ui: &mut egui::Ui, palette: &theme::Palette) -> egui::Response {
             6.0,
             if hovered {
                 palette.surface_hover
+            } else if palette.borderless {
+                palette.surface
             } else {
                 egui::Color32::TRANSPARENT
             },
-            Stroke::new(1.0, palette.secondary.gamma_multiply(0.5)),
+            palette.decor(Stroke::new(1.0, palette.secondary.gamma_multiply(0.5))),
             egui::StrokeKind::Inside,
         );
         theme::paint_icon(

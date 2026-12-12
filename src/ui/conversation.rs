@@ -412,12 +412,7 @@ fn glass(palette: &Palette, rect: Rect, radius: f32) -> egui::Shape {
     let radius = CornerRadius::from(radius);
     egui::Shape::Vec(vec![
         egui::Shape::rect_filled(rect, radius, palette.vibrant_pill(palette.chat)),
-        egui::Shape::rect_stroke(
-            rect,
-            radius,
-            Stroke::new(1.0, palette.text.gamma_multiply(0.08)),
-            egui::StrokeKind::Inside,
-        ),
+        egui::Shape::rect_stroke(rect, radius, palette.glass_edge(), egui::StrokeKind::Inside),
     ])
 }
 
@@ -1280,7 +1275,7 @@ fn emoji_suggestions(app: &mut App, ui: &mut egui::Ui, field: egui::Id) {
                 ui.painter().rect_stroke(
                     rect,
                     SUGGESTION_ROW_RADIUS,
-                    Stroke::new(1.0, palette.accent),
+                    palette.decor(Stroke::new(1.0, palette.accent)),
                     egui::StrokeKind::Inside,
                 );
             } else if response.hovered() {
@@ -2838,6 +2833,8 @@ struct View<'a> {
     now: i64,
     /// Animate media only while this window is active.
     animate: bool,
+    /// Stickers and GIFs move on their own, not only under the pointer.
+    autoplay: bool,
     /// The motion photo of this chat whose clip plays.
     motion_playing: Option<&'a str>,
     player: &'a crate::audio::Player,
@@ -3324,6 +3321,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         contacts: &app.contacts,
         now: crate::util::now(),
         animate: app.window_focused,
+        autoplay: app.settings.autoplay_stickers,
         motion_playing: app
             .motion_playing
             .as_ref()
@@ -4899,7 +4897,8 @@ fn typing_bubble(ui: &mut egui::Ui, view: &View<'_>, typers: &[(String, String, 
         }
         let backdrop = ui.painter().add(egui::Shape::Noop);
         // A one-line message's size: its margins around a line of its text.
-        let line = ui.fonts_mut(|fonts| fonts.row_height(&theme::regular(BODY_SIZE)));
+        let line =
+            ui.fonts_mut(|fonts| fonts.row_height(&theme::regular(widgets::bubble_text_size())));
         let rect = Frame::new()
             .inner_margin(text_margin(&palette))
             .show(ui, |ui| {
@@ -6006,12 +6005,13 @@ fn text_margin(palette: &Palette) -> Margin {
         // As much room below the text as above it. WhatsApp's point more on
         // top read as top-heavy: with equal room a capital sits in the middle
         // of the bubble in Segoe UI and half a point low in Inter, where 6
-        // above and 5 below left it a point low (#947).
+        // above and 5 below left it a point low (#947). Roomy, as WhatsApp
+        // Desktop's bubbles are: the words never crowd the bubble's edges.
         Margin {
-            left: 10,
-            right: 10,
-            top: 5,
-            bottom: 5,
+            left: 12,
+            right: 12,
+            top: 8,
+            bottom: 8,
         }
     }
 }
@@ -6619,7 +6619,7 @@ fn natural_text_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f3
         _ => return None,
     };
     let style = markup::Style {
-        size: BODY_SIZE,
+        size: widgets::bubble_text_size(),
         color: palette.text,
         secondary: palette.secondary,
         link: palette.link,
@@ -6991,17 +6991,28 @@ fn paint_forwarded_label(
 const FOOTER_MARK: f32 = 13.0;
 /// One gap: time to the mark.
 const FOOTER_MARK_GAP: f32 = 8.0;
+/// The size of a bubble's time and "edited".
+const FOOTER_TEXT: f32 = 12.0;
+/// How far a text bubble's time sits right of and below its slot.
+const FOOTER_TUCK: Vec2 = vec2(3.0, 5.0);
 /// Room one visible mark keeps next to the clock.
 const FOOTER_MARK_SLOT: f32 = FOOTER_MARK + FOOTER_MARK_GAP;
 const FOOTER_STAR: Color32 = Color32::from_rgb(0xEA, 0xB3, 0x08);
 
 /// The clock's own width at the footer's size: the floor a footer starts from,
 /// and the one part of it that depends on the reader's clock format.
+/// Whether a sticker or GIF in the transcript plays: only in a focused
+/// window, and then on its own with autoplay on, or while `held` (hovered,
+/// or an audio sticker's sound playing).
+fn media_moves(view: &View<'_>, held: bool) -> bool {
+    view.animate && (view.autoplay || held)
+}
+
 fn clock_width(ui: &egui::Ui, message: &Message) -> f32 {
     ui.painter()
         .layout_no_wrap(
             crate::util::clock(message.timestamp),
-            theme::regular(11.0),
+            theme::regular(FOOTER_TEXT),
             Color32::WHITE,
         )
         .size()
@@ -7016,7 +7027,7 @@ fn footer_width(
     starred: bool,
     pinned: bool,
 ) -> f32 {
-    let font = theme::regular(11.0);
+    let font = theme::regular(FOOTER_TEXT);
     let time = clock_width(ui, message);
     let edited = if message.edited {
         ui.painter()
@@ -7122,7 +7133,7 @@ fn footer_over_picture(
     actions: &mut Vec<Action>,
 ) {
     let palette = &view.palette;
-    let font = theme::regular(11.0);
+    let font = theme::regular(FOOTER_TEXT);
     let time =
         ui.painter()
             .layout_no_wrap(crate::util::clock(message.timestamp), font, Color32::WHITE);
@@ -7283,7 +7294,7 @@ fn footer(
     actions: &mut Vec<Action>,
 ) {
     let palette = &view.palette;
-    let font = theme::regular(11.0);
+    let font = theme::regular(FOOTER_TEXT);
     let time = ui.painter().layout_no_wrap(
         crate::util::clock(message.timestamp),
         font.clone(),
@@ -7318,6 +7329,13 @@ fn footer(
             let (rect, _) = ui.allocate_exact_size(vec2(row_width, 15.0), Sense::hover());
             rect
         }
+    };
+    // Tucked toward the bubble's corner, into its margin, as WhatsApp sets it.
+    // A call entry keeps its time level with its detail line.
+    let rect = if slot.is_some() && !matches!(message.content, Content::Call { .. }) {
+        rect.translate(FOOTER_TUCK)
+    } else {
+        rect
     };
     ui.ctx().data_mut(|data| {
         data.insert_temp(
@@ -7453,10 +7471,22 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
             .add(shadow.as_shape(rect, CornerRadius::from(rect.height() / 2.0)));
         ui.painter()
             .rect_filled(rect, rect.height() / 2.0, palette.overlay);
+        // A borderless palette marks our own reaction with a tint instead.
+        if mine && palette.borderless {
+            ui.painter().rect_filled(
+                rect,
+                rect.height() / 2.0,
+                palette.accent.gamma_multiply(0.3),
+            );
+        }
         ui.painter().rect_stroke(
             rect,
             rect.height() / 2.0,
-            Stroke::new(1.0, if mine { palette.accent } else { palette.chat }),
+            if mine {
+                palette.decor(Stroke::new(1.0, palette.accent))
+            } else {
+                palette.decor(Stroke::new(1.0, palette.chat))
+            },
             egui::StrokeKind::Inside,
         );
         line.paint(ui, rect.center() - line.size() / 2.0, palette.text);
@@ -7643,10 +7673,14 @@ fn summary_chip(
         if ours {
             ui.painter()
                 .rect_filled(rect, radius, palette.surface_active);
+            if palette.borderless {
+                ui.painter()
+                    .rect_filled(rect, radius, palette.accent.gamma_multiply(0.3));
+            }
             ui.painter().rect_stroke(
                 rect,
                 radius,
-                Stroke::new(1.5, palette.accent),
+                palette.decor(Stroke::new(1.5, palette.accent)),
                 egui::StrokeKind::Inside,
             );
         } else if enabled && response.hovered() {
@@ -7799,6 +7833,7 @@ pub(crate) fn list_menu(
         now: crate::util::now(),
         // A row drawn outside the conversation holds still.
         animate: false,
+        autoplay: false,
         player: &app.player,
         voice_speed: app.voice_speed_in(Some(&chat.id)),
         video: &app.video,
@@ -7964,10 +7999,17 @@ fn context_menu(
                 if chosen {
                     ui.painter()
                         .circle_filled(rect.center(), 17.0, palette.surface_active);
+                    if palette.borderless {
+                        ui.painter().circle_filled(
+                            rect.center(),
+                            17.0,
+                            palette.accent.gamma_multiply(0.3),
+                        );
+                    }
                     ui.painter().circle_stroke(
                         rect.center(),
                         16.0,
-                        Stroke::new(1.5, palette.accent),
+                        palette.decor(Stroke::new(1.5, palette.accent)),
                     );
                 } else if response.hovered() {
                     ui.painter()
@@ -8011,7 +8053,7 @@ fn context_menu(
                     },
                 );
                 ui.painter()
-                    .circle_stroke(rect.center(), 16.0, Stroke::new(1.0, palette.outline));
+                    .circle_stroke(rect.center(), 16.0, palette.edge());
                 theme::paint_icon(ui, Icon::Plus, rect, 16.0, palette.secondary);
             }
             if response
@@ -9630,7 +9672,7 @@ fn carousel_arrow(
                 if response.has_focus() {
                     palette.link
                 } else {
-                    palette.outline
+                    palette.hairline()
                 },
             ),
         );
@@ -10334,7 +10376,7 @@ fn interactive_buttons(
             ui.painter().hline(
                 row_rect.x_range(),
                 rect.top(),
-                Stroke::new(1.0, palette.secondary.gamma_multiply(0.2)),
+                palette.decor(Stroke::new(1.0, palette.secondary.gamma_multiply(0.2))),
             );
             if response.has_focus() {
                 ui.painter().rect_stroke(
@@ -10424,7 +10466,7 @@ fn rich_body(
     let palette = view.palette;
     let mentions = mentions_of(view, message);
     let style = markup::Style {
-        size: BODY_SIZE,
+        size: widgets::bubble_text_size(),
         color: palette.text,
         secondary: palette.secondary,
         link: palette.link,
@@ -11023,7 +11065,7 @@ fn picture(
                         path,
                         view.player.status(&message.id).state,
                     );
-                let moving = view.animate && (sounding || response.hovered());
+                let moving = media_moves(view, sounding || response.hovered());
                 match animation::frame(ui, path, rect, moving) {
                     animation::Frame::Ready(texture) => {
                         ui.painter().image(
@@ -11517,7 +11559,7 @@ fn video(
             ui,
             path,
             rect,
-            view.animate && response.hovered(),
+            media_moves(view, response.hovered()),
         )),
         _ => None,
     };
@@ -12702,6 +12744,8 @@ fn select_box(ui: &egui::Ui, palette: &Palette, rect: Rect, checked: bool) {
     if checked {
         ui.painter().rect_filled(rect, 4.0, palette.accent);
         theme::paint_icon(ui, Icon::Check, rect, 14.0, palette.on_accent);
+    } else if palette.borderless {
+        ui.painter().rect_filled(rect, 4.0, palette.surface_active);
     } else {
         ui.painter().rect_stroke(
             rect,
@@ -14495,6 +14539,7 @@ END:VCARD"
             contacts: &app.contacts,
             now: 0,
             animate: false,
+            autoplay: false,
             player: &app.player,
             voice_speed: app.settings.voice_speed,
             video: &app.video,
@@ -14508,6 +14553,47 @@ END:VCARD"
             pin_notices: &[],
         };
         check(&view);
+    }
+
+    #[test]
+    fn stickers_and_gifs_play_as_the_autoplay_setting_says() {
+        with_still_view(|view| {
+            let moves = |animate: bool, autoplay: bool, held: bool| {
+                let view = View {
+                    animate,
+                    autoplay,
+                    ..*view
+                };
+                media_moves(&view, held)
+            };
+            // Autoplay on: everything visible in a focused window plays.
+            assert!(moves(true, true, false));
+            // Autoplay off: only a hover, or an audio sticker's sound.
+            assert!(!moves(true, false, false));
+            assert!(moves(true, false, true));
+            // An unfocused window plays nothing either way.
+            assert!(!moves(false, true, true));
+        });
+    }
+
+    #[test]
+    fn the_clock_is_measured_at_the_size_it_is_painted() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let message = crate::archive::tests::message("1@s.whatsapp.net", "m1", 0, false);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painted = ui
+                .painter()
+                .layout_no_wrap(
+                    crate::util::clock(message.timestamp),
+                    theme::regular(FOOTER_TEXT),
+                    Color32::WHITE,
+                )
+                .size()
+                .x;
+            assert_eq!(clock_width(ui, &message), painted);
+        });
+        output.textures_delta.clear();
     }
 
     #[test]

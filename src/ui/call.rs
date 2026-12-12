@@ -351,7 +351,7 @@ fn own_preview(ui: &mut egui::Ui, app: &mut App, call: &CallUpdate, palette: &Pa
         ui.painter().rect_stroke(
             at,
             CornerRadius::same(12),
-            egui::Stroke::new(1.0, palette.outline),
+            palette.edge(),
             egui::StrokeKind::Outside,
         );
     }

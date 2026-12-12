@@ -17,10 +17,10 @@
 use egui::{Color32, Stroke, StrokeKind, Vec2};
 use fastframe_ui::metrics::{Corner, MenuMetrics};
 use fastframe_ui::{
-    BaseColors, ButtonConfiguration, ButtonStyle, Colors, ControlSizes, Elevation, FocusRing, Look,
-    MenuItemColors, MenuItemConfiguration, MenuStyle, PerSize, ShadowColors, ShadowShape, Shape,
-    Size, Theme, Tint, ToggleConfiguration, ToggleLayout, ToggleStyle, Tokens, TypeScale,
-    TypeStyle, Weight, button_styles, menu_styles, toggle_styles,
+    BaseColors, ButtonConfiguration, ButtonRole, ButtonStyle, Colors, ControlSizes, Elevation,
+    FocusRing, Look, MenuItemColors, MenuItemConfiguration, MenuStyle, PerSize, ShadowColors,
+    ShadowShape, Shape, Size, Theme, Tint, ToggleConfiguration, ToggleLayout, ToggleStyle, Tokens,
+    TypeScale, TypeStyle, Weight, button_styles, menu_styles, toggle_styles,
 };
 
 use crate::theme::{self, Icon, Palette};
@@ -37,10 +37,13 @@ pub fn install(ctx: &egui::Context, palette: &Palette) {
 /// ZapFast's look in `palette`.
 pub fn look(palette: &Palette) -> Look {
     let colors = colors(palette);
-    Look::new("ZapFast", shape(palette))
-        .with_theme(Theme::uniform("ZapFast", colors))
-        .replace(button_styles::Standard, button_styles::Pill)
-        .replace(button_styles::Ghost, Soft { palette: *palette })
+    let look = Look::new("ZapFast", shape(palette)).with_theme(Theme::uniform("ZapFast", colors));
+    let look = if palette.borderless {
+        look.replace(button_styles::Standard, FilledPill { palette: *palette })
+    } else {
+        look.replace(button_styles::Standard, button_styles::Pill)
+    };
+    look.replace(button_styles::Ghost, Soft { palette: *palette })
         .replace(menu_styles::Standard, Menu { palette: *palette })
         .replace(toggle_styles::Switch, Switch { palette: *palette })
 }
@@ -58,7 +61,8 @@ fn colors(palette: &Palette) -> Colors {
             surface: p.surface,
             surface_hover: p.surface_hover,
             surface_active: p.surface_active,
-            outline: p.outline,
+            // fastframe-ui outlines its fields, cards and avatars in this.
+            outline: p.hairline(),
             text: p.text,
             secondary: p.secondary,
             accent: p.accent,
@@ -162,6 +166,47 @@ impl ButtonStyle for Soft {
     }
 }
 
+/// The main buttons of a borderless palette: fastframe's pill, with the
+/// outline of an ordinary one traded for a soft fill in the surface colours.
+struct FilledPill {
+    palette: Palette,
+}
+
+impl ButtonStyle for FilledPill {
+    fn paint(&self, ui: &egui::Ui, button: &ButtonConfiguration<'_>) {
+        let palette = &self.palette;
+        let theme = button.tokens();
+        let radius = button.rect.height() / 2.0;
+        if button.paint_colors(ui, theme, radius) {
+            return;
+        }
+        let hovered = button.state.enabled && button.state.hovered;
+        let primary = button.tint == Some(Tint::Primary) || button.role == ButtonRole::Primary;
+        let (fill, ink) = match (primary, hovered) {
+            (true, false) => (palette.accent, palette.on_accent),
+            (true, true) => (palette.accent_hover, palette.on_accent),
+            (false, false) => (palette.surface, palette.text),
+            (false, true) => (palette.surface_hover, palette.text),
+        };
+        button.paint_frame(radius, fill, None);
+        let ink = if button.state.enabled {
+            ink
+        } else {
+            ink.gamma_multiply(0.5)
+        };
+        button.paint_focus_ring(theme, radius);
+        button.paint_content(ui, ink, false);
+    }
+
+    fn font(&self, _: &egui::Context, _: &Tokens, _: Size, _: Option<Tint>) -> egui::FontId {
+        theme::semibold(13.0)
+    }
+
+    fn cursor(&self) -> Option<egui::CursorIcon> {
+        Some(egui::CursorIcon::PointingHand)
+    }
+}
+
 /// ZapFast's menus: its raised menu surface, rows that light up in the
 /// surface's hover colour, and greyed rows that stay readable.
 struct Menu {
@@ -229,8 +274,9 @@ impl ToggleStyle for Switch {
         );
         let radius = rect.height() / 2.0;
         painter.rect_filled(rect, radius, Color32::from(fill));
-        // The outline keeps the off track visible on a light panel.
-        if t < 1.0 {
+        // The outline keeps the off track visible on a light panel. A
+        // borderless palette's off track stands out by its tone instead.
+        if t < 1.0 && !palette.borderless {
             painter.rect_stroke(
                 rect,
                 radius,
@@ -314,6 +360,16 @@ mod tests {
                 "{icon}"
             );
         }
+    }
+
+    /// fastframe-ui outlines nothing in a borderless palette.
+    #[test]
+    fn a_borderless_palette_gives_the_components_no_border() {
+        let palette = Palette::amoled();
+        let tokens = look(&palette).tokens(palette.dark);
+        assert_eq!(tokens.border, Color32::TRANSPARENT);
+        assert_eq!(tokens.input, Color32::TRANSPARENT);
+        assert_eq!(tokens.background, Color32::BLACK);
     }
 
     #[test]

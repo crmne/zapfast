@@ -1932,7 +1932,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             widgets::line(
                 ui,
                 &who,
-                theme::medium(13.0),
+                theme::medium(15.0),
                 palette.accent,
                 badge_right - x,
                 1,
@@ -1943,7 +1943,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             let label = widgets::line(
                 ui,
                 &label,
-                theme::medium(13.0),
+                theme::medium(15.0),
                 palette.accent,
                 (badge_right - x) * 0.5,
                 1,
@@ -1954,7 +1954,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             widgets::line(
                 ui,
                 &draft,
-                theme::regular(13.0),
+                theme::regular(15.0),
                 preview_color,
                 (badge_right - x).max(0.0),
                 1,
@@ -1963,7 +1963,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             let mut prefix = String::new();
             if last.from_me {
                 let tick_rect =
-                    Rect::from_center_size(pos2(x + 8.0, line_y + 8.0), Vec2::splat(16.0));
+                    Rect::from_center_size(pos2(x + 9.0, line_y + 11.0), Vec2::splat(18.0));
                 widgets::ticks(
                     ui,
                     &palette,
@@ -1975,7 +1975,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
                         app.account_receipts_off,
                     ),
                 );
-                x += 20.0;
+                x += 22.0;
             } else if chat.is_group() {
                 let sender = app.display_name_or(&last.sender, last.sender_name.as_deref());
                 let first = app.short_name(&last.sender, &sender);
@@ -1983,7 +1983,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
                 let sender = widgets::line(
                     ui,
                     &prefix,
-                    theme::regular(13.0),
+                    theme::regular(15.0),
                     preview_color,
                     (badge_right - x) * 0.5,
                     1,
@@ -2000,7 +2000,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             let words = widgets::line(
                 ui,
                 &text.split_whitespace().collect::<Vec<_>>().join(" "),
-                theme::regular(13.0),
+                theme::regular(15.0),
                 preview_color,
                 (badge_right - x).max(0.0),
                 1,
@@ -2016,7 +2016,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             }
             words
         } else {
-            widgets::line(ui, "", theme::regular(13.0), preview_color, 1.0, 1)
+            widgets::line(ui, "", theme::regular(15.0), preview_color, 1.0, 1)
         };
         preview.paint(ui, pos2(x, line_y), preview_color);
     }
@@ -2211,19 +2211,19 @@ const MENU_MIN_WIDTH: f32 = 190.0;
 /// avatars and lines sit where the chats' do.
 pub(crate) mod row_layout {
     /// The avatar's side, and its centre's distance from the row's left.
-    pub const AVATAR: f32 = 48.0;
-    pub const AVATAR_CENTER: f32 = 38.0;
+    pub const AVATAR: f32 = 56.0;
+    pub const AVATAR_CENTER: f32 = 48.0;
     /// Where the name and the line under it start.
-    pub const TEXT_LEFT: f32 = 76.0;
+    pub const TEXT_LEFT: f32 = 92.0;
     /// The room right of the time and the badges.
-    pub const RIGHT_INSET: f32 = 14.0;
+    pub const RIGHT_INSET: f32 = 22.0;
     /// The top of the name, and of the line under it.
-    pub const NAME_TOP: f32 = 14.0;
-    pub const LINE_TOP: f32 = 38.0;
+    pub const NAME_TOP: f32 = 17.0;
+    pub const LINE_TOP: f32 = 44.0;
     /// The name's and the line's sizes, and the time's.
-    pub const NAME_SIZE: f32 = 14.5;
-    pub const LINE_SIZE: f32 = 13.0;
-    pub const STAMP_SIZE: f32 = 11.5;
+    pub const NAME_SIZE: f32 = 16.5;
+    pub const LINE_SIZE: f32 = 14.0;
+    pub const STAMP_SIZE: f32 = 12.0;
 }
 
 /// The widest a chat row's full-message tooltip grows before it wraps.
@@ -2749,13 +2749,19 @@ fn sound_menu(app: &mut App, ui: &mut fastframe_ui::MenuUi<'_>, chat: &Chat) {
     let default_label = crate::i18n::gettext(locale, "Default");
     let system_label = crate::i18n::gettext(locale, "System sound");
     let none_label = crate::i18n::gettext(locale, "No sound");
-    let sounds: [(Option<NotificationSound>, std::borrow::Cow<'static, str>); 5] = [
+    let mut sounds: Vec<(Option<NotificationSound>, std::borrow::Cow<'static, str>)> = vec![
         (None, default_label),
         (Some(NotificationSound::Receive), "Pidgin".into()),
         (Some(NotificationSound::Alert), "Pidgin alert".into()),
+    ];
+    sounds.extend(
+        crate::notification_tones::Tone::ALL
+            .map(|tone| (Some(NotificationSound::Tone(tone)), tone.said(locale))),
+    );
+    sounds.extend([
         (Some(NotificationSound::System), system_label),
         (Some(NotificationSound::None), none_label),
-    ];
+    ]);
     let custom = match &current {
         Some(NotificationSound::Custom(path)) => Some(path.file_name().map_or_else(
             || crate::i18n::gettext(locale, "Custom").into_owned(),

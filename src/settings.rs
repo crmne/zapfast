@@ -36,13 +36,21 @@ pub enum ThemeChoice {
     /// macOS's greys, light or dark as the system is, with bubbles shaped as
     /// Messages draws them.
     Messages,
+    /// True black for OLED screens, with no borders: always dark.
+    Amoled,
 }
 
 impl ThemeChoice {
     /// The choices Settings offers, on every platform. Messages shows the
     /// desktop through its window where the platform can, and is opaque in
     /// its own colours elsewhere (see [`crate::backdrop`]).
-    pub const ALL: &[ThemeChoice] = &[Self::System, Self::Light, Self::Dark, Self::Messages];
+    pub const ALL: &[ThemeChoice] = &[
+        Self::System,
+        Self::Light,
+        Self::Dark,
+        Self::Messages,
+        Self::Amoled,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -50,17 +58,19 @@ impl ThemeChoice {
             Self::Light => "Light",
             Self::System => "Follow system",
             Self::Messages => "Messages",
+            Self::Amoled => "AMOLED",
         }
     }
 
-    /// The choice's name in the interface's language. "Messages" is the
-    /// theme's own name, and stays.
+    /// The choice's name in the interface's language. "Messages" and
+    /// "AMOLED" are the themes' own names, and stay.
     pub fn said(self, locale: crate::i18n::Locale) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Dark => crate::i18n::gettext(locale, "Dark"),
             Self::Light => crate::i18n::gettext(locale, "Light"),
             Self::System => crate::i18n::gettext(locale, "Follow system"),
             Self::Messages => "Messages".into(),
+            Self::Amoled => "AMOLED".into(),
         }
     }
 }
@@ -83,6 +93,68 @@ impl FontChoice {
         match self {
             Self::System => "System",
             Self::Inter => "Inter",
+        }
+    }
+}
+
+/// The accent colour chosen in Settings, over the theme's own: buttons,
+/// selection, links' surroundings and your own message bubbles take it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccentColor {
+    /// The theme's own accent.
+    #[default]
+    Theme,
+    Blue,
+    Purple,
+    Pink,
+    Red,
+    Orange,
+    Yellow,
+    /// The person's own colour, `Settings::accent_custom`.
+    Custom,
+}
+
+impl AccentColor {
+    /// The choices Settings offers, in its order.
+    pub const ALL: &[AccentColor] = &[
+        Self::Theme,
+        Self::Blue,
+        Self::Purple,
+        Self::Pink,
+        Self::Red,
+        Self::Orange,
+        Self::Yellow,
+    ];
+
+    /// The colour, or `None` for the theme's own and for the person's own,
+    /// which [`Settings::accent_color`] knows. A palette makes it readable
+    /// on its surfaces ([`crate::theme::Palette::with_accent`]).
+    pub fn color(self) -> Option<egui::Color32> {
+        use egui::Color32;
+        Some(match self {
+            Self::Theme | Self::Custom => return None,
+            Self::Blue => Color32::from_rgb(0x29, 0x79, 0xff),
+            Self::Purple => Color32::from_rgb(0x8b, 0x5c, 0xff),
+            Self::Pink => Color32::from_rgb(0xff, 0x2e, 0x93),
+            Self::Red => Color32::from_rgb(0xff, 0x2d, 0x55),
+            Self::Orange => Color32::from_rgb(0xff, 0x6d, 0x00),
+            Self::Yellow => Color32::from_rgb(0xff, 0xd6, 0x00),
+        })
+    }
+
+    /// The choice's name in the interface's language.
+    pub fn said(self, locale: crate::i18n::Locale) -> std::borrow::Cow<'static, str> {
+        use crate::i18n::pgettext;
+        match self {
+            Self::Theme => pgettext(locale, "accent colour", "Theme"),
+            Self::Blue => pgettext(locale, "accent colour", "Blue"),
+            Self::Purple => pgettext(locale, "accent colour", "Purple"),
+            Self::Pink => pgettext(locale, "accent colour", "Pink"),
+            Self::Red => pgettext(locale, "accent colour", "Red"),
+            Self::Orange => pgettext(locale, "accent colour", "Orange"),
+            Self::Yellow => pgettext(locale, "accent colour", "Yellow"),
+            Self::Custom => pgettext(locale, "accent colour", "Your own colour"),
         }
     }
 }
@@ -413,6 +485,8 @@ pub enum NotificationSound {
     None,
     /// An audio file ZapFast plays itself.
     Custom(std::path::PathBuf),
+    /// One of ZapFast's own synthesised sounds.
+    Tone(crate::notification_tones::Tone),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -422,6 +496,18 @@ pub struct Settings {
     #[serde(default)]
     pub version: u32,
     pub theme: ThemeChoice,
+    /// The accent over the theme's own, built-in and custom themes alike.
+    pub accent: AccentColor,
+    /// The colour last picked as the person's own accent, kept while a
+    /// preset is chosen so it can be picked again.
+    pub accent_custom: Option<[u8; 3]>,
+    /// How WhatsApp-style message bubbles are drawn.
+    pub bubble_shape: crate::theme::BubbleShape,
+    /// The size of the text inside message bubbles, in percent.
+    pub bubble_text_percent: u8,
+    /// Animated stickers and GIFs play on their own while on screen,
+    /// rather than only under the pointer.
+    pub autoplay_stickers: bool,
     /// Whether a `"system"` theme is really Messages. The file says
     /// `"system"` for Messages, which releases before it read as Follow
     /// system instead of rejecting the whole file; this marks the rest.
@@ -566,6 +652,11 @@ impl Default for Settings {
         Self {
             version: SETTINGS_VERSION,
             theme: ThemeChoice::System,
+            accent: AccentColor::Theme,
+            accent_custom: None,
+            bubble_shape: crate::theme::BubbleShape::Classic,
+            bubble_text_percent: 100,
+            autoplay_stickers: true,
             messages_theme: false,
             font: FontChoice::System,
             custom_titlebar: false,
@@ -635,6 +726,20 @@ pub const BUILT_IN_GIPHY_KEY: Option<&str> = match option_env!("ZAPFAST_GIPHY_KE
 };
 
 impl Settings {
+    /// The accent chosen over the theme's own, if any.
+    pub fn accent_color(&self) -> Option<egui::Color32> {
+        // Only AMOLED offers the setting, so only AMOLED takes it.
+        if self.theme != ThemeChoice::Amoled || self.custom_theme.is_some() {
+            return None;
+        }
+        match self.accent {
+            AccentColor::Custom => self
+                .accent_custom
+                .map(|[r, g, b]| egui::Color32::from_rgb(r, g, b)),
+            accent => accent.color(),
+        }
+    }
+
     pub fn wallpaper_color_for(&self, dark: bool) -> WallpaperColor {
         if dark {
             self.dark_wallpaper_color
@@ -1001,14 +1106,14 @@ mod tests {
     /// Each theme's name goes through gettext as its own literal, so a
     /// catalog can say it. No catalog translates these yet, and the template
     /// is regenerated on main, so this file's own gettext call proves the
-    /// literal. "Messages" is the theme's own name, and stays.
+    /// literal. "Messages" and "AMOLED" are the themes' own names, and stay.
     #[test]
     fn theme_names_are_asked_for_in_the_interface_language() {
         const SOURCE: &str = include_str!("settings.rs");
         for choice in ThemeChoice::ALL {
             let shown = choice.said(crate::i18n::Locale::default());
             assert_eq!(shown, choice.label(), "{choice:?}");
-            if *choice != ThemeChoice::Messages {
+            if !matches!(choice, ThemeChoice::Messages | ThemeChoice::Amoled) {
                 assert!(
                     SOURCE.contains(&format!("gettext(locale, \"{}\")", choice.label())),
                     "{choice:?}: {:?} is not a gettext literal",
@@ -1101,6 +1206,19 @@ mod tests {
         // Files written by development builds before this still load.
         let parsed: Settings = serde_json::from_str(r#"{"theme":"messages"}"#).expect("parses");
         assert_eq!(parsed.theme, ThemeChoice::Messages);
+        let parsed: Settings = serde_json::from_str(r#"{"theme":"amoled"}"#).expect("parses");
+        assert_eq!(parsed.theme, ThemeChoice::Amoled);
+        assert_eq!(parsed.accent, AccentColor::Theme);
+        let parsed: Settings = serde_json::from_str(r#"{"accent":"purple"}"#).expect("parses");
+        assert_eq!(parsed.accent, AccentColor::Purple);
+        let parsed: Settings = serde_json::from_str(
+            r#"{"theme":"amoled","accent":"custom","accent_custom":[255,0,128]}"#,
+        )
+        .expect("parses");
+        assert_eq!(
+            parsed.accent_color(),
+            Some(egui::Color32::from_rgb(255, 0, 128))
+        );
         let mut cached = serde_json::to_value(crate::theme::Palette::dark()).unwrap();
         cached.as_object_mut().unwrap().remove("bubbles");
         let cached: crate::theme::Palette = serde_json::from_value(cached).unwrap();

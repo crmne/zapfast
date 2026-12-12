@@ -3649,6 +3649,13 @@ pub enum Action {
     SetInterfaceLanguage(Option<crate::i18n::Locale>),
     SetCustomTheme(String),
     SetWallpaperColor(crate::settings::WallpaperColor),
+    /// Chooses the accent colour over the theme's own.
+    SetAccent(crate::settings::AccentColor),
+    /// The person's own accent colour, as sRGB.
+    SetCustomAccent([u8; 3]),
+    SetBubbleShape(crate::theme::BubbleShape),
+    /// The size of the text in message bubbles, in percent.
+    SetBubbleTextSize(u8),
     SetWallpaperDoodles(bool),
     /// Asks for an image to use as the chat wallpaper.
     PickWallpaperImage,

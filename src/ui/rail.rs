@@ -271,7 +271,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
                     ui.cursor().min + vec2(width / 2.0, 0.0),
                     vec2(DIVIDER, 1.0),
                 );
-                ui.painter().rect_filled(line, 0.0, palette.outline);
+                ui.painter().rect_filled(line, 0.0, palette.hairline());
                 ui.add_space(GAP / 2.0);
                 let middle = (ui.available_height() - foot).max(MIN_AVATARS);
                 ui.allocate_ui_with_layout(

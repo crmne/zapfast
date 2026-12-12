@@ -25550,8 +25550,11 @@ mod tests {
                         message.id
                     );
                     assert!(
-                        footer.left() >= detail.right() + 8.0,
-                        "{}: the time follows the detail",
+                        // 8 points of layout between them; the detail is
+                        // measured by its ink, whose last glyph's side
+                        // bearing and the 12-point clock's take a few.
+                        footer.left() >= detail.right() + 4.0,
+                        "{}: the time follows the detail {footer:?} {detail:?}",
                         message.id
                     );
                 }
@@ -28213,7 +28216,7 @@ mod bubble_detail_tests {
                 ))
             });
             assert!(
-                (bubble.height() - (line + 10.0)).abs() < 0.5,
+                (bubble.height() - (line + 16.0)).abs() < 0.5,
                 "{flags}: {bubble:?}, a line is {line}"
             );
         }
@@ -28357,12 +28360,14 @@ mod bubble_detail_tests {
             let bubble = crate::ui::conversation::bubble_id(chat, id);
             let frame = rect(&ctx, bubble.with("rect")).expect("the bubble was drawn");
             let label = rect(&ctx, bubble.with("forwarded")).expect("the label was drawn");
+            // A picture's own bubble keeps a narrower margin than text's.
+            let inset = if id == "photos-in" { 10.0 } else { 12.0 };
             assert!(
-                (label.left() - (frame.left() + 10.0)).abs() < 0.5,
+                (label.left() - (frame.left() + inset)).abs() < 0.5,
                 "{id}: the label starts at the bubble's start ({label:?} in {frame:?})"
             );
             assert!(
-                label.top() - frame.top() <= 7.0,
+                label.top() - frame.top() <= 10.0,
                 "{id}: the label sits just under the bubble's top ({label:?} in {frame:?})"
             );
         }
@@ -28443,11 +28448,11 @@ mod bubble_detail_tests {
                 "{id}: the time is inside the bubble ({footer:?} in {frame:?})"
             );
             assert!(
-                frame.bottom() - footer.bottom() <= 8.0,
+                frame.bottom() - footer.bottom() <= 11.0,
                 "{id}: the bubble closes under the time ({footer:?} in {frame:?})"
             );
             assert!(
-                frame.height() <= 60.0,
+                frame.height() <= 66.0,
                 "{id}: no line of its own for the time ({footer:?} in {frame:?})"
             );
         }
