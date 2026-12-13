@@ -3093,6 +3093,84 @@ const STICKY_DATE_HOLD: f64 = 1.0;
 /// How long the sticky date takes to fade out.
 const STICKY_DATE_FADE: f32 = 0.25;
 
+/// Linearly blends two colors by `t` in `0.0..=1.0`.
+fn blend_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let mix =
+        |x: u8, y: u8| -> u8 { (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8 };
+    Color32::from_rgba_unmultiplied(
+        mix(a.r(), b.r()),
+        mix(a.g(), b.g()),
+        mix(a.b(), b.b()),
+        mix(a.a(), b.a()),
+    )
+}
+
+/// Paints a floating circular back indicator emerging from the left edge of
+/// the chat messages pane as the user performs a two-finger swipe right.
+/// `armed_blend` smoothly transitions the disc from neutral to the accent
+/// highlight + halo as it crosses the trigger threshold.
+fn swipe_back_indicator(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    rect: Rect,
+    progress: f32,
+    armed_blend: f32,
+) {
+    const BASE_RADIUS: f32 = 24.0;
+    let clamped = progress.clamp(0.0, 1.0);
+    let overscroll = (progress - 1.0).clamp(0.0, 0.2);
+    let armed = armed_blend.clamp(0.0, 1.0);
+    // Ease out so the circle slides out smoothly from behind the left edge,
+    // with subtle rubber-band stretch past the trigger end.
+    let eased = 1.0 - (1.0 - clamped).powi(2);
+    let alpha = (eased * 1.15).clamp(0.0, 1.0);
+    let radius = BASE_RADIUS + 2.0 * armed;
+    let start_x = rect.left() - BASE_RADIUS;
+    let end_x = rect.left() + 14.0;
+    let center = pos2(
+        start_x + (end_x - start_x) * eased + overscroll * 28.0,
+        rect.center().y,
+    );
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+        let painter = ui.painter();
+        if armed < 0.99 {
+            painter.circle_filled(
+                center,
+                radius + 2.0,
+                palette.shadow.gamma_multiply(0.18 * alpha * (1.0 - armed)),
+            );
+        }
+        if armed > 0.01 {
+            painter.circle_filled(
+                center,
+                radius + 5.0,
+                palette.accent.gamma_multiply(0.22 * alpha * armed),
+            );
+        }
+        let fill = blend_color(palette.surface, palette.accent, armed);
+        painter.circle_filled(center, radius, fill.gamma_multiply(0.95 * alpha));
+        if armed < 0.99 {
+            painter.circle_stroke(
+                center,
+                radius,
+                Stroke::new(
+                    1.0,
+                    palette.outline.gamma_multiply(0.55 * alpha * (1.0 - armed)),
+                ),
+            );
+        }
+        let icon_size = 18.0 + 2.0 * armed;
+        let icon_rect = Rect::from_center_size(center, Vec2::splat(icon_size));
+        let neutral_icon = palette.text.gamma_multiply(0.45 + 0.45 * alpha);
+        let armed_icon = palette.on_accent.gamma_multiply(alpha);
+        let icon_color = blend_color(neutral_icon, armed_icon, armed);
+        theme::paint_icon(ui, Icon::ArrowLeft, icon_rect, icon_size, icon_color);
+    });
+}
+
 /// Keeps the first visible message's date at the top of the transcript once
 /// its day separator has scrolled away, while the reader scrolls: it fades
 /// out a moment after the transcript stops moving, as on the phone.
@@ -4516,6 +4594,10 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         }
     });
     sticky_date(ui, &palette, app.locale, chat, &output, visible_day);
+    let (swipe_progress, swipe_armed) = app.swipe_back.indicator();
+    if swipe_progress > 0.001 {
+        swipe_back_indicator(ui, &palette, output.inner_rect, swipe_progress, swipe_armed);
+    }
     let at_bottom = output.state.clamped_offset().y + output.inner_rect.height()
         >= output.content_size.y - 24.0;
     ui.ctx().data_mut(|data| {
@@ -9691,6 +9773,9 @@ fn carousel(
             }
             visible
         });
+    if card.carousel.len() > 1 {
+        crate::app::record_horizontal_scroll_rect(ui.ctx(), output.inner_rect);
+    }
     ui.ctx()
         .data_mut(|data| data.insert_temp(id.with("carousel-viewport"), output.inner));
 }

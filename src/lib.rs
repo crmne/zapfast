@@ -57,6 +57,7 @@ pub mod sticker_search;
 pub mod target;
 pub mod theme;
 pub mod timestretch;
+pub mod touchpad;
 pub mod transcript;
 pub mod transport;
 pub mod ui;
