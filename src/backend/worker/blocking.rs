@@ -74,6 +74,11 @@ impl Worker {
             self.publish_blocklist(Some(crate::blocking::Failure::Offline));
             return;
         };
+        // Unblocking names the privacy id when we know it: the library
+        // resolves a phone number through its own mapping and refuses
+        // without one, while a privacy-id unblock needs no mapping, and
+        // ours may be known when the library's is not (#1420).
+        let jid = if blocked { jid } else { self.unblock_jid(&jid) };
         let Some(generation) = self.blocklist.begin_change() else {
             return;
         };
@@ -93,6 +98,18 @@ impl Worker {
                 result,
             });
         });
+    }
+
+    /// The jid an unblock should name: the privacy id behind a phone
+    /// number when the archive mapping knows it, so the request does not
+    /// depend on the library having learned the same mapping (#1420).
+    fn unblock_jid(&self, jid: &Jid) -> Jid {
+        if jid.is_lid() {
+            return jid.clone();
+        }
+        self.alt_jid(jid)
+            .filter(|alt| alt.is_lid())
+            .unwrap_or_else(|| jid.clone())
     }
 
     pub(super) fn blocked_set(
@@ -357,6 +374,21 @@ mod tests {
         worker.blocklist.ids = Some(["200000000000002@lid".into()].into());
         worker.learn_lid("200000000000002", "15550003333");
         assert!(worker.blocklist.contains("15550003333@s.whatsapp.net"));
+    }
+
+    #[test]
+    fn unblock_names_the_privacy_id_we_know() {
+        let (mut worker, _, _, _) = super::super::receipt_tests::worker();
+        let pn: Jid = PEER.parse().unwrap();
+        assert_eq!(
+            worker.unblock_jid(&pn),
+            pn,
+            "an unknown mapping keeps the phone number"
+        );
+        worker.learn_lid("200000000000001", "15550002222");
+        let lid: Jid = "200000000000001@lid".parse().unwrap();
+        assert_eq!(worker.unblock_jid(&pn), lid);
+        assert_eq!(worker.unblock_jid(&lid), lid);
     }
 
     #[tokio::test]
