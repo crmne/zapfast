@@ -27599,6 +27599,36 @@ mod tests {
     }
 
     #[test]
+    fn the_failed_article_preview_retries_from_the_message_menu() {
+        use crate::model::MediaState;
+
+        fn picture(app: &App) -> &Media {
+            app.conversations[SAMPLES[0].id].messages[0]
+                .content
+                .media()
+                .unwrap()
+        }
+
+        let mut app = app();
+        apply_flags(&mut app, Some("article-preview-failed"));
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        assert!(matches!(picture(&app).state, MediaState::Failed(_)));
+        open_menu_by_keys(&mut app, &ctx);
+        choose_menu_item(&mut app, &ctx, "Download");
+        assert!(matches!(picture(&app).state, MediaState::Downloading));
+        tour::respond(&mut app);
+        render(&mut app, &ctx);
+        let saved = picture(&app);
+        assert!(matches!(saved.state, MediaState::Idle));
+        assert_eq!(
+            std::fs::read(saved.path.as_ref().unwrap()).unwrap(),
+            stock::DUSK.bytes
+        );
+    }
+
+    #[test]
     fn a_forwarded_video_without_a_thumbnail_downloads_then_plays_from_its_play_button() {
         {
             let mut automatic = app();
