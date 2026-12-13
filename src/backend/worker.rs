@@ -1368,7 +1368,6 @@ pub async fn run(
         group_info_retry: Vec::new(),
         presence_subscribed: HashSet::new(),
         download_folder: None,
-        save_dir: Arc::new(std::sync::Mutex::new(None)),
         cleaned_download_folders: HashSet::new(),
         keep_chats_archived: true,
         phone_unarchive_chats,
@@ -1982,10 +1981,6 @@ struct Worker {
     presence_subscribed: HashSet<String>,
     /// Chosen folder for new downloads, when not the cache.
     download_folder: Option<PathBuf>,
-    /// The folder the last save dialog settled on, so the next one opens
-    /// there instead of in Downloads every time (#1435). Shared with the
-    /// blocking dialog tasks that show it.
-    save_dir: Arc<std::sync::Mutex<Option<PathBuf>>>,
     /// Clean each chosen root once, before this worker can start downloads there.
     cleaned_download_folders: HashSet<PathBuf>,
     /// Settings' "Keep chats archived", for an account whose phone has not
@@ -8905,7 +8900,7 @@ impl Worker {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
                 let locale = self.locale;
-                let save_dir = self.save_dir.clone();
+                let save_dir = shared_save_dir();
 
                 tokio::task::spawn_blocking(move || {
                     let mut dialog = rfd::FileDialog::new()
@@ -8998,7 +8993,7 @@ impl Worker {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
                 let locale = self.locale;
-                let save_dir = self.save_dir.clone();
+                let save_dir = shared_save_dir();
 
                 tokio::task::spawn_blocking(move || {
                     let mut dialog = rfd::FileDialog::new()
@@ -14055,6 +14050,17 @@ fn media_path(dir: &Path, chat: &str, id: &str, mime: &str, file_name: Option<&s
     dir.join(format!("{stem}.{extension}"))
 }
 
+/// The folder save dialogs last settled on, for the whole run and every
+/// account: a field per worker would forget it on an account switch, and
+/// the folder is the operating system's, not an account's (#1435).
+fn shared_save_dir() -> Arc<std::sync::Mutex<Option<PathBuf>>> {
+    static SAVE_DIR: std::sync::OnceLock<Arc<std::sync::Mutex<Option<PathBuf>>>> =
+        std::sync::OnceLock::new();
+    SAVE_DIR
+        .get_or_init(|| Arc::new(std::sync::Mutex::new(None)))
+        .clone()
+}
+
 /// Where a save dialog opens: the folder the last one settled on, else
 /// the user's Downloads (#1435).
 fn save_dialog_dir(remembered: Option<PathBuf>) -> Option<PathBuf> {
@@ -17001,6 +17007,12 @@ mod tests {
             save_dialog_dir(remembered_save_dir(&save_dir)),
             Some(chosen)
         );
+    }
+
+    /// Every account's worker shares the one remembered save folder (#1435).
+    #[test]
+    fn the_save_folder_is_shared_across_accounts() {
+        assert!(Arc::ptr_eq(&shared_save_dir(), &shared_save_dir()));
     }
 
     /// A failed derived-row write keeps the album backfill retryable and preserves local paths.
@@ -22819,7 +22831,6 @@ mod receipt_tests {
             group_info_retry: Vec::new(),
             presence_subscribed: HashSet::new(),
             download_folder: None,
-            save_dir: Arc::new(std::sync::Mutex::new(None)),
             cleaned_download_folders: HashSet::new(),
             keep_chats_archived: true,
             phone_unarchive_chats: None,
