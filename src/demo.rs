@@ -2554,6 +2554,13 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             "instagram-post-preview" => social_previews_sample(app, Some(3)),
             "facebook-preview" => social_previews_sample(app, Some(1)),
             "article-preview" => social_previews_sample(app, Some(2)),
+            "article-preview-failed" => {
+                social_previews_sample(app, Some(2));
+                let chat = app.conversations.get_mut(SAMPLES[0].id).unwrap();
+                let picture = chat.messages[0].content.media_mut().unwrap();
+                picture.path = None;
+                picture.state = crate::model::MediaState::Failed("Expired".into());
+            }
             "history-date" => history_date_sample(app),
             "chat" | "" => {}
             "blocked" | "blocked-contacts" | "block-confirm" => {
@@ -10875,6 +10882,7 @@ mod tests {
             "instagram-post-preview",
             "facebook-preview",
             "article-preview",
+            "article-preview-failed",
             "social-previews,light",
             "link-preview,light",
             "link-preview-loading",

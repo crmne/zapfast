@@ -28,6 +28,9 @@ impl super::Worker {
             if rows.is_empty() {
                 break;
             }
+            if self.archive.begin_batch().is_err() {
+                return;
+            }
             for crate::archive::RawMessage {
                 rowid,
                 chat,
@@ -91,6 +94,9 @@ impl super::Worker {
                 {
                     complete = false;
                 }
+            }
+            if self.archive.end_batch().is_err() {
+                return;
             }
         }
         if complete {

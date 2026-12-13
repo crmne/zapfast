@@ -92,7 +92,8 @@ Preview downloads stop after 20 seconds or 2 MiB. Images with excessive dimensio
 are refused; the inline thumbnail remains when a larger picture is unavailable.
 Reading a received preview does not contact the linked website.
 Small site icons keep a compact preview beside the text.
-If a preview picture fails to download, right-click its message and choose
+If a preview picture fails to download, the card shows a warning. Click the
+card to open the link as usual, or right-click its message and choose
 **Download** to retry. Updated previews replace their earlier cached pictures.
 
 Right-click a message to reply, react with any emoji, edit, forward, delete, or

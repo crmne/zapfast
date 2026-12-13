@@ -154,6 +154,19 @@ pub fn frame_with_cache(
     frame_inner(ui, path, rect, mode, scope, |texture, _| texture)
 }
 
+#[cfg(test)]
+pub(crate) fn deliver_dark_poster(ctx: &egui::Context, path: PathBuf) {
+    let frame = ColorImage::filled([64, 48], egui::Color32::BLACK);
+    let decoded = Decoded {
+        frames: vec![(frame, Duration::from_secs(1))],
+    };
+    inbox_for(ctx, egui::Id::unique("video-posters"))
+        .0
+        .lock()
+        .unwrap()
+        .push((path, Some(decoded), FrameSet::DarkPoster));
+}
+
 /// A regular video's sampled texture and whether an embedded picture should take priority.
 pub fn video_poster(ui: &egui::Ui, path: &Path, rect: egui::Rect) -> Option<(TextureHandle, bool)> {
     match frame_inner(

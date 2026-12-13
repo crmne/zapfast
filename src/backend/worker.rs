@@ -10119,15 +10119,18 @@ impl Worker {
                 card,
                 chat,
                 id,
-                preview,
+                preview: Some(downloaded),
                 result,
             } => {
-                let changed = preview.is_some_and(|downloaded| {
-                    !matches!(self.archive.message(&chat, &id).ok().flatten(),
-                        Some(Message { content: Content::Text { preview: Some(preview), .. }, .. })
-                        if preview.same_picture(&downloaded))
-                });
-                if changed {
+                // Release the original key, then follow the row if learn_lid moved it.
+                self.downloads.remove(&(chat.clone(), id.clone(), card));
+                let chat = self.canonical_str(&chat);
+                if matches!(self.archive.message(&chat, &id).ok().flatten(),
+                    Some(Message { content: Content::Text { preview: Some(preview), .. }, .. })
+                    if preview.same_picture(&downloaded))
+                {
+                    self.finish_download(chat, id, card, result);
+                } else {
                     // Retry with the edited link's keys. A forward may still
                     // display the poster that just finished downloading.
                     if let Ok(path) = result
@@ -10135,12 +10138,16 @@ impl Worker {
                     {
                         let _ = tokio::fs::remove_file(path).await;
                     }
-                    self.downloads.remove(&(chat.clone(), id.clone(), card));
                     self.download_media(chat, id, card, false);
-                } else {
-                    self.downloaded(chat, id, card, result);
                 }
             }
+            Command::Downloaded {
+                chat,
+                id,
+                card,
+                preview: None,
+                result,
+            } => self.downloaded(chat, id, card, result),
             Command::DownloadMotion { chat, message } => self.download_motion(chat, message),
             Command::MotionDownloaded { chat, id, result } => {
                 let result = result
@@ -11974,7 +11981,6 @@ impl Worker {
         });
     }
 
-    /// Files the result and releases any picker request that started it.
     fn downloaded(
         &mut self,
         chat: ChatId,
@@ -11983,6 +11989,17 @@ impl Worker {
         result: Result<PathBuf, String>,
     ) {
         self.downloads.remove(&(chat.clone(), id.clone(), card));
+        self.finish_download(chat, id, card, result);
+    }
+
+    /// Files the result and releases any picker request that started it.
+    fn finish_download(
+        &mut self,
+        chat: ChatId,
+        id: String,
+        card: Option<usize>,
+        result: Result<PathBuf, String>,
+    ) {
         let key = (chat.clone(), id.clone());
         let for_picker = self.sticker_downloads.remove(&key);
         let clicked = self.sticker_clicked.remove(&key);
@@ -20961,6 +20978,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_preview_in_flight_follows_its_chat_to_the_phone_number() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        let (lid, phone) = ("800@lid", "200@s.whatsapp.net");
+        worker.archive.ensure_chat(lid, "Synthetic").unwrap();
+        let raw = full_link_preview_fixture();
+        let mut row = crate::archive::tests::message(lid, "link", 1, false);
+        row.content = classify(&raw).unwrap();
+        worker
+            .archive
+            .insert_message(&row, Some(&raw.encode_to_vec()))
+            .unwrap();
+        let Content::Text { preview, .. } = row.content else {
+            unreachable!()
+        };
+        worker.downloads.insert((lid.into(), row.id.clone(), None));
+        worker.learn_lid("800", "200");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preview.jpg");
+        std::fs::write(&path, b"preview").unwrap();
+        worker
+            .handle_command(Command::Downloaded {
+                chat: lid.into(),
+                id: row.id.clone(),
+                card: None,
+                preview,
+                result: Ok(path.clone()),
+            })
+            .await;
+        assert!(worker.downloads.is_empty());
+        assert!(path.exists());
+        let saved = worker.archive.message(phone, &row.id).unwrap().unwrap();
+        assert_eq!(saved.content.media().unwrap().path.as_ref(), Some(&path));
+        assert!(events.try_iter().any(|event| matches!(event,
+            Event::Media { chat, result: Ok(file), .. } if chat == phone && file == path)));
+    }
+
+    #[tokio::test]
     async fn link_preview_download_cannot_attach_to_a_link_edited_during_transfer() {
         for (change_url, shared) in [(false, false), (true, false), (false, true)] {
             let (mut worker, events, _, _) = receipt_tests::worker();
@@ -21074,7 +21128,27 @@ mod tests {
                 .len(),
             4
         );
+        crate::archive::tests::set_derived_update_failure(&worker.archive, true);
         worker.backfill_link_previews();
+        assert!(!worker.archive.in_batch_for_test());
+        assert!(
+            worker
+                .archive
+                .meta("link_preview_images_v1")
+                .unwrap()
+                .is_none()
+        );
+        crate::archive::tests::set_derived_update_failure(&worker.archive, false);
+        worker.backfill_link_previews();
+        assert!(!worker.archive.in_batch_for_test());
+        assert_eq!(
+            worker
+                .archive
+                .meta("link_preview_images_v1")
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
         let old = worker
             .archive
             .message(chat, "old-preview")

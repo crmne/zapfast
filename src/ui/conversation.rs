@@ -6061,7 +6061,10 @@ fn bubble_frame(
     // A picture without a caption carries its time over its corner, so
     // the bubble closes under it as evenly as it opens above it.
     let over_picture = album.is_none() && time_over_picture(message);
-    let media_preview = whatsapp_media_preview(ui.ctx(), &palette, message);
+    // Decoding can publish new dimensions while drawing the card. Switch the
+    // whole bubble, including its text and footer, together on the next pass.
+    let large = has_large_preview(ui.ctx(), message);
+    let media_preview = large && palette.bubbles == theme::BubbleStyle::WhatsApp;
     let mut margin = bubble_margin(&palette, message, over_picture);
     if media_preview {
         margin.left = 9;
@@ -6136,7 +6139,7 @@ fn bubble_frame(
         let reserve = footer_width(ui, view.locale, last, starred, pinned);
         let settled = album
             .map(|_| CARD_WIDTH.min(cap))
-            .or_else(|| settled_width(ui, view, message, cap));
+            .or_else(|| settled_width(ui, view, message, cap, large));
         if ui.input(|input| input.pointer.secondary_clicked()) {
             ui.ctx()
                 .data_mut(|data| data.remove::<String>(right_clicked_link_id()));
@@ -6181,7 +6184,7 @@ fn bubble_frame(
                         reply_card(ui, view, message, quoted, width, actions);
                     }
                     let media = ui
-                        .scope(|ui| content(ui, view, message, width, reserve, actions))
+                        .scope(|ui| content(ui, view, message, width, reserve, large, actions))
                         .response
                         .rect;
                     // The time stays under the loose media, at its outer
@@ -6197,9 +6200,9 @@ fn bubble_frame(
                     if let Some(quoted) = &message.quoted {
                         quote_block(ui, view, message, quoted, width, actions);
                     }
-                    content(ui, view, message, width, reserve, actions)
+                    content(ui, view, message, width, reserve, large, actions)
                 }
-                None => content(ui, view, message, cap, reserve, actions),
+                None => content(ui, view, message, cap, reserve, large, actions),
             }
         };
         let slot = if media_preview {
@@ -6610,12 +6613,18 @@ const CAROUSEL_GAP: f32 = 8.0;
 
 /// Returns the shared card width, bounded by [`CARD_WIDTH`] and `cap`. A
 /// sticker's or round video's reply settles on its quote card's width.
-fn settled_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f32) -> Option<f32> {
+fn settled_width(
+    ui: &egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    cap: f32,
+    large: bool,
+) -> Option<f32> {
     if let Content::Text {
         preview: Some(preview),
         ..
     } = &message.content
-        && large_preview(ui.ctx(), preview, message.thumbnail.as_deref())
+        && large
     {
         let whatsapp = view.palette.bubbles == theme::BubbleStyle::WhatsApp;
         let picture = if preview.is_video() {
@@ -7334,8 +7343,11 @@ fn footer_over_picture(
         Color32::WHITE,
     );
     let edited = message.edited.then(|| {
-        ui.painter()
-            .layout_no_wrap("edited".to_owned(), font, Color32::WHITE)
+        ui.painter().layout_no_wrap(
+            crate::i18n::gettext(view.locale, "edited").into_owned(),
+            font,
+            Color32::WHITE,
+        )
     });
     let failed = not_sent(message).then(|| {
         ui.painter().layout_no_wrap(
@@ -9108,6 +9120,7 @@ fn content(
     message: &Message,
     width: f32,
     reserve: f32,
+    large: bool,
     actions: &mut Vec<Action>,
 ) -> Option<Rect> {
     let palette = view.palette;
@@ -9134,7 +9147,17 @@ fn content(
         Content::Interactive { text, card } => {
             let Some(card) = card else {
                 let span = message.quoted.is_some().then_some(width);
-                return rich_body(ui, view, message, text, width, Some(reserve), span, actions);
+                return rich_body(
+                    ui,
+                    view,
+                    message,
+                    text,
+                    BODY_SIZE,
+                    width,
+                    Some(reserve),
+                    span,
+                    actions,
+                );
             };
             if !card.carousel.is_empty() {
                 carousel(ui, view, message, card, width, actions);
@@ -9158,6 +9181,7 @@ fn content(
                 view,
                 message,
                 body,
+                BODY_SIZE,
                 width,
                 Some(reserve),
                 Some(width),
@@ -9165,8 +9189,9 @@ fn content(
             )
         }
         Content::Text { text, preview } => {
+            let media_preview = large && palette.bubbles == theme::BubbleStyle::WhatsApp;
             if let Some(preview) = preview {
-                if whatsapp_media_preview(ui.ctx(), &palette, message) {
+                if media_preview {
                     // The picture reaches toward the bubble edge; text keeps
                     // WhatsApp's wider inset without increasing the bubble.
                     Frame::new()
@@ -9178,15 +9203,27 @@ fn content(
                                 message,
                                 preview,
                                 width + 2.0 * f32::from(PREVIEW_TEXT_INSET),
+                                large,
                                 actions,
                             );
                         });
                 } else {
-                    preview_card(ui, view, message, preview, width, actions);
+                    preview_card(ui, view, message, preview, width, large, actions);
                 }
             }
             let span = (message.quoted.is_some() || preview.is_some()).then_some(width);
-            rich_body(ui, view, message, text, width, Some(reserve), span, actions)
+            let size = if media_preview { 14.0 } else { BODY_SIZE };
+            rich_body(
+                ui,
+                view,
+                message,
+                text,
+                size,
+                width,
+                Some(reserve),
+                span,
+                actions,
+            )
         }
         Content::Image {
             caption,
@@ -9217,6 +9254,7 @@ fn content(
                     view,
                     message,
                     caption,
+                    BODY_SIZE,
                     wrap,
                     Some(reserve),
                     Some(wrap),
@@ -9262,6 +9300,7 @@ fn content(
                     view,
                     message,
                     caption,
+                    BODY_SIZE,
                     wrap,
                     Some(reserve),
                     Some(wrap),
@@ -9303,6 +9342,7 @@ fn content(
                     view,
                     message,
                     caption,
+                    BODY_SIZE,
                     width,
                     Some(reserve),
                     Some(width),
@@ -9688,6 +9728,7 @@ fn carousel(
             view,
             message,
             &card.body,
+            BODY_SIZE,
             width,
             None,
             Some(width),
@@ -9745,6 +9786,7 @@ fn carousel(
                                                 view,
                                                 &row,
                                                 &child.body,
+                                                BODY_SIZE,
                                                 card_width,
                                                 None,
                                                 Some(card_width),
@@ -9971,6 +10013,7 @@ fn album_content(
                 view,
                 message,
                 caption,
+                BODY_SIZE,
                 width,
                 None,
                 Some(width),
@@ -10703,6 +10746,7 @@ fn rich_body(
     view: &View<'_>,
     message: &Message,
     text: &str,
+    size: f32,
     width: f32,
     reserve: Option<f32>,
     span: Option<f32>,
@@ -10711,11 +10755,7 @@ fn rich_body(
     let palette = view.palette;
     let mentions = mentions_of(view, message);
     let style = markup::Style {
-        size: if whatsapp_media_preview(ui.ctx(), &palette, message) {
-            14.0
-        } else {
-            BODY_SIZE
-        },
+        size,
         color: palette.text,
         secondary: palette.secondary,
         link: palette.link,
@@ -10979,10 +11019,10 @@ fn preview_card(
     message: &Message,
     preview: &LinkPreview,
     width: f32,
+    large: bool,
     actions: &mut Vec<Action>,
 ) {
     let palette = view.palette;
-    let large = large_preview(ui.ctx(), preview, message.thumbnail.as_deref());
     let thumbnail = message
         .thumbnail
         .as_deref()
@@ -11005,6 +11045,26 @@ fn preview_card(
                 {
                     actions.push(unreadable_media(view, message, path));
                 }
+            }
+            if let Some(hint) = crate::a11y::preview_failure(view.locale, preview) {
+                let inset = if large { 10.0 } else { 0.0 };
+                let fill = if message.from_me {
+                    palette.bubble_out
+                } else {
+                    palette.bubble_in
+                };
+                let color = theme::readable_on(fill, palette.danger, palette.text, 4.5);
+                let line = widgets::paragraph(
+                    ui,
+                    &hint,
+                    theme::regular(12.0),
+                    color,
+                    (card_width - 2.0 * inset).max(0.0),
+                    Align::Min,
+                );
+                let size = vec2(card_width, line.size().y + inset);
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                line.paint(ui, rect.min + vec2(inset, 0.0), color);
             }
         })
         .response;
@@ -11051,9 +11111,8 @@ fn preview_card(
     }
 }
 
-fn whatsapp_media_preview(ctx: &egui::Context, palette: &Palette, message: &Message) -> bool {
-    palette.bubbles == theme::BubbleStyle::WhatsApp
-        && matches!(&message.content, Content::Text { preview: Some(preview), .. }
+fn has_large_preview(ctx: &egui::Context, message: &Message) -> bool {
+    matches!(&message.content, Content::Text { preview: Some(preview), .. }
             if large_preview(ctx, preview, message.thumbnail.as_deref()))
 }
 
@@ -11557,6 +11616,11 @@ fn fit_picture(width: f32, height: f32, max_width: f32, max_height: f32) -> Vec2
     vec2(width * scale, (height * scale).max(90.0).min(max_height))
 }
 
+/// Leave room for the download button without stretching a tall picture.
+fn media_target(size: Vec2, limit: f32) -> Vec2 {
+    vec2(size.x.max(MIN_PICTURE_WIDTH.min(limit)), size.y)
+}
+
 /// Fits a sticker to the standard square size.
 fn fit_sticker(width: f32, height: f32) -> Vec2 {
     let (width, height) = if width > 0.0 && height > 0.0 {
@@ -11774,40 +11838,37 @@ fn picture(
         };
     }
     let size = frame_size(media, None, max_width, max_height);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let (rect, response) = ui.allocate_exact_size(media_target(size, max_width), Sense::click());
     if ui.is_rect_visible(rect) {
         let thumbnail = message
             .thumbnail
             .as_deref()
             .filter(|_| sticker.is_none())
             .map(|bytes| thumbnail_uri(ui.ctx(), &message.chat, &message.id, bytes));
-        match thumbnail {
-            Some(uri) => {
-                paint_cover(ui, uri, rect, radius);
-                ui.painter()
-                    .rect_filled(rect, radius, Color32::from_black_alpha(60));
-            }
-            None => {
-                ui.painter().rect_filled(rect, radius, palette.surface);
-            }
+        if thumbnail.is_none() || rect.width() > size.x {
+            ui.painter().rect_filled(rect, radius, palette.surface);
         }
-        let disc = Rect::from_center_size(rect.center(), Vec2::splat(44.0));
+        if let Some(uri) = thumbnail {
+            paint_cover(ui, uri, Rect::from_center_size(rect.center(), size), radius);
+            ui.painter()
+                .rect_filled(rect, radius, Color32::from_black_alpha(60));
+        }
+        let radius = 22.0_f32.min(rect.width() / 2.0);
+        let disc = Rect::from_center_size(rect.center(), Vec2::splat(2.0 * radius));
+        ui.painter()
+            .circle_filled(disc.center(), radius, Color32::from_black_alpha(120));
         match &media.state {
             MediaState::Downloading => {
-                ui.painter()
-                    .circle_filled(disc.center(), 22.0, Color32::from_black_alpha(120));
                 theme::paint_progress(
                     ui,
                     disc,
-                    22.0,
+                    radius,
                     download_fraction(view, message),
                     Color32::WHITE,
                 );
             }
             MediaState::Failed(_) => {
-                ui.painter()
-                    .circle_filled(disc.center(), 22.0, Color32::from_black_alpha(120));
-                theme::paint_icon(ui, Icon::CircleAlert, disc, 22.0, palette.danger);
+                theme::paint_icon(ui, Icon::CircleAlert, disc, radius, palette.danger);
                 paint_tile_notice(
                     ui,
                     rect,
@@ -11817,8 +11878,6 @@ fn picture(
                 );
             }
             MediaState::Idle => {
-                ui.painter()
-                    .circle_filled(disc.center(), 22.0, Color32::from_black_alpha(120));
                 theme::paint_icon(
                     ui,
                     if sticker.is_some() {
@@ -11827,7 +11886,7 @@ fn picture(
                         Icon::Download
                     },
                     disc,
-                    22.0,
+                    radius,
                     Color32::WHITE,
                 );
                 if sticker.is_none() {
@@ -12089,16 +12148,22 @@ fn video(
         limit,
         PICTURE_HEIGHT.min(limit * 1.3),
     );
-    // Letterbox very narrow clips so the play target and footer still fit.
-    let frame = vec2(size.x.max(MIN_PICTURE_WIDTH.min(limit)), size.y);
-    let (rect, response) = ui.allocate_exact_size(frame, Sense::click());
+    let (rect, response) = ui.allocate_exact_size(media_target(size, limit), Sense::click());
     let picture = Rect::from_center_size(rect.center(), size);
     #[cfg(test)]
     ui.ctx().data_mut(|data| {
         data.insert_temp(bubble_id(&view.chat.id, &message.id).with("video"), rect);
     });
-    let response = if let MediaState::Failed(error) = &media.state {
-        response.on_hover_text(format!("{error} · Click to retry"))
+    let response = if media.path.is_none() {
+        response.on_hover_ui(|ui| {
+            ui.label(crate::util::bytes(media.size));
+            if let MediaState::Failed(error) = &media.state {
+                ui.label(
+                    crate::i18n::gettext(view.locale, "{error} · Click to retry.")
+                        .replace("{error}", error),
+                );
+            }
+        })
     } else {
         response
     };
@@ -12426,6 +12491,25 @@ fn video_clicked(
             }
         }
     }
+}
+
+/// The narrowest bar that holds the video's play button, time, seek track,
+/// speed and sound without overlapping.
+const CONTROLS_MIN_WIDTH: f32 = 240.0;
+
+/// Give portrait videos room for their controls without stretching the picture.
+pub(super) fn video_controls_area(picture: Rect, room: Rect) -> Rect {
+    let width = picture
+        .width()
+        .max(CONTROLS_MIN_WIDTH)
+        .min(room.width().max(picture.width()));
+    let left = (picture.center().x - width / 2.0)
+        .max(room.left())
+        .min(room.right() - width);
+    Rect::from_min_max(
+        pos2(left, picture.top()),
+        pos2(left + width, picture.bottom()),
+    )
 }
 
 /// What the video controls need besides the video: the bubble and the view
@@ -13607,7 +13691,15 @@ mod tests {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
                 while std::time::Instant::now() < deadline {
                     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                        preview_card(ui, view, &row, &preview, 240.0, &mut actions);
+                        preview_card(
+                            ui,
+                            view,
+                            &row,
+                            &preview,
+                            240.0,
+                            has_large_preview(ui.ctx(), &row),
+                            &mut actions,
+                        );
                     });
                     output.textures_delta.clear();
                     if !actions.is_empty() {
@@ -13660,11 +13752,40 @@ mod tests {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             loop {
                 let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                    preview_card(ui, view, &row, &preview, 240.0, &mut Vec::new());
+                    bubble_frame(
+                        ui,
+                        view,
+                        &view.palette,
+                        &row,
+                        None,
+                        false,
+                        false,
+                        360.0,
+                        &mut Vec::new(),
+                    );
                 });
                 output.textures_delta.clear();
                 let id = bubble_id(&row.chat, &row.id).with("preview");
                 let rect = ctx.data(|data| data.get_temp::<Rect>(id)).unwrap();
+                let size = output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.text() == preview.url => {
+                            Some(text.galley.job.sections[0].format.font_id.size)
+                        }
+                        _ => None,
+                    })
+                    .expect("the link below the card");
+                assert_eq!(
+                    size,
+                    if rect.height() > 135.0 {
+                        14.0
+                    } else {
+                        BODY_SIZE
+                    },
+                    "the link and card must change size in the same pass"
+                );
                 if rect.height() > 135.0 {
                     assert_eq!(
                         preview_dimensions(&ctx, &preview, row.thumbnail.as_deref()),
@@ -13757,28 +13878,9 @@ mod tests {
 
     #[test]
     fn a_dark_video_poster_yields_only_to_a_decoded_thumbnail() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("dark.mp4");
-        if !std::process::Command::new("ffmpeg")
-            .args([
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=c=black:s=64x48:r=1:d=1",
-                "-c:v",
-                "libx264",
-                "-threads",
-                "1",
-            ])
-            .arg(&path)
-            .status()
-            .is_ok_and(|status| status.success())
-        {
-            return;
-        }
         let ctx = egui::Context::default();
+        let path = std::path::PathBuf::from("dark.mp4");
+        crate::animation::deliver_dark_poster(&ctx, path.clone());
         egui_extras::install_image_loaders(&ctx);
         let mut jpeg = std::io::Cursor::new(Vec::new());
         image::RgbImage::new(4, 4)
@@ -13907,11 +14009,37 @@ mod tests {
         });
     }
 
+    /// A tall clip in a short window keeps controls wide enough to use,
+    /// centred on it and inside the card; a wide clip keeps its own width.
     #[test]
-    fn a_tall_posterless_video_fits_its_frame() {
-        let size = frame_size(&media(Some(108), Some(1920)), None, 320.0, 416.0);
-        assert_eq!(size.y, 416.0);
-        assert!((size.x / size.y - 108.0 / 1920.0).abs() < 0.001);
+    fn a_tall_clip_keeps_room_for_its_controls() {
+        use egui::{Rect, pos2, vec2};
+        let room = Rect::from_min_size(pos2(10.0, 0.0), vec2(360.0, 240.0));
+        // 9:16 at 240 points tall is 135 wide.
+        let picture = Rect::from_center_size(room.center(), vec2(135.0, 240.0));
+        let controls = video_controls_area(picture, room);
+        assert_eq!(controls.width(), CONTROLS_MIN_WIDTH);
+        assert_eq!(controls.center().x, picture.center().x);
+        assert_eq!(controls.bottom(), picture.bottom());
+        assert!(room.contains_rect(controls));
+        // A card narrower than the minimum gives the controls all of it.
+        let narrow = Rect::from_min_size(pos2(0.0, 0.0), vec2(180.0, 240.0));
+        let picture = Rect::from_center_size(narrow.center(), vec2(60.0, 240.0));
+        assert_eq!(video_controls_area(picture, narrow), narrow);
+        // A wide clip's controls are its own width.
+        let picture = Rect::from_center_size(room.center(), vec2(320.0, 180.0));
+        assert_eq!(video_controls_area(picture, room), picture);
+    }
+
+    #[test]
+    fn tall_photos_and_videos_fit_their_height_and_keep_the_button_clickable() {
+        for height in [440.0, 416.0] {
+            let size = frame_size(&media(Some(108), Some(1920)), None, 320.0, height);
+            assert_eq!(size.y, height);
+            assert!((size.x / size.y - 108.0 / 1920.0).abs() < 0.001);
+            assert_eq!(media_target(size, 320.0), vec2(MIN_PICTURE_WIDTH, height));
+            assert_eq!(media_target(size, 90.0), vec2(90.0, height));
+        }
     }
 
     #[test]
@@ -14050,7 +14178,11 @@ mod tests {
                     let ctx = egui::Context::default();
                     crate::theme::install(&ctx);
                     with_still_view(|view| {
-                        let view = View { palette, ..*view };
+                        let view = View {
+                            palette,
+                            locale: crate::i18n::Locale::Polish,
+                            ..*view
+                        };
                         let mut row = message(Content::Video {
                             caption: caption.clone(),
                             media: media(Some(360), Some(640)),
@@ -14092,7 +14224,7 @@ mod tests {
                         let clock = rect(footer_id(&row.chat, &row.id));
                         assert!(
                             output.shapes.iter().any(|shape| matches!(&shape.shape,
-                            egui::Shape::Text(text) if text.galley.text() == "edited")),
+                            egui::Shape::Text(text) if text.galley.text() == crate::i18n::gettext(view.locale, "edited"))),
                             "edited videos keep their edit indicator"
                         );
                         let duration = output
@@ -14411,9 +14543,23 @@ mod tests {
                 });
                 let mut actions = Vec::new();
                 let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                    preview_card(ui, &view, &row, &preview, 240.0, &mut actions);
+                    preview_card(
+                        ui,
+                        &view,
+                        &row,
+                        &preview,
+                        240.0,
+                        has_large_preview(ui.ctx(), &row),
+                        &mut actions,
+                    );
                 });
                 output.textures_delta.clear();
+                let hint = crate::a11y::attachment_state(view.locale, &row.content, false);
+                assert_eq!(hint.is_some(), matches!(state, MediaState::Failed(_)));
+                if let Some(hint) = hint {
+                    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+                        egui::Shape::Text(text) if text.galley.text() == hint)));
+                }
                 assert_eq!(
                     actions
                         .iter()
