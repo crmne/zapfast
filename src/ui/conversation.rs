@@ -3269,6 +3269,26 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                 }
             }),
     );
+    // People a shared-contact card names may have a cached picture even
+    // when they sent and reacted to nothing in this chat (#1363).
+    senders.extend(
+        conversation
+            .messages
+            .iter()
+            .filter_map(|message| match &message.content {
+                Content::Contact {
+                    display_name,
+                    vcard,
+                } => Some(shared_contacts(vcard, display_name)),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|contact| {
+                contact
+                    .account
+                    .map(|account| format!("{account}@s.whatsapp.net"))
+            }),
+    );
     for sender in senders {
         let picture = app.avatar(&sender);
         avatars.insert(sender, picture);
@@ -8564,7 +8584,8 @@ fn button_entries(
 }
 
 /// The entries the message menu adds for what the keys reach nowhere else,
-/// in reading order: an interactive card's buttons, then what is about the
+/// in reading order: an interactive card's buttons, a shared contact's
+/// **Chat** and **Add** for each person named, then what is about the
 /// message rather than in it, each as its click target does: the quote,
 /// and a group sender's name and picture. The links, cards, poll options
 /// and files in the message are the item cursor's; a video fills the window
@@ -8581,6 +8602,53 @@ fn inner_entries(view: &View<'_>, message: &Message) -> Vec<InnerEntry> {
         for (index, child) in card.carousel.iter().enumerate() {
             let row = carousel_row(message, index, child);
             button_entries(view, &row, child, Some(index), &mut entries);
+        }
+    }
+    if let Content::Contact {
+        display_name,
+        vcard,
+    } = &message.content
+    {
+        // What each contact card's **Chat** and **Add** do, for every
+        // person the card names: the keys reach them only here (#1363).
+        for contact in shared_contacts(vcard, display_name) {
+            let Some(account) = &contact.account else {
+                continue;
+            };
+            let id = format!("{account}@s.whatsapp.net");
+            entries.push(InnerEntry {
+                label: crate::a11y::fill(
+                    &crate::i18n::gettext(view.locale, "Chat with {name}"),
+                    &[("name", &contact.name)],
+                ),
+                icon: Icon::MessageCircle,
+                action: Some(Action::StartChat {
+                    id: id.clone(),
+                    name: contact.name.clone(),
+                    dismiss_dialog: true,
+                }),
+                enabled: true,
+                hint: None,
+            });
+            if !view.contacts.contains_key(&id) {
+                let (first, last) =
+                    crate::util::editor_names(&contact.name, contact.first_name.as_deref());
+                entries.push(InnerEntry {
+                    label: crate::a11y::fill(
+                        &crate::i18n::gettext(view.locale, "Add {name} as a contact"),
+                        &[("name", &contact.name)],
+                    ),
+                    icon: Icon::UserPlus,
+                    action: Some(Action::NewContact {
+                        phone: format!("+{account}"),
+                        first,
+                        last,
+                        to_phone: None,
+                    }),
+                    enabled: true,
+                    hint: None,
+                });
+            }
         }
     }
     if let Some(quoted) = &message.quoted {
@@ -8940,6 +9008,11 @@ fn shared_contact_number(contact: &SharedContact) -> String {
 fn shared_contacts(vcard: &str, fallback_name: &str) -> Vec<SharedContact> {
     let mut cards: Vec<Vec<String>> = Vec::new();
     let mut current: Vec<String> = Vec::new();
+    // Lines before the first `BEGIN:VCARD` (a blank separator, say) are
+    // no card at all: only a card of its own counts for the fallback
+    // name, so they are dropped when its `BEGIN` arrives. Text with no
+    // `BEGIN` anywhere still parses as one card at the end, as before.
+    let mut in_card = false;
     for raw in vcard.lines() {
         let line = raw.trim_end_matches('\r');
         if line.starts_with([' ', '\t']) {
@@ -8948,23 +9021,38 @@ fn shared_contacts(vcard: &str, fallback_name: &str) -> Vec<SharedContact> {
             }
             continue;
         }
-        if line.eq_ignore_ascii_case("BEGIN:VCARD") && !current.is_empty() {
-            cards.push(std::mem::take(&mut current));
+        if line.eq_ignore_ascii_case("BEGIN:VCARD") {
+            if in_card && !current.is_empty() {
+                cards.push(std::mem::take(&mut current));
+            } else {
+                current.clear();
+            }
+            in_card = true;
+            current.push(line.to_owned());
+            continue;
         }
         let ended = line.eq_ignore_ascii_case("END:VCARD");
         current.push(line.to_owned());
         if ended {
             cards.push(std::mem::take(&mut current));
+            in_card = false;
         }
     }
     if !current.is_empty() {
         cards.push(current);
     }
+    // The fallback name belongs to the first contact that reads, not
+    // the first card on the page: a card skipped for having no number
+    // must not spend it.
+    let mut fallback = Some(fallback_name);
     cards
         .iter()
-        .enumerate()
-        .filter_map(|(index, card)| {
-            parse_shared_contact(card, if index == 0 { fallback_name } else { "" })
+        .filter_map(|card| {
+            let contact = parse_shared_contact(card, fallback.unwrap_or(""));
+            if contact.is_some() {
+                fallback = None;
+            }
+            contact
         })
         .collect()
 }
@@ -9093,6 +9181,9 @@ fn shared_contact_row(
                 .and_then(|id| view.avatars.get(id))
                 .and_then(|picture| picture.as_deref()),
         );
+        // The buttons take their own line under the number, as on a
+        // single-contact card: beside the name, a long one would leave
+        // them no room inside the bubble's width.
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             widgets::rich_text(ui, &contact.name, theme::medium(13.5), palette.text);
@@ -9102,8 +9193,8 @@ fn shared_contact_row(
                 theme::regular(12.0),
                 palette.secondary,
             );
+            shared_contact_buttons(ui, view, contact, actions);
         });
-        shared_contact_buttons(ui, view, contact, actions);
     });
     ui.add_space(4.0);
 }
@@ -13482,6 +13573,20 @@ END:VCARD"
                 contact("Carol", "+15550109012", Some("15550109012")).unwrap(),
             ]
         );
+        // A blank separator before the first card spends neither a card
+        // slot nor the fallback name, and a phoneless first card does
+        // not spend the fallback either.
+        assert_eq!(
+            shared_contacts("\nBEGIN:VCARD\nTEL:+15550101234\nEND:VCARD", "Fallback"),
+            vec![contact("Fallback", "+15550101234", Some("15550101234")).unwrap()]
+        );
+        assert_eq!(
+            shared_contacts(
+                "BEGIN:VCARD\nFN:No phone\nEND:VCARD\nBEGIN:VCARD\nTEL:+15550101234\nEND:VCARD",
+                "Several contacts"
+            ),
+            vec![contact("Several contacts", "+15550101234", Some("15550101234")).unwrap()]
+        );
         assert!(shared_contacts("", "Fallback").is_empty());
         assert_eq!(
             shared_contacts(
@@ -13491,6 +13596,36 @@ END:VCARD"
             .len(),
             1
         );
+    }
+
+    /// Every person a shared-contacts card names is reachable from the
+    /// keys-opened message menu, as its **Chat** and **Add** are by pointer.
+    #[test]
+    fn shared_contact_actions_reach_the_keys_menu() {
+        with_still_view(|view| {
+            let card = "BEGIN:VCARD\nFN:Alice\nTEL;waid=15550101234:+1 555-010-1234\nEND:VCARD\n\
+                        BEGIN:VCARD\nFN:Bob Smith\nTEL;waid=15550105678:+1 555-010-5678\nEND:VCARD";
+            let message = message(Content::Contact {
+                display_name: "Several contacts".into(),
+                vcard: card.into(),
+            });
+            let entries = inner_entries(view, &message);
+            let labels: Vec<&str> = entries.iter().map(|entry| entry.label.as_str()).collect();
+            assert!(labels.contains(&"Chat with Alice"), "{labels:?}");
+            assert!(labels.contains(&"Chat with Bob Smith"), "{labels:?}");
+            assert!(labels.contains(&"Add Alice as a contact"), "{labels:?}");
+            assert!(labels.contains(&"Add Bob Smith as a contact"), "{labels:?}");
+            assert!(
+                entries
+                    .iter()
+                    .any(|entry| matches!(entry.action, Some(Action::StartChat { .. })))
+            );
+            assert!(
+                entries
+                    .iter()
+                    .any(|entry| matches!(entry.action, Some(Action::NewContact { .. })))
+            );
+        });
     }
 
     #[test]
