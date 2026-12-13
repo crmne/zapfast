@@ -6387,13 +6387,33 @@ fn bubble_frame(
     let from_keys = ui.ctx().data(|data| data.get_temp::<bool>(from_keys_id));
     // Whether keyboard focus is on one of the menu's items (true), on a
     // widget elsewhere (false), or on nothing drawn (None, as between two
-    // items while Tab moves on).
+    // items while Tab moves on). Read `submenu_layer` dynamically so a
+    // submenu opened during `popup.show` counts in the same pass.
+    let focus_in_submenu = |ctx: &egui::Context| {
+        let submenu_layer =
+            ctx.data(|data| data.get_temp::<egui::LayerId>(submenu_layer_key(popup_id)));
+        submenu_layer.is_some_and(|layer| {
+            ctx.memory(|memory| memory.focused())
+                .and_then(|id| ctx.read_response(id))
+                .is_some_and(|response| response.layer_id == layer)
+        })
+    };
     let focus_in_menu = |ctx: &egui::Context| {
+        let submenu_layer =
+            ctx.data(|data| data.get_temp::<egui::LayerId>(submenu_layer_key(popup_id)));
         ctx.memory(|memory| memory.focused())
             .and_then(|id| ctx.read_response(id))
-            .map(|response| response.layer_id.id == popup_id)
+            .map(|response| {
+                response.layer_id.id == popup_id
+                    || submenu_layer.is_some_and(|layer| response.layer_id == layer)
+            })
     };
-    if from_keys == Some(false) && was_open && !reacting && focus_in_menu(ui.ctx()) == Some(true) {
+    if from_keys == Some(false)
+        && was_open
+        && !reacting
+        && focus_in_menu(ui.ctx()) == Some(true)
+        && !focus_in_submenu(ui.ctx())
+    {
         // Up and Down walk the items in order and wrap, as Tab does, as in
         // any desktop menu. egui's own arrow moves go to the nearest widget
         // on screen, which can be one under the menu.
@@ -6513,8 +6533,8 @@ fn bubble_frame(
         } else if let Some(menu) = &menu
             && !reacting
         {
-            // Tab stays among the menu's items. Not beside the reaction
-            // picker, whose own layer must keep its focus.
+            // Tab stays among the menu's items (or a submenu above it). Not
+            // beside the reaction picker, whose own layer must keep its focus.
             ui.memory_mut(|memory| memory.set_modal_layer(menu.response.layer_id));
             // The first item, drawn in this pass, takes focus once.
             if focus_pending
@@ -6535,8 +6555,10 @@ fn bubble_frame(
         }
     }
     if !open_now {
-        ui.ctx()
-            .data_mut(|data| data.remove::<String>(context_link_id(popup_id)));
+        ui.ctx().data_mut(|data| {
+            data.remove::<String>(context_link_id(popup_id));
+            data.remove::<egui::LayerId>(submenu_layer_key(popup_id));
+        });
     }
     if at_message || was_open {
         ui.ctx().data_mut(|data| {
@@ -7828,7 +7850,32 @@ pub(crate) fn menu_width(
     let quick = quick_reactions(message, reaction_emoji).len() as f32 + 1.0;
     let labels = message_menu_labels(locale);
     let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-    widgets::menu_width(ui, &refs, true).max(quick * 36.0 + 12.0)
+    // Submenu rows also carry a chevron.
+    let pin_submenu = widgets::menu_width(
+        ui,
+        &[crate::i18n::gettext(locale, "Pin message").as_ref()],
+        true,
+    ) + 24.0;
+    widgets::menu_width(ui, &refs, true)
+        .max(pin_submenu)
+        .max(quick * 36.0 + 12.0)
+}
+
+fn submenu_layer_key(popup_id: egui::Id) -> egui::Id {
+    popup_id.with("submenu-layer")
+}
+
+/// Localized label for a message pin duration choice.
+fn pin_duration_label(
+    locale: crate::i18n::Locale,
+    duration: crate::model::PinDuration,
+) -> std::borrow::Cow<'static, str> {
+    use crate::model::PinDuration;
+    match duration {
+        PinDuration::Hours24 => crate::i18n::gettext(locale, "24 hours"),
+        PinDuration::Days7 => crate::i18n::gettext(locale, "7 days"),
+        PinDuration::Days30 => crate::i18n::gettext(locale, "30 days"),
+    }
 }
 
 /// Every label the menu of a message other than a call can show, in `locale`.
@@ -8208,17 +8255,53 @@ fn context_menu(
         ui.close();
     }
     let pinned = view.pins.is_some_and(|ids| ids.contains(&message.id));
-    let pin_label = if pinned {
-        crate::i18n::gettext(view.locale, "Unpin message")
-    } else {
-        crate::i18n::gettext(view.locale, "Pin message")
-    };
-    if !matches!(message.content, Content::Revoked) && item(ui, Icon::Pin, &pin_label) {
-        actions.push(Action::SetMessagePinned {
-            chat: chat.clone(),
-            message: message.id.clone(),
-            pinned: !pinned,
-        });
+    if !matches!(message.content, Content::Revoked) {
+        if pinned {
+            if item(
+                ui,
+                Icon::Pin,
+                &crate::i18n::gettext(view.locale, "Unpin message"),
+            ) {
+                actions.push(Action::SetMessagePinned {
+                    chat: chat.clone(),
+                    message: message.id.clone(),
+                    duration: None,
+                });
+            }
+        } else {
+            let pin_label = crate::i18n::gettext(view.locale, "Pin message");
+            let options: Vec<_> = crate::model::PinDuration::ALL
+                .into_iter()
+                .map(|duration| (duration, pin_duration_label(view.locale, duration)))
+                .collect();
+            let option_refs: Vec<&str> = options.iter().map(|(_, label)| label.as_ref()).collect();
+            let submenu =
+                widgets::submenu(ui, &palette, Icon::Pin, &pin_label, &option_refs, |ui| {
+                    let mut picked = None;
+                    for (duration, label) in &options {
+                        if widgets::menu_item(ui, &palette, None, label.as_ref()) {
+                            picked = Some(*duration);
+                        }
+                    }
+                    if let Some(duration) = picked {
+                        actions.push(Action::SetMessagePinned {
+                            chat: chat.clone(),
+                            message: message.id.clone(),
+                            duration: Some(duration),
+                        });
+                        ui.close();
+                    }
+                    ui.layer_id()
+                });
+            let submenu_layer_id = submenu_layer_key(ui.layer_id().id);
+            ui.ctx().data_mut(|data| {
+                if let Some(inner) = submenu {
+                    data.insert_temp(submenu_layer_id, inner.inner);
+                } else {
+                    data.remove::<egui::LayerId>(submenu_layer_id);
+                }
+            });
+        }
     }
     if crate::app::can_select(&message.content)
         && item(
@@ -15509,6 +15592,280 @@ mod reaction_tests {
         let labels = message_menu_labels(crate::i18n::Locale::German);
         assert!(labels.iter().any(|label| label == "Markierung entfernen"));
         assert!(labels.iter().any(|label| label == "Markieren"));
+    }
+
+    fn run_pin_bubble(
+        ctx: &egui::Context,
+        msg: &Message,
+        pinned: bool,
+        open_menu: Option<&str>,
+        events: Vec<egui::Event>,
+    ) -> (egui::FullOutput, Vec<Action>) {
+        let directory = tempfile::tempdir().unwrap();
+        let (app, _events) = App::headless(
+            crate::paths::AppDirs::under(directory.path()),
+            crate::settings::Settings::default(),
+        );
+        let chat = Chat::new("1@s.whatsapp.net".into(), "Ada".into());
+        let names_or = |id: &str, hint: Option<&str>| app.display_name_or(id, hint);
+        let mention_names = |id: &str| app.mention_name(id);
+        let avatars = HashMap::new();
+        let keyboard_navigation = std::cell::Cell::new(false);
+        let pins = pinned.then(|| HashSet::from([msg.id.clone()]));
+        let view = View {
+            palette: Palette::dark(),
+            locale: app.locale,
+            chat: &chat,
+            me: None,
+            auto_download: app.settings.auto_download,
+            connected: false,
+            poll_voting: &app.poll_voting,
+            interactive_pending: &app.interactive_sending,
+            anchor: None,
+            open_menu,
+            reaction: None,
+            reaction_menu: false,
+            reaction_emoji: &app.settings.reaction_emoji,
+            keyboard_navigation: &keyboard_navigation,
+            names_or: &names_or,
+            mention_names: &mention_names,
+            avatars: &avatars,
+            contacts: &app.contacts,
+            now: 0,
+            animate: false,
+            player: &app.player,
+            voice_speed: app.settings.voice_speed,
+            video: &app.video,
+            account_receipts_off: false,
+            copy_rows: Some(app.copy_rows.as_ref()),
+            download_progress: None,
+            selecting: false,
+            motion_playing: None,
+            starred: None,
+            pins: pins.as_ref(),
+            pin_notices: &[],
+        };
+        let mut actions = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 700.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                bubble(
+                    ui,
+                    &view,
+                    msg,
+                    None,
+                    RunPlace {
+                        show_sender: false,
+                        show_avatar: false,
+                        tailed: false,
+                    },
+                    &mut actions,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        (out, actions)
+    }
+
+    fn accesskit_button_rect(output: &egui::FullOutput, label: &str) -> Option<Rect> {
+        let tree = output.platform_output.accesskit_update.as_ref()?;
+        tree.nodes.iter().find_map(|(_, node)| {
+            if node.label() == Some(label) {
+                let b = node.bounds()?;
+                Some(Rect::from_min_max(
+                    pos2(b.x0 as f32, b.y0 as f32),
+                    pos2(b.x1 as f32, b.y1 as f32),
+                ))
+            } else {
+                None
+            }
+        })
+    }
+
+    fn pointer_click(pos: egui::Pos2, button: egui::PointerButton) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    }
+
+    #[test]
+    fn pin_message_submenu_offers_all_three_durations_and_emits_chosen() {
+        let msg = crate::archive::tests::message("1@s.whatsapp.net", "m1", 0, false);
+        for (duration, label) in [
+            (crate::model::PinDuration::Hours24, "24 hours"),
+            (crate::model::PinDuration::Days7, "7 days"),
+            (crate::model::PinDuration::Days30, "30 days"),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            crate::theme::install(&ctx);
+            run_pin_bubble(&ctx, &msg, false, None, Vec::new());
+            let body = ctx
+                .data(|data| {
+                    data.get_temp::<Rect>(bubble_id("1@s.whatsapp.net", &msg.id).with("body"))
+                })
+                .expect("body rect");
+            run_pin_bubble(
+                &ctx,
+                &msg,
+                false,
+                None,
+                pointer_click(body.center(), egui::PointerButton::Secondary),
+            );
+            let out = run_pin_bubble(&ctx, &msg, false, None, Vec::new()).0;
+            let pin_rect =
+                accesskit_button_rect(&out, "Pin message").expect("Pin message submenu row");
+            let mut sub_out = out;
+            for at in [pin_rect.center() - vec2(4.0, 0.0), pin_rect.center()]
+                .into_iter()
+                .chain([pin_rect.center(); 3])
+            {
+                sub_out =
+                    run_pin_bubble(&ctx, &msg, false, None, vec![egui::Event::PointerMoved(at)]).0;
+            }
+            for choice in ["24 hours", "7 days", "30 days"] {
+                assert!(
+                    accesskit_button_rect(&sub_out, choice).is_some(),
+                    "submenu should offer {choice}"
+                );
+            }
+            let choice_rect = accesskit_button_rect(&sub_out, label).expect("chosen duration rect");
+            let (_, actions) = run_pin_bubble(
+                &ctx,
+                &msg,
+                false,
+                None,
+                pointer_click(choice_rect.center(), egui::PointerButton::Primary),
+            );
+            assert!(
+                actions.iter().any(|action| matches!(
+                    action,
+                    Action::SetMessagePinned {
+                        duration: Some(chosen),
+                        ..
+                    } if *chosen == duration
+                )),
+                "clicking {label} should emit {duration:?}, got {actions:?}"
+            );
+            let after = run_pin_bubble(&ctx, &msg, false, None, Vec::new()).0;
+            assert!(
+                accesskit_button_rect(&after, label).is_none(),
+                "clicking {label} should close the menu"
+            );
+        }
+    }
+
+    #[test]
+    fn pinned_message_menu_offers_unpin_directly() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        let msg = crate::archive::tests::message("1@s.whatsapp.net", "m1", 0, false);
+        run_pin_bubble(&ctx, &msg, true, None, Vec::new());
+        let body = ctx
+            .data(|data| data.get_temp::<Rect>(bubble_id("1@s.whatsapp.net", &msg.id).with("body")))
+            .expect("body rect");
+        run_pin_bubble(
+            &ctx,
+            &msg,
+            true,
+            None,
+            pointer_click(body.center(), egui::PointerButton::Secondary),
+        );
+        let out = run_pin_bubble(&ctx, &msg, true, None, Vec::new()).0;
+        assert!(
+            accesskit_button_rect(&out, "Pin message").is_none(),
+            "pinned messages offer Unpin message instead of Pin message"
+        );
+        let unpin_rect = accesskit_button_rect(&out, "Unpin message").expect("Unpin message row");
+        let (_, actions) = run_pin_bubble(
+            &ctx,
+            &msg,
+            true,
+            None,
+            pointer_click(unpin_rect.center(), egui::PointerButton::Primary),
+        );
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::SetMessagePinned { duration: None, .. })),
+            "clicking Unpin message should unpin, got {actions:?}"
+        );
+    }
+
+    #[test]
+    fn keyboard_message_menu_stays_open_inside_pin_submenu() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        let msg = crate::archive::tests::message("1@s.whatsapp.net", "m1", 0, false);
+        run_pin_bubble(&ctx, &msg, false, None, Vec::new());
+        ctx.data_mut(|data| data.insert_temp(theme::keyboard_focus_id(), true));
+        // Open the menu from the keyboard on frame 1, then clear `open_menu` as `App` does.
+        run_pin_bubble(&ctx, &msg, false, Some(&msg.id), Vec::new());
+        let mut out = run_pin_bubble(&ctx, &msg, false, None, Vec::new()).0;
+
+        let popup_id = bubble_id("1@s.whatsapp.net", &msg.id).with("popup");
+        let key_press = |key: egui::Key| {
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        let pin_rect =
+            accesskit_button_rect(&out, "Pin message").expect("Pin message in keyboard menu");
+        for _ in 0..8 {
+            let focused_at = ctx
+                .memory(|memory| memory.focused())
+                .and_then(|id| ctx.read_response(id))
+                .map(|response| response.rect);
+            if focused_at.is_some_and(|rect| (rect.center().y - pin_rect.center().y).abs() < 2.0) {
+                break;
+            }
+            out = run_pin_bubble(&ctx, &msg, false, None, key_press(egui::Key::ArrowDown)).0;
+        }
+        run_pin_bubble(&ctx, &msg, false, None, key_press(egui::Key::ArrowRight));
+        let mut sub_out = out;
+        for _ in 0..4 {
+            sub_out = run_pin_bubble(&ctx, &msg, false, None, Vec::new()).0;
+        }
+        assert!(
+            egui::Popup::is_id_open(&ctx, popup_id),
+            "entering the Pin message submenu must keep the parent menu open"
+        );
+        assert!(
+            accesskit_button_rect(&sub_out, "24 hours").is_some(),
+            "submenu entries should be open after ArrowRight"
+        );
+        let focused_layer = ctx
+            .memory(|memory| memory.focused())
+            .and_then(|id| ctx.read_response(id))
+            .map(|response| response.layer_id);
+        let submenu_layer =
+            ctx.data(|data| data.get_temp::<egui::LayerId>(submenu_layer_key(popup_id)));
+        assert_eq!(
+            focused_layer, submenu_layer,
+            "keyboard focus should move into the Pin message submenu layer"
+        );
     }
 }
 
