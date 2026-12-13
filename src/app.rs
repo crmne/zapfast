@@ -18000,7 +18000,7 @@ mod tests {
         // cancel cleanly.
         crate::touchpad::push_test_event(crate::touchpad::TouchpadEvent::Move(-200.0, 10.0));
         crate::touchpad::push_test_event(crate::touchpad::TouchpadEvent::Move(-30.0, 5.0));
-        run(&mut app, 6.28, egui::pos2(500.0, 100.0), vec![], false);
+        run(&mut app, 6.27, egui::pos2(500.0, 100.0), vec![], false);
         assert!(!app.swipe_back.armed, "pulling past 0 disarms");
         // Swipe right again in the SAME gesture (fingers never lifted).
         crate::touchpad::push_test_event(crate::touchpad::TouchpadEvent::Move(150.0, 5.0));
