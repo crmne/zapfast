@@ -1368,6 +1368,7 @@ pub async fn run(
         group_info_retry: Vec::new(),
         presence_subscribed: HashSet::new(),
         download_folder: None,
+        save_dir: Arc::new(std::sync::Mutex::new(None)),
         cleaned_download_folders: HashSet::new(),
         keep_chats_archived: true,
         phone_unarchive_chats,
@@ -1981,6 +1982,10 @@ struct Worker {
     presence_subscribed: HashSet<String>,
     /// Chosen folder for new downloads, when not the cache.
     download_folder: Option<PathBuf>,
+    /// The folder the last save dialog settled on, so the next one opens
+    /// there instead of in Downloads every time (#1435). Shared with the
+    /// blocking dialog tasks that show it.
+    save_dir: Arc<std::sync::Mutex<Option<PathBuf>>>,
     /// Clean each chosen root once, before this worker can start downloads there.
     cleaned_download_folders: HashSet<PathBuf>,
     /// Settings' "Keep chats archived", for an account whose phone has not
@@ -8900,20 +8905,22 @@ impl Worker {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
                 let locale = self.locale;
+                let save_dir = self.save_dir.clone();
 
                 tokio::task::spawn_blocking(move || {
                     let mut dialog = rfd::FileDialog::new()
                         .set_title(crate::i18n::gettext(locale, "Save attachment"))
                         .set_file_name(&name);
-                    if let Some(downloads) = directories::UserDirs::new()
-                        .and_then(|dirs| dirs.download_dir().map(Path::to_path_buf))
-                    {
-                        dialog = dialog.set_directory(downloads);
+                    if let Some(start) = save_dialog_dir(remembered_save_dir(&save_dir)) {
+                        dialog = dialog.set_directory(start);
                     }
                     // Cancelling the dialog saves nothing and says nothing.
                     let Some(target) = dialog.save_file() else {
                         return;
                     };
+                    if let Some(parent) = target.parent() {
+                        note_save_dir(&save_dir, parent);
+                    }
                     let event = match copy_unless_same_file(&source, &target) {
                         Ok(()) => Event::Info(
                             crate::i18n::gettext(locale, "Saved {}").replacen(
@@ -8991,18 +8998,18 @@ impl Worker {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
                 let locale = self.locale;
+                let save_dir = self.save_dir.clone();
 
                 tokio::task::spawn_blocking(move || {
                     let mut dialog = rfd::FileDialog::new()
                         .set_title(crate::i18n::gettext(locale, "Save album"));
-                    if let Some(downloads) = directories::UserDirs::new()
-                        .and_then(|dirs| dirs.download_dir().map(Path::to_path_buf))
-                    {
-                        dialog = dialog.set_directory(downloads);
+                    if let Some(start) = save_dialog_dir(remembered_save_dir(&save_dir)) {
+                        dialog = dialog.set_directory(start);
                     }
                     let Some(folder) = dialog.pick_folder() else {
                         return;
                     };
+                    note_save_dir(&save_dir, &folder);
                     let mut saved = 0usize;
                     let mut failed = Vec::new();
                     for (source, name) in files {
@@ -14048,6 +14055,29 @@ fn media_path(dir: &Path, chat: &str, id: &str, mime: &str, file_name: Option<&s
     dir.join(format!("{stem}.{extension}"))
 }
 
+/// Where a save dialog opens: the folder the last one settled on, else
+/// the user's Downloads (#1435).
+fn save_dialog_dir(remembered: Option<PathBuf>) -> Option<PathBuf> {
+    remembered.or_else(|| {
+        directories::UserDirs::new().and_then(|dirs| dirs.download_dir().map(Path::to_path_buf))
+    })
+}
+
+/// Note where a save dialog settled, for the next one (#1435).
+fn note_save_dir(save_dir: &Arc<std::sync::Mutex<Option<PathBuf>>>, dir: &Path) {
+    if let Ok(mut remembered) = save_dir.lock() {
+        *remembered = Some(dir.to_path_buf());
+    }
+}
+
+/// The folder the last save dialog settled on, if any (#1435).
+fn remembered_save_dir(save_dir: &Arc<std::sync::Mutex<Option<PathBuf>>>) -> Option<PathBuf> {
+    save_dir
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
 /// Copy `source` to `target`, skipping a target that is the source itself:
 /// `fs::copy` truncates the destination first, which would empty the file.
 fn copy_unless_same_file(source: &Path, target: &Path) -> std::io::Result<()> {
@@ -16954,6 +16984,23 @@ mod tests {
         let other = root.path().join("other.pdf");
         copy_unless_same_file(&source, &other).unwrap();
         assert_eq!(std::fs::read(&other).unwrap(), b"synthetic");
+    }
+
+    /// A save dialog reopens where the last one settled, not in Downloads (#1435).
+    #[test]
+    fn a_save_dialog_reopens_where_the_last_one_settled() {
+        let save_dir = Arc::new(std::sync::Mutex::new(None));
+        assert_eq!(remembered_save_dir(&save_dir), None);
+        let expected_fallback = directories::UserDirs::new()
+            .and_then(|dirs| dirs.download_dir().map(Path::to_path_buf));
+        assert_eq!(save_dialog_dir(None), expected_fallback);
+        let chosen = Path::new("PDFs").to_path_buf();
+        note_save_dir(&save_dir, &chosen);
+        assert_eq!(remembered_save_dir(&save_dir), Some(chosen.clone()));
+        assert_eq!(
+            save_dialog_dir(remembered_save_dir(&save_dir)),
+            Some(chosen)
+        );
     }
 
     /// A failed derived-row write keeps the album backfill retryable and preserves local paths.
@@ -22772,6 +22819,7 @@ mod receipt_tests {
             group_info_retry: Vec::new(),
             presence_subscribed: HashSet::new(),
             download_folder: None,
+            save_dir: Arc::new(std::sync::Mutex::new(None)),
             cleaned_download_folders: HashSet::new(),
             keep_chats_archived: true,
             phone_unarchive_chats: None,
