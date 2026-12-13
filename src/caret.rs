@@ -127,8 +127,12 @@ pub(crate) fn apply_cached(ui: &mut egui::Ui) {
 
 /// Hands the cursor back after the idle pause, as the system sets it now.
 pub(crate) fn restore_after_idle(ctx: &egui::Context) {
-    match SYSTEM.get().copied() {
-        Some(blink) => apply_to(ctx, blink),
+    restore_from(ctx, &SYSTEM);
+}
+
+fn restore_from(ctx: &egui::Context, system: &OnceLock<Option<Blink>>) {
+    match system.get().copied().flatten() {
+        Some(blink) => apply_to(ctx, Some(blink)),
         None => ctx.global_style_mut(|style| style.visuals.text_cursor.blink = true),
     }
 }
@@ -373,6 +377,19 @@ mod tests {
         assert_eq!((cursor.on_duration, cursor.off_duration), (0.6, 0.4));
         apply(&mut cursor, Some(Blink::Steady));
         assert!(!cursor.blink);
+    }
+
+    #[test]
+    fn idle_restores_blinking_when_the_system_has_no_preference() {
+        let ctx = egui::Context::default();
+        let system = OnceLock::from(None);
+        let before = ctx.global_style().visuals.text_cursor;
+        assert!(before.blink);
+        ctx.global_style_mut(|style| style.visuals.text_cursor.blink = false);
+
+        restore_from(&ctx, &system);
+
+        assert_eq!(ctx.global_style().visuals.text_cursor, before);
     }
 
     #[test]
