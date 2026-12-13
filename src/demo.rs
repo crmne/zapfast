@@ -2646,20 +2646,27 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             "shared-contact" => {
                 let chat = SAMPLES[0].id;
                 let now = crate::util::now();
-                app.conversations
-                    .entry(chat.into())
-                    .or_default()
-                    .messages
-                    .push(message(
-                        chat,
-                        "shared-contact",
-                        false,
-                        now,
-                        Content::Contact {
-                            display_name: "Contact from sender".into(),
-                            vcard: "BEGIN:VCARD\nVERSION:3.0\nFN:Jordan Rivera\nTEL;TYPE=CELL;waid=15550002222:+1 555-000-2222\nEND:VCARD".into(),
-                        },
-                    ));
+                let conversation = app.conversations.entry(chat.into()).or_default();
+                conversation.messages.push(message(
+                    chat,
+                    "shared-contact",
+                    false,
+                    now,
+                    Content::Contact {
+                        display_name: "Contact from sender".into(),
+                        vcard: "BEGIN:VCARD\nVERSION:3.0\nFN:Jordan Rivera\nTEL;TYPE=CELL;waid=15550002222:+1 555-000-2222\nEND:VCARD".into(),
+                    },
+                ));
+                conversation.messages.push(message(
+                    chat,
+                    "shared-contacts",
+                    false,
+                    now,
+                    Content::Contact {
+                        display_name: "Jordan Rivera".into(),
+                        vcard: "BEGIN:VCARD\nVERSION:3.0\nFN:Jordan Rivera\nTEL;TYPE=CELL;waid=15550002222:+1 555-000-2222\nEND:VCARD\nBEGIN:VCARD\nVERSION:3.0\nFN:Sam Lee\nTEL;TYPE=CELL;waid=15550003333:+1 555-000-3333\nEND:VCARD\nBEGIN:VCARD\nVERSION:3.0\nFN:Pat Kim\nTEL;TYPE=CELL;waid=15550004444:+1 555-000-4444\nEND:VCARD".into(),
+                    },
+                ));
                 app.open_chat = Some(chat.into());
             }
             "note-playing" => video_sample(app, Some("demo-note")),
