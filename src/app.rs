@@ -8648,6 +8648,13 @@ impl App {
             Action::MarkUnread(chat) => self.mark_unread(&chat),
             Action::LoadOlder { chat, explicit } => self.load_older(&chat, explicit),
             Action::FetchOlder(chat) => self.fetch_older(&chat, true),
+            Action::FetchAvatar { id, full } => {
+                if full {
+                    self.avatar_full(&id);
+                } else {
+                    self.avatar(&id);
+                }
+            }
             Action::ReloadHistory { chat, message } => {
                 if !self.is_connected() {
                     return;
@@ -26596,6 +26603,54 @@ mod tests {
         );
         assert!(!old, "the old picture is gone, so the new file is read");
         assert_eq!(app.avatars.get(group), Some(&Some(path)));
+    }
+
+    /// A queued avatar fetch asks the backend once per id and size,
+    /// however often the view queues it.
+    #[test]
+    fn a_queued_avatar_fetch_asks_once() {
+        let mut app = app();
+        let (backend, mut commands, _events) = Backend::recording_with_events();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let id = "15550002222@s.whatsapp.net";
+        app.apply(
+            Action::FetchAvatar {
+                id: id.into(),
+                full: false,
+            },
+            &ctx,
+        );
+        app.apply(
+            Action::FetchAvatar {
+                id: id.into(),
+                full: false,
+            },
+            &ctx,
+        );
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::FetchAvatar {
+                id: asked,
+                full: false,
+                force: false,
+            }) if asked == id
+        ));
+        assert!(
+            commands.try_recv().is_err(),
+            "a picture already asked for is not asked for again"
+        );
+        app.apply(
+            Action::FetchAvatar {
+                id: id.into(),
+                full: true,
+            },
+            &ctx,
+        );
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::FetchAvatar { full: true, .. })
+        ));
     }
 
     /// A picture whose file is deleted while the app runs, as when the cache

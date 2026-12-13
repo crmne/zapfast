@@ -3140,6 +3140,13 @@ pub enum Action {
     },
     /// Requests messages older than the local archive, for the reader.
     FetchOlder(ChatId),
+    /// Asks for a profile picture that is not in the cache yet. Views
+    /// queue this instead of asking from inside a frame; applying it
+    /// asks the backend once per id and size.
+    FetchAvatar {
+        id: String,
+        full: bool,
+    },
     ReloadHistory {
         chat: ChatId,
         message: String,

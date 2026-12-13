@@ -3269,29 +3269,39 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                 }
             }),
     );
-    // People a shared-contact card names may have a cached picture even
-    // when they sent and reacted to nothing in this chat (#1363).
-    senders.extend(
-        conversation
-            .messages
-            .iter()
-            .filter_map(|message| match &message.content {
-                Content::Contact {
-                    display_name,
-                    vcard,
-                } => Some(shared_contacts(vcard, display_name)),
-                _ => None,
-            })
-            .flatten()
-            .filter_map(|contact| {
-                contact
-                    .account
-                    .map(|account| format!("{account}@s.whatsapp.net"))
-            }),
-    );
     for sender in senders {
         let picture = app.avatar(&sender);
         avatars.insert(sender, picture);
+    }
+    // People a shared-contact card names may have a cached picture even
+    // when they sent and reacted to nothing in this chat (#1363). Their
+    // pictures are read from the cache here, and a missing one is asked
+    // for with an Action applied after the frame, not from the view.
+    let mut shared_people = HashSet::new();
+    for message in &conversation.messages {
+        if let Content::Contact {
+            display_name,
+            vcard,
+        } = &message.content
+        {
+            for contact in shared_contacts(vcard, display_name) {
+                if let Some(account) = contact.account {
+                    shared_people.insert(format!("{account}@s.whatsapp.net"));
+                }
+            }
+        }
+    }
+    for id in shared_people {
+        let cached = app.account().avatars.get(&id).cloned();
+        match cached {
+            Some(known) => {
+                avatars.insert(id, known);
+            }
+            None => {
+                avatars.insert(id.clone(), None);
+                app.actions.push(Action::FetchAvatar { id, full: false });
+            }
+        }
     }
     let names_or = |id: &str, hint: Option<&str>| app.display_name_or(id, hint);
     let mention_names = |id: &str| app.mention_name(id);
@@ -8630,7 +8640,7 @@ fn inner_entries(view: &View<'_>, message: &Message) -> Vec<InnerEntry> {
                 enabled: true,
                 hint: None,
             });
-            if !view.contacts.contains_key(&id) {
+            if !contact_is_saved(view.contacts, &id) {
                 let (first, last) =
                     crate::util::editor_names(&contact.name, contact.first_name.as_deref());
                 entries.push(InnerEntry {
@@ -8992,6 +9002,19 @@ fn vcard_tel_account(property: &str, value: &str) -> Option<String> {
         .filter(|account| account.len() >= 7)
 }
 
+/// Whether the contacts book already has this person saved, in the
+/// sense `App::is_saved_contact` reads it: a record with a full name.
+/// A profile-only record (a name the person sent with, no full name)
+/// is not saved yet, so **Add** stays offered for it.
+fn contact_is_saved(contacts: &HashMap<String, crate::model::Contact>, id: &str) -> bool {
+    contacts.get(id).is_some_and(|contact| {
+        contact
+            .full_name
+            .as_deref()
+            .is_some_and(|name| !name.is_empty())
+    })
+}
+
 /// The number a contact card shows under its name: the WhatsApp account that
 /// **Chat** and **Add** act on when there is one, even where the card's own
 /// telephone number differs, so the name cannot stand in for someone else.
@@ -9132,7 +9155,7 @@ fn shared_contact_buttons(
                 dismiss_dialog: true,
             });
         }
-        if !view.contacts.contains_key(&id)
+        if !contact_is_saved(view.contacts, &id)
             && theme::pill_button(
                 ui,
                 &palette,
@@ -13596,6 +13619,44 @@ END:VCARD"
             .len(),
             1
         );
+    }
+
+    /// **Add** stays offered until a full name is saved: a profile-only
+    /// record (no full name yet) does not count as saved.
+    #[test]
+    fn only_a_named_contact_counts_as_saved() {
+        let contact = |full_name: Option<&str>, saved: bool| crate::model::Contact {
+            id: "15550002222@s.whatsapp.net".into(),
+            full_name: full_name.map(str::to_owned),
+            first_name: None,
+            push_name: Some("Sender name".into()),
+            saved,
+        };
+        let book = |record: Option<crate::model::Contact>| {
+            let mut contacts = HashMap::new();
+            if let Some(record) = record {
+                contacts.insert(record.id.clone(), record);
+            }
+            contacts
+        };
+        let id = "15550002222@s.whatsapp.net";
+        assert!(!contact_is_saved(&book(None), id), "not in the book");
+        assert!(
+            !contact_is_saved(&book(Some(contact(None, false))), id),
+            "profile-only is not saved"
+        );
+        assert!(
+            !contact_is_saved(&book(Some(contact(Some(""), false))), id),
+            "an empty full name is not saved"
+        );
+        assert!(
+            contact_is_saved(&book(Some(contact(Some("Bob Smith"), false))), id),
+            "a full name counts, as App::is_saved_contact reads it"
+        );
+        assert!(contact_is_saved(
+            &book(Some(contact(Some("Bob Smith"), true))),
+            id
+        ));
     }
 
     /// Every person a shared-contacts card names is reachable from the
