@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::num::NonZero;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -383,12 +383,25 @@ impl Player {
             samples,
             factor: 1.0,
             base: Duration::ZERO,
-            paused: false,
+            // Playing only once `restart` has a sound device: a device that
+            // fails to open leaves the clip paused, to try again on Play.
+            paused: true,
             done: false,
         });
         self.restart(start)?;
         self.ensure_stretch();
         Ok(())
+    }
+
+    /// Pauses the clip that is playing, and drops one still decoding, which
+    /// would otherwise start playing once it is ready.
+    pub fn hold(&mut self) -> Result<(), String> {
+        self.decoding = None;
+        if self.is_playing() {
+            self.toggle_current()
+        } else {
+            Ok(())
+        }
     }
 
     /// Whether the clip of `message` is in the player, playing, paused or
@@ -697,13 +710,17 @@ struct Live {
     /// anything said before then is not recorded, so the take's time and its
     /// light wait for them.
     began: std::sync::OnceLock<Instant>,
-    /// Set while the take is paused: audio that arrives is dropped.
-    paused: AtomicBool,
+    /// Even while recording and odd while paused, moving on at every pause
+    /// and resume, so audio and the take so far tell which pause they belong
+    /// to. Shared with the thread that reads the microphone, which tags each
+    /// block with it as it is read.
+    phase: Arc<AtomicU64>,
     /// When the current pause began and how long earlier pauses lasted, so
     /// the take's time counts only what was recorded.
     pauses: Mutex<Pauses>,
     /// The take so far as mono 48 kHz samples, published once a pause takes
-    /// effect so it can be listened to; cleared on resume.
+    /// effect so it can be listened to; cleared on resume, under this lock
+    /// with [`Live::phase`] moving on.
     so_far: Mutex<Option<Arc<Vec<f32>>>>,
     /// The microphone's channel count and sample rate, once it is open.
     format: std::sync::OnceLock<(u16, u32)>,
@@ -734,21 +751,39 @@ impl Live {
         let _ = self.began.set(Instant::now());
     }
 
+    fn phase(&self) -> u64 {
+        self.phase.load(Ordering::Relaxed)
+    }
+
     fn is_paused(&self) -> bool {
-        self.paused.load(Ordering::Relaxed)
+        paused(self.phase())
     }
 
     /// Publishes `heard`, interleaved in the microphone's format, as the
-    /// take so far.
-    fn publish(&self, heard: &[f32]) {
+    /// take so far of the pause `phase`, unless that pause has already
+    /// ended: converting a long take takes a while, and a resume meanwhile
+    /// makes this copy out of date.
+    fn publish(&self, heard: &[f32], phase: u64) {
         let (channels, rate) = self.format.get().copied().unwrap_or((1, voice::RATE));
         let mono = voice::mono_at_rate(heard, channels, rate);
-        *self.so_far.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(mono));
+        let mut so_far = self.so_far.lock().unwrap_or_else(|p| p.into_inner());
+        if self.phase() == phase {
+            *so_far = Some(Arc::new(mono));
+        }
     }
 
-    fn forget_so_far(&self) {
-        *self.so_far.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    /// Ends the pause: forgets the take so far and moves the phase on under
+    /// one lock, so a copy still being made for this pause is not published.
+    fn resume(&self) {
+        let mut so_far = self.so_far.lock().unwrap_or_else(|p| p.into_inner());
+        *so_far = None;
+        self.phase.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+/// Whether a [`Live::phase`] is a pause.
+fn paused(phase: u64) -> bool {
+    phase % 2 == 1
 }
 
 /// What [`Player`] calls the paused take it plays back.
@@ -863,7 +898,7 @@ impl Recorder {
             .so_far
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(take));
-        recorder.live.paused.store(true, Ordering::Relaxed);
+        recorder.live.phase.store(1, Ordering::Relaxed);
         *recorder
             .live
             .pauses
@@ -911,7 +946,7 @@ impl Recorder {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .since = Some(Instant::now());
-        self.live.paused.store(true, Ordering::Relaxed);
+        self.live.phase.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Records again after a pause, stopping any playback of the take.
@@ -920,14 +955,13 @@ impl Recorder {
             return;
         }
         self.playback = None;
-        self.live.forget_so_far();
         {
             let mut pauses = self.live.pauses.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(since) = pauses.since.take() {
                 pauses.total += since.elapsed();
             }
         }
-        self.live.paused.store(false, Ordering::Relaxed);
+        self.live.resume();
     }
 
     pub fn is_paused(&self) -> bool {
@@ -1075,18 +1109,18 @@ impl Drop for Recorder {
 fn rehearse(stop: &AtomicBool, live: &Live, wake: &dyn Fn()) -> Result<Vec<f32>, String> {
     live.begin();
     let mut samples = Vec::new();
-    let mut published = false;
+    let mut published = None;
     while !stop.load(Ordering::Relaxed) {
-        if live.is_paused() {
-            if !published {
-                live.publish(&samples);
-                published = true;
+        let phase = live.phase();
+        if paused(phase) {
+            if published != Some(phase) {
+                live.publish(&samples, phase);
+                published = Some(phase);
                 wake();
             }
             std::thread::sleep(POLL_MICROPHONE);
             continue;
         }
-        published = false;
         let start = samples.len();
         samples.extend(rehearsal_segment(start));
         let peak = samples[start..]
@@ -1139,6 +1173,7 @@ fn record_from<M: Iterator<Item = f32>>(
     let (samples_tx, samples) = mpsc::channel();
     {
         let done = Arc::clone(&done);
+        let phase = Arc::clone(&live.phase);
         std::thread::Builder::new()
             .name("voice-microphone".to_owned())
             .spawn(move || {
@@ -1152,7 +1187,7 @@ fn record_from<M: Iterator<Item = f32>>(
                 let _ = opened_tx.send(Ok((channels, rate)));
                 // 10 ms blocks: a stop drops at most the block still being read.
                 let block = (chunk_len(channels, rate) / 5).max(1);
-                read_microphone(&mut microphone, block, &done, &samples_tx);
+                read_microphone(&mut microphone, block, &done, &phase, &samples_tx);
             })
             .map_err(|error| format!("Could not start recording: {error}"))?;
     }
@@ -1195,20 +1230,36 @@ const STALLED_MICROPHONE: Duration = Duration::from_secs(1);
 /// How often a wait for the microphone looks at the stop and stall limits.
 const POLL_MICROPHONE: Duration = Duration::from_millis(10);
 
-/// Sends the microphone's samples in blocks of up to `block` until `done` or
-/// until nobody is listening. Empty reads are waited out, not taken for the
-/// end of the device (see [`STALLED_MICROPHONE`]).
+/// Samples as the microphone delivered them, with the take's
+/// [`Live::phase`] when they were read: a block heard during a pause stays
+/// out of the take even if it is collected after the resume.
+struct Block {
+    samples: Vec<f32>,
+    phase: u64,
+}
+
+/// Sends the microphone's samples in blocks of up to `block`, tagged with
+/// `phase`, until `done` or until nobody is listening. Empty reads are
+/// waited out, not taken for the end of the device (see
+/// [`STALLED_MICROPHONE`]).
 fn read_microphone(
     microphone: &mut impl Iterator<Item = f32>,
     block: usize,
     done: &AtomicBool,
-    samples: &mpsc::Sender<Vec<f32>>,
+    phase: &AtomicU64,
+    samples: &mpsc::Sender<Block>,
 ) {
     while !done.load(Ordering::Relaxed) {
         let read: Vec<f32> = microphone.by_ref().take(block).collect();
         if read.is_empty() {
             std::thread::sleep(POLL_MICROPHONE);
-        } else if samples.send(read).is_err() {
+            continue;
+        }
+        let block = Block {
+            samples: read,
+            phase: phase.load(Ordering::Relaxed),
+        };
+        if samples.send(block).is_err() {
             return;
         }
     }
@@ -1219,7 +1270,7 @@ fn read_microphone(
 /// left to `stop`: a device can be slow to start. Sets `done` for the reader
 /// and keeps what had already arrived.
 fn capture(
-    samples: &mpsc::Receiver<Vec<f32>>,
+    samples: &mpsc::Receiver<Block>,
     chunk: usize,
     stalled: Duration,
     stop: &AtomicBool,
@@ -1257,13 +1308,11 @@ fn capture(
             paused_for + paused_since.map_or(Duration::ZERO, |since| since.elapsed()),
         )
     };
+    // The pause whose take so far was last published.
+    let mut published = None;
     while !stop.load(Ordering::Relaxed) && recorded(paused_since, paused_for) < LONGEST_RECORDING {
         match (live.is_paused(), paused_since) {
-            (true, None) => {
-                paused_since = Some(Instant::now());
-                live.publish(&heard);
-                wake();
-            }
+            (true, None) => paused_since = Some(Instant::now()),
             (false, Some(since)) => {
                 paused_for += since.elapsed();
                 paused_since = None;
@@ -1275,8 +1324,14 @@ fn capture(
                 last_sample = Some(Instant::now());
                 // While paused the microphone is still read, so it neither
                 // backs up nor looks stalled, but what it hears is dropped.
-                if paused_since.is_none() {
-                    take(&mut heard, block);
+                // The first block of a pause comes after everything heard
+                // before it, so the take so far is complete then.
+                if !paused(block.phase) {
+                    take(&mut heard, block.samples);
+                } else if published != Some(block.phase) {
+                    live.publish(&heard, block.phase);
+                    published = Some(block.phase);
+                    wake();
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -1289,9 +1344,9 @@ fn capture(
         }
     }
     done.store(true, Ordering::Relaxed);
-    if !live.is_paused() {
-        for block in samples.try_iter() {
-            take(&mut heard, block);
+    for block in samples.try_iter() {
+        if !paused(block.phase) {
+            take(&mut heard, block.samples);
         }
     }
     heard
@@ -1389,9 +1444,9 @@ mod tests {
             stop_at_end: Some(&done),
         };
         let (samples, read) = mpsc::channel();
-        read_microphone(&mut microphone, 2, &done, &samples);
+        read_microphone(&mut microphone, 2, &done, &AtomicU64::new(0), &samples);
         drop(samples);
-        let blocks: Vec<Vec<f32>> = read.iter().collect();
+        let blocks: Vec<Vec<f32>> = read.iter().map(|block| block.samples).collect();
         assert_eq!(blocks, [vec![0.1, 0.2], vec![0.3, 0.4]]);
     }
 
@@ -1399,8 +1454,8 @@ mod tests {
     fn a_microphone_that_goes_silent_ends_the_recording() {
         let stop = AtomicBool::new(false);
         let (samples, read) = mpsc::channel();
-        samples.send(vec![0.1, 0.2, 0.3]).unwrap();
-        samples.send(vec![0.4]).unwrap();
+        samples.send(block(vec![0.1, 0.2, 0.3])).unwrap();
+        samples.send(block(vec![0.4])).unwrap();
         let levels = Live::default();
         let started = Instant::now();
         let heard = capture(
@@ -1427,8 +1482,8 @@ mod tests {
     fn stopping_keeps_audio_that_has_already_arrived() {
         let stop = AtomicBool::new(true);
         let (samples, read) = mpsc::channel();
-        samples.send(vec![0.1, 0.2]).unwrap();
-        samples.send(vec![0.3, 0.4, 0.5]).unwrap();
+        samples.send(block(vec![0.1, 0.2])).unwrap();
+        samples.send(block(vec![0.3, 0.4, 0.5])).unwrap();
         let levels = Live::default();
         let heard = capture(
             &read,
@@ -1453,7 +1508,7 @@ mod tests {
         // to wake: the take's time starts with its first samples, not when
         // the device was asked for them.
         let stop = AtomicBool::new(true);
-        let (samples, read) = mpsc::channel::<Vec<f32>>();
+        let (samples, read) = mpsc::channel::<Block>();
         let live = Live::default();
         capture(
             &read,
@@ -1465,7 +1520,7 @@ mod tests {
             &|| {},
         );
         assert!(live.began.get().is_none(), "nothing has arrived yet");
-        samples.send(vec![0.1, 0.2]).unwrap();
+        samples.send(block(vec![0.1, 0.2])).unwrap();
         capture(
             &read,
             2,
@@ -1476,6 +1531,92 @@ mod tests {
             &|| {},
         );
         assert!(live.began.get().is_some());
+    }
+
+    #[test]
+    fn holding_the_player_drops_a_clip_still_decoding() {
+        // Decoded later, it would start over the sound that asked for quiet.
+        let mut player = Player::new(Waker::default());
+        let slot: Decoded = Arc::default();
+        player.decoding = Some(Decoding {
+            message: "voice".into(),
+            start: 0.0,
+            slot: Arc::clone(&slot),
+        });
+        assert!(player.is_playing());
+        player.hold().unwrap();
+        assert!(!player.is_playing());
+        *slot.lock().unwrap() = Some(Ok(vec![0.1; 4_800]));
+        player.poll().unwrap();
+        assert!(!player.is_playing(), "the finished decode does not play");
+        assert_eq!(player.status("voice").state, State::Idle);
+    }
+
+    #[test]
+    fn holding_the_player_leaves_a_paused_clip_paused() {
+        let mut player = Player::new(Waker::default());
+        player.hold_paused("voice");
+        player.hold().unwrap();
+        assert_eq!(player.status("voice").state, State::Paused);
+    }
+
+    /// Samples the microphone delivered while recording.
+    fn block(samples: Vec<f32>) -> Block {
+        Block { samples, phase: 0 }
+    }
+
+    #[test]
+    fn audio_heard_during_a_pause_stays_out_when_collected_after_the_resume() {
+        // The capture thread fell behind: the paused block is still queued
+        // when the reader resumes.
+        let stop = AtomicBool::new(false);
+        let live = Live::default();
+        live.phase.store(2, Ordering::Relaxed);
+        let (samples, read) = mpsc::channel();
+        for (samples_heard, phase) in [
+            (vec![0.1, 0.2], 0),
+            (vec![0.9, 0.9], 1),
+            (vec![0.3, 0.4], 2),
+        ] {
+            samples
+                .send(Block {
+                    samples: samples_heard,
+                    phase,
+                })
+                .unwrap();
+        }
+        let heard = capture(
+            &read,
+            2,
+            Duration::from_millis(30),
+            &stop,
+            &AtomicBool::new(false),
+            &live,
+            &|| {},
+        );
+        assert_eq!(heard, [0.1, 0.2, 0.3, 0.4], "the paused audio is not kept");
+        assert!(
+            live.so_far.lock().unwrap().is_none(),
+            "the pause had ended, so its take so far is not published"
+        );
+        drop(samples);
+    }
+
+    #[test]
+    fn a_take_so_far_from_an_earlier_pause_is_not_published() {
+        let mut recorder = Recorder::rehearsal();
+        recorder.pause();
+        let earlier = recorder.live.phase();
+        recorder.resume();
+        recorder.live.publish(&[0.1, 0.2], earlier);
+        assert!(recorder.so_far().is_none(), "not after the resume");
+        recorder.pause();
+        recorder.live.publish(&[0.1, 0.2], earlier);
+        assert!(recorder.so_far().is_none(), "nor during the next pause");
+        recorder
+            .live
+            .publish(&[0.1, 0.2, 0.3], recorder.live.phase());
+        assert_eq!(recorder.so_far().map(|take| take.len()), Some(3));
     }
 
     /// Waits up to a second for `ready`.
@@ -1511,20 +1652,28 @@ mod tests {
             })
         };
         let levels = || live.levels.lock().unwrap().len();
-        samples.send(vec![0.1, 0.2]).unwrap();
+        samples.send(block(vec![0.1, 0.2])).unwrap();
         assert!(wait_for(|| levels() == 1));
-        live.paused.store(true, Ordering::Relaxed);
+        live.phase.store(1, Ordering::Relaxed);
+        samples
+            .send(Block {
+                samples: vec![0.9, 0.9],
+                phase: 1,
+            })
+            .unwrap();
         assert!(wait_for(|| live.so_far.lock().unwrap().is_some()));
         assert_eq!(
             live.so_far.lock().unwrap().as_deref().map(Vec::as_slice),
             Some([0.1, 0.2].as_slice()),
             "the take so far is what was heard before the pause"
         );
-        samples.send(vec![0.9, 0.9]).unwrap();
-        std::thread::sleep(Duration::from_millis(50));
-        live.paused.store(false, Ordering::Relaxed);
-        std::thread::sleep(Duration::from_millis(30));
-        samples.send(vec![0.3, 0.4]).unwrap();
+        live.resume();
+        samples
+            .send(Block {
+                samples: vec![0.3, 0.4],
+                phase: 2,
+            })
+            .unwrap();
         assert!(wait_for(|| levels() == 2));
         stop.store(true, Ordering::Relaxed);
         let heard = capturing.join().unwrap();
@@ -1536,9 +1685,14 @@ mod tests {
     fn stopping_while_paused_drops_audio_still_arriving() {
         let stop = AtomicBool::new(true);
         let live = Live::default();
-        live.paused.store(true, Ordering::Relaxed);
+        live.phase.store(1, Ordering::Relaxed);
         let (samples, read) = mpsc::channel();
-        samples.send(vec![0.1, 0.2]).unwrap();
+        samples
+            .send(Block {
+                samples: vec![0.1, 0.2],
+                phase: 1,
+            })
+            .unwrap();
         let heard = capture(
             &read,
             2,
