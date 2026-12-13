@@ -2257,6 +2257,60 @@ fn info_sample(app: &mut App, chat: &str, view: InfoView) {
     ));
 }
 
+/// The made-up members [`large_group_sample`] adds, as many as it takes to
+/// give the group 114.
+const LARGE_GROUP: usize = 114;
+
+/// Fills `group` up to [`LARGE_GROUP`] members, named contacts all, and
+/// gives it a description longer than the overview shows at first.
+fn large_group_sample(app: &mut App, group: &str) {
+    const FIRST: [&str; 12] = [
+        "Anna", "Ben", "Clara", "David", "Elif", "Felix", "Greta", "Hugo", "Ines", "Jakob", "Lena",
+        "Malik",
+    ];
+    const LAST: [&str; 10] = [
+        "Albrecht", "Brandt", "Costa", "Demir", "Engel", "Fischer", "Günther", "Hoffmann",
+        "Ivanova", "Jansen",
+    ];
+    let Some(index) = app.chats.iter().position(|chat| chat.id == group) else {
+        return;
+    };
+    let mut extra = 0;
+    while app.chats[index].participants.len() < LARGE_GROUP {
+        let id = format!("49152{extra:07}@s.whatsapp.net");
+        let name = format!(
+            "{} {}",
+            FIRST[extra % FIRST.len()],
+            LAST[(extra / FIRST.len()) % LAST.len()]
+        );
+        app.contacts.insert(
+            id.clone(),
+            Contact {
+                id: id.clone(),
+                full_name: Some(name),
+                first_name: None,
+                push_name: None,
+                saved: true,
+            },
+        );
+        app.chats[index].participants.push(id);
+        extra += 1;
+    }
+    app.chats[index].group_description = Some(
+        [
+            "Everything for the family in one place 🏡",
+            "Birthdays, holidays and who brings what to Sunday lunch.",
+            "Please keep it friendly: no forwarded chain letters.",
+            "Photos from trips go in the shared album, not here.",
+            "Grandma's recipes are pinned at the top of the chat.",
+            "Summer trip: we leave on the first Saturday of August.",
+            "Ask Mira for the holiday house's door code.",
+            "Muted on weekdays? Then check in on Sundays.",
+        ]
+        .join("\n"),
+    );
+}
+
 /// Three local labels worn by some of the sample chats.
 fn labels_sample(app: &mut App) {
     let label = |id: &str, name: &str, color_hex: &str, created_at| crate::model::Label {
@@ -3433,6 +3487,18 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     }
                     _ => {}
                 }
+            }
+            "group-info-large" | "group-members" => {
+                // Family grown to 114 members, with a long description: the
+                // overview's first members and View all, or every member.
+                large_group_sample(app, FAMILY);
+                app.open_chat = Some(FAMILY.to_owned());
+                let view = if part == "group-members" {
+                    InfoView::Members
+                } else {
+                    InfoView::Overview
+                };
+                info_sample(app, FAMILY, view);
             }
             "group-info"
             | "group-info-rename"
@@ -10614,6 +10680,8 @@ mod tests {
             "group-info-rename",
             "group-info-locked",
             "group-info-saving",
+            "group-info-large",
+            "group-members",
             "group-admin",
             "group-admin-menu",
             "group-permissions",
@@ -13310,13 +13378,13 @@ mod tests {
                         if description == Some(long.as_str()) {
                             assert!(
                                 text.galley.text().contains("line 39"),
-                                "all lines remain available to scroll"
+                                "every line stays laid out for Read more and copying"
                             );
                             assert!(text.galley.rows.len() >= 40);
                         }
                         assert!(
-                            clipped.clip_rect.height() <= 121.0,
-                            "description scroll area stays bounded"
+                            clipped.clip_rect.height() <= 6.0 * 24.0,
+                            "a long description shows six lines at first"
                         );
                         assert!(
                             clipped.clip_rect.min.y >= 0.0 && clipped.clip_rect.max.y <= height
@@ -13325,6 +13393,344 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// One frame of a `width` by `height` window with `events`, returning
+    /// what it drew.
+    fn info_frame(
+        app: &mut App,
+        ctx: &egui::Context,
+        (width, height): (f32, f32),
+        events: Vec<egui::Event>,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, height),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                app.background_frame(ui.ctx());
+                app.frame_ui(ui);
+            },
+        );
+        output.textures_delta.clear();
+        output.shapes
+    }
+
+    /// A click at `at`, then a frame to apply what it asked for.
+    fn info_click(app: &mut App, ctx: &egui::Context, size: (f32, f32), at: egui::Pos2) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        info_frame(
+            app,
+            ctx,
+            size,
+            vec![egui::Event::PointerMoved(at), button(true)],
+        );
+        info_frame(app, ctx, size, vec![button(false)]);
+        info_frame(app, ctx, size, Vec::new());
+    }
+
+    /// A big group lists its first ten members in the panel's own scroll, a
+    /// full row each rather than a strip of two, and View all opens the
+    /// Members page, which lists everyone and searches them.
+    #[test]
+    fn a_big_groups_members_list_ten_and_view_all_opens_every_member() {
+        use crate::ui::info::{member_matches_id, member_row_id, view_members_id};
+        for size in [(1280.0, 800.0), (900.0, 600.0)] {
+            let mut app = app();
+            apply_flags(&mut app, Some("group-info-large"));
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            for _ in 0..3 {
+                info_frame(&mut app, &ctx, size, Vec::new());
+            }
+            let members = app
+                .chat(FAMILY)
+                .map(|chat| app.participant_list(chat))
+                .unwrap();
+            assert_eq!(members.len(), LARGE_GROUP);
+            let rect = |id| ctx.data(|data| data.get_temp::<egui::Rect>(id));
+            let rows: Vec<egui::Rect> = members[..10]
+                .iter()
+                .map(|(member, _)| rect(member_row_id(member)).expect("an inline member"))
+                .collect();
+            assert!(
+                members[10..]
+                    .iter()
+                    .all(|(member, _)| rect(member_row_id(member)).is_none()),
+                "{size:?}: only ten members inline"
+            );
+            for row in &rows {
+                assert_eq!(row.height(), 30.0, "{size:?}: a full row each");
+            }
+            let mut view_all = rect(view_members_id()).expect("View all");
+            assert!(
+                view_all.top() >= rows[9].bottom(),
+                "{size:?}: after the rows"
+            );
+            // The panel scrolls on to View all, and a click opens the page.
+            for _ in 0..20 {
+                if view_all.bottom() <= size.1 {
+                    break;
+                }
+                info_frame(
+                    &mut app,
+                    &ctx,
+                    size,
+                    vec![
+                        egui::Event::PointerMoved(
+                            view_all
+                                .center()
+                                .clamp(egui::Pos2::ZERO, egui::pos2(size.0 - 1.0, size.1 - 40.0)),
+                        ),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: egui::vec2(0.0, -200.0),
+                            phase: egui::TouchPhase::Move,
+                            modifiers: egui::Modifiers::NONE,
+                            source: egui::MouseWheelSource::Unknown,
+                        },
+                    ],
+                );
+                info_frame(&mut app, &ctx, size, Vec::new());
+                view_all = rect(view_members_id()).unwrap();
+            }
+            let shapes = info_frame(&mut app, &ctx, size, Vec::new());
+            assert!(
+                drawn_text(&shapes)
+                    .iter()
+                    .any(|text| text == "View all (104 more)"),
+                "{size:?}: View all says how many more"
+            );
+            info_click(&mut app, &ctx, size, view_all.center());
+            assert_eq!(
+                app.info.as_ref().map(|info| info.view),
+                Some(InfoView::Members),
+                "{size:?}: View all opens the page"
+            );
+            info_frame(&mut app, &ctx, size, Vec::new());
+            let listed = |ctx: &egui::Context| {
+                ctx.data(|data| data.get_temp::<usize>(member_matches_id()))
+                    .unwrap()
+            };
+            assert_eq!(listed(&ctx), LARGE_GROUP, "{size:?}: everyone");
+        }
+    }
+
+    /// The Members page searches names without regard to case or accents,
+    /// and numbers by their digits; it starts empty each time it opens.
+    #[test]
+    fn the_members_page_searches_names_and_numbers() {
+        use crate::ui::info::member_matches_id;
+        let size = (1280.0, 800.0);
+        let mut app = app();
+        apply_flags(&mut app, Some("group-members"));
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let members = app
+            .chat(FAMILY)
+            .map(|chat| app.participant_list(chat))
+            .unwrap();
+        let count = |app: &mut App, query: &str| {
+            app.info_member_search = query.to_owned();
+            info_frame(app, &ctx, size, Vec::new());
+            info_frame(app, &ctx, size, Vec::new());
+            ctx.data(|data| data.get_temp::<usize>(member_matches_id()))
+                .unwrap()
+        };
+        let named = |part: &str| {
+            members
+                .iter()
+                .filter(|(_, name)| name.contains(part))
+                .count()
+        };
+        assert_eq!(count(&mut app, ""), LARGE_GROUP);
+        assert!(named("Günther") > 0);
+        assert_eq!(count(&mut app, "GUNTHER"), named("Günther"));
+        assert_eq!(count(&mut app, "anna"), named("Anna"));
+        assert_eq!(count(&mut app, "+49 152 000 000"), 10, "a number's digits");
+        assert_eq!(count(&mut app, "nobody by this name"), 0);
+        // Back, and in again: the search starts over.
+        for view in [InfoView::Overview, InfoView::Members] {
+            app.actions.push(crate::model::Action::ShowInfo(view));
+            info_frame(&mut app, &ctx, size, Vec::new());
+        }
+        assert!(app.info_member_search.is_empty());
+        // A group we left has no members page.
+        if let Some(chat) = app.chats.iter_mut().find(|chat| chat.id == FAMILY) {
+            chat.left = true;
+        }
+        info_frame(&mut app, &ctx, size, Vec::new());
+        assert_eq!(
+            app.info.as_ref().map(|info| info.view),
+            Some(InfoView::Overview)
+        );
+    }
+
+    /// A long description shows its first six lines and Read more, which
+    /// opens the rest in place; a short one shows in full without it.
+    #[test]
+    fn a_long_group_description_reads_more_in_place() {
+        use crate::ui::info::read_more_id;
+        fn description(shapes: &[egui::epaint::ClippedShape]) -> Option<(egui::Rect, usize)> {
+            fn find(shape: &egui::Shape) -> Option<&egui::epaint::TextShape> {
+                match shape {
+                    egui::Shape::Text(text)
+                        if text.galley.text().starts_with("Everything for the family") =>
+                    {
+                        Some(text)
+                    }
+                    egui::Shape::Vec(shapes) => shapes.iter().find_map(find),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|clipped| {
+                find(&clipped.shape).map(|text| (clipped.clip_rect, text.galley.rows.len()))
+            })
+        }
+        let size = (1280.0, 800.0);
+        let mut app = app();
+        apply_flags(&mut app, Some("group-info-large"));
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            shapes = info_frame(&mut app, &ctx, size, Vec::new());
+        }
+        let (clip, rows) = description(&shapes).expect("the description");
+        assert!(rows > 6, "the sample runs past six lines");
+        let line = clip.height() / 6.0;
+        assert!(
+            (14.0..=24.0).contains(&line),
+            "six lines show: {}",
+            clip.height()
+        );
+        let more = ctx
+            .data(|data| data.get_temp::<egui::Rect>(read_more_id()))
+            .expect("Read more");
+        assert!(more.top() >= clip.bottom() - 1.0, "under the six lines");
+        info_click(&mut app, &ctx, size, more.center());
+        assert!(app.info_expanded.description);
+        ctx.data_mut(|data| data.remove::<egui::Rect>(read_more_id()));
+        let shapes = info_frame(&mut app, &ctx, size, Vec::new());
+        let (clip, rows) = description(&shapes).expect("the description");
+        assert!(
+            clip.height() >= line * rows as f32 - 1.0,
+            "every line shows"
+        );
+        assert!(
+            ctx.data(|data| data.get_temp::<egui::Rect>(read_more_id()))
+                .is_none(),
+            "no Read more once open"
+        );
+        // Another chat's panel starts short again.
+        app.actions
+            .push(crate::model::Action::OpenInfo(SAMPLES[1].id.to_owned()));
+        info_frame(&mut app, &ctx, size, Vec::new());
+        assert!(!app.info_expanded.description);
+
+        // A short description has no Read more.
+        let mut app = self::app();
+        apply_flags(&mut app, Some("group-info"));
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        for _ in 0..3 {
+            info_frame(&mut app, &ctx, size, Vec::new());
+        }
+        assert!(
+            ctx.data(|data| data.get_temp::<egui::Rect>(read_more_id()))
+                .is_none()
+        );
+    }
+
+    /// A person's groups in common list five, then View all, which shows the
+    /// rest in the panel rather than in a scroll of their own.
+    #[test]
+    fn groups_in_common_show_five_and_view_all_shows_the_rest() {
+        use crate::ui::info::view_common_groups_id;
+        let size = (1280.0, 800.0);
+        let mut app = app();
+        // Seven more groups with Jonas and us.
+        for index in 0..7 {
+            let mut chat = Chat::new(
+                format!("12036300000000000{index}@g.us"),
+                format!("Common group {index}"),
+            );
+            chat.participants = vec![JONAS.to_owned(), ME.to_owned()];
+            app.chats.push(chat);
+        }
+        app.open_chat = Some(JONAS.to_owned());
+        info_sample(&mut app, JONAS, InfoView::Overview);
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        // The panel's rows, not the chat list's.
+        let groups = |shapes: &[egui::epaint::ClippedShape]| {
+            fn find(shape: &egui::Shape, out: &mut usize) {
+                match shape {
+                    egui::Shape::Text(text)
+                        if text.galley.text().starts_with("Common group") && text.pos.x > 800.0 =>
+                    {
+                        *out += 1
+                    }
+                    egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| find(shape, out)),
+                    _ => {}
+                }
+            }
+            let mut count = 0;
+            for shape in shapes {
+                find(&shape.shape, &mut count);
+            }
+            count
+        };
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            shapes = info_frame(&mut app, &ctx, size, Vec::new());
+        }
+        let total = drawn_text(&shapes)
+            .into_iter()
+            .find_map(|text| {
+                text.strip_suffix(" groups in common")
+                    .and_then(|count| count.parse::<usize>().ok())
+            })
+            .expect("the heading");
+        assert!(total > 5, "{total}");
+        assert_eq!(groups(&shapes), 5);
+        let more = format!("View all ({} more)", total - 5);
+        assert!(drawn_text(&shapes).contains(&more), "{more}");
+        let view_all = ctx
+            .data(|data| data.get_temp::<egui::Rect>(view_common_groups_id()))
+            .unwrap();
+        assert!(view_all.bottom() <= size.1, "in view without scrolling");
+        info_click(&mut app, &ctx, size, view_all.center());
+        assert!(app.info_expanded.common_groups);
+        let shapes = info_frame(&mut app, &ctx, size, Vec::new());
+        assert!(!drawn_text(&shapes).contains(&more));
+        assert_eq!(groups(&shapes), 7, "every group shows");
+    }
+
+    /// The text of every shape drawn.
+    fn drawn_text(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for shape in shapes {
+            texts(&shape.shape, &mut out);
+        }
+        out
     }
 
     #[test]

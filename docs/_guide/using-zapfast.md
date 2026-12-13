@@ -953,6 +953,10 @@ pencil beside its name and click its photo to change it. Clicking a
 `chat.whatsapp.com` invite link shows the group and joins it without leaving
 ZapFast.
 
+A group's details list its first ten members; when it has more, **View all**
+opens a page with every member and a search by name or number. Click a
+member to see their details.
+
 The details of a group you run (as one of its admins) also let you manage it,
 as WhatsApp's own apps do:
 
@@ -992,11 +996,13 @@ returns to the chat. A locked
 chat's media is listed only while the locked folder is open.
 
 A person's details also list the groups you are both in, under a heading
-such as **3 groups in common**: click one to open it. Groups you left and
-locked chats are not listed.
+such as **3 groups in common**: click one to open it. The first five show
+at first, and **View all** shows the rest. Groups you left and locked chats
+are not listed.
 
 **Development builds** also show a group's description in the panel. You can
-select and copy its text, and a long description scrolls. To change the
+select and copy its text, and a long description shows its first six lines
+and **Read more** for the rest. To change the
 description, use your phone.
 
 ## Links
