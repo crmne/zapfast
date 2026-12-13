@@ -599,6 +599,11 @@ mod tests {
             gettext(Locale::Italian, "Type a message"),
             "Scrivi un messaggio"
         );
+        // The empty-chat prompt was English in Italian until #1432.
+        assert_eq!(
+            gettext(Locale::Italian, "Select a chat on the left."),
+            "Seleziona una delle chat a sinistra."
+        );
         assert_eq!(gettext(Locale::Russian, "Today"), "Сегодня");
     }
 
