@@ -7,6 +7,10 @@ pub(crate) fn capitalize_message(mut text: String, enabled: bool) -> String {
     let opening = |c: char| c.is_whitespace() || "¿¡(\"'«“‘".contains(c);
     let start =
         crate::markup::opening_text(text.trim_start_matches(opening)).trim_start_matches(opening);
+    let offset = text.len() - start.len();
+    if text[..offset].contains('"') && quoted_address(start) {
+        return text;
+    }
     let word = start
         .split_whitespace()
         .next()
@@ -15,16 +19,31 @@ pub(crate) fn capitalize_message(mut text: String, enabled: bool) -> String {
     let is_uri = word
         .split_once(':')
         .is_some_and(|(_, body)| !body.is_empty() && reqwest::Url::parse(word).is_ok());
-    if let Some(first) = word.chars().next()
+    let prefix = word.split([',', ';']).next().unwrap_or_default();
+    if let Some(first) = prefix.chars().next()
         && first.is_lowercase()
+        && !prefix.contains('@')
         && !is_uri
-        && !crate::markup::starts_with_link(word)
+        && !crate::markup::starts_with_link(prefix)
     {
-        let offset = text.len() - start.len();
         let initial = offset..offset + first.len_utf8();
         text.replace_range(initial, &first.to_uppercase().to_string());
     }
     text
+}
+
+/// In a quoted local part, only an unescaped closing quote followed by @ matters.
+fn quoted_address(start: &str) -> bool {
+    let mut chars = start.chars().take_while(|&c| c != '\n');
+    while let Some(c) = chars.next() {
+        if c == '"' {
+            return chars.next() == Some('@');
+        }
+        if c == '\\' {
+            chars.next();
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -39,6 +58,8 @@ fn capitalize_message_examples() {
         ("~hola~", "~Hola~"),
         ("*_¿cómo estás?_*", "*_¿Cómo estás?_*"),
         ("¿*hola*?", "¿*Hola*?"),
+        (r#""hola, Ana""#, r#""Hola, Ana""#),
+        (r#""hola",@ana"#, r#""Hola",@ana"#),
         ("hello,@ana", "Hello,@ana"),
         ("hola,@ana.es", "Hola,@ana.es"),
         ("hola,@ana y Luis", "Hola,@ana y Luis"),
@@ -73,6 +94,11 @@ fn capitalize_message_examples() {
         "¿¡",
         "https://example.org/a",
         "example.org/path",
+        r#""a,b"@example.org"#,
+        r#""a b"@example.org"#,
+        r#""a\",b"@example.org"#,
+        "usuario@equipo",
+        "data:,hello",
         "ana@example.org",
         "o'connor@example.org",
         "ana@example.rs",

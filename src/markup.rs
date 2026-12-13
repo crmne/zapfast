@@ -305,16 +305,8 @@ pub(crate) fn opening_text(text: &str) -> &str {
     })
 }
 
-/// Check the whole address before display tokenization splits apostrophes.
-/// File extensions excluded from bare web links can be valid email suffixes.
+/// Includes email addresses, unlike the web links used for previews.
 pub(crate) fn starts_with_link(word: &str) -> bool {
-    let word = word.split([',', ';']).next().unwrap_or_default();
-    if let Some((local, domain)) = word.split_once('@') {
-        let domain = domain.trim_end_matches(['.', ':', '!', '?', ')', ']', '"', '\'']);
-        if !local.is_empty() && domain_suffix(domain).is_some() {
-            return true;
-        }
-    }
     LinkScan::default().link_at(word, 0).is_some()
 }
 
@@ -1102,26 +1094,21 @@ impl Tokens {
     }
 }
 
-/// Check the label syntax separately from the display rules for bare links.
-fn domain_suffix(host: &str) -> Option<&str> {
-    let (_, suffix) = host.rsplit_once('.')?;
-    host.split('.')
-        .all(|label| {
-            !label.is_empty()
-                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-        })
-        .then_some(suffix)
-}
-
 /// Whether a token is a hostname without a scheme.
 fn is_domain(host: &str) -> bool {
     let host = host.split_once(':').map_or(host, |(name, _)| name);
-    let Some(suffix) = domain_suffix(host) else {
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() < 2 || labels.iter().any(|label| label.is_empty()) {
         return false;
-    };
-    let tld = suffix.to_ascii_lowercase();
+    }
+    if !labels.iter().all(|label| {
+        label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    }) {
+        return false;
+    }
+    let tld = labels[labels.len() - 1].to_ascii_lowercase();
     if !tld.chars().all(|c| c.is_ascii_alphabetic()) {
         return false;
     }
