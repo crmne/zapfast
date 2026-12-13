@@ -26046,15 +26046,28 @@ mod tests {
             ctx.memory_mut(|memory| {
                 memory.request_focus(crate::ui::conversation::composer_id());
             });
-            for (end, last) in [(egui::Key::Home, false), (egui::Key::End, true)] {
-                // Ctrl+Home and Ctrl+End, as a Windows or Linux keyboard
-                // sends them: egui reads `ctrl` for these keys.
-                let ctrl = egui::Modifiers {
-                    ctrl: true,
-                    command: true,
-                    ..Default::default()
+            for last in [false, true] {
+                // The platform's keys for the start and end of the text:
+                // Cmd+Up and Cmd+Down on a Mac, where egui keeps Ctrl for
+                // Emacs bindings and leaves the caret alone on Ctrl+End,
+                // Ctrl+Home and Ctrl+End elsewhere.
+                let (start, end, modifiers) = if cfg!(target_os = "macos") {
+                    let cmd = egui::Modifiers {
+                        mac_cmd: true,
+                        command: true,
+                        ..Default::default()
+                    };
+                    (egui::Key::ArrowUp, egui::Key::ArrowDown, cmd)
+                } else {
+                    let ctrl = egui::Modifiers {
+                        ctrl: true,
+                        command: true,
+                        ..Default::default()
+                    };
+                    (egui::Key::Home, egui::Key::End, ctrl)
                 };
-                frame(&mut app, vec![key(end, ctrl)]);
+                let press = key(if last { end } else { start }, modifiers);
+                frame(&mut app, vec![press]);
                 let mut shapes = Vec::new();
                 // Let the scroll to the caret settle.
                 for _ in 0..30 {
