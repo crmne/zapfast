@@ -130,6 +130,7 @@ const USER_AGENT: &str = concat!("ZapFast/", env!("CARGO_PKG_VERSION"));
 /// Page and picture together.
 const TOTAL_TIME: Duration = Duration::from_secs(5);
 const MAX_PAGE: usize = 512 * 1024;
+const MAX_YOUTUBE_PAGE: usize = 1024 * 1024;
 const MAX_IMAGE: usize = 2 * 1024 * 1024;
 pub(super) const PICTURE_LIMIT: u64 = MAX_IMAGE as u64;
 pub(super) const PICTURE_LIMIT_ERROR: &str = "Link preview exceeds the 2 MiB download limit";
@@ -637,13 +638,7 @@ async fn fetch_inner(url: String) -> Option<ComposedPreview> {
     if !is_html {
         return None;
     }
-    let base = response.url().clone();
-    let (bytes, _) = read_body(response, MAX_PAGE).await?;
-    // Parsing a large page is CPU work no timeout or abort can interrupt.
-    let meta =
-        tokio::task::spawn_blocking(move || parse_page(&String::from_utf8_lossy(&bytes), &base))
-            .await
-            .ok()?;
+    let meta = read_page(response).await?;
     if meta.title.is_none() && meta.description.is_none() && meta.image.is_none() {
         return None;
     }
@@ -663,6 +658,21 @@ async fn fetch_inner(url: String) -> Option<ComposedPreview> {
         },
         thumbnail,
     })
+}
+
+async fn read_page(response: reqwest::Response) -> Option<PageMeta> {
+    // YouTube can put Open Graph tags 850 KiB into the head. Use the final
+    // host after redirects, including those from youtu.be.
+    let base = response.url().clone();
+    let limit = match base.host_str() {
+        Some("youtube.com" | "www.youtube.com" | "m.youtube.com" | "youtu.be") => MAX_YOUTUBE_PAGE,
+        _ => MAX_PAGE,
+    };
+    let (bytes, _) = read_body(response, limit).await?;
+    // Parsing a large page is CPU work no timeout or abort can interrupt.
+    tokio::task::spawn_blocking(move || parse_page(&String::from_utf8_lossy(&bytes), &base))
+        .await
+        .ok()
 }
 
 async fn fetch_image(client: &reqwest::Client, url: &str) -> Option<Vec<u8>> {
@@ -1019,6 +1029,29 @@ mod tests {
             std::fs::write(&path, &bytes).unwrap();
             assert_eq!(valid_picture(&path), accepted);
             assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    #[tokio::test]
+    async fn only_youtube_pages_reach_late_video_metadata() {
+        use reqwest::ResponseBuilderExt as _;
+        let mut html = " ".repeat(850 * 1024);
+        html.push_str(r#"<meta property="og:title" content="Video"><meta property="og:image" content="/poster.jpg">"#);
+        html.push_str(&" ".repeat(200 * 1024));
+        html.push_str(r#"<meta property="og:description" content="Past 1 MiB">"#);
+        for host in ["www.youtube.com", "youtu.be", "youtube.com.example.org"] {
+            let response = http::Response::builder()
+                .url(reqwest::Url::parse(&format!("https://{host}/watch?v=example")).unwrap())
+                .body(html.clone())
+                .unwrap();
+            let meta = read_page(response.into()).await.unwrap();
+            if host == "youtube.com.example.org" {
+                assert_eq!(meta, PageMeta::default());
+            } else {
+                assert_eq!(meta.title.as_deref(), Some("Video"));
+                assert_eq!(meta.image, Some(format!("https://{host}/poster.jpg")));
+                assert_eq!(meta.description, None);
+            }
         }
     }
 
