@@ -1844,7 +1844,15 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                         if app.composer_tools_open {
                             app.actions.push(Action::SetComposerTools(false));
                         }
-                        app.actions.push(Action::TogglePicker(PickerTab::Emoji));
+                        // Open: the button closes it, whatever its tab.
+                        // Closed: it opens on Emoji, or on the tab used
+                        // last when Settings says so.
+                        let tab = match app.picker {
+                            Some(open) => open,
+                            None if app.settings.remember_picker_tab => app.settings.picker_tab,
+                            None => PickerTab::Emoji,
+                        };
+                        app.actions.push(Action::TogglePicker(tab));
                     }
                     // The text follows the pair as closely as the emoji
                     // follows the plus (the field's own left margin included).
