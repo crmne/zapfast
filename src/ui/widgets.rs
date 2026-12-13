@@ -1834,17 +1834,31 @@ fn dotted_chip(
         }
         let mut pos = pos2(
             rect.left() + 9.0 + dot_width,
-            rect.center().y - text.size().y / 2.0,
+            optical_top(&text, rect.center().y, 12.5),
         );
         let advance = text.size().x + gap;
         ui.painter().galley(pos, text, color);
         if let Some(number) = number {
             pos.x += advance;
-            pos.y = rect.center().y - number.size().y / 2.0;
+            pos.y = optical_top(&number, rect.center().y, 11.5);
             ui.painter().galley(pos, number, color);
         }
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Where to put one line of text of `size` points so its letters, not its
+/// line box, sit on `center_y`. A font's line box keeps room for descenders
+/// and the platform's line gap (Segoe UI's is large), so centring the box
+/// left short labels sitting low in their pills; the middle of the capital
+/// letters, about 0.35 em above the baseline, is what the eye centres.
+pub fn optical_top(galley: &egui::Galley, center_y: f32, size: f32) -> f32 {
+    let baseline = galley
+        .rows
+        .first()
+        .and_then(|row| Some(row.pos.y + row.row.glyphs.first()?.pos.y))
+        .unwrap_or(galley.size().y * 0.8);
+    center_y + 0.35 * size - baseline
 }
 
 /// What a screen reader reads for a chip that counts unread chats: its name,
