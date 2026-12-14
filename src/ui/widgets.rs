@@ -739,6 +739,13 @@ pub fn submenu<R>(
             palette.text,
         );
     }
+    let in_menu = ui
+        .stack()
+        .iter()
+        .any(|stack| matches!(stack.kind(), Some(egui::UiKind::Menu | egui::UiKind::Popup)));
+    if !in_menu {
+        return None;
+    }
     let width = submenu_width(ui, items);
     egui::containers::menu::SubMenu::new().show(ui, &response, |ui| {
         ui.set_width(width);
