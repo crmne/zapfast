@@ -773,6 +773,7 @@ fn filter_chips(app: &mut App, ui: &mut egui::Ui) {
                 // Store the chip rect for interaction tests.
                 ui.ctx()
                     .data_mut(|data| data.insert_temp(filter_chip_id(filter), chip.rect));
+                widgets::track_chip_focus("chat-filters", &chip);
                 let chip = if filter == ChatFilter::Channels {
                     let now = crate::util::now();
                     let all_muted = app
@@ -810,17 +811,7 @@ fn filter_chips(app: &mut App, ui: &mut egui::Ui) {
             ui.add_space(4.0);
         })
     });
-    // Chips cut off at the edge fade into the panel, which says the row
-    // scrolls on.
-    let hidden =
-        output.content_size.x - output.state.clamped_offset().x - output.inner_rect.width();
-    if hidden > 0.5 {
-        // A translucent sidebar would show the fade as a band; the chips
-        // are only cut there.
-        if !palette.vibrant() {
-            widgets::fade_right(ui, output.inner_rect, CHIP_FADE, palette.panel);
-        }
-    }
+    widgets::chip_scroll_controls(ui, &palette, app.locale, "chat-filters", &output, CHIP_FADE);
     labels::chip_row(app, ui, &palette);
 }
 
@@ -3519,6 +3510,357 @@ mod tests {
             all(&ctx).left() < before - 1.0,
             "a vertical wheel left the filter chips at {before}, now {}",
             all(&ctx).left()
+        );
+    }
+
+    #[test]
+    fn chip_row_scroll_buttons_step_horizontally_without_triggering_chips() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        app.labels = (0..8)
+            .map(|index| crate::model::Label {
+                id: index.to_string(),
+                name: format!("Label {index}"),
+                color_hex: "#25d366".into(),
+                created_at: 0,
+            })
+            .collect();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+
+        let click = |pos: egui::Pos2| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let frame = |app: &mut App, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(220.0, 400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| filter_chips(app, ui),
+            );
+            output.textures_delta.clear();
+        };
+
+        frame(&mut app, vec![]);
+        let all_rect = ctx
+            .data(|data| data.get_temp::<Rect>(filter_chip_id(ChatFilter::All)))
+            .expect("filter chips drawn");
+        let before = all_rect.left();
+        assert!(
+            ctx.data(|data| {
+                data.get_temp::<Option<Rect>>(widgets::chip_scroll_left_id("chat-filters"))
+                    .flatten()
+            })
+            .is_none(),
+            "left scroll button stays hidden at start"
+        );
+        let right_btn = ctx
+            .data(|data| {
+                data.get_temp::<Option<Rect>>(widgets::chip_scroll_right_id("chat-filters"))
+                    .flatten()
+            })
+            .expect("right scroll button appears on overflow");
+        assert!(
+            (right_btn.center().y - all_rect.center().y).abs() <= 2.0,
+            "filter right scroll button ({right_btn:?}) must be vertically centered on the chip row ({all_rect:?})"
+        );
+        let label_right_btn = ctx
+            .data(|data| {
+                data.get_temp::<Option<Rect>>(widgets::chip_scroll_right_id("label-chips"))
+                    .flatten()
+            })
+            .expect("label row also shows right scroll button on overflow");
+        let first_label_rect = ctx
+            .data(|data| data.get_temp::<Rect>(super::labels::chip_id("0")))
+            .expect("label chip drawn");
+        assert!(
+            (label_right_btn.center().y - first_label_rect.center().y).abs() <= 2.0,
+            "label right scroll button ({label_right_btn:?}) must be vertically centered on the label row ({first_label_rect:?})"
+        );
+
+        // Hover then click right button: scrolls right without clicking an underlying chip.
+        frame(
+            &mut app,
+            vec![egui::Event::PointerMoved(right_btn.center())],
+        );
+        frame(&mut app, click(right_btn.center()));
+        assert!(
+            app.actions.is_empty(),
+            "clicking the scroll button must not click a chip underneath: {:?}",
+            app.actions
+        );
+        frame(&mut app, vec![]);
+        let after_right = ctx
+            .data(|data| data.get_temp::<Rect>(filter_chip_id(ChatFilter::All)))
+            .expect("filter chips drawn")
+            .left();
+        assert!(
+            after_right < before - 10.0,
+            "right button should scroll chips left (before={before}, after={after_right})"
+        );
+        let left_btn = ctx
+            .data(|data| {
+                data.get_temp::<Option<Rect>>(widgets::chip_scroll_left_id("chat-filters"))
+                    .flatten()
+            })
+            .expect("left scroll button appears once scrolled");
+        assert!(
+            (left_btn.center().y - all_rect.center().y).abs() <= 2.0,
+            "filter left scroll button ({left_btn:?}) must be vertically centered on the chip row ({all_rect:?})"
+        );
+
+        // Click left button: returns back to start and hides left button again.
+        frame(&mut app, vec![egui::Event::PointerMoved(left_btn.center())]);
+        frame(&mut app, click(left_btn.center()));
+        frame(&mut app, vec![]);
+        let after_left = ctx
+            .data(|data| data.get_temp::<Rect>(filter_chip_id(ChatFilter::All)))
+            .expect("filter chips drawn")
+            .left();
+        assert!(
+            (after_left - before).abs() < 1.0,
+            "left button should scroll back to start (before={before}, after={after_left})"
+        );
+        assert!(
+            ctx.data(|data| {
+                data.get_temp::<Option<Rect>>(widgets::chip_scroll_left_id("chat-filters"))
+                    .flatten()
+            })
+            .is_none(),
+            "left scroll button hides again at start"
+        );
+    }
+
+    #[test]
+    fn chip_row_scroll_buttons_stay_out_of_primary_tab_cycle() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        app.labels = (0..8)
+            .map(|index| crate::model::Label {
+                id: index.to_string(),
+                name: format!("Label {index}"),
+                color_hex: "#25d366".into(),
+                created_at: 0,
+            })
+            .collect();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+
+        let key_event = |key: egui::Key, modifiers: egui::Modifiers| {
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }]
+        };
+        let frame = |app: &mut App, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(220.0, 400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::ui::focus::begin(ui.ctx(), true);
+                    filter_chips(app, ui);
+                    crate::ui::focus::finish(ui.ctx(), true);
+                },
+            );
+            output.textures_delta.clear();
+        };
+
+        // Overflowing rows render pointer scroll buttons while Tab moves directly
+        // from the last filter chip to the first label chip.
+        frame(&mut app, vec![]);
+        assert!(
+            ctx.data(|data| {
+                data.get_temp::<Option<Rect>>(widgets::chip_scroll_right_id("chat-filters"))
+                    .flatten()
+            })
+            .is_some()
+        );
+        let channels =
+            crate::ui::focus::control(&ctx, Stop::Channels).expect("Channels chip registered");
+        ctx.memory_mut(|memory| memory.request_focus(channels));
+        frame(&mut app, vec![]);
+        frame(&mut app, key_event(egui::Key::Tab, egui::Modifiers::NONE));
+        let first_label =
+            crate::ui::focus::control(&ctx, Stop::Label(0)).expect("Label(0) registered");
+        assert_eq!(
+            ctx.memory(|memory| memory.focused()),
+            Some(first_label),
+            "Tab after Channels must move directly to Label(0) without ephemeral scroll stops"
+        );
+        frame(&mut app, key_event(egui::Key::Tab, egui::Modifiers::SHIFT));
+        let channels_after =
+            crate::ui::focus::control(&ctx, Stop::Channels).expect("Channels chip registered");
+        assert_eq!(
+            ctx.memory(|memory| memory.focused()),
+            Some(channels_after),
+            "Shift+Tab from Label(0) must return symmetrically to Channels"
+        );
+    }
+
+    #[test]
+    fn keyboard_focus_scrolls_unclipped_chip_clear_of_scroll_buttons() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _events) = App::headless(AppDirs::under(dir.path()), Settings::default());
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+
+        let key_event = |key: egui::Key, modifiers: egui::Modifiers| {
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }]
+        };
+        let frame = |app: &mut App, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(260.0, 400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::ui::focus::begin(ui.ctx(), true);
+                    filter_chips(app, ui);
+                    crate::ui::focus::finish(ui.ctx(), true);
+                },
+            );
+            output.textures_delta.clear();
+        };
+
+        // Initial layout so chip rects and the right scroll button rect are known.
+        frame(&mut app, vec![]);
+        let right_btn = ctx
+            .data(|data| {
+                data.get_temp::<Option<Rect>>(widgets::chip_scroll_right_id("chat-filters"))
+                    .flatten()
+            })
+            .expect("right scroll button visible on narrow row");
+        let groups_initial = ctx
+            .data(|data| data.get_temp::<Rect>(filter_chip_id(ChatFilter::Groups)))
+            .expect("Groups chip rect");
+
+        // Wheel-scroll so Groups fits inside the viewport (unclipped) but ends 2 pt
+        // before the right edge, placing it underneath the opaque right scroll button.
+        let viewport_right = right_btn.right() + 2.0;
+        let wheel_delta = viewport_right - 2.0 - groups_initial.right();
+        frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(right_btn.center()),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(wheel_delta, 0.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::End,
+                    source: egui::MouseWheelSource::Unknown,
+                },
+            ],
+        );
+        // Let egui's scroll smoothing settle before starting keyboard navigation.
+        for _ in 0..20 {
+            let prev = ctx
+                .data(|data| data.get_temp::<Rect>(filter_chip_id(ChatFilter::Groups)))
+                .unwrap()
+                .left();
+            frame(&mut app, vec![]);
+            let next = ctx
+                .data(|data| data.get_temp::<Rect>(filter_chip_id(ChatFilter::Groups)))
+                .unwrap()
+                .left();
+            if (next - prev).abs() < 0.01 {
+                break;
+            }
+        }
+
+        let groups_before = ctx
+            .data(|data| data.get_temp::<Rect>(filter_chip_id(ChatFilter::Groups)))
+            .unwrap();
+        let right_btn_before = ctx
+            .data(|data| {
+                data.get_temp::<Option<Rect>>(widgets::chip_scroll_right_id("chat-filters"))
+                    .flatten()
+            })
+            .expect("Channels still offscreen so right scroll button remains visible");
+        assert!(
+            groups_before.right() > right_btn_before.left(),
+            "setup: Groups should overlap the right scroll button before focus"
+        );
+
+        // Move keyboard focus from Favorites to Groups via Tab.
+        let favorites =
+            crate::ui::focus::control(&ctx, Stop::Favorites).expect("Favorites chip registered");
+        ctx.data_mut(|data| data.insert_temp(crate::theme::keyboard_focus_id(), true));
+        ctx.memory_mut(|memory| memory.request_focus(favorites));
+        frame(&mut app, vec![]);
+        frame(&mut app, key_event(egui::Key::Tab, egui::Modifiers::NONE));
+        // Apply the queued horizontal scroll target on the next frame.
+        frame(&mut app, vec![]);
+
+        let groups_after = ctx
+            .data(|data| data.get_temp::<Rect>(filter_chip_id(ChatFilter::Groups)))
+            .unwrap();
+        let right_btn_after = ctx.data(|data| {
+            data.get_temp::<Option<Rect>>(widgets::chip_scroll_right_id("chat-filters"))
+                .flatten()
+        });
+        if let Some(btn) = right_btn_after {
+            assert!(
+                groups_after.right() <= btn.left(),
+                "focused Groups chip ({:?}) must sit clear of right scroll button ({:?})",
+                groups_after,
+                btn
+            );
+        }
+
+        // Now Shift+Tab to Favorites (already clear of both scroll buttons) and verify
+        // the row keeps its scroll offset.
+        let favorites_before = ctx
+            .data(|data| data.get_temp::<Rect>(filter_chip_id(ChatFilter::Favorites)))
+            .unwrap();
+        let left_btn = ctx
+            .data(|data| {
+                data.get_temp::<Option<Rect>>(widgets::chip_scroll_left_id("chat-filters"))
+                    .flatten()
+            })
+            .expect("left scroll button visible after scrolling right");
+        assert!(
+            favorites_before.left() >= left_btn.right(),
+            "setup: Favorites should already be clear of the left scroll button"
+        );
+        frame(&mut app, key_event(egui::Key::Tab, egui::Modifiers::SHIFT));
+        frame(&mut app, vec![]);
+        let favorites_after = ctx
+            .data(|data| data.get_temp::<Rect>(filter_chip_id(ChatFilter::Favorites)))
+            .unwrap();
+        assert!(
+            (favorites_after.left() - favorites_before.left()).abs() < 0.5,
+            "chip already clear of both buttons should retain its scroll position (before={favorites_before:?}, after={favorites_after:?}, left_btn={left_btn:?}, right_btn={right_btn_after:?})"
         );
     }
 

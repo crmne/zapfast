@@ -106,10 +106,14 @@ pub fn chip_row(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             ui.add_space(4.0);
         });
     });
-    let hidden = row.content_size.x - row.state.clamped_offset().x - row.inner_rect.width();
-    if hidden > 0.5 {
-        widgets::fade_right(ui, row.inner_rect, super::chats::CHIP_FADE, palette.panel);
-    }
+    widgets::chip_scroll_controls(
+        ui,
+        palette,
+        app.locale,
+        "label-chips",
+        &row,
+        super::chats::CHIP_FADE,
+    );
     ui.ctx()
         .data_mut(|data| data.insert_temp(chip_row_id(), row.inner_rect));
 }
@@ -136,6 +140,7 @@ fn label_chips(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                 .tab_stop(Stop::Label(u8::try_from(index).unwrap_or(u8::MAX)));
         ui.ctx()
             .data_mut(|data| data.insert_temp(chip_id(&id), chip.rect));
+        widgets::track_chip_focus("label-chips", &chip);
         if chip.clicked() {
             // A second click on the active chip returns to every chat, the
             // way the other chips behave.
@@ -143,7 +148,7 @@ fn label_chips(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         }
     }
     let locale = app.locale;
-    if theme::icon_button(
+    let manage = theme::icon_button(
         ui,
         Icon::Plus,
         15.0,
@@ -151,9 +156,9 @@ fn label_chips(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         palette.text,
         &gettext(locale, "Manage labels"),
     )
-    .tab_stop(Stop::ManageLabels)
-    .clicked()
-    {
+    .tab_stop(Stop::ManageLabels);
+    widgets::track_chip_focus("label-chips", &manage);
+    if manage.clicked() {
         app.actions.push(Action::ShowDialog(Dialog::Labels));
     }
     if let Some(label) = pick {
