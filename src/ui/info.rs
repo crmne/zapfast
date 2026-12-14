@@ -2021,7 +2021,7 @@ fn text_link(ui: &mut egui::Ui, palette: &theme::Palette, label: &str, stop: u8)
         if response.hovered() {
             let y = rect.bottom() - 1.0;
             ui.painter()
-                .hline(rect.x_range(), y, Stroke::new(1.0, palette.link));
+                .hline(rect.x_range(), y, egui::Stroke::new(1.0, palette.link));
         }
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
