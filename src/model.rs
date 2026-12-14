@@ -691,6 +691,13 @@ impl Message {
             && !(self.from_me && matches!(self.status, Delivery::Pending | Delivery::Failed))
     }
 
+    /// Our own photo, video, sticker or file that WhatsApp does not hold yet.
+    /// As in WhatsApp, it can't be starred, pinned, forwarded or deleted for
+    /// everyone until it is sent.
+    pub fn unsent_media(&self) -> bool {
+        !self.known_to_phone() && self.content.media().is_some()
+    }
+
     /// Returns a valid individual sender only for an incoming, non-revoked group message.
     pub fn private_reply_recipient(&self) -> Option<&str> {
         (!self.from_me
