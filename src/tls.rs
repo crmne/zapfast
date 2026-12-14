@@ -37,11 +37,10 @@ fn read_bundle(path: &Path) -> Option<Vec<CertificateDer<'static>>> {
     // would then trust no root at all, so each one is checked here first.
     let mut certs = Vec::new();
     let mut unusable = 0;
-    for cert in CertificateDer::pem_slice_iter(&bytes).flatten() {
-        if RootCertStore::empty().add(cert.clone()).is_ok() {
-            certs.push(cert);
-        } else {
-            unusable += 1;
+    for item in CertificateDer::pem_slice_iter(&bytes) {
+        match item {
+            Ok(cert) if RootCertStore::empty().add(cert.clone()).is_ok() => certs.push(cert),
+            _ => unusable += 1,
         }
     }
     if certs.is_empty() {
@@ -143,6 +142,9 @@ F6Uv54D54Hwo61grm6vNJVO9k8sSQh3IVn4=\n\
     const NOT_A_CERTIFICATE: &str =
         "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
 
+    /// Fails to decode: the body is not base64.
+    const BROKEN_PEM: &str = "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n";
+
     /// Writes `contents` to a bundle in `dir` and returns its path.
     fn bundle(dir: &Path, contents: &str) -> PathBuf {
         let path = dir.join("bundle.crt");
@@ -183,6 +185,15 @@ F6Uv54D54Hwo61grm6vNJVO9k8sSQh3IVn4=\n\
             dir.path(),
             &format!("{NOT_A_CERTIFICATE}\n{AUTHORITY}\n{NOT_A_CERTIFICATE}"),
         );
+        let certs = read_bundle(&path).unwrap();
+        assert_eq!(certs.len(), 1);
+        assert_eq!(certs[0].as_ref(), authority().as_ref());
+    }
+
+    #[test]
+    fn keeps_the_valid_certificates_after_a_block_that_does_not_decode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = bundle(dir.path(), &format!("{BROKEN_PEM}\n{AUTHORITY}"));
         let certs = read_bundle(&path).unwrap();
         assert_eq!(certs.len(), 1);
         assert_eq!(certs[0].as_ref(), authority().as_ref());
