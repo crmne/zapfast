@@ -3073,6 +3073,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.call_devices = sample_devices();
                 app.settings.devices.microphone = Some("studio-mic".into());
                 app.settings.devices.camera = Some("usb-webcam".into());
+                app.settings.devices.camera_name = Some("USB Webcam".into());
             }
             choice if choice.starts_with("settings-search=") => {
                 app.page = Page::Settings;

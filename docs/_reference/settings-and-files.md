@@ -228,13 +228,16 @@ name or description, in the interface language or in English.
 - **Camera**: what video calls send. **First camera** is the first camera the
   machine reports, since cameras have no system default.
 
-Each is kept in `settings.json` by the system's own id for the device, so a
-renamed device keeps its place. One that is unplugged stays picked and is
-shown as not connected; until it comes back the default stands in for it, and
-a call says so. The menus on the arrows of the call screen's mute, camera and
-speaker buttons change only the call that is running, and the speaker button
-silences that call here without changing anything saved. The lists are read
-again each time Settings opens.
+Each is kept in `settings.json` by the system's own id for the device, which
+is what finds it again, so a renamed device keeps its place, together with the
+name it was listed under. One that is unplugged stays picked and is shown by
+that name as not connected (a choice saved by an older version shows its id
+until the device is seen again, and a device seen under a new name takes it);
+until it comes back the default stands in for it, and a call says so, by name.
+The menus on the arrows of the call screen's mute, camera and speaker buttons
+change only the call that is running, and the speaker button silences that
+call here without changing anything saved. The lists are read again each time
+Settings opens.
 
 **Privacy**
 

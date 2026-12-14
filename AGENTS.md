@@ -305,8 +305,10 @@ protocol. These notes are for coding agents and new contributors.
   updates are withheld during privacy recovery like other private content,
   and a locked chat's call shows only "Locked chat" until its folder opens.
   Settings > Audio and video saves a microphone, speaker and camera by the
-  system's id (`settings::DevicePreferences`; `None` is the system default,
-  the first camera for video). `audio::set_preferred` hands the sound pair
+  system's id, with the name each was listed under for showing one that is
+  unplugged (`settings::DevicePreferences`; matched by id only, names
+  refreshed from each device list; `None` is the system default, the first
+  camera for video). `audio::set_preferred` hands the sound pair
   to voice recording and the shared output, which moves to a new speaker
   only once nothing plays; `Command::SetPreferredDevices` hands all three to
   every account's worker, which starts each call on them

@@ -4357,7 +4357,15 @@ impl App {
             Event::LinkPreview { url, preview } => self.link_preview_arrived(url, preview),
             Event::Call(update) => self.handle_call_update(*update),
             Event::PhoneOnlyCall(update) => self.handle_phone_only_call(*update),
-            Event::CallDevices(devices) => self.call_devices = *devices,
+            Event::CallDevices(devices) => {
+                // A picked device seen again under another name, or picked
+                // before names were saved, takes the name it has now.
+                if self.settings.devices.refresh_names(&devices) {
+                    self.mark_settings_dirty();
+                    self.apply_device_preferences();
+                }
+                self.call_devices = *devices;
+            }
             Event::CallVideo {
                 local,
                 remote,
@@ -11085,7 +11093,13 @@ impl App {
                 if self.settings.devices.get(kind) == device.as_deref() {
                     return;
                 }
-                self.settings.devices.set(kind, device);
+                // The name it is listed under now, saved so Settings can name
+                // it while it is unplugged.
+                let name = device
+                    .as_deref()
+                    .and_then(|id| self.call_devices.label(kind, id))
+                    .map(str::to_owned);
+                self.settings.devices.set(kind, device, name);
                 self.mark_settings_dirty();
                 self.apply_device_preferences();
             }

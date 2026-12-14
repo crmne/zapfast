@@ -485,11 +485,12 @@ impl Worker {
                 // checked against the machine so one that vanished falls back rather than opening a
                 // stream that can never deliver.
                 let (microphone, speaker, camera) = runtime.call.selections();
-                let resolved = answered_devices(
+                let mut resolved = answered_devices(
                     &discover_devices().await,
                     (microphone, speaker, camera),
                     runtime.call.is_video(),
                 );
+                self.preferred_devices.name_lost(&mut resolved.lost_devices);
                 let answered = runtime
                     .call
                     .answer(
@@ -582,7 +583,8 @@ impl Worker {
                         .selections()
                         .2
                         .or_else(|| self.preferred_devices.camera.clone());
-                    let lost = calls::lost_camera(&self.call_devices, picked.as_deref());
+                    let mut lost = calls::lost_camera(&self.call_devices, picked.as_deref());
+                    self.preferred_devices.name_lost(lost.as_mut_slice());
                     let camera = calls::default_camera(&self.call_devices, picked);
                     if let Some(lost) = lost {
                         runtime.call.note_lost_device(lost);
@@ -1532,6 +1534,7 @@ fn preferred_call_devices(
     if !video {
         resolved.camera = None;
     }
+    preferred.name_lost(&mut resolved.lost_devices);
     resolved
 }
 
@@ -1591,6 +1594,7 @@ mod tests {
             microphone: Some("usb-mic".into()),
             speaker: Some("headset".into()),
             camera: Some("1".into()),
+            ..Default::default()
         };
         let video = preferred_call_devices(&machine(), &picked, true);
         assert_eq!(video.microphone.as_deref(), Some("usb-mic"));
@@ -1618,6 +1622,7 @@ mod tests {
             microphone: Some("gone-mic".into()),
             speaker: None,
             camera: Some("gone-camera".into()),
+            ..Default::default()
         };
         let resolved = preferred_call_devices(&machine(), &picked, true);
         assert_eq!(resolved.microphone, None);
@@ -1705,6 +1710,7 @@ mod tests {
             microphone: Some("usb-mic".into()),
             speaker: Some("headset".into()),
             camera: Some("1".into()),
+            ..Default::default()
         });
         let (microphone, speaker, camera) = call.selections();
         assert_eq!(microphone.as_deref(), Some("usb-mic"));

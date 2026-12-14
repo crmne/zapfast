@@ -2221,24 +2221,31 @@ fn listed_devices(app: &App, kind: DeviceKind) -> Vec<(String, String)> {
 }
 
 /// What a device picker shows for the current choice: the device's name, the
-/// default, or, for a device that is not plugged in now, its name as last
-/// listed and that it is not connected.
-fn device_label(app: &App, kind: DeviceKind, listed: &[(String, String)]) -> String {
-    let locale = app.locale;
-    match app.settings.devices.get(kind) {
-        None => default_device_label(locale, kind),
-        Some(id) => match listed.iter().find(|(known, _)| known == id) {
-            Some((_, name)) => name.clone(),
-            // An empty list means discovery has not answered yet, not that
-            // nothing is plugged in.
-            None if listed.is_empty() => id.to_owned(),
-            None => format!(
-                "{} ({})",
-                crate::calls::device_name(&app.call_devices, kind, id),
-                crate::i18n::gettext(locale, "not connected")
-            ),
-        },
+/// default, or, for a device that is not plugged in now, the name saved when
+/// it was picked or last seen (its id, for a choice saved before names were)
+/// and that it is not connected.
+fn device_label(
+    locale: Locale,
+    devices: &crate::settings::DevicePreferences,
+    kind: DeviceKind,
+    listed: &[(String, String)],
+) -> String {
+    let Some(id) = devices.get(kind) else {
+        return default_device_label(locale, kind);
+    };
+    if let Some((_, name)) = listed.iter().find(|(known, _)| known == id) {
+        return name.clone();
     }
+    let saved = devices.name(kind).unwrap_or(id).to_owned();
+    // An empty list means discovery has not answered yet, not that nothing is
+    // plugged in.
+    if listed.is_empty() {
+        return saved;
+    }
+    format!(
+        "{saved} ({})",
+        crate::i18n::gettext(locale, "not connected")
+    )
 }
 
 /// The picker's first entry: the system default for sound, the first camera
@@ -2264,7 +2271,12 @@ fn device_picker(ui: &mut egui::Ui, app: &mut App, kind: DeviceKind) {
         DeviceKind::Camera => "settings-camera",
     };
     let response = egui::ComboBox::from_id_salt(salt)
-        .selected_text(device_label(app, kind, &listed))
+        .selected_text(device_label(
+            app.locale,
+            &app.settings.devices,
+            kind,
+            &listed,
+        ))
         .width(240.0_f32.min(ui.available_width()))
         .truncate()
         .show_ui(ui, |ui| {
@@ -2312,6 +2324,39 @@ fn theme_option(ui: &mut egui::Ui, palette: &theme::Palette, text: &str, selecte
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A picked device that is not plugged in shows the name saved for it,
+    /// or its id when it was picked before names were saved; one that is
+    /// listed shows its name now, and before the list arrives nothing is
+    /// called unplugged.
+    #[test]
+    fn an_unplugged_device_is_shown_by_its_saved_name() {
+        let locale = Locale::English;
+        let listed = vec![("0".to_owned(), "Integrated Camera".to_owned())];
+        let mut devices = crate::settings::DevicePreferences {
+            camera: Some("usb-webcam".into()),
+            camera_name: Some("USB Webcam".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            device_label(locale, &devices, DeviceKind::Camera, &listed),
+            "USB Webcam (not connected)"
+        );
+        assert_eq!(
+            device_label(locale, &devices, DeviceKind::Camera, &[]),
+            "USB Webcam"
+        );
+        devices.camera_name = None;
+        assert_eq!(
+            device_label(locale, &devices, DeviceKind::Camera, &listed),
+            "usb-webcam (not connected)"
+        );
+        devices.camera = Some("0".into());
+        assert_eq!(
+            device_label(locale, &devices, DeviceKind::Camera, &listed),
+            "Integrated Camera"
+        );
+    }
 
     #[test]
     fn account_buttons_move_below_the_profile_when_they_leave_the_name_too_little() {

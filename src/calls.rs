@@ -288,6 +288,22 @@ pub struct DeviceList {
     pub cameras: Vec<CameraDevice>,
 }
 
+impl DeviceList {
+    /// The name the machine lists a device under, if it lists it.
+    pub fn label(&self, kind: DeviceKind, id: &str) -> Option<&str> {
+        match kind {
+            DeviceKind::Microphone => self
+                .microphones
+                .iter()
+                .find(|d| d.id == id)
+                .map(|d| &d.label),
+            DeviceKind::Speaker => self.speakers.iter().find(|d| d.id == id).map(|d| &d.label),
+            DeviceKind::Camera => self.cameras.iter().find(|d| d.id == id).map(|d| &d.label),
+        }
+        .map(String::as_str)
+    }
+}
+
 /// Which of the three kinds of call device a selection belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceKind {
@@ -319,24 +335,7 @@ pub struct LostDevice {
 
 /// The friendliest name for `id` in `list`: the description the picker showed, or the node itself.
 pub fn device_name(list: &DeviceList, kind: DeviceKind, id: &str) -> String {
-    let label = match kind {
-        DeviceKind::Microphone => list
-            .microphones
-            .iter()
-            .find(|device| device.id == id)
-            .map(|device| device.label.clone()),
-        DeviceKind::Speaker => list
-            .speakers
-            .iter()
-            .find(|device| device.id == id)
-            .map(|device| device.label.clone()),
-        DeviceKind::Camera => list
-            .cameras
-            .iter()
-            .find(|device| device.id == id)
-            .map(|device| device.label.clone()),
-    };
-    label.unwrap_or_else(|| id.to_owned())
+    list.label(kind, id).unwrap_or(id).to_owned()
 }
 
 /// Checks selections against what the machine has, falling back to the system default.
