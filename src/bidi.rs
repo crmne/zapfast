@@ -13,6 +13,7 @@
 //! build that sets `FASTFRAME_EGUI_BIDI` for the egui fork, as
 //! `.cargo/config.toml` does; a test fails without it.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -54,8 +55,184 @@ pub fn layout_editor(
 /// Places each line of `galley` in visual order and records logical caret
 /// direction: fastframe-ui's `bidi::reorder`, for a galley held by value.
 pub fn reorder_rtl_runs(galley: &mut Galley) {
+    let min_x = |row: &egui::epaint::text::Row| {
+        row.glyphs
+            .iter()
+            .map(|glyph| glyph.pos.x)
+            .fold(f32::INFINITY, f32::min)
+    };
+    let origins: Vec<f32> = galley
+        .rows
+        .iter()
+        .map(|placed| {
+            let x = min_x(&placed.row);
+            if x.is_finite() && x > 0.01 { x } else { 0.0 }
+        })
+        .collect();
+    for (placed, &orig) in galley.rows.iter_mut().zip(&origins) {
+        if orig > 0.0 {
+            let row = Arc::make_mut(&mut placed.row);
+            shift_row(row, -orig);
+            row.size.x = (row.size.x - orig).max(0.0);
+        }
+    }
     let reordered = fastframe_ui::bidi::reorder(Arc::new(galley.clone()));
     *galley = Arc::unwrap_or_clone(reordered);
+    let mut restored = false;
+    for (placed, &orig) in galley.rows.iter_mut().zip(&origins) {
+        if orig > 0.0 {
+            let now = min_x(&placed.row);
+            let delta = if now.is_finite() { orig - now } else { orig };
+            let row = Arc::make_mut(&mut placed.row);
+            shift_row(row, delta);
+            row.size.x += orig;
+            restored = true;
+        }
+    }
+    if restored {
+        let mut mesh_bounds: Option<egui::Rect> = None;
+        for placed in &galley.rows {
+            let moved = placed
+                .row
+                .visuals
+                .mesh_bounds
+                .translate(placed.pos.to_vec2());
+            mesh_bounds = Some(match mesh_bounds {
+                Some(bounds) => bounds.union(moved),
+                None => moved,
+            });
+        }
+        if let Some(bounds) = mesh_bounds {
+            galley.mesh_bounds = bounds;
+        }
+    }
+}
+
+/// Moves a row, its glyphs and the mesh that paints them, sideways.
+fn shift_row(row: &mut egui::epaint::text::Row, delta: f32) {
+    for glyph in &mut row.glyphs {
+        glyph.pos.x += delta;
+    }
+    for vertex in &mut row.visuals.mesh.vertices {
+        vertex.pos.x += delta;
+    }
+    row.visuals.mesh_bounds = row.visuals.mesh_bounds.translate(egui::vec2(delta, 0.0));
+}
+
+/// Reorders the text shapes the app did not lay out itself.
+///
+/// Most interface text goes straight to `Painter::text`, which shapes each font
+/// run in its own direction but leaves the runs in logical order. In a right-
+/// to-left label that puts its first word on the left, so the words read
+/// reversed: a chip says "المقروء غير" instead of "غير المقروء". This plugin
+/// moves those runs into visual order after layout, as [`layout_job`] does for
+/// text the app lays out itself. Galleys that already carry visual order, and
+/// editors whose caret follows the buffer, are left as they are.
+///
+/// # Ordering
+///
+/// This plugin must be added **before** any plugin that reads glyph positions
+/// (such as the emoji plugin), so that visual order is established first.
+/// Adding it after one breaks that plugin's placement in right-to-left text.
+#[derive(Default)]
+pub(crate) struct BidiPlugin {
+    /// Reordered galleys, by the address layout gave their original.
+    ///
+    /// The original is kept alive so another galley cannot take its address.
+    /// Each entry remembers the frame it last served, so eviction can drop the
+    /// oldest strings rather than the whole cache at once.
+    reordered: HashMap<usize, Reordered>,
+}
+
+/// A galley's visual-order twin, and the frame that last asked for it.
+struct Reordered {
+    original: Arc<Galley>,
+    visual: Arc<Galley>,
+    last_used: u64,
+}
+
+/// How many text layouts the plugin remembers between frames.
+const BIDI_CACHE: usize = 512;
+
+impl egui::Plugin for BidiPlugin {
+    fn debug_name(&self) -> &'static str {
+        "zapfast-bidi"
+    }
+
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        let frame = ctx.cumulative_frame_nr();
+        if self.reordered.len() > BIDI_CACHE {
+            evict_oldest(&mut self.reordered);
+        }
+        for clipped in &mut output.shapes {
+            reorder_shape(&mut clipped.shape, &mut self.reordered, frame);
+        }
+    }
+}
+
+/// Leaves the newest three quarters of the cache, so a long session keeps its
+/// working set instead of starting over on every overflow.
+fn evict_oldest(reordered: &mut HashMap<usize, Reordered>) {
+    let keep = BIDI_CACHE * 3 / 4;
+    let mut ages: Vec<u64> = reordered.values().map(|entry| entry.last_used).collect();
+    let cut_at = ages.len() - keep;
+    let (_, cut, _) = ages.select_nth_unstable(cut_at);
+    let cut = *cut;
+    reordered.retain(|_, entry| entry.last_used >= cut);
+    // One frame that painted more strings than the whole cache leaves every
+    // entry the same age, so there is nothing to rank and the cache goes.
+    if reordered.len() > BIDI_CACHE {
+        reordered.clear();
+    }
+}
+
+/// A quick byte check before the character scan: the Hebrew block starts at
+/// U+0590, whose UTF-8 lead byte is 0xD6, so a string of ASCII, Latin-1,
+/// Greek, or Cyrillic text cannot hold a right-to-left character. Characters
+/// at or above U+0560 (Armenian's tail, Hebrew, Arabic, Thai, CJK, …) only
+/// pay for the full scan; none of them is RTL except the ones the scan will
+/// find. No string that holds an RTL character is ever skipped.
+fn may_contain_rtl(text: &str) -> bool {
+    text.bytes().any(|byte| byte >= 0xD6)
+}
+
+fn reorder_shape(shape: &mut egui::Shape, reordered: &mut HashMap<usize, Reordered>, frame: u64) {
+    match shape {
+        egui::Shape::Text(text) => {
+            // An editor's caret follows the logical buffer, so its galley keeps
+            // the text order its layout gave it.
+            if text.galley.job.keep_trailing_whitespace || text.angle != 0.0 {
+                return;
+            }
+            if !may_contain_rtl(text.galley.text()) {
+                return;
+            }
+            let key = Arc::as_ptr(&text.galley) as usize;
+            if let Some(entry) = reordered.get_mut(&key)
+                && Arc::ptr_eq(&entry.original, &text.galley)
+            {
+                entry.last_used = frame;
+                text.galley = Arc::clone(&entry.visual);
+                return;
+            }
+            let visual = fastframe_ui::bidi::reorder(Arc::clone(&text.galley));
+            reordered.insert(
+                key,
+                Reordered {
+                    original: Arc::clone(&text.galley),
+                    visual: Arc::clone(&visual),
+                    last_used: frame,
+                },
+            );
+            text.galley = visual;
+        }
+        egui::Shape::Vec(shapes) => {
+            for shape in shapes {
+                reorder_shape(shape, reordered, frame);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Whether `glyph` is the overflow mark egui put in place of cut text, not
@@ -340,6 +517,114 @@ mod tests {
         }
     }
 
+    /// Chips, menus and tooltips hand their text to egui itself, which leaves
+    /// each font run in logical order. The plugin moves those runs into visual
+    /// order, so a chip reads "غير المقروء" and not "المقروء غير".
+    #[test]
+    fn plain_labels_read_right_to_left() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        ctx.add_plugin(BidiPlugin::default());
+        for text in ["غير المقروء", "Ctrl+V يلصق صورة", "محمد سيد"] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(480.0, 160.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.label(text);
+                },
+            );
+            output.textures_delta.clear();
+            let galley = first_text(&output.shapes).expect("a label");
+            assert_eq!(
+                visual_chars(&galley),
+                drawn_in_order(&galley, text),
+                "logical {text:?}"
+            );
+            assert!(
+                galley.rows.iter().all(|placed| placed
+                    .row
+                    .glyphs
+                    .iter()
+                    .all(|glyph| glyph.rtl || !is_strong_rtl(glyph.chr))),
+                "every Arabic glyph must carry its right-to-left caret for {text:?}"
+            );
+        }
+    }
+
+    /// Text the app laid out through `layout_job` is already in visual order.
+    /// The plugin must recognize that and pass the same galley on: reordering
+    /// it again flips mixed-direction runs back to front.
+    #[test]
+    fn a_laid_out_job_is_not_reordered_twice() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        ctx.add_plugin(BidiPlugin::default());
+        for text in ["Hello שלום עולם 42", "مرحبا بالعالم"] {
+            let direct = std::cell::RefCell::new(None);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(480.0, 160.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let job = LayoutJob::simple_singleline(
+                        text.to_owned(),
+                        FontId::proportional(14.0),
+                        Color32::WHITE,
+                    );
+                    let galley = layout_job(ui, job);
+                    *direct.borrow_mut() = Some(Arc::clone(&galley));
+                    ui.painter().galley(Pos2::ZERO, galley, Color32::WHITE);
+                },
+            );
+            output.textures_delta.clear();
+            let shown = first_text(&output.shapes).expect("the painted galley");
+            let direct = direct.into_inner().expect("the laid-out galley");
+            assert!(
+                Arc::ptr_eq(&shown, &direct),
+                "the plugin reordered {text:?} a second time"
+            );
+        }
+    }
+
+    /// An overflowing cache keeps the strings still on screen instead of
+    /// starting over and reflowing every label the next frame.
+    #[test]
+    fn the_cache_drops_only_its_oldest_entries() {
+        let galley = Arc::new(layout_fixed("x"));
+        let mut reordered = HashMap::new();
+        for index in 0..=BIDI_CACHE {
+            reordered.insert(
+                index,
+                Reordered {
+                    original: Arc::clone(&galley),
+                    visual: Arc::clone(&galley),
+                    last_used: index as u64,
+                },
+            );
+        }
+        evict_oldest(&mut reordered);
+        let kept = BIDI_CACHE * 3 / 4;
+        assert_eq!(reordered.len(), kept);
+        assert!(
+            reordered.keys().all(|key| *key >= BIDI_CACHE + 1 - kept),
+            "the newest entries must survive"
+        );
+    }
+
+    fn first_text(shapes: &[egui::epaint::ClippedShape]) -> Option<Arc<Galley>> {
+        fn find(shape: &egui::Shape) -> Option<Arc<Galley>> {
+            match shape {
+                egui::Shape::Text(text) => Some(text.galley.clone()),
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(find),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|clipped| find(&clipped.shape))
+    }
+
     #[test]
     fn confirmed_mixed_text_matches_the_bidi_algorithm() {
         for text in [
@@ -517,6 +802,106 @@ mod tests {
             (ellipsis.pos.x - leftmost).abs() < 1.0,
             "ellipsis at {} should be the left edge {leftmost}",
             ellipsis.pos.x
+        );
+    }
+
+    fn shift_all(row: &mut egui::epaint::text::Row, dx: f32) {
+        for glyph in &mut row.glyphs {
+            glyph.pos.x += dx;
+        }
+        for vertex in &mut row.visuals.mesh.vertices {
+            vertex.pos.x += dx;
+        }
+    }
+
+    #[test]
+    fn indented_hebrew_ellipsis_stays_adjacent_to_text() {
+        let text = "הכלב הגדול קפץ מעל החתול";
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let galley = std::cell::RefCell::new(None);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(200.0, 80.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let mut job = LayoutJob::default();
+                job.wrap.max_width = 36.0;
+                job.wrap.max_rows = 1;
+                job.wrap.break_anywhere = true;
+                job.wrap.overflow_character = Some('…');
+                job.append(
+                    text,
+                    0.0,
+                    TextFormat::simple(FontId::proportional(14.0), Color32::WHITE),
+                );
+                *galley.borrow_mut() = Some(ui.painter().layout_job(job));
+            },
+        );
+        output.textures_delta.clear();
+        let mut galley = Arc::try_unwrap(galley.into_inner().expect("galley"))
+            .unwrap_or_else(|arc| (*arc).clone());
+        let offset = 37.0;
+        for placed in &mut galley.rows {
+            let row = Arc::make_mut(&mut placed.row);
+            shift_all(row, offset);
+            row.size.x += offset;
+        }
+        reorder_rtl_runs(&mut galley);
+        let glyphs = &galley.rows[0].glyphs;
+        let ellipsis = glyphs
+            .iter()
+            .find(|glyph| is_overflow_replacement(glyph, text, Some('…')))
+            .expect("overflow ellipsis");
+        let text_left = glyphs
+            .iter()
+            .filter(|glyph| !is_overflow_replacement(glyph, text, Some('…')))
+            .map(|glyph| glyph.pos.x)
+            .fold(f32::INFINITY, f32::min);
+        assert!(
+            (ellipsis.pos.x - offset).abs() < 1.0,
+            "ellipsis at {} should retain the row origin {offset}",
+            ellipsis.pos.x
+        );
+        // epaint snaps each run's pen to whole pixels and the overflow
+        // glyph's advance carries its side bearing, so the runs can begin
+        // just inside the ellipsis's advance and still follow it.
+        assert!(
+            (text_left - ellipsis.max_x()).abs() < 1.5,
+            "text at {text_left} should follow the ellipsis ending at {}",
+            ellipsis.max_x()
+        );
+        let painted = galley.rows[0].row.visuals.mesh.calc_bounds();
+        assert!(
+            (painted.min.x - offset).abs() < 2.0,
+            "the painted ellipsis at {} should keep the row origin {offset}",
+            painted.min.x
+        );
+    }
+
+    /// A row already placed at a non-zero x keeps that offset when its runs
+    /// move into visual order, instead of snapping back to the galley's left
+    /// edge. Indented labels had lost their indent.
+    #[test]
+    fn reordering_a_row_keeps_its_left_offset() {
+        let ctx = egui::Context::default();
+        let mut galley = layout_raw(&ctx, "hello שלום");
+        let offset = 37.0;
+        for placed in &mut galley.rows {
+            let row = Arc::make_mut(&mut placed.row);
+            shift_all(row, offset);
+            row.size.x += offset;
+        }
+        reorder_rtl_runs(&mut galley);
+        let leftmost = galley.rows[0]
+            .glyphs
+            .iter()
+            .map(|glyph| glyph.pos.x)
+            .fold(f32::INFINITY, f32::min);
+        assert!(
+            (leftmost - offset).abs() < 1.0,
+            "the reordered row starts at {leftmost}, not {offset}"
         );
     }
 
