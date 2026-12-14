@@ -91,6 +91,11 @@ leave the list. `Ctrl+1` to `Ctrl+9` and
 `Alt+Up`/`Alt+Down` move through its rows the same way. **Back**, Escape, or
 any other rail button but Settings leaves the list.
 
+The **Groups** button in the rail lists only the account's WhatsApp groups. It
+appears once the account has a group, carries its unread count, and **Chats**,
+Escape, or any other rail button returns to every chat. A search is cleared
+when the groups list opens.
+
 ## Message history
 
 After linking, the phone sends recent history. The chat list appears within

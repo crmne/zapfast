@@ -393,6 +393,9 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             // As the locked folder above and WhatsApp Web: with no chat open,
             // Escape goes back from the archive to the chats.
             actions.push(Action::ShowArchived(false));
+        } else if app.chat_filter == crate::model::ChatFilter::Groups {
+            // No chat open: Escape leaves the groups list for every chat.
+            actions.push(Action::SetChatFilter(crate::model::ChatFilter::All));
         }
     }
     if escape {

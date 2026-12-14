@@ -291,6 +291,14 @@ fn tab_title(app: &App, page: &Page) -> std::borrow::Cow<'static, str> {
     // translated, is one the template never hears of.
     match page {
         Page::Calls => crate::i18n::gettext(app.locale, "Calls"),
+        Page::Chats
+            if app.chat_filter == ChatFilter::Groups
+                && app.label_filter.is_none()
+                && !app.show_archived
+                && app.search.trim().is_empty() =>
+        {
+            crate::i18n::gettext(app.locale, "Groups")
+        }
         Page::Updates => crate::i18n::gettext(app.locale, "Updates"),
         Page::Communities => crate::i18n::gettext(app.locale, "Communities"),
         _ => crate::i18n::gettext(app.locale, "Chats"),
