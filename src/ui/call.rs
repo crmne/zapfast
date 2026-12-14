@@ -663,21 +663,26 @@ fn device_menu(
         DeviceKind::Camera => gettext(locale, "Choose a camera"),
     };
     let enabled = call.phase.is_live();
-    let arrow = ui
-        .add_enabled_ui(enabled, |ui| {
-            ui.put(rect, |ui: &mut egui::Ui| {
-                theme::circle_button(
-                    ui,
-                    Icon::ChevronUp,
-                    MENU_ARROW,
-                    palette.surface,
-                    theme::blend(palette.surface, palette.text, 0.12),
-                    palette.text,
-                    &tip,
-                )
-            })
-        })
-        .inner;
+    // A child of its own, placed over the control's corner without taking
+    // room in the row: allocated in the row, the arrow reaching above it made
+    // the row taller and moved each control after it up.
+    let mut corner = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::centered_and_justified(egui::Direction::TopDown)),
+    );
+    if !enabled {
+        corner.disable();
+    }
+    let arrow = theme::circle_button(
+        &mut corner,
+        Icon::ChevronUp,
+        MENU_ARROW,
+        palette.surface,
+        theme::blend(palette.surface, palette.text, 0.12),
+        palette.text,
+        &tip,
+    );
     let menu = arrow.id.with("popup");
     // Demo/test: hold this menu open for a screenshot.
     #[cfg(any(test, feature = "demo"))]
