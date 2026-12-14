@@ -1182,10 +1182,16 @@ mod tests {
             <script data-x="a > b" data-y=it's></script>
             <meta property="og:title" content="QuotedGt">
             </head>"#;
-        assert_eq!(parse_page(quoted_gt, &base()).title.as_deref(), Some("QuotedGt"));
+        assert_eq!(
+            parse_page(quoted_gt, &base()).title.as_deref(),
+            Some("QuotedGt")
+        );
 
         let title_gt = r#"<head><title data-x="a > b">TitleGt</title></head>"#;
-        assert_eq!(parse_page(title_gt, &base()).title.as_deref(), Some("TitleGt"));
+        assert_eq!(
+            parse_page(title_gt, &base()).title.as_deref(),
+            Some("TitleGt")
+        );
     }
 
     #[test]
