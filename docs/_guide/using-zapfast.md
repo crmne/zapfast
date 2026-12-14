@@ -796,7 +796,9 @@ list reveals a circular back indicator along the left edge. Releasing once the
 indicator highlights (or with a quick rightward flick) closes the chat and
 returns to the list; pulling back left before lifting cancels it without
 leaving the chat. Horizontal touchpad scrolling over a multi-card carousel
-still scrolls the carousel instead.
+still scrolls the carousel instead. On Linux this works on Wayland; X11
+delivers horizontal touchpad scrolling as line-based wheel events, which stay
+excluded so mouse wheels do not close chats.
 
 To message someone without saving their number, open **New chat**, choose
 **Add contact**, enter the number with its country code, leave the name blank,

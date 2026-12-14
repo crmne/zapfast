@@ -133,7 +133,7 @@ mod imp {
     /// Normalized virtual points across the full physical height of a touchpad.
     const PAD_HEIGHT_POINTS: f32 = 650.0;
     /// Cap queued HID events if the UI thread is momentarily paused.
-    const MAX_QUEUED_EVENTS: usize = 256;
+    const MAX_QUEUED_EVENTS: usize = 512;
 
     static START: Once = Once::new();
     static EPOCH: OnceLock<Instant> = OnceLock::new();
@@ -188,27 +188,12 @@ mod imp {
     }
 
     fn push_event(event: TouchpadEvent) {
-        if let Ok(mut queue) = EVENTS.lock()
-            && queue.len() < MAX_QUEUED_EVENTS
-        {
-            // Coalesce consecutive Move events only when horizontal direction
-            // does not reverse, preserving initial-left exclusion, scrub
-            // boundaries, and the real elapsed duration for velocity checks.
-            if let (
-                Some(TouchpadEvent::Move {
-                    dx: px,
-                    dy: py,
-                    dt: pdt,
-                    at: pat,
-                }),
-                TouchpadEvent::Move { dx, dy, dt, at },
-            ) = (queue.last_mut(), event)
-                && (*px == 0.0 || dx == 0.0 || px.signum() == dx.signum())
-            {
-                *px += dx;
-                *py += dy;
-                *pdt += dt;
-                *pat = at;
+        if let Ok(mut queue) = EVENTS.lock() {
+            if queue.len() >= MAX_QUEUED_EVENTS {
+                // Never drop a terminal End/Cancel on overflow and leave the UI
+                // stuck armed: discard the incomplete batch and cancel instead.
+                queue.clear();
+                queue.push(TouchpadEvent::Cancel);
             } else {
                 queue.push(event);
             }
@@ -277,7 +262,6 @@ mod imp {
     ) -> LRESULT {
         if msg == WM_INPUT {
             handle_raw_input(HRAWINPUT(lparam.0 as *mut core::ffi::c_void));
-            return LRESULT(0);
         }
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
@@ -456,6 +440,16 @@ mod imp {
             ) == HIDP_STATUS_SUCCESS
         };
 
+        let remaining_contacts = if !has_contact_count {
+            None
+        } else if contact_count > 0 {
+            Some(contact_count)
+        } else if state.expected > state.seen_slots {
+            Some(state.expected - state.seen_slots)
+        } else {
+            Some(0)
+        };
+
         let mut packet_points = [(0.0_f32, 0.0_f32); 8];
         let mut packet_point_count = 0usize;
         let mut valid_collections = 0u32;
@@ -475,6 +469,9 @@ mod imp {
             };
             if status == HIDP_STATUS_SUCCESS {
                 valid_collections += 1;
+                if remaining_contacts.is_some_and(|limit| valid_collections > limit) {
+                    continue;
+                }
                 if usages[..len as usize].contains(&HID_USAGE_DIGITIZER_TIP_SWITCH)
                     && usages[..len as usize].contains(&HID_USAGE_DIGITIZER_CONFIDENCE)
                     && packet_point_count < packet_points.len()
