@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use egui::{
     Align, Align2, CornerRadius, Frame, Key, Layout, Margin, Modifiers, Rect, Sense, Stroke, Vec2,
@@ -166,13 +167,14 @@ fn tabs(app: &mut App, ui: &mut egui::Ui, palette: &Palette, current: PickerTab)
 
 fn search_box(
     ui: &mut egui::Ui,
+    locale: crate::i18n::Locale,
     palette: &Palette,
     id: &str,
     text: &mut String,
     hint: &str,
 ) -> egui::Response {
     let width = ui.available_width();
-    widgets::search_field(ui, palette, egui::Id::unique(id), text, hint, width)
+    widgets::search_field(ui, locale, palette, egui::Id::unique(id), text, hint, width)
 }
 
 // --- emoji ---------------------------------------------------------------
@@ -188,6 +190,29 @@ fn group_name(group: emojis::Group) -> &'static str {
         emojis::Group::Objects => "Objects",
         emojis::Group::Symbols => "Symbols",
         emojis::Group::Flags => "Flags",
+    }
+}
+
+/// What an emoji grid's sections are called in the reader's language. The
+/// grid, its tabs, the scroll memory and the keyboard all name a section by
+/// its English words, which never change under them; this is where each is
+/// said, once for the heading and once for a tab's tooltip.
+fn section_name(locale: crate::i18n::Locale, name: &'static str) -> std::borrow::Cow<'static, str> {
+    use crate::i18n::gettext;
+    match name {
+        "Recent" => gettext(locale, "Recent"),
+        "Frequently Used" => gettext(locale, "Frequently Used"),
+        "Nothing matches" => gettext(locale, "Nothing matches"),
+        "Smileys & Emotion" => gettext(locale, "Smileys & Emotion"),
+        "People & Body" => gettext(locale, "People & Body"),
+        "Animals & Nature" => gettext(locale, "Animals & Nature"),
+        "Food & Drink" => gettext(locale, "Food & Drink"),
+        "Travel & Places" => gettext(locale, "Travel & Places"),
+        "Activities" => gettext(locale, "Activities"),
+        "Objects" => gettext(locale, "Objects"),
+        "Symbols" => gettext(locale, "Symbols"),
+        "Flags" => gettext(locale, "Flags"),
+        other => other.into(),
     }
 }
 
@@ -218,6 +243,26 @@ pub fn first_page(recent: &[String]) -> Vec<&'static str> {
         .collect()
 }
 
+/// An emoji's English search keywords from Unicode CLDR, lower case and
+/// separated by " | ", or nothing for an emoji CLDR does not annotate.
+/// `scripts/update-emoji-keywords.py` regenerates the data.
+fn keywords(emoji: &emojis::Emoji) -> &'static str {
+    static KEYWORDS: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
+        // The data names each emoji without its presentation selectors.
+        let by_plain: HashMap<&str, &str> = include_str!("../../assets/emoji/keywords-en.tsv")
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .collect();
+        emojis::iter()
+            .filter_map(|emoji| {
+                let plain = crate::sticker_search::plain(emoji.as_str());
+                Some((emoji.as_str(), *by_plain.get(plain.as_str())?))
+            })
+            .collect()
+    });
+    KEYWORDS.get(emoji.as_str()).copied().unwrap_or_default()
+}
+
 fn rows_for(
     query: &str,
     recent: &[String],
@@ -238,15 +283,27 @@ fn rows_for(
         }
     };
     if !query.is_empty() {
-        let found: Vec<&'static str> = emoji::catalogue()
-            .filter(|emoji| {
-                emoji.name().to_lowercase().contains(&query)
-                    || emoji
-                        .shortcodes()
-                        .any(|code| code.to_lowercase().contains(&query))
+        // Every word of the query must be in the name, a shortcode or a
+        // keyword: CLDR lists the words of a phrase as separate keywords.
+        let mut found: Vec<(bool, &'static str)> = emoji::catalogue()
+            .filter_map(|emoji| {
+                let name = emoji.name().to_lowercase();
+                let named = |word: &str| {
+                    name.contains(word)
+                        || emoji
+                            .shortcodes()
+                            .any(|code| code.to_lowercase().contains(word))
+                };
+                let keywords = keywords(emoji);
+                let mut words = query.split_whitespace();
+                let by_name = words.clone().all(named);
+                let found = by_name || words.all(|word| named(word) || keywords.contains(word));
+                found.then_some((by_name, emoji.as_str()))
             })
-            .map(|emoji| emoji.as_str())
             .collect();
+        // Matches by name stay first, in the order they had before keywords.
+        found.sort_by_key(|(by_name, _)| !by_name);
+        let found: Vec<&'static str> = found.into_iter().map(|(_, emoji)| emoji).collect();
         if found.is_empty() {
             rows.push(Row::Header("Nothing matches"));
         } else {
@@ -621,7 +678,7 @@ fn category_tabs(
                 }
                 if response
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(label)
+                    .on_hover_text(section_name(app.locale, label))
                     .clicked()
                 {
                     app.picker_search.clear();
@@ -670,7 +727,14 @@ fn emoji_grid(
     let submit = search_active && take_plain_key(ui, Key::Enter);
     let mut search = app.picker_search.clone();
     let search_hint = gettext(app.locale, "Search emoji");
-    let response = search_box(ui, palette, search_id, &mut search, &search_hint);
+    let response = search_box(
+        ui,
+        app.locale,
+        palette,
+        search_id,
+        &mut search,
+        &search_hint,
+    );
     let query_changed = search != app.picker_search;
     if query_changed {
         app.picker_search = search;
@@ -788,7 +852,7 @@ fn emoji_grid(
                     ui.painter().text(
                         pos2(rect.left() + 4.0, rect.bottom() - 8.0),
                         Align2::LEFT_BOTTOM,
-                        *label,
+                        section_name(app.locale, label).as_ref(),
                         theme::semibold(12.5),
                         palette.secondary,
                     );
@@ -874,10 +938,8 @@ mod emoji_tests {
         assert_eq!(move_emoji_selection(24, 25, 10, Key::ArrowRight), 24);
     }
 
-    #[test]
-    fn search_finds_emoji_by_name_and_shortcode() {
-        let rows = rows_for("crab", &[], 8, "Recent");
-        let found: Vec<&str> = rows
+    fn found(query: &str) -> Vec<&'static str> {
+        rows_for(query, &[], 8, "Recent")
             .iter()
             .filter_map(|row| match row {
                 Row::Emoji { values, .. } => Some(values.as_slice()),
@@ -885,8 +947,32 @@ mod emoji_tests {
             })
             .flatten()
             .copied()
-            .collect();
-        assert!(found.contains(&"🦀"), "{found:?}");
+            .collect()
+    }
+
+    #[test]
+    fn search_finds_emoji_by_name_and_shortcode() {
+        assert!(found("crab").contains(&"🦀"), "{:?}", found("crab"));
+    }
+
+    #[test]
+    fn search_finds_emoji_by_keyword_after_those_it_names() {
+        // Neither word is in the name or a shortcode of 😂.
+        assert!(found("lol").contains(&"😂"));
+        assert!(found("funny tear").contains(&"😂"));
+        // 🤟 has "love" in its name; 😍, earlier in the list, only as a keyword.
+        let love = found("love");
+        let at = |emoji| love.iter().position(|found| *found == emoji).unwrap();
+        assert!(at("🤟") < at("😍"), "{love:?}");
+        assert!(found("zzzz").is_empty());
+    }
+
+    #[test]
+    fn nearly_every_emoji_has_keywords() {
+        let missing = emoji::catalogue()
+            .filter(|emoji| keywords(emoji).is_empty())
+            .count();
+        assert!(missing < 20, "{missing} emoji without keywords");
     }
 
     #[test]
@@ -916,6 +1002,29 @@ mod emoji_tests {
                 "{recent:?}"
             );
         }
+    }
+
+    /// Every section an emoji grid names is asked for by its own literal, so a
+    /// catalog can translate it, and a language without the words keeps the
+    /// English. Turkish has "Recent" in its catalog today.
+    #[test]
+    fn every_emoji_section_is_named_through_gettext() {
+        let source = include_str!("picker.rs");
+        let named = |name: &str| source.contains(&format!("gettext(locale, \"{name}\")"));
+        for (_, _, label) in CATEGORIES {
+            assert!(named(label), "{label:?} is not a gettext literal");
+        }
+        for label in ["Recent", "Nothing matches"] {
+            assert!(named(label), "{label:?} is not a gettext literal");
+        }
+        assert_eq!(
+            section_name(crate::i18n::Locale::Turkish, "Recent"),
+            "Son kullanılanlar"
+        );
+        assert_eq!(
+            section_name(crate::i18n::Locale::default(), "Flags"),
+            "Flags"
+        );
     }
 
     #[test]
@@ -1059,7 +1168,14 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     let submit = ui.memory(|memory| memory.has_focus(egui::Id::unique("gif-search")))
         && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
     let search_hint = gettext(app.locale, "Search GIFs via GIPHY");
-    search_box(ui, palette, "gif-search", &mut query, &search_hint);
+    search_box(
+        ui,
+        app.locale,
+        palette,
+        "gif-search",
+        &mut query,
+        &search_hint,
+    );
     if query != app.picker_search {
         app.picker_search = query.clone();
     }
@@ -1131,7 +1247,7 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                             if let Some(texture) = playing {
                                 egui::Image::from_texture(egui::load::SizedTexture::new(
                                     texture.id(),
-                                    texture.size_vec2(),
+                                    texture.resolution_vec2(),
                                 ))
                                 .fit_to_exact_size(size)
                                 .corner_radius(6.0)
@@ -1323,6 +1439,7 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     let locale = app.locale;
     search_box(
         ui,
+        app.locale,
         palette,
         "sticker-search",
         &mut app.sticker_search,
@@ -1727,13 +1844,6 @@ fn sticker_grid(
     let gap = 6.0;
     let cell = (ui.available_width() - gap * (columns as f32 - 1.0)) / columns as f32;
     ui.spacing_mut().item_spacing = vec2(gap, gap);
-    let mut labels = vec![
-        remove_label.as_ref(),
-        save_label.as_ref(),
-        unrecent_label.as_ref(),
-    ];
-    labels.extend(grid.local.iter().map(|pack| pack.name.as_str()));
-    let menu_width = widgets::menu_width(ui, &labels, true);
     for row in stickers.chunks(columns) {
         ui.horizontal(|ui| {
             for path in row {
@@ -1743,42 +1853,38 @@ fn sticker_grid(
                         .data_mut(|data| data.insert_temp(first_tile_id(), rect));
                 }
                 paint_tile(ui, palette, path, rect, response.hovered(), animate);
-                egui::Popup::context_menu(&response)
-                    .width(menu_width)
-                    .frame(widgets::menu_frame(palette))
-                    .show(|ui| {
-                        // Lottie is receive-only; picker send/favorite/pack
-                        // actions currently assume raw WebP bytes.
-                        if path.extension().is_some_and(|extension| extension == "was") {
-                            return;
+                fastframe_ui::Menu::new().show_context(&response, |ui| {
+                    // Lottie is receive-only; picker send/favorite/pack
+                    // actions currently assume raw WebP bytes.
+                    if path.extension().is_some_and(|extension| extension == "was") {
+                        return;
+                    }
+                    if shelf == Shelf::Favorites {
+                        if super::menu::item(ui, Some(Icon::StarOff), &remove_label) {
+                            choices.forget = Some(path.clone());
                         }
-                        if shelf == Shelf::Favorites {
-                            if widgets::menu_item(ui, palette, Some(Icon::StarOff), &remove_label) {
-                                choices.forget = Some(path.clone());
-                            }
-                        } else if widgets::menu_item(ui, palette, Some(Icon::Star), &save_label) {
-                            choices.save = Some(path.clone());
-                        }
-                        if shelf == Shelf::Recent
-                            && widgets::menu_item(ui, palette, Some(Icon::X), &unrecent_label)
-                        {
-                            choices.unrecent = Some(path.clone());
-                        }
-                        if !grid.local.is_empty() {
-                            widgets::menu_separator(ui, palette);
-                            let hash = content_hash(ui.ctx(), path);
-                            for pack in grid.local {
-                                // A checked entry is a member: picking it again
-                                // takes the sticker back out.
-                                let member =
-                                    hash.as_deref().is_some_and(|hash| pack_holds(pack, hash));
-                                let icon = member.then_some(Icon::Check);
-                                if widgets::menu_item(ui, palette, icon, &pack.name) {
-                                    choices.pack = Some((pack.dir.clone(), path.clone(), !member));
-                                }
+                    } else if super::menu::item(ui, Some(Icon::Star), &save_label) {
+                        choices.save = Some(path.clone());
+                    }
+                    if shelf == Shelf::Recent
+                        && super::menu::item(ui, Some(Icon::X), &unrecent_label)
+                    {
+                        choices.unrecent = Some(path.clone());
+                    }
+                    if !grid.local.is_empty() {
+                        ui.separator();
+                        let hash = content_hash(ui.ui().ctx(), path);
+                        for pack in grid.local {
+                            // A checked entry is a member: picking it again
+                            // takes the sticker back out.
+                            let member = hash.as_deref().is_some_and(|hash| pack_holds(pack, hash));
+                            let icon = member.then_some(Icon::Check);
+                            if super::menu::item(ui, icon, &pack.name) {
+                                choices.pack = Some((pack.dir.clone(), path.clone(), !member));
                             }
                         }
-                    });
+                    }
+                });
                 if response
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
@@ -1812,7 +1918,7 @@ fn paint_tile(
     let played = animated
         && match crate::animation::frame(ui, path, rect, animate && hovered) {
             crate::animation::Frame::Ready(texture) => {
-                let size = texture.size_vec2();
+                let size = texture.resolution_vec2();
                 let scale = (shown.width() / size.x).min(shown.height() / size.y);
                 let fitted = Rect::from_center_size(shown.center(), size * scale);
                 ui.painter().image(

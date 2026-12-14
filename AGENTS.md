@@ -87,14 +87,21 @@ protocol. These notes are for coding agents and new contributors.
   Views draw the active account through `App`'s `Deref` to `Account`.
   A navigation rail (`src/ui/rail.rs`) runs down the left of the chat list
   on every platform, 52 points wide and a shade darker than the list:
-  Chats and Calls at the top, the one on screen lit (Calls and Starred
-  are left through Chats or Escape, never toggled); Starred, Archived and
+  Chats, Calls, Updates and Communities at the top, the one on screen lit
+  (Calls, Updates, Communities and Starred are left through Chats or Escape,
+  never toggled); Starred, Archived and
   Locked (while there are such chats; they open in the list column),
   Settings and our own avatar at the bottom. While the list is hidden the
   chats' avatars fill it between the two (`chats::compact_list`); beside the
   list they would only repeat it. On macOS the traffic lights reach
   past it over the header beside it, which leaves `rail::lights_overhang`
-  free; a narrow window hides the rail with the list. The Calls tab keeps
+  free (their footprint already ends AppKit's gap after them, so headers do
+  not add their own margin again); beside the list, wherever the window's
+  buttons sit over the rail (the lights, or GNOME's drawn on the left), the
+  rail's top 60 points take the list's colour, one title bar with the
+  headers. The first plate sits as far under whatever is above it (that
+  bar, the lights' strip, the buttons' row, or the window's top) as from the
+  rail's side (`rail::buttons_row`); a narrow window hides the rail with the list. The Calls tab keeps
   the open chat beside its history (`App::chat_view`), and a picked call row
   opens its chat there. Our avatar opens the account switcher
   (`src/ui/accounts.rs`): only the accounts (picture, name or number, unread
@@ -125,6 +132,11 @@ protocol. These notes are for coding agents and new contributors.
   size (#839). Archive transactions are `archive::Batch`es, savepoints that
   nest inside such a batch, never `unchecked_transaction` on the worker's
   connection. `write_batching::history_write_bench` (ignored) measures it.
+  Each message a group receives refreshes its chat row, and with it the unread
+  mention (`Archive::unread_mention`). That counts out the unread window on the
+  `messages_incoming` index and reads only rows in `messages_mentioning`:
+  reading the window's rows made a long catch-up quadratic.
+  `catch_up_bench::catch_up_bench` (ignored) measures a catch-up.
 - `src/model.rs` holds the app's own types. Views never touch a protobuf;
   the worker translates in `classify()` and `parse_conversation()`.
 - A motion photo is a photo plus a short clip sent as a second message in an
@@ -134,6 +146,10 @@ protocol. These notes are for coding agents and new contributors.
   carries `motion`; the badge downloads the clip on a click
   (`Command::DownloadMotion`, cache only, same limit) and plays it muted through
   `animation::frame`; the image preview plays it through `Action::ExpandVideo`. Other wrapped children are not handled.
+  An audio sticker (`audioStickerMessage`) reuses the same plumbing:
+  `Content::Sticker` carries `audio`, `DownloadMotion` fetches the sticker's
+  `AudioMessage` from the raw message into the cache, and the sound plays
+  through the voice player at 1x, with no played receipt and no voice run.
 - Individual **Delete for me** uses `Command::DeleteLocal` to send through
   `chat_actions().delete_message_for_me`, removing the local copy only after
   WhatsApp accepts it. `DeleteMessageForMeUpdate` applies deletions from other
@@ -327,6 +343,20 @@ protocol. These notes are for coding agents and new contributors.
   and the phone's own message, filed later, retires it
   (`retire_local_call_twins`); local entries are never sent, read-receipted, reacted to or forwarded. The
   Calls page reads `archive::call_log` per account.
+- Status updates (the Updates page, `src/ui/updates.rs`; the worker's
+  `backend/worker/statuses.rs`) are filed in the archive's `statuses` table
+  for their 24 hours, with each post's raw protobuf so its media can be
+  downloaded again. A picture downloads on arrival; a video only once the
+  viewer reaches its post (`Action::FetchStatusVideo`, asked once per post
+  through `status_videos_asked`), without the automatic size limit. It plays
+  in the card through the shared `video::Player`, owned by the post
+  (`App::video_status`) rather than a chat: `tick_video` stops it once the
+  viewer leaves that post, and it starts by itself once per visit. Posting goes through `client.status()` to the audience
+  the phone's synced status privacy names, never a wider one: an unsynced
+  audience, a restricted one that resolves to nobody, or a deny list naming
+  a privacy id with no known number refuses the post. The viewer marks a
+  post seen (`Action::MarkStatusViewed`) only while the person sees it, and
+  its receipt follows the account's read-receipt setting and privacy.
 - Poll creation, voting, and decryption use whatsapp-rust's `Client::polls()`.
   `backend/worker/polls.rs` retains the original creator identity and key in the
   encrypted archive; `archive/polls.rs` keeps each voter's latest timestamp and
@@ -586,14 +616,17 @@ protocol. These notes are for coding agents and new contributors.
   on sets `hide_intent`, the window is destroyed, and a headless loop keeps
   calling `App::background_frame` (the link, the archive, the tray) until
   the tray, a clicked notification, or another launch sets `wants_show`,
-  when a new window is made. `Shell::run` marks its thread as the UI thread,
+  when a new window is made. Between ticks the shell sleeps until a repaint
+  the tick asked for is due (at most 30 s) or the waker wakes it, so work
+  only the clock brings due asks for a repaint at its deadline
+  (`App::next_clock_deadline`). `Shell::run` marks its thread as the UI thread,
   where `fastframe_file::write` panics in debug: settings and the roster go
   through `App::files` (a `fastframe_file::Writer`) with `save_to`, flushed
   in `App::shutdown` and before a suspend is acknowledged, and `StallWatch`
   in `main` logs any update of 250 ms or more. The tray item is
   fastframe-tray (ksni on Linux, tray-icon on Windows and macOS; on macOS
-  made with the first window and pumped by `fastframe_tray::idle` while none
-  exists), and `src/macos.rs` hands its menu events to `fastframe_tray::claim_menu_event` first.
+  made with the first window and served by fastframe-shell's headless
+  sleep while none exists), and `src/macos.rs` hands its menu events to `fastframe_tray::claim_menu_event` first.
   The process Dock icon and unread badge use fastframe-dock; a Cargo run
   gets the embedded icon, while a packaged app keeps its bundle icon. The
   unread-chat count stays in ZapFast and survives window replacement.

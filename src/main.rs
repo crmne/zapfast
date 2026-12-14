@@ -6,6 +6,10 @@ use zapfast::{app, backend, paths, settings, single_instance};
 
 use clap::Parser;
 
+// Its Windows-only part needs Win32; the event rewrite is tested everywhere.
+#[cfg(any(windows, test))]
+mod windows_input;
+
 /// A fast, native WhatsApp client.
 #[derive(Debug, Parser)]
 #[command(name = "zapfast", version, about)]
@@ -417,10 +421,7 @@ fn run() -> eframe::Result<()> {
         Some(egui::pos2(x.trim().parse().ok()?, y.trim().parse().ok()?))
     });
     #[cfg(feature = "demo")]
-    let demo_phone_menu = cli
-        .demo_page
-        .as_deref()
-        .is_some_and(|page| page.split(',').any(|part| part.trim() == "phone-menu"));
+    let demo_popup = cli.demo_page.as_deref().and_then(zapfast::demo::page_popup);
     let mut update_receipt = launch.receipt;
     // The link, archive, and tray outlive windows. The shell recreates a
     // window when the tray, a notification, or another launch requests one;
@@ -435,7 +436,6 @@ fn run() -> eframe::Result<()> {
     );
     fastframe_shell::Shell::new(app, &waker)
         .start_hidden(start_hidden)
-        .idle(fastframe_tray::idle)
         .run(|lease| {
             let receipt = update_receipt.take();
             // The latest geometry lives in the app waiting in the shell, so
@@ -472,6 +472,17 @@ fn run() -> eframe::Result<()> {
                         }),
                 )
             });
+            // A window made for a clicked notification activates itself with
+            // the token the click brought, which ends GNOME's busy cursor
+            // (#1072). Taken everywhere, so a token never waits for a later
+            // window; only Linux has any.
+            let activation = lease.peek(app::App::take_window_activation);
+            #[cfg(target_os = "linux")]
+            if let Some(token) = activation {
+                zapfast::notify::hand_to_next_window(token);
+            }
+            #[cfg(not(target_os = "linux"))]
+            drop(activation);
             eframe::run_native(
                 "ZapFast",
                 native_options(demo_persistence.clone(), geometry, transparent),
@@ -487,8 +498,9 @@ fn run() -> eframe::Result<()> {
                     // Registered here rather than in `attach`, which headless
                     // tests call too: they must never start a browser.
                     #[cfg(all(unix, not(target_os = "macos")))]
-                    cc.egui_ctx
-                        .add_plugin(zapfast::opener::DetachedLinks::default());
+                    let links = zapfast::opener::Links::default();
+                    #[cfg(all(unix, not(target_os = "macos")))]
+                    cc.egui_ctx.add_plugin(links.plugin());
                     #[cfg(feature = "demo")]
                     if cli.demo_macos {
                         zapfast::theme::preview_macos(&cc.egui_ctx);
@@ -496,6 +508,8 @@ fn run() -> eframe::Result<()> {
                     Ok(Box::new(Shell {
                         app,
                         window_recovery_checked: false,
+                        #[cfg(all(unix, not(target_os = "macos")))]
+                        links,
                         stalls: Default::default(),
                         transparent,
                         update_receipt: receipt,
@@ -506,7 +520,7 @@ fn run() -> eframe::Result<()> {
                         #[cfg(feature = "demo")]
                         hover: demo_hover,
                         #[cfg(feature = "demo")]
-                        open_phone_menu: demo_phone_menu,
+                        open_popup: demo_popup,
                         #[cfg(feature = "demo")]
                         tour,
                     }))
@@ -528,23 +542,48 @@ fn is_graphics_failure(error: &eframe::Error) -> bool {
     )
 }
 
-/// The text of the dialog shown when ZapFast cannot start, kept apart from
-/// the dialog so it is tested on every platform.
+// Only the two functions below read the interface's catalogs, and only
+// where they are compiled: elsewhere the import would be unused.
 #[cfg(any(windows, test))]
-fn startup_failure_text(graphics: bool, details: &str, log: &std::path::Path) -> String {
+use zapfast::i18n;
+
+/// The language the startup dialog speaks: the interface language saved in
+/// the settings, else the system's.
+#[cfg(any(windows, test))]
+fn startup_failure_locale(settings_file: &std::path::Path) -> i18n::Locale {
+    i18n::resolve(settings::Settings::load(settings_file).interface_language)
+}
+
+/// The text of the dialog shown when ZapFast cannot start, kept apart from
+/// the dialog so it is tested on every platform. It is said in `locale`.
+#[cfg(any(windows, test))]
+fn startup_failure_text(
+    locale: i18n::Locale,
+    graphics: bool,
+    details: &str,
+    log: &std::path::Path,
+) -> String {
     let summary = if graphics {
-        "ZapFast could not start because the graphics driver does not offer \
-         OpenGL 2.1 or newer, which ZapFast needs to draw its window.\n\n\
-         Install the current driver from the maker of the graphics chip \
-         (Intel, AMD or NVIDIA). The Microsoft Basic Display Adapter, some \
-         virtual machines and some remote desktop sessions offer no usable \
-         OpenGL."
+        i18n::gettext(
+            locale,
+            "ZapFast could not start because the graphics driver does not offer OpenGL 2.1 or newer, which ZapFast needs to draw its window.\n\nInstall the current driver from the maker of the graphics chip (Intel, AMD or NVIDIA). The Microsoft Basic Display Adapter, some virtual machines and some remote desktop sessions offer no usable OpenGL.",
+        )
+        .into_owned()
     } else {
-        "ZapFast could not start."
+        i18n::gettext(locale, "ZapFast could not start.").into_owned()
     };
-    format!(
-        "{summary}\n\nDetails: {details}\n\nThe log may say more: {}",
-        log.display()
+    // Filled in one pass: the error's own words and the log's path go in as
+    // they are, even when they read like a placeholder of the text.
+    zapfast::a11y::fill(
+        &i18n::gettext(
+            locale,
+            "{summary}\n\nDetails: {details}\n\nThe log may say more: {log}",
+        ),
+        &[
+            ("summary", &summary),
+            ("log", &log.display().to_string()),
+            ("details", details),
+        ],
     )
 }
 
@@ -557,10 +596,12 @@ fn startup_failure_dialog(error: &eframe::Error) {
     };
     use windows::core::PCWSTR;
 
+    let dirs = paths::AppDirs::discover();
     let text = startup_failure_text(
+        startup_failure_locale(&dirs.settings_file()),
         is_graphics_failure(error),
         &error.to_string(),
-        &paths::AppDirs::discover().log_file(),
+        &dirs.log_file(),
     );
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let (text, caption) = (wide(&text), wide("ZapFast"));
@@ -666,6 +707,9 @@ fn native_options(
 struct Shell {
     /// Whether this window's first frame checked that a monitor shows it.
     window_recovery_checked: bool,
+    /// Opens this window's links with an activation token.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    links: zapfast::opener::Links,
     /// Logs an update that froze the window for a moment.
     stalls: fastframe_shell::StallWatch,
     /// Whether this window was made transparent, for the Messages theme.
@@ -682,7 +726,7 @@ struct Shell {
     #[cfg(feature = "demo")]
     hover: Option<egui::Pos2>,
     #[cfg(feature = "demo")]
-    open_phone_menu: bool,
+    open_popup: Option<egui::Id>,
 }
 
 /// Pending screenshot request.
@@ -698,6 +742,20 @@ struct Shot {
 
 #[cfg(feature = "demo")]
 impl Shell {
+    fn demo_input(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if let Some(tour) = &mut self.tour {
+            tour.input(&mut self.app, ctx, input);
+        }
+        // Moves the pointer only while it is elsewhere: each move restarts
+        // egui's tooltip delay, so a fake pointer that kept moving in place
+        // would never show one.
+        if let Some(pos) = self.hover
+            && ctx.input(|input| input.pointer.latest_pos()) != Some(pos)
+        {
+            input.events.push(egui::Event::PointerMoved(pos));
+        }
+    }
+
     fn drive_shot(&mut self, ctx: &egui::Context) {
         let Some(shot) = self.shot.as_mut() else {
             return;
@@ -714,9 +772,9 @@ impl Shell {
         let Some(image) = image else {
             return;
         };
-        let [width, height] = [image.size[0] as u32, image.size[1] as u32];
+        let [width, height] = image.resolution().map(|side| side as u32);
         let pixels: Vec<u8> = image
-            .pixels
+            .pixels()
             .iter()
             .flat_map(|pixel| pixel.to_srgba_unmultiplied())
             .collect();
@@ -743,19 +801,12 @@ impl eframe::App for Shell {
         }
     }
 
-    #[cfg(feature = "demo")]
-    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-        if let Some(tour) = &mut self.tour {
-            tour.input(&mut self.app, ctx, input);
-        }
-        // Moves the pointer only while it is elsewhere: each move restarts
-        // egui's tooltip delay, so a fake pointer that kept moving in place
-        // would never show one.
-        if let Some(pos) = self.hover
-            && ctx.input(|input| input.pointer.latest_pos()) != Some(pos)
-        {
-            input.events.push(egui::Event::PointerMoved(pos));
-        }
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, _input: &mut egui::RawInput) {
+        #[cfg(windows)]
+        windows_input::restore_at(_input);
+
+        #[cfg(feature = "demo")]
+        self.demo_input(_ctx, _input);
     }
 
     /// Does not persist egui interaction state across windows. The zoom and
@@ -795,6 +846,8 @@ impl Shell {
         }
         app.background_frame(ctx);
         app.window_logic(ctx);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.links.drive(ctx, frame);
         #[cfg(target_os = "windows")]
         if let (Some(window), Some(count)) = (frame.winit_window(), app.taskbar_badge_count())
             && let Some(at) = self.taskbar.show(
@@ -835,8 +888,8 @@ impl Shell {
     fn window_ui(&mut self, ui: &mut egui::Ui) {
         let app = &mut *self.app;
         #[cfg(feature = "demo")]
-        if std::mem::take(&mut self.open_phone_menu) {
-            egui::Popup::open_id(ui.ctx(), zapfast::demo::phone_menu_popup_id());
+        if let Some(popup) = self.open_popup.take() {
+            egui::Popup::open_id(ui.ctx(), popup);
         }
         app.frame_ui(ui);
         #[cfg(target_os = "macos")]
@@ -1089,10 +1142,15 @@ mod tests {
 mod startup_failure_tests {
     use super::*;
 
+    // English whatever the machine's language: no catalog stands between
+    // the words and these assertions.
+    const ENGLISH: i18n::Locale = i18n::Locale::English;
+
     #[test]
     fn a_graphics_failure_names_the_driver_requirement_and_the_details() {
         let log = std::path::Path::new("C:/zapfast/zapfast.log");
         let text = startup_failure_text(
+            ENGLISH,
             true,
             "glutin error: extension to create ES context with wgl is not present",
             log,
@@ -1106,6 +1164,7 @@ mod startup_failure_tests {
     #[test]
     fn any_other_failure_shows_its_details_without_blaming_the_driver() {
         let text = startup_failure_text(
+            ENGLISH,
             false,
             "The directory is not writable",
             std::path::Path::new("zapfast.log"),
@@ -1113,6 +1172,49 @@ mod startup_failure_tests {
         assert!(text.starts_with("ZapFast could not start."));
         assert!(!text.contains("OpenGL"));
         assert!(text.contains("The directory is not writable"));
+    }
+
+    /// The error's own words are shown as they came, even when they read
+    /// like a placeholder of the text around them.
+    #[test]
+    fn the_details_are_not_read_as_placeholders() {
+        let text = startup_failure_text(
+            ENGLISH,
+            false,
+            "could not read {log}",
+            std::path::Path::new("zapfast.log"),
+        );
+        assert!(text.contains("Details: could not read {log}"));
+        assert_eq!(text.matches("zapfast.log").count(), 1);
+    }
+
+    /// The log's path is shown as it came too, even when a folder of it
+    /// reads like a placeholder of the text around it.
+    #[test]
+    fn the_log_path_is_not_read_as_placeholders() {
+        let text = startup_failure_text(
+            ENGLISH,
+            false,
+            "The directory is not writable",
+            std::path::Path::new("C:/Users/{details}/zapfast.log"),
+        );
+        assert!(
+            text.contains("The log may say more: C:/Users/{details}/zapfast.log"),
+            "{text}"
+        );
+        assert_eq!(text.matches("The directory is not writable").count(), 1);
+    }
+
+    /// The dialog speaks the interface language chosen in the settings, and
+    /// the system's when none was chosen or the settings cannot be read.
+    #[test]
+    fn the_dialog_speaks_the_saved_interface_language() {
+        let directory = tempfile::tempdir().unwrap();
+        let chosen = directory.path().join("chosen.json");
+        std::fs::write(&chosen, r#"{"interface_language": "de"}"#).unwrap();
+        assert_eq!(startup_failure_locale(&chosen), i18n::Locale::German);
+        let missing = directory.path().join("missing.json");
+        assert_eq!(startup_failure_locale(&missing), i18n::resolve(None));
     }
 }
 

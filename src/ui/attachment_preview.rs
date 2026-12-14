@@ -168,7 +168,7 @@ pub fn bar(app: &mut App, ui: &mut egui::Ui) -> bool {
                     palette.accent,
                     palette.accent_hover,
                     palette.on_accent,
-                    "Send",
+                    crate::i18n::gettext(app.locale, "Send").as_ref(),
                 )
                 .tab_stop(Stop::Send)
                 .clicked();
@@ -346,10 +346,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 image.max_size(rect.size()).paint_at(ui, rect);
             }
         } else if matches!(item.item, Pending::Picture { .. }) {
-            ui.put(
-                Rect::from_center_size(rect.center(), Vec2::splat(24.0)),
-                egui::Spinner::new(),
-            );
+            theme::paint_spinner(ui, rect, 24.0, palette.secondary);
         } else {
             let mut body = ui.new_child(
                 egui::UiBuilder::new()

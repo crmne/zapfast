@@ -173,9 +173,9 @@ impl Frames {
 }
 
 fn save(path: &std::path::Path, image: &ColorImage) -> Result<()> {
-    let [width, height] = image.size;
+    let [width, height] = image.resolution();
     let pixels: Vec<u8> = image
-        .pixels
+        .pixels()
         .iter()
         .flat_map(|pixel| {
             let [r, g, b, _] = pixel.to_srgba_unmultiplied();

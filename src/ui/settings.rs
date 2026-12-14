@@ -260,7 +260,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             20.0,
                             palette.secondary,
                             palette.text,
-                            "Back (Esc)",
+                            crate::i18n::gettext(app.locale, "Back (Esc)").as_ref(),
                         )
                         .clicked()
                         {
@@ -318,6 +318,7 @@ fn search(app: &mut App, ui: &mut egui::Ui) {
     let mut text = app.settings_search.clone();
     let response = widgets::search_field(
         ui,
+        app.locale,
         &palette,
         egui::Id::unique(SEARCH_ID),
         &mut text,
@@ -334,6 +335,41 @@ fn search(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
+/// What the theme setting says under it while the catalogue loads or when
+/// something went wrong. Each message is asked for by itself, so every
+/// language can say it its own way, and through `translated`, so that the
+/// search keeps its English words.
+fn theme_status(locale: Locale, status: fastframe_theme::Status) -> Text {
+    use fastframe_theme::{Problem, Status};
+    match status {
+        Status::Loading => translated(locale, "Loading local themes…"),
+        Status::SelectedUnavailable => translated(
+            locale,
+            "The selected theme is unavailable. Keeping the last usable appearance. See the log for details.",
+        ),
+        Status::Problem(Problem::Unreadable) => translated(
+            locale,
+            "The themes folder could not be read. See the log for details.",
+        ),
+        Status::Problem(Problem::TooManyEntries) => translated(
+            locale,
+            "The themes folder has more than 512 entries. Keep fewer files there to list the custom palettes.",
+        ),
+        Status::Problem(Problem::TooManyThemes) => translated(
+            locale,
+            "Only 128 custom palettes can be listed. Keep fewer JSON files in the themes folder to see the rest.",
+        ),
+        Status::Problem(Problem::OmarchyUnreadable) => translated(
+            locale,
+            "The Omarchy palette could not be loaded. Keeping the last usable appearance. See the log for details.",
+        ),
+        Status::Problem(Problem::LoaderFailed | _) => translated(
+            locale,
+            "Custom themes could not be loaded. Run zapfast reload-themes to try again.",
+        ),
+    }
+}
+
 /// Every settings section, in page order, with the rows this setup offers.
 fn sections(app: &App) -> Vec<Section> {
     let locale = app.locale;
@@ -344,7 +380,7 @@ fn sections(app: &App) -> Vec<Section> {
         .custom_themes
         .status(app.settings.custom_theme.as_deref());
     let detail = if let Some(status) = status {
-        theme::theme_status(status).to_owned().into()
+        theme_status(locale, status)
     } else if app.custom_themes.follows_omarchy() {
         translated(locale, "Follow system uses your Omarchy colours.")
     } else {
@@ -463,7 +499,7 @@ fn sections(app: &App) -> Vec<Section> {
         ),
         move |ui, app| {
             let mut keep = app.settings.keep_chats_archived;
-            let response = widgets::switch(ui, &palette, &mut keep);
+            let response = widgets::switch(ui, &mut keep);
             theme::reveal_focus(&response);
             let label = crate::i18n::gettext(app.locale, "Keep chats archived");
             response.widget_info(|| {
@@ -692,7 +728,7 @@ fn sections(app: &App) -> Vec<Section> {
                 let Some(mut enabled) = app.start_with_system else {
                     return;
                 };
-                let response = widgets::switch(ui, &palette, &mut enabled);
+                let response = widgets::switch(ui, &mut enabled);
                 theme::reveal_focus(&response);
                 let label = crate::i18n::gettext(app.locale, "Start at login");
                 response.widget_info(|| {
@@ -1113,8 +1149,8 @@ fn theme_picker(ui: &mut egui::Ui, app: &mut App) {
             .settings
             .custom_theme
             .as_deref()
-            .map(fastframe_theme::display_name)
-            .unwrap_or_else(|| app.settings.theme.label());
+            .map(|name| fastframe_theme::display_name(name).to_owned())
+            .unwrap_or_else(|| app.settings.theme.said(app.locale).into_owned());
         let response = egui::ComboBox::from_id_salt("appearance_theme")
             .selected_text(" ")
             .width(200.0_f32.min(ui.available_width()))
@@ -1124,7 +1160,7 @@ fn theme_picker(ui: &mut egui::Ui, app: &mut App) {
                     if theme_option(
                         ui,
                         &palette,
-                        choice.label(),
+                        &choice.said(app.locale),
                         app.settings.custom_theme.is_none() && app.settings.theme == choice,
                     ) {
                         app.actions.push(Action::SetTheme(choice));
@@ -1149,7 +1185,7 @@ fn theme_picker(ui: &mut egui::Ui, app: &mut App) {
         let rect = response.response.rect;
         let text = widgets::line(
             ui,
-            selected,
+            &selected,
             theme::regular(14.0),
             palette.text,
             rect.width() - 36.0,
@@ -1204,7 +1240,7 @@ fn font_picker(ui: &mut egui::Ui, app: &mut App) {
     let selected = app.settings.font;
     // "Inter" is a name; "System" is a word.
     let label = |choice: FontChoice| match choice {
-        FontChoice::System => crate::i18n::gettext(app.locale, choice.label()).into_owned(),
+        FontChoice::System => crate::i18n::gettext(app.locale, "System").into_owned(),
         FontChoice::Inter => choice.label().to_owned(),
     };
     let response = egui::ComboBox::from_id_salt("interface_font")
@@ -1289,13 +1325,18 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
                                 20.0,
                                 palette.secondary,
                                 palette.text,
-                                "Back to settings",
+                                crate::i18n::gettext(app.locale, "Back to settings").as_ref(),
                             )
                             .clicked()
                             {
                                 app.actions.push(Action::Open(Page::Settings));
                             }
-                            theme::text(ui, "Set chat wallpaper", theme::bold(18.0), palette.text);
+                            theme::text(
+                                ui,
+                                crate::i18n::gettext(app.locale, "Set chat wallpaper"),
+                                theme::bold(18.0),
+                                palette.text,
+                            );
                         },
                     );
 
@@ -1380,7 +1421,7 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
                     ui.painter().text(
                         header.center(),
                         egui::Align2::CENTER_CENTER,
-                        "Wallpaper preview",
+                        crate::i18n::gettext(app.locale, "Wallpaper preview").as_ref(),
                         theme::bold(18.0),
                         palette.text,
                     );
@@ -1643,6 +1684,53 @@ fn section(
     ui.add_space(8.0);
 }
 
+/// The profile picture's side in Settings > Account.
+const ACCOUNT_AVATAR: f32 = 56.0;
+/// The gap between the picture, the profile, and each account button.
+const ACCOUNT_GAP: f32 = 14.0;
+/// The least room the profile keeps for its name and number beside the
+/// account buttons; with less, the buttons take a row of their own.
+const ACCOUNT_NAME_MIN: f32 = 200.0;
+/// The pencil beside our name that edits it, and the gap before it.
+const ACCOUNT_PENCIL: f32 = 15.0;
+const ACCOUNT_PENCIL_GAP: f32 = 6.0;
+/// What the pencil takes from the name's row: its button and the gap.
+pub(crate) const ACCOUNT_PENCIL_ROOM: f32 =
+    ACCOUNT_PENCIL + theme::ICON_BUTTON_PAD + ACCOUNT_PENCIL_GAP;
+
+/// The buttons under our profile, left to right, each with what it does.
+/// With other numbers here, unlinking this one also takes it off the
+/// switcher; the last one stays, waiting to be linked again.
+fn account_buttons(app: &App) -> Vec<(Icon, String, Action)> {
+    let leave = if app.has_several_accounts() {
+        (
+            Icon::LogOut,
+            crate::i18n::gettext(app.locale, "Remove this account").to_string(),
+            Action::ShowDialog(Dialog::ConfirmRemoveAccount(app.account().id.clone())),
+        )
+    } else {
+        (
+            Icon::LogOut,
+            crate::i18n::gettext(app.locale, "Unlink this computer").to_string(),
+            Action::ShowDialog(Dialog::ConfirmUnlink),
+        )
+    };
+    vec![
+        (
+            Icon::Plus,
+            crate::i18n::gettext(app.locale, "Add account").to_string(),
+            Action::AddAccount,
+        ),
+        leave,
+    ]
+}
+
+/// Whether account buttons `buttons` points wide fit beside the profile in a
+/// row `row` points wide, leaving the name its least room.
+fn account_buttons_beside(row: f32, buttons: f32) -> bool {
+    row - ACCOUNT_AVATAR - 2.0 * ACCOUNT_GAP - buttons >= ACCOUNT_NAME_MIN
+}
+
 /// Our WhatsApp profile, which can be edited in place, and unlinking.
 fn account(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
@@ -1655,8 +1743,24 @@ fn account(app: &mut App, ui: &mut egui::Ui) {
     let draft_id = ui.scope_id().with("profile_draft");
     let mut draft: Option<(String, String)> = ui.data_mut(|data| data.get_temp(draft_id));
     let mut submitted = false;
+    // The buttons are measured in the reader's language: a fixed slot beside
+    // the profile let longer labels run over the name and number (#1303).
+    let buttons = account_buttons(app);
+    let buttons_width = buttons
+        .iter()
+        .map(|(_, label, _)| theme::soft_button_width(ui, label, true))
+        .sum::<f32>()
+        + ACCOUNT_GAP * buttons.len().saturating_sub(1) as f32;
+    let row = ui.available_width();
+    let beside = account_buttons_beside(row, buttons_width);
+    let name_width = if beside {
+        row - ACCOUNT_AVATAR - 2.0 * ACCOUNT_GAP - buttons_width
+    } else {
+        row - ACCOUNT_AVATAR - ACCOUNT_GAP
+    }
+    .max(0.0);
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 14.0;
+        ui.spacing_mut().item_spacing.x = ACCOUNT_GAP;
         let picture = app.avatar_full(&me).or_else(|| app.avatar(&me));
         let change_picture = crate::i18n::gettext(app.locale, "Change profile picture");
         if widgets::clickable_avatar(
@@ -1664,7 +1768,7 @@ fn account(app: &mut App, ui: &mut egui::Ui) {
             &palette,
             &name,
             &me,
-            56.0,
+            ACCOUNT_AVATAR,
             picture.as_deref(),
             &change_picture,
         )
@@ -1675,7 +1779,7 @@ fn account(app: &mut App, ui: &mut egui::Ui) {
             app.actions.push(Action::PickProfilePicture);
         }
         ui.vertical(|ui| {
-            ui.set_width((ui.available_width() - 380.0).max(160.0));
+            ui.set_width(name_width);
             if let Some((draft_name, draft_about)) = &mut draft {
                 submitted |= profile_field(
                     ui,
@@ -1695,17 +1799,22 @@ fn account(app: &mut App, ui: &mut egui::Ui) {
                 return;
             }
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().item_spacing.x = ACCOUNT_PENCIL_GAP;
                 let shown = if name.is_empty() {
                     crate::i18n::gettext(app.locale, "Linked device")
                 } else {
                     name.clone().into()
                 };
-                theme::text(ui, shown, theme::semibold(16.0), palette.text);
+                // A long name is cut short of the pencil, so the pair stays
+                // inside the room the buttons leave it.
+                ui.scope(|ui| {
+                    ui.set_max_width((name_width - ACCOUNT_PENCIL_ROOM).max(0.0));
+                    theme::text(ui, shown, theme::semibold(16.0), palette.text);
+                });
                 if theme::icon_button(
                     ui,
                     Icon::Pencil,
-                    15.0,
+                    ACCOUNT_PENCIL,
                     palette.secondary,
                     palette.text,
                     &crate::i18n::gettext(app.locale, "Edit your name and About"),
@@ -1720,52 +1829,38 @@ fn account(app: &mut App, ui: &mut egui::Ui) {
                 theme::paragraph(ui, about, theme::regular(13.0), palette.secondary);
             }
         });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            // With other numbers here, unlinking this one also takes it off
-            // the switcher; the last one stays, waiting to be linked again.
-            if app.has_several_accounts() {
-                if theme::soft_button(
-                    ui,
-                    &palette,
-                    Some(Icon::LogOut),
-                    &crate::i18n::gettext(app.locale, "Remove this account"),
-                    false,
-                )
-                .clicked()
-                {
-                    let id = app.account().id.clone();
-                    app.actions
-                        .push(Action::ShowDialog(Dialog::ConfirmRemoveAccount(id)));
+        if beside {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // Right to left: the last button is the rightmost.
+                for (icon, label, action) in buttons.iter().rev() {
+                    if theme::soft_button(ui, &palette, Some(*icon), label, false).clicked() {
+                        app.actions.push(action.clone());
+                    }
                 }
-            } else if theme::soft_button(
-                ui,
-                &palette,
-                Some(Icon::LogOut),
-                &crate::i18n::gettext(app.locale, "Unlink this computer"),
-                false,
-            )
-            .clicked()
-            {
-                app.actions.push(Action::ShowDialog(Dialog::ConfirmUnlink));
-            }
-            if theme::soft_button(
-                ui,
-                &palette,
-                Some(Icon::Plus),
-                &crate::i18n::gettext(app.locale, "Add account"),
-                false,
-            )
-            .clicked()
-            {
-                app.actions.push(Action::AddAccount);
-            }
-        });
+            });
+        }
     });
+    if !beside {
+        // Too narrow for the buttons beside the profile: a row of their own
+        // under the name, which wraps when even that is too narrow.
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.add_space(ACCOUNT_AVATAR + ACCOUNT_GAP);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(ACCOUNT_GAP, 8.0);
+                for (icon, label, action) in &buttons {
+                    if theme::soft_button(ui, &palette, Some(*icon), label, false).clicked() {
+                        app.actions.push(action.clone());
+                    }
+                }
+            });
+        });
+    }
     if let Some((draft_name, draft_about)) = &draft {
         ui.add_space(10.0);
         let mut done = false;
         ui.horizontal(|ui| {
-            ui.add_space(56.0 + 14.0);
+            ui.add_space(ACCOUNT_AVATAR + ACCOUNT_GAP);
             let name = draft_name.trim();
             let about = draft_about.trim();
             let changed_name =
@@ -1901,10 +1996,9 @@ fn about(app: &mut App, ui: &mut egui::Ui) {
 /// The Custom title bar switch. Turning it over replaces the window, so it
 /// goes through its action rather than straight into the settings.
 fn custom_titlebar_switch(ui: &mut egui::Ui, app: &mut App) {
-    let palette = app.palette;
     let label = crate::i18n::gettext(app.locale, "Custom title bar");
     let mut value = app.settings.custom_titlebar;
-    let response = widgets::switch(ui, &palette, &mut value);
+    let response = widgets::switch(ui, &mut value);
     theme::reveal_focus(&response);
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), value, &label)
@@ -1925,7 +2019,7 @@ fn toggle(
     let mut value = *field(&mut app.settings);
     let mut changed = false;
     widgets::setting_row(ui, &palette, label, description, |ui| {
-        let response = widgets::switch(ui, &palette, &mut value);
+        let response = widgets::switch(ui, &mut value);
         theme::reveal_focus(&response);
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), value, label)
@@ -1949,7 +2043,7 @@ fn account_toggle(
     let mut value = *field(&mut app.account_mut().settings);
     let mut changed = false;
     widgets::setting_row(ui, &palette, label, description, |ui| {
-        let response = widgets::switch(ui, &palette, &mut value);
+        let response = widgets::switch(ui, &mut value);
         theme::reveal_focus(&response);
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), value, label)
@@ -1996,7 +2090,7 @@ fn sound_control(ui: &mut egui::Ui, app: &mut App, mention: bool) {
     ];
     let selected = match &current {
         NotificationSound::Custom(path) => path.file_name().map_or_else(
-            || "Custom".to_owned(),
+            || crate::i18n::gettext(locale, "Custom").into_owned(),
             |name| name.to_string_lossy().into_owned(),
         ),
         sound => choices
@@ -2127,6 +2221,19 @@ fn theme_option(ui: &mut egui::Ui, palette: &theme::Palette, text: &str, selecte
 mod tests {
     use super::*;
 
+    #[test]
+    fn account_buttons_move_below_the_profile_when_they_leave_the_name_too_little() {
+        // The picture, two gaps and the buttons, then the name's least room.
+        let buttons = 330.0;
+        let fits = ACCOUNT_AVATAR + 2.0 * ACCOUNT_GAP + buttons + ACCOUNT_NAME_MIN;
+        assert!(account_buttons_beside(fits, buttons));
+        assert!(account_buttons_beside(fits + 300.0, buttons));
+        assert!(!account_buttons_beside(fits - 1.0, buttons));
+        // Longer labels, as a translation has them, need a wider row.
+        assert!(!account_buttons_beside(fits, buttons + 40.0));
+        assert!(!account_buttons_beside(0.0, 0.0));
+    }
+
     fn titles(section: Section, filter: &Filter) -> Vec<String> {
         let (_, rows) = section.visible(filter);
         rows.into_iter()
@@ -2175,6 +2282,31 @@ mod tests {
         let german = |query| titles(window(Locale::German), &Filter::new(query));
         assert_eq!(german("Nachrichtenton"), ["Nachrichtenton"]);
         assert_eq!(german("message sound"), ["Nachrichtenton"]);
+    }
+
+    /// What the theme setting says of a status is found in English too. It is
+    /// asked for through `translated`, as the rows are: text asked for
+    /// through `gettext` keeps no English words for the search.
+    #[test]
+    fn a_theme_status_is_found_in_english_too() {
+        const SOURCE: &str = include_str!("settings.rs");
+        // A checkout may hold the file's lines ended with CRLF.
+        let source = SOURCE.replace("\r\n", "\n");
+        let said = source
+            .split("fn theme_status(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("the function that says them");
+        assert!(
+            !said.contains("gettext("),
+            "asked for through gettext, a status loses its English words: {said}"
+        );
+        let text = theme_status(Locale::German, fastframe_theme::Status::Loading);
+        assert_eq!(text.source, "Loading local themes…");
+        assert_eq!(
+            text.shown,
+            crate::i18n::gettext(Locale::German, "Loading local themes…")
+        );
     }
 
     #[test]

@@ -814,7 +814,7 @@ checksum = "d4654961ad0494e4774c5c60b4cb4cd0ae9b9d92d039d901638b1dba97ebebf5"
 dependencies = [
  "darling",
  "ident_case",
- "prettyplease 0.3.0",
+ "prettyplease",
  "proc-macro2",
  "quote",
  "syn 3.0.4",
@@ -825,62 +825,6 @@ name = "borrow-or-share"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
-
-[[package]]
-name = "buffa"
-version = "0.9.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a92f2f5df67a9d5ccfc65237bfc954c56328aee40a04a9b92381ecba370be246"
-dependencies = [
- "base64 0.22.1",
- "bytes",
- "foldhash 0.1.5",
- "hashbrown 0.15.5",
- "once_cell",
- "rustversion",
- "serde",
- "serde_json",
- "smoothutf8",
- "thiserror 2.0.20",
-]
-
-[[package]]
-name = "buffa-build"
-version = "0.9.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eee6b6b4a8d23f1f98a043f188f4d9d2ef8bee43191f42e93ac577f3c3b0f334"
-dependencies = [
- "buffa",
- "buffa-codegen",
- "tempfile",
-]
-
-[[package]]
-name = "buffa-codegen"
-version = "0.9.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb4bea10ef85ea3d06a20412c67cb612527feb25f33367eab850139441fb5dd9"
-dependencies = [
- "buffa",
- "buffa-descriptor",
- "prettyplease 0.2.37",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
- "thiserror 2.0.20",
-]
-
-[[package]]
-name = "buffa-descriptor"
-version = "0.9.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b7dd79a6898e70dac8adae959c8ad2cae51ed96397935c91c996280cedcb55e"
-dependencies = [
- "buffa",
- "rustversion",
- "serde",
- "serde_json",
-]
 
 [[package]]
 name = "bumpalo"
@@ -1097,16 +1041,6 @@ dependencies = [
  "cfg-if 1.0.4",
  "cpufeatures 0.3.1",
  "rand_core 0.10.1",
-]
-
-[[package]]
-name = "chrono"
-version = "0.4.45"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
-dependencies = [
- "num-traits",
- "serde",
 ]
 
 [[package]]
@@ -1788,17 +1722,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "diesel_migrations"
-version = "2.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08c9f048650c19d17cbe5918afd81d21a5c1c92f5f37dd9a66846958cd81c3c0"
-dependencies = [
- "diesel",
- "migrations_internals",
- "migrations_macros",
-]
-
-[[package]]
 name = "diesel_table_macro_syntax"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1913,7 +1836,7 @@ checksum = "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc"
 [[package]]
 name = "dpi"
 version = "0.1.1"
-source = "git+https://github.com/crmne/winit?rev=e85070917e34c420b6273785820a9e29ca10dae1#e85070917e34c420b6273785820a9e29ca10dae1"
+source = "git+https://github.com/crmne/winit?rev=87de1de06e4561e7a77a1f05ab337fbaac4adbb9#87de1de06e4561e7a77a1f05ab337fbaac4adbb9"
 
 [[package]]
 name = "dpi"
@@ -1937,8 +1860,8 @@ dependencies = [
 
 [[package]]
 name = "ecolor"
-version = "0.37.0"
-source = "git+https://github.com/crmne/egui?rev=62561cc7cda5c6e81142de95b89be02149fc74fa#62561cc7cda5c6e81142de95b89be02149fc74fa"
+version = "0.38.0"
+source = "git+https://github.com/crmne/egui?rev=b6bb69b899a7dac61bda919a47aa95aa10def5c0#b6bb69b899a7dac61bda919a47aa95aa10def5c0"
 dependencies = [
  "bytemuck",
  "emath",
@@ -1947,8 +1870,8 @@ dependencies = [
 
 [[package]]
 name = "eframe"
-version = "0.37.0"
-source = "git+https://github.com/crmne/egui?rev=62561cc7cda5c6e81142de95b89be02149fc74fa#62561cc7cda5c6e81142de95b89be02149fc74fa"
+version = "0.38.0"
+source = "git+https://github.com/crmne/egui?rev=b6bb69b899a7dac61bda919a47aa95aa10def5c0#b6bb69b899a7dac61bda919a47aa95aa10def5c0"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1984,8 +1907,8 @@ dependencies = [
 
 [[package]]
 name = "egui"
-version = "0.37.0"
-source = "git+https://github.com/crmne/egui?rev=62561cc7cda5c6e81142de95b89be02149fc74fa#62561cc7cda5c6e81142de95b89be02149fc74fa"
+version = "0.38.0"
+source = "git+https://github.com/crmne/egui?rev=b6bb69b899a7dac61bda919a47aa95aa10def5c0#b6bb69b899a7dac61bda919a47aa95aa10def5c0"
 dependencies = [
  "accesskit",
  "ahash",
@@ -2005,8 +1928,8 @@ dependencies = [
 
 [[package]]
 name = "egui-wgpu"
-version = "0.37.0"
-source = "git+https://github.com/crmne/egui?rev=62561cc7cda5c6e81142de95b89be02149fc74fa#62561cc7cda5c6e81142de95b89be02149fc74fa"
+version = "0.38.0"
+source = "git+https://github.com/crmne/egui?rev=b6bb69b899a7dac61bda919a47aa95aa10def5c0#b6bb69b899a7dac61bda919a47aa95aa10def5c0"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -2024,8 +1947,8 @@ dependencies = [
 
 [[package]]
 name = "egui-winit"
-version = "0.37.0"
-source = "git+https://github.com/crmne/egui?rev=62561cc7cda5c6e81142de95b89be02149fc74fa#62561cc7cda5c6e81142de95b89be02149fc74fa"
+version = "0.38.0"
+source = "git+https://github.com/crmne/egui?rev=b6bb69b899a7dac61bda919a47aa95aa10def5c0#b6bb69b899a7dac61bda919a47aa95aa10def5c0"
 dependencies = [
  "accesskit_winit",
  "arboard",
@@ -2049,8 +1972,8 @@ dependencies = [
 
 [[package]]
 name = "egui_extras"
-version = "0.37.0"
-source = "git+https://github.com/crmne/egui?rev=62561cc7cda5c6e81142de95b89be02149fc74fa#62561cc7cda5c6e81142de95b89be02149fc74fa"
+version = "0.38.0"
+source = "git+https://github.com/crmne/egui?rev=b6bb69b899a7dac61bda919a47aa95aa10def5c0#b6bb69b899a7dac61bda919a47aa95aa10def5c0"
 dependencies = [
  "ahash",
  "egui",
@@ -2060,13 +1983,13 @@ dependencies = [
  "log",
  "mime_guess2",
  "profiling",
- "resvg",
+ "resvg 0.50.0",
 ]
 
 [[package]]
 name = "egui_glow"
-version = "0.37.0"
-source = "git+https://github.com/crmne/egui?rev=62561cc7cda5c6e81142de95b89be02149fc74fa#62561cc7cda5c6e81142de95b89be02149fc74fa"
+version = "0.38.0"
+source = "git+https://github.com/crmne/egui?rev=b6bb69b899a7dac61bda919a47aa95aa10def5c0#b6bb69b899a7dac61bda919a47aa95aa10def5c0"
 dependencies = [
  "bytemuck",
  "egui",
@@ -2077,6 +2000,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "egui_table"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "49b7dd049ad0a51c15e9f8e4deedccef95a0b7a8326a7f07a56c37ed752161c5"
+dependencies = [
+ "egui",
+ "serde",
+ "vec1",
+]
+
+[[package]]
 name = "either"
 version = "1.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2084,8 +2018,8 @@ checksum = "252afb9ae5eaa683babdc6a068b3f5726eb19e05070c731f9b2a23a7c3e8ed34"
 
 [[package]]
 name = "emath"
-version = "0.37.0"
-source = "git+https://github.com/crmne/egui?rev=62561cc7cda5c6e81142de95b89be02149fc74fa#62561cc7cda5c6e81142de95b89be02149fc74fa"
+version = "0.38.0"
+source = "git+https://github.com/crmne/egui?rev=b6bb69b899a7dac61bda919a47aa95aa10def5c0#b6bb69b899a7dac61bda919a47aa95aa10def5c0"
 dependencies = [
  "bytemuck",
  "serde",
@@ -2215,8 +2149,8 @@ dependencies = [
 
 [[package]]
 name = "epaint"
-version = "0.37.0"
-source = "git+https://github.com/crmne/egui?rev=62561cc7cda5c6e81142de95b89be02149fc74fa#62561cc7cda5c6e81142de95b89be02149fc74fa"
+version = "0.38.0"
+source = "git+https://github.com/crmne/egui?rev=b6bb69b899a7dac61bda919a47aa95aa10def5c0#b6bb69b899a7dac61bda919a47aa95aa10def5c0"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -2224,26 +2158,26 @@ dependencies = [
  "emath",
  "epaint_default_fonts",
  "font-types",
- "harfrust 0.12.0",
+ "harfrust 0.15.0",
  "log",
  "nohash-hasher",
  "parking_lot 0.12.5",
  "profiling",
  "self_cell",
  "serde",
- "skrifa 0.44.0",
+ "skrifa 0.49.0",
  "smallvec",
  "unicode-bidi",
  "unicode-general-category",
  "unicode-properties",
  "unicode-segmentation",
- "vello_cpu 0.2.0",
+ "vello_cpu",
 ]
 
 [[package]]
 name = "epaint_default_fonts"
-version = "0.37.0"
-source = "git+https://github.com/crmne/egui?rev=62561cc7cda5c6e81142de95b89be02149fc74fa#62561cc7cda5c6e81142de95b89be02149fc74fa"
+version = "0.38.0"
+source = "git+https://github.com/crmne/egui?rev=b6bb69b899a7dac61bda919a47aa95aa10def5c0#b6bb69b899a7dac61bda919a47aa95aa10def5c0"
 
 [[package]]
 name = "equivalent"
@@ -2316,8 +2250,8 @@ checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
 name = "fastframe-audio"
-version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=2695806e77619ae4d71d91ac661c228f9e9d2453#2695806e77619ae4d71d91ac661c228f9e9d2453"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "cpal",
  "libc",
@@ -2328,8 +2262,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-autostart"
-version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=2695806e77619ae4d71d91ac661c228f9e9d2453#2695806e77619ae4d71d91ac661c228f9e9d2453"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "fastframe-file",
  "log",
@@ -2342,26 +2276,24 @@ dependencies = [
 
 [[package]]
 name = "fastframe-desktop"
-version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=2695806e77619ae4d71d91ac661c228f9e9d2453#2695806e77619ae4d71d91ac661c228f9e9d2453"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
- "log",
- "mac-usernotifications",
  "zbus",
 ]
 
 [[package]]
 name = "fastframe-dirs"
-version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=2695806e77619ae4d71d91ac661c228f9e9d2453#2695806e77619ae4d71d91ac661c228f9e9d2453"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "directories",
 ]
 
 [[package]]
 name = "fastframe-dock"
-version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=2695806e77619ae4d71d91ac661c228f9e9d2453#2695806e77619ae4d71d91ac661c228f9e9d2453"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "log",
  "objc2 0.6.5",
@@ -2374,8 +2306,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-emoji"
-version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=2695806e77619ae4d71d91ac661c228f9e9d2453#2695806e77619ae4d71d91ac661c228f9e9d2453"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "egui",
  "fastframe-fonts",
@@ -2385,7 +2317,7 @@ dependencies = [
  "png 0.18.1",
  "skrifa 0.50.0",
  "unicode-segmentation",
- "vello_cpu 0.4.0",
+ "vello_cpu",
  "windows",
  "windows-core",
  "windows-numerics",
@@ -2393,8 +2325,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-file"
-version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=2695806e77619ae4d71d91ac661c228f9e9d2453#2695806e77619ae4d71d91ac661c228f9e9d2453"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "log",
  "windows-sys 0.61.2",
@@ -2402,8 +2334,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-fonts"
-version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=2695806e77619ae4d71d91ac661c228f9e9d2453#2695806e77619ae4d71d91ac661c228f9e9d2453"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "directories",
  "egui",
@@ -2415,8 +2347,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-i18n"
-version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=2695806e77619ae4d71d91ac661c228f9e9d2453#2695806e77619ae4d71d91ac661c228f9e9d2453"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "include-po",
  "polib",
@@ -2426,16 +2358,16 @@ dependencies = [
 
 [[package]]
 name = "fastframe-icons"
-version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=2695806e77619ae4d71d91ac661c228f9e9d2453#2695806e77619ae4d71d91ac661c228f9e9d2453"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "egui",
 ]
 
 [[package]]
 name = "fastframe-instance"
-version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=2695806e77619ae4d71d91ac661c228f9e9d2453#2695806e77619ae4d71d91ac661c228f9e9d2453"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "directories",
  "getrandom 0.4.3",
@@ -2444,8 +2376,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-log"
-version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=2695806e77619ae4d71d91ac661c228f9e9d2453#2695806e77619ae4d71d91ac661c228f9e9d2453"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "env_logger",
  "jiff 0.2.38",
@@ -2454,8 +2386,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-notifications"
-version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=2695806e77619ae4d71d91ac661c228f9e9d2453#2695806e77619ae4d71d91ac661c228f9e9d2453"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "block2 0.6.2",
  "directories",
@@ -2477,8 +2409,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-power"
-version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=2695806e77619ae4d71d91ac661c228f9e9d2453#2695806e77619ae4d71d91ac661c228f9e9d2453"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "log",
  "objc2 0.6.5",
@@ -2489,8 +2421,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-scroll"
-version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=2695806e77619ae4d71d91ac661c228f9e9d2453#2695806e77619ae4d71d91ac661c228f9e9d2453"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "egui",
  "windows-sys 0.61.2",
@@ -2498,8 +2430,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-shell"
-version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=2695806e77619ae4d71d91ac661c228f9e9d2453#2695806e77619ae4d71d91ac661c228f9e9d2453"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "eframe",
  "egui",
@@ -2510,12 +2442,13 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "serde_json",
  "windows-sys 0.61.2",
+ "winit",
 ]
 
 [[package]]
 name = "fastframe-text"
-version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=2695806e77619ae4d71d91ac661c228f9e9d2453#2695806e77619ae4d71d91ac661c228f9e9d2453"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "egui",
  "zbus",
@@ -2523,8 +2456,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-theme"
-version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=2695806e77619ae4d71d91ac661c228f9e9d2453#2695806e77619ae4d71d91ac661c228f9e9d2453"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "directories",
  "egui",
@@ -2536,8 +2469,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-titlebar"
-version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=2695806e77619ae4d71d91ac661c228f9e9d2453#2695806e77619ae4d71d91ac661c228f9e9d2453"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "block2 0.6.2",
  "directories",
@@ -2549,26 +2482,40 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "raw-window-handle",
+ "winit",
 ]
 
 [[package]]
 name = "fastframe-tray"
-version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=2695806e77619ae4d71d91ac661c228f9e9d2453#2695806e77619ae4d71d91ac661c228f9e9d2453"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "ksni",
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
  "tray-icon",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
+name = "fastframe-ui"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
+dependencies = [
+ "egui",
+ "egui_table",
+ "fastframe-fonts",
+ "log",
+ "serde",
+ "serde_json",
+ "unicode-bidi",
+]
+
+[[package]]
 name = "fastframe-update"
-version = "0.18.0"
-source = "git+https://github.com/crmne/fastframe?rev=2695806e77619ae4d71d91ac661c228f9e9d2453#2695806e77619ae4d71d91ac661c228f9e9d2453"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "anyhow",
  "fastframe-dirs",
@@ -2601,12 +2548,6 @@ checksum = "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c"
 dependencies = [
  "simd-adler32",
 ]
-
-[[package]]
-name = "fearless_simd"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
 
 [[package]]
 name = "fearless_simd"
@@ -2954,22 +2895,6 @@ dependencies = [
 
 [[package]]
 name = "glifo"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "282a26c1e23de04bdab3e34a21b6f877a479b96737792516b9b8b8f69b6661be"
-dependencies = [
- "bytemuck",
- "foldhash 0.2.0",
- "hashbrown 0.17.1",
- "log",
- "peniko",
- "skrifa 0.44.0",
- "smallvec",
- "vello_common 0.2.0",
-]
-
-[[package]]
-name = "glifo"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ae2e3b09ea1cc45c994a405e4d4154901d4caa867d3e1be3a02be641f62fefa"
@@ -2981,7 +2906,7 @@ dependencies = [
  "peniko",
  "skrifa 0.49.0",
  "smallvec",
- "vello_common 0.4.0",
+ "vello_common",
 ]
 
 [[package]]
@@ -3103,14 +3028,15 @@ dependencies = [
 
 [[package]]
 name = "harfrust"
-version = "0.12.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c03d949a14aa089bbb282f7dd76a498a7f684428e4257202efc119ec010376f9"
+checksum = "865dcc4105d51c323d8fedbb2d75b5e9c8ecddf5613f74c82f851d0afbc97114"
 dependencies = [
  "bitflags 2.13.1",
  "bytemuck",
- "read-fonts 0.41.0",
+ "read-fonts 0.46.0",
  "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -3142,7 +3068,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
 dependencies = [
  "foldhash 0.1.5",
- "serde",
 ]
 
 [[package]]
@@ -3152,6 +3077,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 dependencies = [
  "foldhash 0.2.0",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -3472,6 +3399,12 @@ name = "imagesize"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edcd27d72f2f071c64249075f42e205ff93c9a4c5f6c6da53e79ed9f9832c285"
+
+[[package]]
+name = "imagesize"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65b27460c2c92b037f3f94c538ed9a3342f3fdf923606781629ccb35f82d042a"
 
 [[package]]
 name = "include-po"
@@ -4038,9 +3971,9 @@ dependencies = [
 
 [[package]]
 name = "log"
-version = "0.4.34"
+version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
+checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lru-cache"
@@ -4131,28 +4064,6 @@ dependencies = [
  "foreign-types 0.3.2",
  "log",
  "objc",
-]
-
-[[package]]
-name = "migrations_internals"
-version = "2.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec54a4ea92c533f8ed6b8c80dc4bbd60f5b578b173399d92f19bfb5a34bd99a3"
-dependencies = [
- "serde",
- "toml",
-]
-
-[[package]]
-name = "migrations_macros"
-version = "2.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "befb6974b8d7e9d8c48865f5f38f170f0db42faacdbc54682846bee108e0ef81"
-dependencies = [
- "migrations_internals",
- "proc-macro2",
- "quote",
- "syn 3.0.4",
 ]
 
 [[package]]
@@ -5618,16 +5529,6 @@ checksum = "439ee305def115ba05938db6eb1644ff94165c5ab5e9420d1c1bcedbba909391"
 
 [[package]]
 name = "prettyplease"
-version = "0.2.37"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
-dependencies = [
- "proc-macro2",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "prettyplease"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2bfe0f4c752e450fc2faf62654f1c134747922825d5b04ca717b8874f41a40c0"
@@ -5837,17 +5738,6 @@ dependencies = [
 
 [[package]]
 name = "read-fonts"
-version = "0.41.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "046a7d674daf459825b32f5062056d6882db0d2f5a479fbd76ccfc870ac18709"
-dependencies = [
- "bytemuck",
- "font-types",
- "once_cell",
-]
-
-[[package]]
-name = "read-fonts"
 version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bdaa4fffe9ff3ca2c353fa9729792805b9b3e324695ff5a081f860612e81b330"
@@ -6039,9 +5929,24 @@ dependencies = [
  "log",
  "pico-args",
  "rgb",
- "svgtypes",
+ "svgtypes 0.15.3",
  "tiny-skia 0.11.4",
- "usvg",
+ "usvg 0.45.1",
+]
+
+[[package]]
+name = "resvg"
+version = "0.50.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77bb4b284cf8a5c8ae721594af53387fb755d2196fddb32b2acfb4fa9251fa0c"
+dependencies = [
+ "bytemuck",
+ "log",
+ "pico-args",
+ "rgb",
+ "svgtypes 0.16.2",
+ "tiny-skia 0.12.0",
+ "usvg 0.50.0",
 ]
 
 [[package]]
@@ -6137,12 +6042,11 @@ dependencies = [
 
 [[package]]
 name = "ron"
-version = "0.12.2"
+version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81116b9531d61eabc41aeb228e4b6b2435bcca3233b98cf3b3077d4e6e9debb3"
+checksum = "97b3fe97c18ff24299ea56f802c5693eb34266fb0bc8317f4e101debc8a3ceaf"
 dependencies = [
  "bitflags 2.13.1",
- "once_cell",
  "serde",
  "serde_derive",
  "typeid",
@@ -6154,6 +6058,15 @@ name = "roxmltree"
 version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
+
+[[package]]
+name = "roxmltree"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "rsqlite-vfs"
@@ -6394,7 +6307,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6591,9 +6504,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -6643,6 +6556,12 @@ dependencies = [
  "cpufeatures 0.3.1",
  "digest 0.11.3",
 ]
+
+[[package]]
+name = "sha1_smol"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
 
 [[package]]
 name = "sha2"
@@ -6713,16 +6632,6 @@ name = "siphasher"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ee5873ec9cce0195efcb7a4e9507a04cd49aec9c83d0389df45b1ef7ba2e649"
-
-[[package]]
-name = "skrifa"
-version = "0.44.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "819ab7d62b1d3e72d9d9dea5650bac30424f9111364bb94928dbf5ecad1baa68"
-dependencies = [
- "bytemuck",
- "read-fonts 0.41.0",
-]
 
 [[package]]
 name = "skrifa"
@@ -6851,9 +6760,6 @@ name = "smoothutf8"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b4ec95892483d6d94284caccfddb9b77111a4dcac33ed25d624248def0fa5f1"
-dependencies = [
- "simdutf8",
-]
 
 [[package]]
 name = "socket2"
@@ -7040,6 +6946,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68c7541fff44b35860c1a7a47a7cadf3e4a304c457b58f9870d9706ece028afc"
 dependencies = [
  "kurbo 0.11.3",
+ "siphasher",
+]
+
+[[package]]
+name = "svgtypes"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9f12b12995e3638c70618c1facb1ce65302f6a6f706b675f07c58a5d7391120e"
+dependencies = [
+ "kurbo 0.13.1",
  "siphasher",
 ]
 
@@ -7254,7 +7170,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.4",
  "windows-sys 0.61.2",
@@ -7479,6 +7395,7 @@ dependencies = [
  "rand 0.10.3",
  "ring",
  "rustls-pki-types",
+ "sha1_smol",
  "simdutf8",
  "tokio",
  "tokio-rustls",
@@ -7820,17 +7737,36 @@ dependencies = [
  "base64 0.22.1",
  "data-url",
  "flate2",
- "imagesize",
+ "imagesize 0.13.0",
  "kurbo 0.11.3",
  "log",
  "pico-args",
- "roxmltree",
+ "roxmltree 0.20.0",
  "simplecss",
  "siphasher",
  "strict-num",
- "svgtypes",
+ "svgtypes 0.15.3",
  "tiny-skia-path 0.11.4",
  "xmlwriter",
+]
+
+[[package]]
+name = "usvg"
+version = "0.50.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bdb896f04730b97805bbc3191fc57e4bf03face0f14577dd42e783c4d8c98802"
+dependencies = [
+ "data-url",
+ "imagesize 0.15.0",
+ "kurbo 0.13.1",
+ "log",
+ "pico-args",
+ "roxmltree 0.21.2",
+ "simplecss",
+ "siphasher",
+ "strict-num",
+ "svgtypes 0.16.2",
+ "tiny-skia-path 0.12.0",
 ]
 
 [[package]]
@@ -7869,19 +7805,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
-name = "vello_common"
-version = "0.2.0"
+name = "vec1"
+version = "1.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbb2141a2bca6e6d598e471fd4d1d7eed8e020aad6a28187edda07f091a325dd"
-dependencies = [
- "bytemuck",
- "fearless_simd 0.4.1",
- "guillotiere",
- "log",
- "peniko",
- "smallvec",
- "thiserror 2.0.20",
-]
+checksum = "eab68b56840f69efb0fefbe3ab6661499217ffdc58e2eef7c3f6f69835386322"
 
 [[package]]
 name = "vello_common"
@@ -7890,25 +7817,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6d9447018538224861c1bd825471dcc67ffa973c97de666bf6296b72dbb2f166"
 dependencies = [
  "bytemuck",
- "fearless_simd 1.3.0",
+ "fearless_simd",
  "fearless_simd_macros",
  "guillotiere",
  "log",
  "peniko",
  "smallvec",
  "thiserror 2.0.20",
-]
-
-[[package]]
-name = "vello_cpu"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ace506ca414548966fcf3c283be94eb1cad8254de488791ee698bf438b0890a9"
-dependencies = [
- "bytemuck",
- "glifo 0.3.0",
- "hashbrown 0.17.1",
- "vello_common 0.2.0",
 ]
 
 [[package]]
@@ -7918,11 +7833,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d6b3db720c5d3aa8783cb1c042d8a77142df70bd0f742dc9005f6d6efe33ebf"
 dependencies = [
  "bytemuck",
- "fearless_simd 1.3.0",
+ "fearless_simd",
  "fearless_simd_macros",
- "glifo 0.5.0",
+ "glifo",
  "hashbrown 0.17.1",
- "vello_common 0.4.0",
+ "vello_common",
 ]
 
 [[package]]
@@ -7950,22 +7865,18 @@ dependencies = [
 
 [[package]]
 name = "wacore"
-version = "0.7.0"
-source = "git+https://github.com/oxidezap/whatsapp-rust?rev=719f29498124acaede51c555c8f1c7a1c423fb3d#719f29498124acaede51c555c8f1c7a1c423fb3d"
+version = "0.8.0"
+source = "git+https://github.com/oxidezap/whatsapp-rust?rev=8d17998a49e08ffbc3d7ff24ba0df88819928572#8d17998a49e08ffbc3d7ff24ba0df88819928572"
 dependencies = [
  "aes 0.9.3",
  "aes-gcm",
- "anyhow",
  "async-channel",
  "async-lock",
  "async-trait",
  "base64 0.23.1",
  "bon",
- "buffa",
- "buffa-build",
  "bytes",
  "cbc",
- "chrono",
  "compact_str",
  "ctr 0.10.1",
  "event-listener",
@@ -8000,11 +7911,9 @@ dependencies = [
 
 [[package]]
 name = "wacore-appstate"
-version = "0.7.0"
-source = "git+https://github.com/oxidezap/whatsapp-rust?rev=719f29498124acaede51c555c8f1c7a1c423fb3d#719f29498124acaede51c555c8f1c7a1c423fb3d"
+version = "0.8.0"
+source = "git+https://github.com/oxidezap/whatsapp-rust?rev=8d17998a49e08ffbc3d7ff24ba0df88819928572#8d17998a49e08ffbc3d7ff24ba0df88819928572"
 dependencies = [
- "anyhow",
- "buffa",
  "hex",
  "hkdf",
  "hmac 0.13.0",
@@ -8022,47 +7931,46 @@ dependencies = [
 
 [[package]]
 name = "wacore-binary"
-version = "0.7.0"
-source = "git+https://github.com/oxidezap/whatsapp-rust?rev=719f29498124acaede51c555c8f1c7a1c423fb3d#719f29498124acaede51c555c8f1c7a1c423fb3d"
+version = "0.8.0"
+source = "git+https://github.com/oxidezap/whatsapp-rust?rev=8d17998a49e08ffbc3d7ff24ba0df88819928572#8d17998a49e08ffbc3d7ff24ba0df88819928572"
 dependencies = [
  "bytes",
  "compact_str",
  "getrandom 0.4.3",
  "itoa",
  "serde",
- "serde_json",
  "siphasher",
  "smallvec",
  "smoothutf8",
  "stable_deref_trait",
  "yoke",
+ "yoke-derive",
  "zlib-rs",
 ]
 
 [[package]]
 name = "wacore-derive"
-version = "0.7.0"
-source = "git+https://github.com/oxidezap/whatsapp-rust?rev=719f29498124acaede51c555c8f1c7a1c423fb3d#719f29498124acaede51c555c8f1c7a1c423fb3d"
+version = "0.8.0"
+source = "git+https://github.com/oxidezap/whatsapp-rust?rev=8d17998a49e08ffbc3d7ff24ba0df88819928572#8d17998a49e08ffbc3d7ff24ba0df88819928572"
 dependencies = [
  "proc-macro2",
  "quote",
+ "sha2",
  "syn 3.0.4",
 ]
 
 [[package]]
 name = "wacore-libsignal"
-version = "0.7.0"
-source = "git+https://github.com/oxidezap/whatsapp-rust?rev=719f29498124acaede51c555c8f1c7a1c423fb3d#719f29498124acaede51c555c8f1c7a1c423fb3d"
+version = "0.8.0"
+source = "git+https://github.com/oxidezap/whatsapp-rust?rev=8d17998a49e08ffbc3d7ff24ba0df88819928572#8d17998a49e08ffbc3d7ff24ba0df88819928572"
 dependencies = [
  "aes 0.9.3",
  "aes-gcm",
  "arrayvec",
  "async-lock",
  "async-trait",
- "buffa",
  "bytes",
  "cbc",
- "chrono",
  "ctr 0.10.1",
  "hex",
  "hkdf",
@@ -8082,11 +7990,9 @@ dependencies = [
 
 [[package]]
 name = "wacore-noise"
-version = "0.7.0"
-source = "git+https://github.com/oxidezap/whatsapp-rust?rev=719f29498124acaede51c555c8f1c7a1c423fb3d#719f29498124acaede51c555c8f1c7a1c423fb3d"
+version = "0.8.0"
+source = "git+https://github.com/oxidezap/whatsapp-rust?rev=8d17998a49e08ffbc3d7ff24ba0df88819928572#8d17998a49e08ffbc3d7ff24ba0df88819928572"
 dependencies = [
- "anyhow",
- "buffa",
  "bytes",
  "hkdf",
  "log",
@@ -8096,6 +8002,7 @@ dependencies = [
  "wacore-binary",
  "wacore-libsignal",
  "waproto",
+ "zeroize",
 ]
 
 [[package]]
@@ -8119,19 +8026,15 @@ dependencies = [
 
 [[package]]
 name = "waproto"
-version = "0.7.0"
-source = "git+https://github.com/oxidezap/whatsapp-rust?rev=719f29498124acaede51c555c8f1c7a1c423fb3d#719f29498124acaede51c555c8f1c7a1c423fb3d"
+version = "0.8.0"
+source = "git+https://github.com/oxidezap/whatsapp-rust?rev=8d17998a49e08ffbc3d7ff24ba0df88819928572#8d17998a49e08ffbc3d7ff24ba0df88819928572"
 dependencies = [
- "buffa",
- "buffa-build",
- "buffa-descriptor",
  "bytes",
+ "hashbrown 0.17.1",
  "heck",
- "prettyplease 0.3.0",
- "quote",
  "serde",
  "sha2",
- "syn 3.0.4",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -8530,18 +8433,15 @@ dependencies = [
 
 [[package]]
 name = "whatsapp-rust"
-version = "0.7.0"
-source = "git+https://github.com/oxidezap/whatsapp-rust?rev=719f29498124acaede51c555c8f1c7a1c423fb3d#719f29498124acaede51c555c8f1c7a1c423fb3d"
+version = "0.8.0"
+source = "git+https://github.com/oxidezap/whatsapp-rust?rev=8d17998a49e08ffbc3d7ff24ba0df88819928572#8d17998a49e08ffbc3d7ff24ba0df88819928572"
 dependencies = [
- "anyhow",
  "async-channel",
  "async-lock",
  "async-trait",
  "base64 0.23.1",
  "bon",
- "buffa",
  "bytes",
- "chrono",
  "event-listener",
  "flate2",
  "futures",
@@ -8554,6 +8454,7 @@ dependencies = [
  "opus",
  "portable-atomic",
  "rand 0.10.3",
+ "rcgen",
  "rtc-datachannel",
  "rtc-dtls",
  "rtc-sctp",
@@ -8577,32 +8478,29 @@ dependencies = [
 
 [[package]]
 name = "whatsapp-rust-sqlite-storage"
-version = "0.7.0"
-source = "git+https://github.com/oxidezap/whatsapp-rust?rev=719f29498124acaede51c555c8f1c7a1c423fb3d#719f29498124acaede51c555c8f1c7a1c423fb3d"
+version = "0.8.0"
+source = "git+https://github.com/oxidezap/whatsapp-rust?rev=8d17998a49e08ffbc3d7ff24ba0df88819928572#8d17998a49e08ffbc3d7ff24ba0df88819928572"
 dependencies = [
  "async-trait",
- "buffa",
- "buffa-build",
  "bytes",
  "diesel",
- "diesel_migrations",
  "gloo-timers",
  "log",
  "scheduled-thread-pool",
  "serde_json",
- "sha2",
  "thiserror 2.0.20",
  "tokio",
  "wacore",
  "wacore-binary",
+ "wacore-derive",
+ "waproto",
 ]
 
 [[package]]
 name = "whatsapp-rust-tokio-transport"
-version = "0.7.0"
-source = "git+https://github.com/oxidezap/whatsapp-rust?rev=719f29498124acaede51c555c8f1c7a1c423fb3d#719f29498124acaede51c555c8f1c7a1c423fb3d"
+version = "0.8.0"
+source = "git+https://github.com/oxidezap/whatsapp-rust?rev=8d17998a49e08ffbc3d7ff24ba0df88819928572#8d17998a49e08ffbc3d7ff24ba0df88819928572"
 dependencies = [
- "anyhow",
  "async-channel",
  "async-trait",
  "bytes",
@@ -8610,6 +8508,7 @@ dependencies = [
  "http",
  "log",
  "rustls",
+ "thiserror 2.0.20",
  "tokio",
  "tokio-rustls",
  "tokio-websockets",
@@ -8619,11 +8518,12 @@ dependencies = [
 
 [[package]]
 name = "whatsapp-rust-ureq-http-client"
-version = "0.7.0"
-source = "git+https://github.com/oxidezap/whatsapp-rust?rev=719f29498124acaede51c555c8f1c7a1c423fb3d#719f29498124acaede51c555c8f1c7a1c423fb3d"
+version = "0.8.0"
+source = "git+https://github.com/oxidezap/whatsapp-rust?rev=8d17998a49e08ffbc3d7ff24ba0df88819928572#8d17998a49e08ffbc3d7ff24ba0df88819928572"
 dependencies = [
- "anyhow",
  "async-trait",
+ "rustls",
+ "thiserror 2.0.20",
  "tokio",
  "ureq",
  "wacore",
@@ -8960,7 +8860,7 @@ checksum = "d6bbff5f0aada427a1e5a6da5f1f98158182f26556f345ac9e04d36d0ebed650"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "git+https://github.com/crmne/winit?rev=e85070917e34c420b6273785820a9e29ca10dae1#e85070917e34c420b6273785820a9e29ca10dae1"
+source = "git+https://github.com/crmne/winit?rev=87de1de06e4561e7a77a1f05ab337fbaac4adbb9#87de1de06e4561e7a77a1f05ab337fbaac4adbb9"
 dependencies = [
  "ahash",
  "android-activity",
@@ -9202,7 +9102,7 @@ dependencies = [
 
 [[package]]
 name = "zapfast"
-version = "0.21.3"
+version = "0.22.1"
 dependencies = [
  "aes 0.9.3",
  "anyhow",
@@ -9237,6 +9137,7 @@ dependencies = [
  "fastframe-theme",
  "fastframe-titlebar",
  "fastframe-tray",
+ "fastframe-ui",
  "fastframe-update",
  "gethostname",
  "getrandom 0.4.3",
@@ -9270,7 +9171,7 @@ dependencies = [
  "rasterlottie",
  "raw-window-handle",
  "reqwest",
- "resvg",
+ "resvg 0.45.1",
  "rfd",
  "ring",
  "rodio",
@@ -9281,7 +9182,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "skrifa 0.44.0",
+ "skrifa 0.49.0",
  "sonora",
  "sonora-aec3",
  "symphonia",

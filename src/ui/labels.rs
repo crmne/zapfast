@@ -131,8 +131,9 @@ fn label_chips(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     let mut pick: Option<Option<String>> = None;
     for (index, (id, name, count, color)) in rows.into_iter().enumerate() {
         let selected = active.as_deref() == Some(id.as_str());
-        let chip = widgets::dotted_chip(ui, palette, Some(color), &name, count, selected)
-            .tab_stop(Stop::Label(u8::try_from(index).unwrap_or(u8::MAX)));
+        let chip =
+            widgets::unread_chip(ui, app.locale, palette, Some(color), &name, count, selected)
+                .tab_stop(Stop::Label(u8::try_from(index).unwrap_or(u8::MAX)));
         ui.ctx()
             .data_mut(|data| data.insert_temp(chip_id(&id), chip.rect));
         if chip.clicked() {
@@ -161,57 +162,43 @@ fn label_chips(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
 }
 
 /// The labels a chat wears, as a submenu of the chat's context menu.
-pub fn chat_menu(app: &mut App, ui: &mut egui::Ui, chat: &Chat, palette: &Palette) {
+pub fn chat_menu(app: &mut App, ui: &mut fastframe_ui::MenuUi<'_>, chat: &Chat) {
     let locale = app.locale;
     let manage = gettext(locale, "Manage labels…");
-    // Owned, since the rows below change `app`.
-    let names: Vec<String> = app.labels.iter().map(|label| label.name.clone()).collect();
-    let items: Vec<&str> = names
-        .iter()
-        .map(String::as_str)
-        .chain([manage.as_ref()])
-        .collect();
-    widgets::submenu(
-        ui,
-        palette,
-        Icon::Tag,
-        &gettext(locale, "Labels"),
-        &items,
-        |ui| {
-            let labels: Vec<(String, String, bool)> = app
-                .labels
-                .iter()
-                .map(|label| {
-                    (
-                        label.id.clone(),
-                        label.name.clone(),
-                        app.chat_wears(chat, &label.id),
-                    )
-                })
-                .collect();
-            for (id, name, worn) in labels {
-                let icon = if worn { Some(Icon::Check) } else { None };
-                if widgets::menu_item(ui, palette, icon, &name) {
-                    let mut next: Vec<String> = chat.labels.clone();
-                    if worn {
-                        next.retain(|label| label != &id);
-                    } else {
-                        next.push(id);
-                    }
-                    app.actions.push(Action::SetChatLabels {
-                        chat: chat.id.clone(),
-                        labels: next,
-                    });
+    super::menu::submenu(ui, Icon::Tag, &gettext(locale, "Labels"), |ui| {
+        let labels: Vec<(String, String, bool)> = app
+            .labels
+            .iter()
+            .map(|label| {
+                (
+                    label.id.clone(),
+                    label.name.clone(),
+                    app.chat_wears(chat, &label.id),
+                )
+            })
+            .collect();
+        for (id, name, worn) in labels {
+            let icon = if worn { Some(Icon::Check) } else { None };
+            if super::menu::item(ui, icon, &name) {
+                let mut next: Vec<String> = chat.labels.clone();
+                if worn {
+                    next.retain(|label| label != &id);
+                } else {
+                    next.push(id);
                 }
+                app.actions.push(Action::SetChatLabels {
+                    chat: chat.id.clone(),
+                    labels: next,
+                });
             }
-            if !app.labels.is_empty() {
-                widgets::menu_separator(ui, palette);
-            }
-            if widgets::menu_item(ui, palette, Some(Icon::Pencil), &manage) {
-                app.actions.push(Action::ShowDialog(Dialog::Labels));
-            }
-        },
-    );
+        }
+        if !app.labels.is_empty() {
+            ui.separator();
+        }
+        if super::menu::item(ui, Some(Icon::Pencil), &manage) {
+            app.actions.push(Action::ShowDialog(Dialog::Labels));
+        }
+    });
 }
 
 /// The manager: create, rename, recolour and delete labels.

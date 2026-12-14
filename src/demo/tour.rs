@@ -161,7 +161,9 @@ fn common_setup(app: &mut App) {
         .conversations
         .get_mut(super::SAMPLES[0].id)
         .and_then(|chat| chat.message_mut("ada-sticker"))
-        && let Content::Sticker { media, animated } = &mut row.content
+        && let Content::Sticker {
+            media, animated, ..
+        } = &mut row.content
     {
         media.path = saved_sticker;
         *animated = false;
@@ -1816,13 +1818,16 @@ mod tests {
             frame(&mut app, &mut tour, &ctx, Vec::new());
         }
         click(&mut app, &mut tour, &ctx, "Dark");
-        let menu_pos = tour.labels["Nord"];
+        // Light sits at the top of the menu, above every palette.
+        let menu_pos = tour.labels["Light"];
         for name in [
             "Follow system",
             "Light",
             "Dark",
+            "Alucard",
             "Catppuccin Latte",
             "Catppuccin",
+            "Dracula",
             "Nord",
             "Ristretto",
             "Tokyo Night",
@@ -1877,13 +1882,18 @@ mod tests {
                 ],
             );
         }
-        click(&mut app, &mut tour, &ctx, "Nord");
-        assert_eq!(app.settings.custom_theme.as_deref(), Some("Nord.json"));
+        // Back at the top, Catppuccin is in full view (Nord can sit at the
+        // menu's cut edge now that it lists more palettes).
+        click(&mut app, &mut tour, &ctx, "Catppuccin");
+        assert_eq!(
+            app.settings.custom_theme.as_deref(),
+            Some("Catppuccin.json")
+        );
         assert_eq!(
             app.palette.window,
-            egui::Color32::from_rgb(0x2e, 0x34, 0x40)
+            egui::Color32::from_rgb(0x1e, 0x1e, 0x2e)
         );
-        click(&mut app, &mut tour, &ctx, "Nord");
+        click(&mut app, &mut tour, &ctx, "Catppuccin");
         click(&mut app, &mut tour, &ctx, "Follow system");
         assert!(app.settings.custom_theme.is_none());
         assert_eq!(app.settings.theme, ThemeChoice::System);
@@ -2339,7 +2349,7 @@ mod tests {
         assert!(matches!(&sent[0].content, Content::Text { text, .. }
             if text.starts_with("See you tonight! ") && !text.contains(':')));
         assert!(
-            matches!(&sent[1].content, Content::Sticker { animated: false, media }
+            matches!(&sent[1].content, Content::Sticker { animated: false, media, .. }
             if media.path.as_ref().unwrap().is_file())
         );
         for row in &ada.messages {
