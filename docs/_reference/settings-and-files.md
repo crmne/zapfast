@@ -267,8 +267,9 @@ name or description, in the interface language or in English.
   certificates replace the built-in roots for the WhatsApp connection, for
   media requested through a proxy, and for profile pictures and GIFs. A file
   that cannot be read or holds no usable certificate leaves the built-in roots
-  in use. Signal sticker imports keep their pinned authority, and link previews
-  and update checks do not use `ZAPFAST_CA_BUNDLE`.
+  in use. Without a proxy, the WhatsApp library's own HTTP requests keep the
+  built-in roots. Signal sticker imports keep their pinned authority, and link
+  previews and update checks do not use `ZAPFAST_CA_BUNDLE`.
 - **GIPHY API key**: for GIF search, unless the build includes one. Set
   `ZAPFAST_GIPHY_KEY` at compile time to include a default key. The earlier
   `FASTSAPP_GIPHY_KEY` remains a fallback for existing builds.
