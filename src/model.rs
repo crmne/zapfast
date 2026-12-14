@@ -2711,6 +2711,8 @@ pub enum InfoView {
     Media(MediaTab),
     /// A group's permissions, for its admins.
     Permissions,
+    /// Every member of a group, with a search over them.
+    Members,
 }
 
 /// The info panel beside the conversation. It can show a member of the open

@@ -84,6 +84,9 @@ opens the full emoji picker. Hover over a reaction to see who added it; in
 released builds, clicking it adds that reaction or removes your own. When
 someone reacts to one of your messages, the chat moves to the top of the list.
 
+A sticker or round video message sent as a reply stays free of a bubble, as
+WhatsApp draws it: the quote sits on a small card of its own just above it.
+
 **Development builds** show a compact badge with the three most-used reaction
 emojis and the total count. Hover for a quick list, or click the badge to see
 every person grouped by emoji, each with their emoji at the right when people
@@ -630,7 +633,8 @@ decline leaves the screen at once; one the other side ends, declines, or
 misses, or one that could not connect, says so for a second and a half.
 
 In a video call the other side's picture fills the window and yours sits in the
-top corner. The camera button turns your camera off and on; in a voice call it
+top corner, as a mirror shows you; the other side sees you unmirrored. The
+camera button turns your camera off and on; in a voice call it
 asks the other side to switch to video, and when they ask, the call screen says
 so and the same button answers. A computer without a camera, or with one another
 program is using, still takes part in a video call: you see the other side, and
@@ -949,6 +953,10 @@ pencil beside its name and click its photo to change it. Clicking a
 `chat.whatsapp.com` invite link shows the group and joins it without leaving
 ZapFast.
 
+A group's details list its first ten members; when it has more, **View all**
+opens a page with every member and a search by name or number. Click a
+member to see their details.
+
 The details of a group you run (as one of its admins) also let you manage it,
 as WhatsApp's own apps do:
 
@@ -988,11 +996,13 @@ returns to the chat. A locked
 chat's media is listed only while the locked folder is open.
 
 A person's details also list the groups you are both in, under a heading
-such as **3 groups in common**: click one to open it. Groups you left and
-locked chats are not listed.
+such as **3 groups in common**: click one to open it. The first five show
+at first, and **View all** shows the rest. Groups you left and locked chats
+are not listed.
 
 **Development builds** also show a group's description in the panel. You can
-select and copy its text, and a long description scrolls. To change the
+select and copy its text, and a long description shows its first six lines
+and **Read more** for the rest. To change the
 description, use your phone.
 
 ## Links

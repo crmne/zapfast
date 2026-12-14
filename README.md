@@ -60,13 +60,19 @@ https://github.com/user-attachments/assets/2bf86b54-45fc-4add-8de7-c426c3cdad9b
 
 ## Install
 
-| Platform | Installation |
-|---|---|
-| **macOS** | `brew install --cask crmne/tap/zapfast`, or [download the Mac app](https://zapfast.rocks/download/#macos). |
-| **Arch Linux** | `yay -S zapfast-bin` |
-| **Windows** | Choose your build on the [Download page](https://zapfast.rocks/download/#windows). |
-| **Other Linux** | Find Nix, AppImage, and other options on the [Download page](https://zapfast.rocks/download/#linux). |
-| **From source** | Follow [Getting started](https://zapfast.rocks/getting-started/) for dependencies and commands. |
+On Linux and macOS, run:
+
+```sh
+curl -fsSL https://zapfast.rocks/install | sh
+```
+
+On Linux it adds Plenty's signed package repository and installs ZapFast,
+so it updates with your system; on a Mac it uses Homebrew. On Windows, run
+the installer from the [Download page](https://zapfast.rocks/download/#windows).
+If none of that fits, the Download page has
+[every other way to install](https://zapfast.rocks/download/#if-the-installer-doesnt-work),
+and [Getting started](https://zapfast.rocks/getting-started/) shows how to
+build from source.
 
 ## Link your phone
 

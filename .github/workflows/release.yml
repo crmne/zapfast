@@ -47,8 +47,8 @@ jobs:
       AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
       AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
       AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
-    # Linux builds run in Debian 12: the binary needs the glibc it was built
-    # against or newer (2.36), and bookworm's libpipewire (0.3.65) meets the
+    # Linux builds run in Debian 12: the binary needs glibc 2.35 or newer (the
+    # newest symbol it uses), and bookworm's libpipewire (0.3.65) meets the
     # PipeWire output's 0.3.53, which Ubuntu 22.04's does not. The packages
     # install on Debian 12, Ubuntu 22.10, Fedora 37 and newer. Windows rows
     # leave it empty and run on the host.
