@@ -3093,12 +3093,12 @@ const STICKY_DATE_HOLD: f64 = 1.0;
 /// How long the sticky date takes to fade out.
 const STICKY_DATE_FADE: f32 = 0.25;
 
-/// Linearly blends two colors by `t` in `0.0..=1.0`.
+/// Linearly blends two premultiplied colors by `t` in `0.0..=1.0`.
 fn blend_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let mix =
         |x: u8, y: u8| -> u8 { (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8 };
-    Color32::from_rgba_unmultiplied(
+    Color32::from_rgba_premultiplied(
         mix(a.r(), b.r()),
         mix(a.g(), b.g()),
         mix(a.b(), b.b()),

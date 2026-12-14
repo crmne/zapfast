@@ -18,10 +18,13 @@ pub enum TouchpadEvent {
     /// Exactly two fingers began touching the touchpad.
     Start,
     /// Two fingers moved by `(dx, dy)` in normalized virtual points
-    /// (`dx > 0.0` is physical movement to the right; `dy > 0.0` is downward).
-    Move(f32, f32),
-    /// The two-finger touch ended (lifted to <2 fingers or changed to 3+).
-    End,
+    /// (`dx > 0.0` is physical movement to the right; `dy > 0.0` is downward)
+    /// over `dt` seconds, recorded at monotonic timestamp `at` (seconds).
+    Move { dx: f32, dy: f32, dt: f32, at: f64 },
+    /// The two-finger touch ended by lifting to fewer than two contacts.
+    End { at: f64 },
+    /// The gesture was cancelled (window lost focus or a 3rd+ finger touched).
+    Cancel,
 }
 
 #[cfg(test)]
@@ -95,7 +98,8 @@ mod imp {
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Mutex, Once};
+    use std::sync::{Mutex, Once, OnceLock};
+    use std::time::Instant;
 
     use windows::Win32::Devices::HumanInterfaceDevice::{
         HID_USAGE_DIGITIZER_TOUCH_PAD, HID_USAGE_GENERIC_X, HID_USAGE_GENERIC_Y,
@@ -119,6 +123,8 @@ mod imp {
 
     /// HID Digitizer Usage: Tip Switch (1 while finger touches pad, 0 on lift).
     const HID_USAGE_DIGITIZER_TIP_SWITCH: u16 = 0x42;
+    /// HID Digitizer Usage: Confidence (1 for a finger, 0 for a palm).
+    const HID_USAGE_DIGITIZER_CONFIDENCE: u16 = 0x47;
     /// HID Digitizer Usage: Contact Count (contacts described in this frame).
     const HID_USAGE_DIGITIZER_CONTACT_COUNT: u16 = 0x54;
     /// Normalized virtual points across the full physical width of a touchpad
@@ -130,10 +136,15 @@ mod imp {
     const MAX_QUEUED_EVENTS: usize = 256;
 
     static START: Once = Once::new();
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
     static SEEN: AtomicBool = AtomicBool::new(false);
     static FOCUSED: AtomicBool = AtomicBool::new(false);
     static EVENTS: Mutex<Vec<TouchpadEvent>> = Mutex::new(Vec::new());
     static REPAINT_CTX: Mutex<Option<egui::Context>> = Mutex::new(None);
+
+    fn now_secs() -> f64 {
+        EPOCH.get_or_init(Instant::now).elapsed().as_secs_f64()
+    }
 
     struct DeviceState {
         preparsed: Vec<u8>,
@@ -145,6 +156,7 @@ mod imp {
         frame_points: Vec<(f32, f32)>,
         tracking_two: bool,
         prev_centroid: Option<(f32, f32)>,
+        prev_time: Option<f64>,
     }
 
     thread_local! {
@@ -179,13 +191,24 @@ mod imp {
         if let Ok(mut queue) = EVENTS.lock()
             && queue.len() < MAX_QUEUED_EVENTS
         {
-            // Coalesce consecutive Move events to avoid redundant work while
-            // preserving exact Start/End ordering around them.
-            if let (Some(TouchpadEvent::Move(px, py)), TouchpadEvent::Move(dx, dy)) =
-                (queue.last_mut(), event)
+            // Coalesce consecutive Move events only when horizontal direction
+            // does not reverse, preserving initial-left exclusion, scrub
+            // boundaries, and the real elapsed duration for velocity checks.
+            if let (
+                Some(TouchpadEvent::Move {
+                    dx: px,
+                    dy: py,
+                    dt: pdt,
+                    at: pat,
+                }),
+                TouchpadEvent::Move { dx, dy, dt, at },
+            ) = (queue.last_mut(), event)
+                && (*px == 0.0 || dx == 0.0 || px.signum() == dx.signum())
             {
                 *px += dx;
                 *py += dy;
+                *pdt += dt;
+                *pat = at;
             } else {
                 queue.push(event);
             }
@@ -400,6 +423,7 @@ mod imp {
             frame_points: Vec::with_capacity(5),
             tracking_two: false,
             prev_centroid: None,
+            prev_time: None,
         })
     }
 
@@ -409,7 +433,8 @@ mod imp {
             if state.tracking_two {
                 state.tracking_two = false;
                 state.prev_centroid = None;
-                push_event(TouchpadEvent::End);
+                state.prev_time = None;
+                push_event(TouchpadEvent::Cancel);
             }
             state.expected = 0;
             state.seen_slots = 0;
@@ -451,6 +476,7 @@ mod imp {
             if status == HIDP_STATUS_SUCCESS {
                 valid_collections += 1;
                 if usages[..len as usize].contains(&HID_USAGE_DIGITIZER_TIP_SWITCH)
+                    && usages[..len as usize].contains(&HID_USAGE_DIGITIZER_CONFIDENCE)
                     && packet_point_count < packet_points.len()
                 {
                     let mut x = 0u32;
@@ -528,6 +554,7 @@ mod imp {
     }
 
     fn complete_frame(state: &mut DeviceState) {
+        let now = now_secs();
         if state.frame_points.len() == 2 {
             let (x0, y0) = state.frame_points[0];
             let (x1, y1) = state.frame_points[1];
@@ -536,20 +563,36 @@ mod imp {
                 if let Some((px, py)) = state.prev_centroid {
                     let dx = ((centroid.0 - px) / state.x_span) * PAD_WIDTH_POINTS;
                     let dy = ((centroid.1 - py) / state.y_span) * PAD_HEIGHT_POINTS;
+                    let dt = state
+                        .prev_time
+                        .map(|prev| (now - prev).clamp(0.0, 0.5) as f32)
+                        .unwrap_or(0.0);
                     if (dx != 0.0 || dy != 0.0) && dx.abs() < 250.0 && dy.abs() < 250.0 {
-                        push_event(TouchpadEvent::Move(dx, dy));
+                        push_event(TouchpadEvent::Move {
+                            dx,
+                            dy,
+                            dt,
+                            at: now,
+                        });
                     }
                 }
                 state.prev_centroid = Some(centroid);
+                state.prev_time = Some(now);
             } else {
                 state.tracking_two = true;
                 state.prev_centroid = Some(centroid);
+                state.prev_time = Some(now);
                 push_event(TouchpadEvent::Start);
             }
         } else if state.tracking_two {
             state.tracking_two = false;
             state.prev_centroid = None;
-            push_event(TouchpadEvent::End);
+            state.prev_time = None;
+            if state.frame_points.len() > 2 {
+                push_event(TouchpadEvent::Cancel);
+            } else {
+                push_event(TouchpadEvent::End { at: now });
+            }
         }
     }
 }
