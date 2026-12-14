@@ -3640,11 +3640,13 @@ impl Archive {
         Ok(())
     }
 
-    /// Clears all archived data during unlinking.
+    /// Clears all archived data atomically during unlinking.
     pub fn clear(&self) -> Result<()> {
-        self.connection.execute_batch(
-            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
-        )
+        let batch = Batch::begin(&self.connection)?;
+        batch.execute_batch(
+            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM lids; DELETE FROM drafts; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM stickers; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes; DELETE FROM meta;",
+        )?;
+        batch.commit()
     }
 }
 
@@ -6791,6 +6793,63 @@ pub(crate) mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// A mid-clear failure rolls back tables already deleted before the error,
+    /// and a subsequent retry clears them completely.
+    #[test]
+    fn clear_rolls_back_earlier_deletes_when_a_later_table_fails() {
+        let archive = Archive::in_memory().unwrap();
+        let chat = "1-1@g.us";
+        archive.ensure_chat(chat, "Fixture").unwrap();
+        archive
+            .insert_message(&message(chat, "own", 100, true), None)
+            .unwrap();
+        archive.mark_poll_history(chat, "own").unwrap();
+        archive
+            .connection
+            .execute(
+                "INSERT INTO group_receipts (chat, id, recipient) VALUES (?1, ?2, ?3)",
+                params![chat, "own", "2@s.whatsapp.net"],
+            )
+            .unwrap();
+        let count = |table: &str| -> i64 {
+            archive
+                .connection
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(count("poll_history"), 1);
+        assert_eq!(count("group_receipts"), 1);
+
+        archive
+            .connection
+            .execute_batch(
+                "CREATE TRIGGER refuse_delete BEFORE DELETE ON messages BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;",
+            )
+            .unwrap();
+        assert!(archive.clear().is_err());
+        assert_eq!(
+            count("poll_history"),
+            1,
+            "savepoint must roll back poll_history deletion when messages deletion fails"
+        );
+        assert_eq!(
+            count("group_receipts"),
+            1,
+            "savepoint must roll back group_receipts deletion when messages deletion fails"
+        );
+
+        archive
+            .connection
+            .execute_batch("DROP TRIGGER refuse_delete;")
+            .unwrap();
+        archive.clear().unwrap();
+        assert_eq!(count("poll_history"), 0);
+        assert_eq!(count("group_receipts"), 0);
+        assert!(archive.chat(chat).unwrap().is_none());
     }
 
     #[test]
