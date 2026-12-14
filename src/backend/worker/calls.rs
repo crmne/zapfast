@@ -485,8 +485,11 @@ impl Worker {
                 // checked against the machine so one that vanished falls back rather than opening a
                 // stream that can never deliver.
                 let (microphone, speaker, camera) = runtime.call.selections();
-                let resolved =
-                    calls::resolve_devices(&discover_devices().await, microphone, speaker, camera);
+                let resolved = answered_devices(
+                    &discover_devices().await,
+                    (microphone, speaker, camera),
+                    runtime.call.is_video(),
+                );
                 let answered = runtime
                     .call
                     .answer(
@@ -1494,12 +1497,24 @@ fn group_refusal_text(locale: crate::i18n::Locale, refusal: &calls::GroupRefusal
     }
 }
 
-/// Whether a chat can take a one-to-one call.
-///
-/// The interface only draws the call buttons on a person's chat or a group's (which goes to
-/// [`Worker::start_group_call`]), but the worker is the boundary rather than the interface: a
-/// channel or a broadcast list reaching the 1:1 builder would be refused by the protocol at best
-/// and misbehave at worst, so the JID is checked here as well.
+/// The devices answering a ringing call opens, from its selections checked against the machine.
+/// A voice call opens no camera, so its camera stays as picked, unchecked: resolving it would
+/// replace a camera picked in Settings with the first one listed, which turning video on would
+/// then open, and an unplugged one would be named lost on a call that never uses it. Turning video
+/// on checks it then.
+fn answered_devices(
+    devices: &calls::DeviceList,
+    (microphone, speaker, camera): (Option<String>, Option<String>, Option<String>),
+    video: bool,
+) -> calls::ResolvedDevices {
+    if video {
+        return calls::resolve_devices(devices, microphone, speaker, camera);
+    }
+    let mut resolved = calls::resolve_devices(devices, microphone, speaker, None);
+    resolved.camera = camera;
+    resolved
+}
+
 /// The devices a call starts on, from those picked in Settings: checked against the machine's
 /// list so one that is unplugged falls back to the default and is named as lost. A voice call
 /// takes no camera; a video call with no camera picked takes the first one listed.
@@ -1520,6 +1535,12 @@ fn preferred_call_devices(
     resolved
 }
 
+/// Whether a chat can take a one-to-one call.
+///
+/// The interface only draws the call buttons on a person's chat or a group's (which goes to
+/// [`Worker::start_group_call`]), but the worker is the boundary rather than the interface: a
+/// channel or a broadcast list reaching the 1:1 builder would be refused by the protocol at best
+/// and misbehave at worst, so the JID is checked here as well.
 fn callable_chat(chat: &str) -> bool {
     matches!(
         crate::model::ChatKind::from_id(chat),
@@ -1638,6 +1659,42 @@ mod tests {
             kinds,
             vec![calls::DeviceKind::Microphone, calls::DeviceKind::Camera],
             "the microphone's warning stays"
+        );
+    }
+
+    /// Answering a voice call keeps the camera picked in Settings for a later turn to video, even
+    /// one unplugged now, and names nothing lost; a video call checks it and falls back.
+    #[test]
+    fn answering_a_voice_call_leaves_its_camera_for_video_later() {
+        let picked = || {
+            (
+                Some("usb-mic".to_owned()),
+                None,
+                Some("gone-camera".to_owned()),
+            )
+        };
+        let voice = answered_devices(&machine(), picked(), false);
+        assert_eq!(voice.microphone.as_deref(), Some("usb-mic"));
+        assert_eq!(voice.camera.as_deref(), Some("gone-camera"));
+        assert!(voice.lost_devices.is_empty(), "{:?}", voice.lost_devices);
+
+        let settings_camera = answered_devices(&machine(), (None, None, Some("1".into())), false);
+        assert_eq!(settings_camera.camera.as_deref(), Some("1"));
+        assert_eq!(
+            answered_devices(&machine(), (None, None, None), false).camera,
+            None,
+            "nothing picked stays the first camera, read when video starts"
+        );
+
+        let video = answered_devices(&machine(), picked(), true);
+        assert_eq!(video.camera.as_deref(), Some("0"));
+        assert_eq!(
+            video
+                .lost_devices
+                .iter()
+                .map(|lost| lost.kind)
+                .collect::<Vec<_>>(),
+            vec![calls::DeviceKind::Camera]
         );
     }
 
