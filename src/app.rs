@@ -13235,6 +13235,9 @@ impl App {
         if locked {
             // Files dropped or pasted on the lock screen go nowhere.
             self.dropping = false;
+            crate::touchpad::sync(ctx, false);
+            let _ = crate::touchpad::drain_events();
+            self.swipe_back.reset();
         } else {
             self.scrolling.apply(ctx);
             self.route_scroll(ctx);
