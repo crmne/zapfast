@@ -2198,7 +2198,6 @@ fn privacy_control(ui: &mut egui::Ui, app: &mut App, kind: PrivacyKind) {
     });
 }
 
-/// Theme filenames can contain emoji, so paint them through the shared line renderer.
 /// The devices of one kind the machine reports, as `(id, name)`.
 fn listed_devices(app: &App, kind: DeviceKind) -> Vec<(String, String)> {
     let list = &app.call_devices;
@@ -2283,6 +2282,7 @@ fn device_picker(ui: &mut egui::Ui, app: &mut App, kind: DeviceKind) {
     theme::reveal_focus(&response.response);
 }
 
+/// Theme filenames can contain emoji, so paint them through the shared line renderer.
 fn theme_option(ui: &mut egui::Ui, palette: &theme::Palette, text: &str, selected: bool) -> bool {
     let response = ui.add(
         egui::Button::selectable(selected, " ").min_size(egui::vec2(ui.available_width(), 28.0)),

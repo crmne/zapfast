@@ -531,7 +531,7 @@ fn controls(ui: &mut egui::Ui, app: &mut App, call: &CallUpdate, palette: &Palet
         if mute.clicked() {
             app.actions.push(Action::SetCallMuted(!call.muted));
         }
-        let _ = device_menu(ui, app, &mute, DeviceKind::Microphone, call, palette);
+        device_menu(ui, app, &mute, DeviceKind::Microphone, call, palette);
 
         // The camera: starts video on a voice call, and stops or starts
         // sending our picture on a video call.
@@ -562,7 +562,7 @@ fn controls(ui: &mut egui::Ui, app: &mut App, call: &CallUpdate, palette: &Palet
             if toggle.clicked() {
                 app.actions.push(Action::SetCallCamera(!call.camera_on));
             }
-            let _ = device_menu(ui, app, &toggle, DeviceKind::Camera, call, palette);
+            device_menu(ui, app, &toggle, DeviceKind::Camera, call, palette);
         }
 
         // The speaker: silences what this computer plays of the call, or
@@ -588,7 +588,7 @@ fn controls(ui: &mut egui::Ui, app: &mut App, call: &CallUpdate, palette: &Palet
             app.actions
                 .push(Action::SetCallSpeakerMuted(!call.speaker_muted));
         }
-        let _ = device_menu(ui, app, &speaker, DeviceKind::Speaker, call, palette);
+        device_menu(ui, app, &speaker, DeviceKind::Speaker, call, palette);
 
         let tip = gettext(locale, "Hang up");
         if control(
@@ -613,7 +613,7 @@ const MENU_ARROW: f32 = 22.0;
 /// the menu it opens: the devices of that kind, with the one the call uses
 /// checked. It is the call screen's one way to pick a device. Picking one moves
 /// the running call to it, without changing Settings; in a voice call the
-/// camera picked is the one turning video on opens. Returns the menu's id.
+/// camera picked is the one turning video on opens.
 fn device_menu(
     ui: &mut egui::Ui,
     app: &mut App,
@@ -621,7 +621,7 @@ fn device_menu(
     kind: DeviceKind,
     call: &CallUpdate,
     palette: &Palette,
-) -> egui::Id {
+) {
     let locale = app.locale;
     let pairs = |found: Vec<(&String, &String)>| -> Vec<(String, String)> {
         found
@@ -709,7 +709,6 @@ fn device_menu(
             DeviceKind::Camera => Action::SetCallCameraDevice(device),
         });
     }
-    menu
 }
 
 /// Who a call is with, as the surface names them: the chat (a group's own
