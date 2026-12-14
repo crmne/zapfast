@@ -4008,7 +4008,7 @@ msgstr "falha no download"
 
 #: src/a11y.rs:348
 msgid "not downloaded"
-msgstr "não baixada"
+msgstr "download pendente"
 
 #: src/a11y.rs:357
 msgid "sending"
