@@ -180,6 +180,8 @@ pub enum Command {
             crate::enterprise_ca::CertificateInfo,
         )>,
     },
+    /// Additions can wait for queued forwards. Revocations cannot.
+    RefreshEnterpriseCa,
     RestartEnterpriseCa,
     FetchBlocklist,
     SetBlocked {
@@ -1295,6 +1297,7 @@ pub enum Command {
     },
     /// Internal pairing-code result.
     PairCode {
+        generation: u64,
         result: Result<String, String>,
     },
     /// Internal account read-receipt setting.

@@ -265,8 +265,11 @@ name or description, in the interface language or in English.
   intercepts TLS may ask you to approve one when WhatsApp or a Signal sticker
   import cannot be verified. Approving it lets that authority authenticate
   HTTPS traffic for ZapFast, so approve only one you recognize and trust.
-  Adding or removing an authority reconnects accounts that need the updated
-  trust list. Transfers already in progress may finish.
+  You can also review or remove authorities on the login screen before pairing.
+  When you approve an authority, connected accounts finish any queued forwards
+  before reconnecting with the updated trust list. Removing an authority
+  triggers a reconnect without waiting for the queue. Transfers already in
+  progress may finish.
 - **GIPHY API key**: for GIF search, unless the build includes one. Set
   `ZAPFAST_GIPHY_KEY` at compile time to include a default key. The earlier
   `FASTSAPP_GIPHY_KEY` remains a fallback for existing builds.

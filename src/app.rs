@@ -4346,10 +4346,11 @@ impl App {
                         ));
                     }
                 }
-                self.load_enterprise_ca_certificates();
             }
             Err(error) => self.enterprise_ca_removal_error(&error),
         }
+        // An approval may have arrived while removal prevented a list refresh.
+        self.load_enterprise_ca_certificates();
     }
 
     fn enterprise_ca_sync_warning(&mut self, error: &str) {
@@ -4509,7 +4510,7 @@ impl App {
                 if trust_revision == crate::enterprise_ca::trust_revision() {
                     self.enterprise_ca_approved.insert(sha256, trust_revision);
                     for account in &self.accounts {
-                        account.backend.send(Command::RestartEnterpriseCa);
+                        account.backend.send(Command::RefreshEnterpriseCa);
                     }
                     if matches!(self.dialog, Some(Dialog::TrustedEnterpriseCas)) {
                         self.enterprise_ca_certificates_load = None;
@@ -16952,7 +16953,7 @@ mod tests {
         for commands in [&mut first, &mut second] {
             assert!(
                 std::iter::from_fn(|| commands.try_recv().ok())
-                    .any(|command| matches!(command, Command::RestartEnterpriseCa))
+                    .any(|command| matches!(command, Command::RefreshEnterpriseCa))
             );
         }
         app.active = 1;
@@ -17129,6 +17130,7 @@ mod tests {
             app.apply(Action::RemoveEnterpriseCa(root.fingerprint()), &ctx);
             wait_for_removal(&mut app);
             assert_eq!(std::fs::read(&path).unwrap(), b"not valid trust data");
+            assert!(app.enterprise_ca_certificates.is_err());
             assert!(app.toasts.iter().any(|toast| {
                 toast.kind == ToastKind::Error
                     && toast

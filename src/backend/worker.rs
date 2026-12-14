@@ -1376,6 +1376,7 @@ pub async fn run(
         dirs,
         enterprise_ca_file,
         ca_generation: 0,
+        refresh_ca_after_forwards: false,
         ca_attempt: 0,
         ca_probe_started: false,
         ca_trust: Default::default(),
@@ -1657,7 +1658,10 @@ impl Worker {
                 self.ca_attempt = self.ca_attempt.wrapping_add(1);
                 let attempt = self.ca_attempt;
                 let trust_revision = crate::enterprise_ca::trust_revision();
-                self.set_status(LinkStatus::Failed("Could not verify WhatsApp's connection certificate. Check your network or try again.".to_owned()));
+                self.set_status(LinkStatus::Failed(crate::i18n::gettext(
+                    self.locale,
+                    "Could not verify WhatsApp's connection certificate. Check your network or try again.",
+                ).into_owned()));
                 let commands = self.commands.clone();
                 tokio::task::spawn_blocking(move || {
                     let candidate = (|| {
@@ -2048,6 +2052,7 @@ struct Worker {
     dirs: AccountDirs,
     enterprise_ca_file: PathBuf,
     ca_generation: u64,
+    refresh_ca_after_forwards: bool,
     ca_attempt: u64,
     ca_probe_started: bool,
     ca_trust: crate::enterprise_ca::EnterpriseCaTrust,
@@ -3910,9 +3915,13 @@ impl Worker {
             match crate::enterprise_ca::EnterpriseCaTrust::load(&self.enterprise_ca_file) {
                 Ok(trust) => trust,
                 Err(error) => {
-                    self.set_status(LinkStatus::Failed(format!(
-                        "Could not load enterprise CA trust settings: {error}"
-                    )));
+                    self.set_status(LinkStatus::Failed(
+                        crate::i18n::gettext(
+                            self.locale,
+                            "Could not load enterprise CA trust settings: {error}",
+                        )
+                        .replace("{error}", &error.to_string()),
+                    ));
                     return;
                 }
             };
@@ -3932,9 +3941,13 @@ impl Worker {
                 .map(|root| rustls::pki_types::CertificateDer::from(root.der))
                 .collect::<Vec<_>>(),
             Err(error) => {
-                self.set_status(LinkStatus::Failed(format!(
-                    "Could not load enterprise CA trust settings: {error}"
-                )));
+                self.set_status(LinkStatus::Failed(
+                    crate::i18n::gettext(
+                        self.locale,
+                        "Could not load enterprise CA trust settings: {error}",
+                    )
+                    .replace("{error}", &error.to_string()),
+                ));
                 return;
             }
         };
@@ -3942,9 +3955,13 @@ impl Worker {
             match crate::enterprise_ca::capturing_tls_connector(Arc::clone(&captured), roots) {
                 Ok(connector) => connector,
                 Err(error) => {
-                    self.set_status(LinkStatus::Failed(format!(
-                        "Could not configure WhatsApp TLS: {error}"
-                    )));
+                    self.set_status(LinkStatus::Failed(
+                        crate::i18n::gettext(
+                            self.locale,
+                            "Could not configure WhatsApp TLS: {error}",
+                        )
+                        .replace("{error}", &error.to_string()),
+                    ));
                     return;
                 }
             };
@@ -3957,9 +3974,13 @@ impl Worker {
                 {
                     Ok(http) => http,
                     Err(error) => {
-                        self.set_status(LinkStatus::Failed(format!(
-                            "Could not configure approved enterprise CA for HTTP TLS: {error}"
-                        )));
+                        self.set_status(LinkStatus::Failed(
+                            crate::i18n::gettext(
+                                self.locale,
+                                "Could not configure approved enterprise CA for HTTP TLS: {error}",
+                            )
+                            .replace("{error}", &error.to_string()),
+                        ));
                         return;
                     }
                 };
@@ -4295,6 +4316,10 @@ impl Worker {
     async fn stop_bot(&mut self) {
         self.ca_generation = self.ca_generation.wrapping_add(1);
         self.ca_probe_started = false;
+        self.refresh_ca_after_forwards = false;
+        self.qr = None;
+        self.pair_code = None;
+        self.pairing_phone = None;
         self.blocklist.invalidate();
         self.client = None;
         // A batch still going belongs to the session that was sending it, and
@@ -8909,15 +8934,21 @@ impl Worker {
                         crate::model::EnterpriseCaRetry::SignalSticker { import_id, .. } => {
                             let _ = self.commands.send(Command::StickerPackImported {
                                 import_id,
-                                result: Err(format!(
-                                    "Could not save approved enterprise CA: {error}"
-                                )),
+                                result: Err(crate::i18n::gettext(
+                                    self.locale,
+                                    "Could not save approved enterprise CA: {error}",
+                                )
+                                .replace("{error}", &error.to_string())),
                             });
                         }
                         crate::model::EnterpriseCaRetry::WhatsApp { .. } => {
-                            self.set_status(LinkStatus::Failed(format!(
-                                "Could not save approved enterprise CA: {error}"
-                            )))
+                            self.set_status(LinkStatus::Failed(
+                                crate::i18n::gettext(
+                                    self.locale,
+                                    "Could not save approved enterprise CA: {error}",
+                                )
+                                .replace("{error}", &error.to_string()),
+                            ))
                         }
                     },
                 }
@@ -8997,7 +9028,12 @@ impl Worker {
                     let _ = commands.send(Command::StickerPackImported { import_id, result });
                 });
             }
-            Command::RestartEnterpriseCa => {
+            Command::RefreshEnterpriseCa
+                if self.status.is_connected() && self.forward_queue.is_some() =>
+            {
+                self.refresh_ca_after_forwards = true;
+            }
+            Command::RefreshEnterpriseCa | Command::RestartEnterpriseCa => {
                 if self.handle.is_some()
                     && !crate::enterprise_ca::EnterpriseCaTrust::load(&self.enterprise_ca_file)
                         .is_ok_and(|trust| trust == self.ca_trust)
@@ -10395,6 +10431,7 @@ impl Worker {
                 self.pair_code = None;
                 let status = self.unlinked();
                 self.set_status(status);
+                let generation = self.ca_generation;
                 let commands = self.commands.clone();
                 tokio::spawn(async move {
                     let result = client
@@ -10404,10 +10441,11 @@ impl Worker {
                         })
                         .await
                         .map_err(|error| error.to_string());
-                    let _ = commands.send(Command::PairCode { result });
+                    let _ = commands.send(Command::PairCode { generation, result });
                 });
             }
-            Command::PairCode { result } => match result {
+            Command::PairCode { generation, .. } if generation != self.ca_generation => {}
+            Command::PairCode { result, .. } => match result {
                 Ok(code) => {
                     self.pair_code = Some(code);
                     let status = self.unlinked();
@@ -10524,6 +10562,11 @@ impl Worker {
                 self.emit_message(&chat, &id);
                 self.emit_chat(&chat);
                 self.advance_serial_forward(&id);
+                if self.forward_queue.is_none()
+                    && std::mem::take(&mut self.refresh_ca_after_forwards)
+                {
+                    let _ = self.commands.send(Command::RefreshEnterpriseCa);
+                }
                 if let Some(error) = error {
                     self.emit(Event::Error(
                         crate::i18n::gettext(self.locale, "Message not sent: {error}")
@@ -23165,6 +23208,35 @@ mod receipt_tests {
         )));
     }
 
+    #[tokio::test]
+    async fn enterprise_ca_refresh_waits_for_the_last_forward() {
+        let (mut worker, _events, mut commands, _wa) = worker();
+        worker.status = LinkStatus::Connected;
+        let mut queue = ForwardQueue::new();
+        let job = || (PEER.to_owned(), Jid::pn(PEER), wa::Message::default(), None);
+        queue
+            .push(vec![("first".into(), job()), ("last".into(), job())])
+            .unwrap();
+        worker.forward_queue = Some(queue);
+        worker.handle_command(Command::RefreshEnterpriseCa).await;
+        assert!(worker.refresh_ca_after_forwards);
+        assert!(commands.try_recv().is_err());
+        assert_eq!(worker.next_writable_forward("first").unwrap().0, "last");
+        worker
+            .handle_command(Command::Sent {
+                chat: PEER.into(),
+                id: "last".into(),
+                error: None,
+            })
+            .await;
+        assert!(worker.forward_queue.is_none());
+        assert!(!worker.refresh_ca_after_forwards);
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::RefreshEnterpriseCa)
+        ));
+    }
+
     /// A batch belongs to the session that was sending it. The proxy-change
     /// reconnect stops the bot and starts another, and every send is its own
     /// task, so one can report its tick after the stop, inside the window the
@@ -23365,6 +23437,7 @@ mod receipt_tests {
             dirs: crate::paths::AppDirs::under(&root).as_account(),
             enterprise_ca_file: app_dirs.enterprise_ca_file(),
             ca_generation: 0,
+            refresh_ca_after_forwards: false,
             ca_attempt: 0,
             ca_probe_started: false,
             ca_trust: Default::default(),
@@ -26799,6 +26872,30 @@ mod receipt_tests {
             matches!(commands.try_recv(), Ok(Command::Relink)),
             "a shut-down client needs a new one, not a reconnect"
         );
+    }
+
+    #[tokio::test]
+    async fn enterprise_ca_restart_rejects_retired_pair_codes() {
+        let (mut worker, _events, _, _) = worker();
+        let generation = worker.ca_generation;
+        worker.pair_code = Some("previous".into());
+        worker.stop_bot().await;
+        assert!(worker.pair_code.is_none());
+        worker.pairing_phone = Some("15550001111".into());
+        for result in [Ok("retired".into()), Err("retired failure".into())] {
+            worker
+                .handle_command(Command::PairCode { generation, result })
+                .await;
+        }
+        assert!(worker.pair_code.is_none());
+        assert!(worker.pairing_phone.is_some());
+        worker
+            .handle_command(Command::PairCode {
+                generation: worker.ca_generation,
+                result: Ok("current".into()),
+            })
+            .await;
+        assert_eq!(worker.pair_code.as_deref(), Some("current"));
     }
 
     /// A live phone-number flow keeps the connection it shares with the QR

@@ -10988,6 +10988,28 @@ mod tests {
     }
 
     #[test]
+    fn enterprise_ca_management_opens_before_pairing() {
+        let size = egui::vec2(400.0, 300.0);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        for page in ["login", "pair"] {
+            let mut app = app();
+            apply_flags(&mut app, Some(page));
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            app.attach(&ctx);
+            render_sized(&mut app, &ctx, size);
+            let (_, _, pos) = accessible_nodes_in(&mut app, &ctx, screen, Vec::new())
+                .into_iter()
+                .find(|(name, _, pos)| {
+                    name == "Trusted certificate authorities" && screen.contains(*pos)
+                })
+                .unwrap_or_else(|| panic!("missing certificate management on {page}"));
+            info_click(&mut app, &ctx, (size.x, size.y), pos);
+            assert!(matches!(app.dialog, Some(Dialog::TrustedEnterpriseCas)));
+        }
+    }
+
+    #[test]
     fn enterprise_ca_dialogs_fit_the_smallest_window() {
         use rustls::pki_types::{CertificateDer, pem::PemObject};
 
