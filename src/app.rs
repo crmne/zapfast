@@ -4030,17 +4030,7 @@ impl App {
 
     /// Returns or requests a full-size profile picture.
     pub fn avatar_full(&mut self, id: &str) -> Option<PathBuf> {
-        if let Some(known) = self.avatars_full.get(id) {
-            return known.clone();
-        }
-        if self.avatar_full_requests.insert(id.to_owned()) {
-            self.backend.send(Command::FetchAvatar {
-                id: id.to_owned(),
-                full: true,
-                force: false,
-            });
-        }
-        None
+        self.account_mut().avatar_full(id)
     }
 
     /// Whether an outgoing message is still editable.
@@ -8648,11 +8638,17 @@ impl App {
             Action::MarkUnread(chat) => self.mark_unread(&chat),
             Action::LoadOlder { chat, explicit } => self.load_older(&chat, explicit),
             Action::FetchOlder(chat) => self.fetch_older(&chat, true),
-            Action::FetchAvatar { id, full } => {
-                if full {
-                    self.avatar_full(&id);
-                } else {
-                    self.avatar(&id);
+            Action::FetchAvatar { account, id, full } => {
+                // Bound to the account that queued it: an account switch
+                // queued earlier in the same frame applies first, and
+                // must not send this account's picture request to the
+                // account now on screen. A removed account asks nothing.
+                if let Some(account) = self.accounts.iter_mut().find(|a| a.id == account) {
+                    if full {
+                        account.avatar_full(&id);
+                    } else {
+                        account.avatar(&id);
+                    }
                 }
             }
             Action::ReloadHistory { chat, message } => {
@@ -26605,8 +26601,9 @@ mod tests {
         assert_eq!(app.avatars.get(group), Some(&Some(path)));
     }
 
-    /// A queued avatar fetch asks the backend once per id and size,
-    /// however often the view queues it.
+    /// A queued avatar fetch asks the named account's backend once per
+    /// id and size, however often the view queues it, and asks nothing
+    /// for an account that is gone.
     #[test]
     fn a_queued_avatar_fetch_asks_once() {
         let mut app = app();
@@ -26614,20 +26611,14 @@ mod tests {
         app.backend = backend;
         let ctx = egui::Context::default();
         let id = "15550002222@s.whatsapp.net";
-        app.apply(
-            Action::FetchAvatar {
-                id: id.into(),
-                full: false,
-            },
-            &ctx,
-        );
-        app.apply(
-            Action::FetchAvatar {
-                id: id.into(),
-                full: false,
-            },
-            &ctx,
-        );
+        let account = app.account().id.clone();
+        let fetch = |full: bool| Action::FetchAvatar {
+            account: account.clone(),
+            id: id.into(),
+            full,
+        };
+        app.apply(fetch(false), &ctx);
+        app.apply(fetch(false), &ctx);
         assert!(matches!(
             commands.try_recv(),
             Ok(Command::FetchAvatar {
@@ -26642,11 +26633,17 @@ mod tests {
         );
         app.apply(
             Action::FetchAvatar {
+                account: crate::model::AccountId("gone".into()),
                 id: id.into(),
-                full: true,
+                full: false,
             },
             &ctx,
         );
+        assert!(
+            commands.try_recv().is_err(),
+            "a removed account asks for nothing"
+        );
+        app.apply(fetch(true), &ctx);
         assert!(matches!(
             commands.try_recv(),
             Ok(Command::FetchAvatar { full: true, .. })

@@ -3291,6 +3291,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
             }
         }
     }
+    let account = app.account().id.clone();
     for id in shared_people {
         let cached = app.account().avatars.get(&id).cloned();
         match cached {
@@ -3299,7 +3300,11 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
             }
             None => {
                 avatars.insert(id.clone(), None);
-                app.actions.push(Action::FetchAvatar { id, full: false });
+                app.actions.push(Action::FetchAvatar {
+                    account: account.clone(),
+                    id,
+                    full: false,
+                });
             }
         }
     }
