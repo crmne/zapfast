@@ -245,52 +245,43 @@ impl From<String> for SignalImportError {
     }
 }
 
-pub(super) fn signal_probe_roots() -> Result<Vec<rustls::pki_types::CertificateDer<'static>>, String>
-{
+fn signal_probe_roots() -> anyhow::Result<Vec<rustls::pki_types::CertificateDer<'static>>> {
     use rustls::pki_types::pem::PemObject;
 
-    let certificate = rustls::pki_types::CertificateDer::from_pem_slice(SIGNAL_CA.as_bytes())
-        .map_err(|error| format!("Could not read the Signal certificate: {error}"))?;
+    let certificate = rustls::pki_types::CertificateDer::from_pem_slice(SIGNAL_CA.as_bytes())?;
 
     Ok(vec![certificate])
 }
 
 pub(super) async fn signal_enterprise_ca_candidate(
     trust: &crate::enterprise_ca::EnterpriseCaTrust,
-) -> Result<
+) -> anyhow::Result<
     Option<(
         crate::enterprise_ca::NativeRoot,
         crate::enterprise_ca::CertificateInfo,
     )>,
-    String,
 > {
     const HOST: &str = "cdn.signal.org";
 
     let mut probe_roots = signal_probe_roots()?;
     probe_roots.extend(
         trust
-            .native_roots()
-            .map_err(|error| error.to_string())?
+            .native_roots()?
             .into_iter()
             .map(|root| rustls::pki_types::CertificateDer::from(root.der)),
     );
 
     let Some(chain) =
-        crate::enterprise_ca::probe_server_chain_with_roots(HOST, 443, probe_roots, false)
-            .await
-            .map_err(|error| format!("Could not probe {HOST}: {error}"))?
+        crate::enterprise_ca::probe_server_chain_with_roots(HOST, 443, probe_roots, false).await?
     else {
         return Ok(None);
     };
 
-    let Some(root) = crate::enterprise_ca::find_validated_root_candidate(HOST, &chain)
-        .map_err(|error| format!("Could not validate enterprise CA candidate: {error}"))?
-    else {
+    let Some(root) = crate::enterprise_ca::find_validated_root_candidate(HOST, &chain)? else {
         return Ok(None);
     };
 
-    let certificate = crate::enterprise_ca::certificate_info(&root.der)
-        .map_err(|error| format!("Could not inspect enterprise CA candidate: {error}"))?;
+    let certificate = crate::enterprise_ca::certificate_info(&root.der)?;
 
     Ok(Some((root, certificate)))
 }

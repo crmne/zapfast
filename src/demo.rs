@@ -2449,6 +2449,36 @@ fn starred_sample(app: &mut App, menu: Option<&str>) {
     app.open_list_menu = menu.map(|id| (chat, id.to_owned()));
 }
 
+fn enterprise_ca_sample(app: &mut App, manage: bool) {
+    let subject = "CN=Example Enterprise Root CA, OU=Network Security, O=Example Organization";
+    let certificate = crate::enterprise_ca::CertificateInfo {
+        subject: subject.into(),
+        issuer: subject.into(),
+        not_before: "2025-01-01 00:00:00 UTC".into(),
+        not_after: "2035-01-01 00:00:00 UTC".into(),
+        sha256: [0xA5; 32],
+    };
+    app.dialog = Some(if manage {
+        app.page = Page::Settings;
+        app.enterprise_ca_certificates = Ok(vec![certificate]);
+        Dialog::TrustedEnterpriseCas
+    } else {
+        Dialog::ConfirmEnterpriseCa {
+            host: "chat.example.invalid".into(),
+            root: crate::enterprise_ca::NativeRoot {
+                der: Vec::new(),
+                sha256: certificate.sha256,
+            },
+            certificate: Box::new(certificate),
+            retry: crate::model::EnterpriseCaRetry::WhatsApp {
+                generation: 0,
+                attempt: 0,
+                trust_revision: crate::enterprise_ca::trust_revision(),
+            },
+        }
+    });
+}
+
 /// Configures synthetic offline demo states and appearance for tests and screenshots.
 /// Audio fixtures vary voice-note and forwarding metadata independently without playback.
 pub fn apply_flags(app: &mut App, page: Option<&str>) {
@@ -2459,6 +2489,8 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
         match part {
             "history-date" => history_date_sample(app),
             "chat" | "" => {}
+            "enterprise-ca-confirm" => enterprise_ca_sample(app, false),
+            "enterprise-ca-manage" => enterprise_ca_sample(app, true),
             "blocked" | "blocked-contacts" | "block-confirm" => {
                 app.blocklist.ids = Some(if part == "block-confirm" {
                     Default::default()
@@ -10570,6 +10602,8 @@ mod tests {
             "blocked",
             "blocked-contacts",
             "block-confirm",
+            "enterprise-ca-confirm",
+            "enterprise-ca-manage",
             "chat-menu",
             "archive-failed",
             "archive-failed,light",
@@ -10846,9 +10880,20 @@ mod tests {
             "updates-rtl",
             "pinned",
         ] {
+            let _test = (page == "enterprise-ca-confirm").then(|| {
+                crate::enterprise_ca::REVISION_TEST_LOCK
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+            });
             let mut app = self::app();
             apply_flags(&mut app, Some(page));
             render(&mut app, &ctx);
+            if page == "enterprise-ca-confirm" {
+                assert!(matches!(
+                    app.dialog,
+                    Some(Dialog::ConfirmEnterpriseCa { .. })
+                ));
+            }
             // The popup a page names opens as the window shell opens it.
             if let Some(popup) = page_popup(page) {
                 egui::Popup::open_id(&ctx, popup);
@@ -10939,6 +10984,99 @@ mod tests {
                 },
             );
             output.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn enterprise_ca_dialogs_fit_the_smallest_window() {
+        use rustls::pki_types::{CertificateDer, pem::PemObject};
+
+        let _test = crate::enterprise_ca::REVISION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let der = CertificateDer::from_pem_slice(include_bytes!(
+            "../tests/fixtures/enterprise-ca/ca.pem"
+        ))
+        .unwrap();
+        let root = crate::enterprise_ca::NativeRoot {
+            sha256: crate::enterprise_ca::certificate_info(der.as_ref())
+                .unwrap()
+                .sha256,
+            der: der.as_ref().to_vec(),
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let trust_file = directory.path().join("trust.json");
+        crate::enterprise_ca::approve_and_save(&trust_file, &root).unwrap();
+        assert!(crate::enterprise_ca::remove_and_save(&trust_file, &root.fingerprint()).unwrap());
+        let size = egui::vec2(400.0, 300.0);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let long_name = "ExampleEnterpriseCertificateAuthority".repeat(12);
+        for page in ["enterprise-ca-confirm", "enterprise-ca-manage"] {
+            let mut app = app();
+            apply_flags(&mut app, Some(page));
+            let certificate = match &mut app.dialog {
+                Some(Dialog::ConfirmEnterpriseCa { certificate, .. }) => certificate.as_mut(),
+                _ => &mut app.enterprise_ca_certificates.as_mut().unwrap()[0],
+            };
+            certificate.subject.clone_from(&long_name);
+            certificate.issuer.clone_from(&long_name);
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            app.attach(&ctx);
+            render_sized(&mut app, &ctx, size);
+            let modal = ctx
+                .memory(|memory| memory.area_rect(crate::ui::dialogs::modal_id()))
+                .expect("certificate dialog");
+            assert!(screen.contains_rect(modal), "{page}: {modal:?}");
+            let (body, content) = ctx
+                .data(|data| {
+                    data.get_temp::<(egui::Rect, egui::Vec2)>(egui::Id::unique(
+                        "enterprise-ca-scroll",
+                    ))
+                })
+                .expect("certificate details");
+            assert!(modal.contains_rect(body));
+            assert!(content.y > body.height() && content.x <= body.width() + 1.0);
+            let nodes = accessible_nodes_in(&mut app, &ctx, screen, Vec::new());
+            let button = |label: &str| {
+                nodes
+                    .iter()
+                    .find(|(name, role, _)| name == label && *role == egui::accesskit::Role::Button)
+                    .unwrap_or_else(|| panic!("{page} is missing {label}"))
+                    .2
+            };
+            assert!(modal.contains(button("Close")));
+            if page == "enterprise-ca-confirm" {
+                for label in ["Approve", "Cancel"] {
+                    let pos = button(label);
+                    assert!(
+                        modal.contains(pos) && pos.y > body.bottom(),
+                        "{label}: {pos:?}"
+                    );
+                }
+            } else {
+                accessible_nodes_in(
+                    &mut app,
+                    &ctx,
+                    screen,
+                    vec![
+                        egui::Event::PointerMoved(body.center()),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Line,
+                            delta: egui::vec2(0.0, -90.0),
+                            modifiers: egui::Modifiers::NONE,
+                            phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Unknown,
+                        },
+                    ],
+                );
+                render_sized(&mut app, &ctx, size);
+                let label = format!("Remove {long_name}");
+                let nodes = accessible_nodes_in(&mut app, &ctx, screen, Vec::new());
+                assert!(nodes.iter().any(|(name, role, pos)| {
+                    name == &label && *role == egui::accesskit::Role::Button && body.contains(*pos)
+                }));
+            }
         }
     }
 

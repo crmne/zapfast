@@ -437,9 +437,9 @@ fn client(
     url: &reqwest::Url,
     trust: Option<&crate::enterprise_ca::EnterpriseCaTrust>,
 ) -> Option<reqwest::Client> {
-    let tls = crate::enterprise_ca::approved_https_config(trust).ok()?;
+    crate::proxy::https_ready();
     let mut builder = reqwest::Client::builder()
-        .tls_backend_preconfigured(tls)
+        .tls_certs_merge(crate::enterprise_ca::approved_reqwest_certs(trust).ok()?)
         .user_agent(USER_AGENT)
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() > MAX_REDIRECTS || !literal_host_allowed(attempt.url()) {

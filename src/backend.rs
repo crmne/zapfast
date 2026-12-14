@@ -173,6 +173,7 @@ pub enum Command {
     },
     WhatsAppCaFailure {
         generation: u64,
+        chain: crate::enterprise_ca::PresentedChain,
     },
     WhatsAppCaProbed {
         generation: u64,
@@ -1978,7 +1979,12 @@ impl Backend {
     /// `locale` is the interface's language from the first moment: the worker
     /// opens the archive and links before it reads its first command, and it
     /// may have to say why that failed.
-    pub fn spawn(dirs: AccountDirs, enterprise_ca_file: PathBuf, locale: crate::i18n::Locale, waker: Waker) -> Self {
+    pub fn spawn(
+        dirs: AccountDirs,
+        enterprise_ca_file: PathBuf,
+        locale: crate::i18n::Locale,
+        waker: Waker,
+    ) -> Self {
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = std::sync::mpsc::channel();
         let runtime = tokio::runtime::Builder::new_multi_thread()

@@ -11,6 +11,7 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, Error, SignatureScheme};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use whatsapp_rust::wacore::net::HttpError;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeRoot {
@@ -281,13 +282,16 @@ pub fn certificate_info(der: &[u8]) -> anyhow::Result<CertificateInfo> {
     })
 }
 
-fn find_presented_root_candidate(chain: &PresentedChain) -> Option<NativeRoot> {
-    chain
+pub fn find_validated_root_candidate(
+    host: &str,
+    chain: &PresentedChain,
+) -> anyhow::Result<Option<NativeRoot>> {
+    let presented = chain
         .intermediates
         .iter()
         .rev()
         .chain(std::iter::once(&chain.end_entity))
-        .find_map(|presented| {
+        .filter_map(|presented| {
             let (remaining, cert) = x509_parser::parse_x509_certificate(presented).ok()?;
 
             if !remaining.is_empty()
@@ -302,16 +306,16 @@ fn find_presented_root_candidate(chain: &PresentedChain) -> Option<NativeRoot> {
             let sha256 = Sha256::digest(&der).into();
 
             Some(NativeRoot { der, sha256 })
-        })
-}
+        });
 
-pub fn find_validated_root_candidate(
-    host: &str,
-    chain: &PresentedChain,
-) -> anyhow::Result<Option<NativeRoot>> {
-    let native = load_native_roots();
-    let presented = find_presented_root_candidate(chain);
-    for root in presented.into_iter().chain(native) {
+    if let Some(root) = presented
+        .into_iter()
+        .find(|root| candidate_validates_presented_chain(host, chain, root).is_ok())
+    {
+        return Ok(Some(root));
+    }
+
+    for root in load_native_roots() {
         let Ok((remaining, cert)) = x509_parser::parse_x509_certificate(&root.der) else {
             continue;
         };
@@ -429,12 +433,12 @@ impl ApprovedEnterpriseCa {
 
 impl EnterpriseCaTrust {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
-        if !path.exists() {
-            return Ok(Self::default());
-        }
-
-        let contents =
-            std::fs::read(path).with_context(|| format!("could not read {}", path.display()))?;
+        let contents = match std::fs::read(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            result => result.with_context(|| format!("could not read {}", path.display()))?,
+        };
 
         let trust: Self = serde_json::from_slice(&contents)
             .with_context(|| format!("could not parse {}", path.display()))?;
@@ -509,21 +513,32 @@ impl EnterpriseCaTrust {
     }
 }
 
-/// Supplies the WebPKI and approved roots explicitly because reqwest defaults to platform trust.
-pub(crate) fn approved_https_config(
+/// The approved roots to add to platform trust for updates and link previews.
+pub(crate) fn approved_reqwest_certs(
     trust: Option<&EnterpriseCaTrust>,
-) -> anyhow::Result<rustls::ClientConfig> {
+) -> anyhow::Result<Vec<reqwest::Certificate>> {
+    let Some(trust) = trust else {
+        return Ok(Vec::new());
+    };
+    trust
+        .native_roots()?
+        .iter()
+        .map(|root| reqwest::Certificate::from_der(&root.der))
+        .collect::<Result<_, _>>()
+        .context("could not add approved enterprise CA")
+}
+
+/// Preserves WebPKI trust for clients that use it by default.
+fn approved_https_config(trust: &EnterpriseCaTrust) -> anyhow::Result<rustls::ClientConfig> {
     crate::proxy::https_ready();
 
     let mut roots =
         rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 
-    if let Some(trust) = trust {
-        for root in trust.native_roots()? {
-            roots
-                .add(CertificateDer::from(root.der))
-                .context("could not add approved enterprise CA")?;
-        }
+    for root in trust.native_roots()? {
+        roots
+            .add(CertificateDer::from(root.der))
+            .context("could not add approved enterprise CA")?;
     }
 
     let mut config = rustls::ClientConfig::builder()
@@ -603,7 +618,7 @@ pub(crate) fn approved_reqwest_client(
     redirects: reqwest::redirect::Policy,
 ) -> anyhow::Result<reqwest::blocking::Client> {
     let mut builder = reqwest::blocking::Client::builder()
-        .tls_backend_preconfigured(approved_https_config(Some(trust))?)
+        .tls_backend_preconfigured(approved_https_config(trust)?)
         .redirect(redirects)
         .connect_timeout(std::time::Duration::from_secs(10));
 
@@ -619,25 +634,35 @@ pub(crate) fn approved_reqwest_client(
 const APPROVED_HTTP_MAX_BODY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const APPROVED_HTTP_ERROR_BODY_BYTES: u64 = 64 * 1024;
 
-fn read_limited(mut body: impl Read, limit: u64) -> anyhow::Result<Vec<u8>> {
+fn read_limited(mut body: impl Read, limit: u64) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     body.by_ref().take(limit).read_to_end(&mut bytes)?;
-    anyhow::ensure!(
-        (bytes.len() as u64) < limit || body.read(&mut [0])? == 0,
-        "HTTP response exceeds the {limit}-byte body limit"
-    );
+    if bytes.len() as u64 == limit && body.read(&mut [0])? != 0 {
+        return Err(std::io::Error::other(format!(
+            "HTTP response exceeds the {limit}-byte body limit"
+        )));
+    }
     Ok(bytes)
 }
 
 pub(crate) fn read_small_http_body(body: reqwest::blocking::Response) -> anyhow::Result<Vec<u8>> {
     // Match ureq's default bound for images, stickers, and JSON.
-    read_limited(body, 10 * 1024 * 1024)
+    Ok(read_limited(body, 10 * 1024 * 1024)?)
+}
+
+fn whatsapp_http_error(error: reqwest::Error) -> HttpError {
+    let error = error.without_url();
+    if error.is_timeout() {
+        HttpError::timeout(error)
+    } else {
+        HttpError::adapter(error)
+    }
 }
 
 fn whatsapp_http_response(
     status: reqwest::StatusCode,
     body: impl Read,
-) -> anyhow::Result<whatsapp_rust::http::HttpResponse> {
+) -> Result<whatsapp_rust::http::HttpResponse, HttpError> {
     let bytes = if status.is_success() {
         read_limited(body, APPROVED_HTTP_MAX_BODY_BYTES)?
     } else {
@@ -678,7 +703,7 @@ impl whatsapp_rust::http::HttpClient for ApprovedReqwestHttpClient {
     async fn execute(
         &self,
         request: whatsapp_rust::http::HttpRequest,
-    ) -> anyhow::Result<whatsapp_rust::http::HttpResponse> {
+    ) -> Result<whatsapp_rust::http::HttpResponse, HttpError> {
         let client = self.client.clone();
 
         tokio::task::spawn_blocking(move || {
@@ -686,7 +711,9 @@ impl whatsapp_rust::http::HttpClient for ApprovedReqwestHttpClient {
                 "GET" => client.get(&request.url),
                 "POST" => client.post(&request.url),
                 method => {
-                    anyhow::bail!("Unsupported HTTP method: {method}");
+                    return Err(HttpError::from_boxed(
+                        format!("Unsupported HTTP method: {method}").into(),
+                    ));
                 }
             };
 
@@ -698,10 +725,11 @@ impl whatsapp_rust::http::HttpClient for ApprovedReqwestHttpClient {
                 builder = builder.body(request.body.map(|body| body.to_vec()).unwrap_or_default());
             }
 
-            let response = builder.send()?;
+            let response = builder.send().map_err(whatsapp_http_error)?;
             whatsapp_http_response(response.status(), response)
         })
-        .await?
+        .await
+        .map_err(HttpError::adapter)?
     }
 
     fn supports_streaming(&self) -> bool {
@@ -711,9 +739,9 @@ impl whatsapp_rust::http::HttpClient for ApprovedReqwestHttpClient {
     fn execute_streaming(
         &self,
         request: whatsapp_rust::http::HttpRequest,
-    ) -> anyhow::Result<whatsapp_rust::wacore::net::StreamingHttpResponse> {
+    ) -> Result<whatsapp_rust::wacore::net::StreamingHttpResponse, HttpError> {
         if request.method != "GET" {
-            anyhow::bail!("Streaming only supports GET, got: {}", request.method);
+            return Err(HttpError::StreamingUnsupported);
         }
 
         let mut builder = self.client.get(&request.url);
@@ -722,7 +750,7 @@ impl whatsapp_rust::http::HttpClient for ApprovedReqwestHttpClient {
             builder = builder.header(key, value);
         }
 
-        let response = builder.send()?;
+        let response = builder.send().map_err(whatsapp_http_error)?;
         let status = response.status().as_u16();
 
         let reader = response.take(APPROVED_HTTP_MAX_BODY_BYTES);
@@ -742,12 +770,9 @@ impl whatsapp_rust::http::HttpClient for ApprovedReqwestHttpClient {
         request: whatsapp_rust::http::HttpRequest,
         body: whatsapp_rust::wacore::net::UploadBody,
         content_length: u64,
-    ) -> anyhow::Result<whatsapp_rust::http::HttpResponse> {
+    ) -> Result<whatsapp_rust::http::HttpResponse, HttpError> {
         if request.method != "POST" {
-            anyhow::bail!(
-                "Upload streaming only supports POST, got: {}",
-                request.method
-            );
+            return Err(HttpError::UploadStreamingUnsupported);
         }
 
         let mut builder = self.client.post(&request.url);
@@ -758,7 +783,7 @@ impl whatsapp_rust::http::HttpClient for ApprovedReqwestHttpClient {
 
         let body = reqwest::blocking::Body::sized(body, content_length);
 
-        let response = builder.body(body).send()?;
+        let response = builder.body(body).send().map_err(whatsapp_http_error)?;
         whatsapp_http_response(response.status(), response)
     }
 }
@@ -810,6 +835,23 @@ mod approval_tests {
         let response = whatsapp_http_response(reqwest::StatusCode::FORBIDDEN, body).unwrap();
         assert_eq!(response.status_code, 403);
         assert_eq!(response.body.as_slice(), b"partial");
+    }
+
+    #[tokio::test]
+    async fn whatsapp_http_errors_strip_the_request_url() {
+        use whatsapp_rust::http::{HttpClient, HttpRequest};
+
+        let client = ApprovedReqwestHttpClient::new(&EnterpriseCaTrust::default())
+            .await
+            .unwrap();
+        let url = "ftp://example.invalid/?token=fixture";
+        let error = client.execute(HttpRequest::get(url)).await.unwrap_err();
+        let HttpError::Adapter(error) = error else {
+            panic!("expected an HTTP adapter error");
+        };
+        let error = error.downcast_ref::<reqwest::Error>().unwrap();
+        assert!(error.is_builder());
+        assert!(error.url().is_none());
     }
 
     #[test]
@@ -880,8 +922,10 @@ mod approval_tests {
             .with_single_cert(vec![leaf, ca], key)
             .unwrap();
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
-        let mut trust = EnterpriseCaTrust::default();
-        for approved in [false, true] {
+        for (platform_trust, approved) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let mut trust = EnterpriseCaTrust::default();
             if approved {
                 assert!(trust.approve(&root));
             }
@@ -901,11 +945,16 @@ mod approval_tests {
                         .unwrap();
                 }
             });
-            let response = reqwest::Client::builder()
+            let builder = reqwest::Client::builder()
                 .no_proxy()
                 .resolve("web.whatsapp.com", address)
-                .timeout(std::time::Duration::from_secs(2))
-                .tls_backend_preconfigured(approved_https_config(Some(&trust)).unwrap())
+                .timeout(std::time::Duration::from_secs(2));
+            let builder = if platform_trust {
+                builder.tls_certs_merge(approved_reqwest_certs(Some(&trust)).unwrap())
+            } else {
+                builder.tls_backend_preconfigured(approved_https_config(&trust).unwrap())
+            };
+            let response = builder
                 .build()
                 .unwrap()
                 .get(format!("https://web.whatsapp.com:{}/", address.port()))

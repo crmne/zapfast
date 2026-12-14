@@ -93,21 +93,25 @@ struct CaObservedTransport {
 
 #[whatsapp_rust::async_trait]
 impl whatsapp_rust::transport::TransportFactory for CaObservedTransport {
-    async fn create_transport(&self) -> Result<crate::transport::Link, anyhow::Error> {
+    async fn create_transport(
+        &self,
+    ) -> Result<crate::transport::Link, whatsapp_rust::wacore::net::TransportError> {
         *self
             .captured
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
         let result = self.inner.create_transport().await;
-        let unknown_issuer = self
+        let chain = self
             .captured
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .take()
-            .is_some();
-        if result.is_err() && unknown_issuer {
+            .take();
+        if result.is_err()
+            && let Some(chain) = chain
+        {
             let _ = self.commands.send(Command::WhatsAppCaFailure {
                 generation: self.generation,
+                chain,
             });
         }
         result
@@ -250,6 +254,13 @@ fn sticker_failure(locale: crate::i18n::Locale, failure: &str) -> String {
                 return crate::i18n::gettext(
                     locale,
                     "Could not read the Signal certificate: {error}",
+                )
+                .replace("{error}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Could not build the Signal HTTP client: ") {
+                return crate::i18n::gettext(
+                    locale,
+                    "Could not build the Signal HTTP client: {error}",
                 )
                 .replace("{error}", rest);
             }
@@ -8720,7 +8731,7 @@ impl Worker {
                 failed,
             } => self.bot_names(generation, names, failed),
             Command::StarsRecovered { complete } => self.stars_recovered(complete),
-            Command::WhatsAppCaFailure { generation } => {
+            Command::WhatsAppCaFailure { generation, chain } => {
                 if generation != self.ca_generation
                     || self.ca_probe_started
                     || self.status.is_connected()
@@ -8733,46 +8744,21 @@ impl Worker {
                 let trust_revision = crate::enterprise_ca::trust_revision();
                 self.set_status(LinkStatus::Failed("Could not verify WhatsApp's connection certificate. Check your network or try again.".to_owned()));
                 let commands = self.commands.clone();
-                let path = self.enterprise_ca_file.clone();
-                tokio::spawn(async move {
-                    let candidate = async {
+                tokio::task::spawn_blocking(move || {
+                    let candidate = (|| {
                         let uri: http::Uri =
                             whatsapp_rust::wacore::net::WHATSAPP_WEB_WS_URL.parse()?;
                         let host = uri
                             .host()
                             .ok_or_else(|| anyhow::anyhow!("WhatsApp URL has no host"))?;
-                        let trust = crate::enterprise_ca::EnterpriseCaTrust::load(&path)?;
-                        let roots = trust
-                            .native_roots()?
-                            .into_iter()
-                            .map(|root| rustls::pki_types::CertificateDer::from(root.der))
-                            .collect::<Vec<_>>();
-                        let Some(chain) = crate::enterprise_ca::probe_server_chain_with_roots(
-                            host,
-                            uri.port_u16().unwrap_or(443),
-                            roots,
-                            true,
-                        )
-                        .await?
+                        let Some(root) =
+                            crate::enterprise_ca::find_validated_root_candidate(host, &chain)?
                         else {
                             return Ok(None);
                         };
-                        let host = host.to_owned();
-                        let candidate = tokio::task::spawn_blocking(move || {
-                            crate::enterprise_ca::find_validated_root_candidate(&host, &chain)
-                        })
-                        .await??;
-                        let Some(root) = candidate else {
-                            return Ok(None);
-                        };
-                        if crate::enterprise_ca::EnterpriseCaTrust::load(&path)?.is_approved(&root)
-                        {
-                            return Ok(None);
-                        }
                         let info = crate::enterprise_ca::certificate_info(&root.der)?;
                         Ok::<_, anyhow::Error>(Some((root, info)))
-                    }
-                    .await;
+                    })();
                     let candidate = match candidate {
                         Ok(candidate) => candidate,
                         Err(error) => {
@@ -8800,10 +8786,13 @@ impl Worker {
                     && self.ca_probe_started
                     && !self.status.is_connected()
                 {
-                    if candidate.is_none()
-                        && crate::enterprise_ca::EnterpriseCaTrust::load(&self.enterprise_ca_file)
-                            .is_ok_and(|trust| trust != self.ca_trust)
-                    {
+                    // Another account may have approved this CA while the probe ran.
+                    let Ok(trust) =
+                        crate::enterprise_ca::EnterpriseCaTrust::load(&self.enterprise_ca_file)
+                    else {
+                        return;
+                    };
+                    if trust != self.ca_trust {
                         self.stop_bot().await;
                         self.start_bot().await;
                         return;
@@ -8811,6 +8800,9 @@ impl Worker {
                     let Some((root, certificate)) = candidate else {
                         return;
                     };
+                    if trust.is_approved(&root) {
+                        return;
+                    }
                     let uri: http::Uri = whatsapp_rust::wacore::net::WHATSAPP_WEB_WS_URL
                         .parse()
                         .expect("WhatsApp URL");
@@ -8908,14 +8900,11 @@ impl Worker {
                         crate::enterprise_ca::EnterpriseCaTrust::load(&enterprise_ca_file_for_probe)
                         && let Ok(Some((root, certificate))) =
                             super::sticker_import::signal_enterprise_ca_candidate(&trust).await
-                    {
-                        let should_prompt = crate::enterprise_ca::EnterpriseCaTrust::load(
+                        && let Ok(current) = crate::enterprise_ca::EnterpriseCaTrust::load(
                             &enterprise_ca_file_for_probe,
                         )
-                        .map(|trust| !trust.is_approved(&root))
-                        .unwrap_or(false);
-
-                        if should_prompt {
+                    {
+                        if !current.is_approved(&root) {
                             let _ = events.send(Event::EnterpriseCaApprovalRequired {
                                 host: "cdn.signal.org".to_owned(),
                                 root,
@@ -8926,6 +8915,12 @@ impl Worker {
                                 },
                             });
                             waker.wake();
+                            return;
+                        }
+                        if !trust.is_approved(&root)
+                            && trust_revision == crate::enterprise_ca::trust_revision()
+                        {
+                            let _ = commands.send(Command::ImportStickerUrl { url });
                             return;
                         }
                     }
@@ -9721,7 +9716,8 @@ impl Worker {
                 let locale = self.locale;
                 let enterprise_ca_file = self.enterprise_ca_file.clone();
                 tokio::task::spawn_blocking(move || {
-                    let results = search_gifs(locale, &query, &key, &dir, offset, &enterprise_ca_file);
+                    let results =
+                        search_gifs(locale, &query, &key, &dir, offset, &enterprise_ca_file);
                     let _ = commands.send(Command::GifResults {
                         query,
                         offset,
@@ -13761,6 +13757,7 @@ impl Worker {
         };
         let commands = self.commands.clone();
         let dir = self.dirs.media_cache_dir();
+        let enterprise_ca_file = self.enterprise_ca_file.clone();
         let me = self.me();
         let locale = self.locale;
 
@@ -13768,11 +13765,8 @@ impl Worker {
             let outcome = async {
                 let url = gif.mp4.clone();
                 let bytes = tokio::task::spawn_blocking(move || {
-                    crate::proxy::agent()
-                        .get(&url)
-                        .call()
-                        .and_then(|mut response| response.body_mut().read_to_vec())
-                        .map_err(|error| error.to_string())
+                    let approved_http = giphy_http_client(&enterprise_ca_file)?;
+                    download_gif(&url, approved_http.as_ref()).map_err(|error| error.to_string())
                 })
                 .await
                 .map_err(|error| error.to_string())??;
@@ -15918,7 +15912,7 @@ fn search_gifs(
     };
     if key.is_empty() {
         return Err(GifError {
-            message: "GIF search needs a GIPHY API key.".to_owned(),
+            message: crate::i18n::gettext(locale, "GIF search needs a GIPHY API key.").into_owned(),
             bad_key: true,
         });
     }
@@ -15933,31 +15927,39 @@ fn search_gifs(
         )
     };
 
-    let approved_http = giphy_http_client(enterprise_ca_file)
-        .map_err(|error| plain(format!("GIPHY request failed: {error}")))?;
+    let failed = |error: String| {
+        plain(
+            crate::i18n::gettext(locale, "GIPHY request failed: {error}")
+                .replace("{error}", &error),
+        )
+    };
+    let rejected = |code: u16| GifError {
+        message: crate::i18n::gettext(locale, "GIPHY rejected the API key (error {code}).")
+            .replace("{code}", &code.to_string()),
+        bad_key: true,
+    };
+    let approved_http = giphy_http_client(enterprise_ca_file).map_err(failed)?;
 
     let body = if let Some(client) = approved_http.as_ref() {
         let response = client
             .get(&url)
             .timeout(GIF_TIMEOUT)
             .send()
-            .map_err(|error| plain(format!("GIPHY request failed: {error}")))?;
+            .map_err(reqwest::Error::without_url)
+            .map_err(|error| failed(error.to_string()))?;
 
         let code = response.status().as_u16();
 
         if code == 401 || code == 403 {
-            return Err(GifError {
-                message: format!("GIPHY rejected the API key (error {code})."),
-                bad_key: true,
-            });
+            return Err(rejected(code));
         }
 
         if !response.status().is_success() {
-            return Err(plain(format!("GIPHY request failed: HTTP {code}")));
+            return Err(failed(format!("HTTP {code}")));
         }
 
         let bytes = crate::enterprise_ca::read_small_http_body(response)
-            .map_err(|error| plain(format!("GIPHY request failed: {error}")))?;
+            .map_err(|error| failed(error.to_string()))?;
         String::from_utf8(bytes)
             .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
     } else {
@@ -15971,19 +15973,20 @@ fn search_gifs(
             Ok(mut response) => response
                 .body_mut()
                 .read_to_string()
-                .map_err(|error| plain(format!("GIPHY request failed: {error}")))?,
+                .map_err(|error| failed(error.to_string()))?,
             Err(ureq::Error::StatusCode(code @ (401 | 403))) => {
-                return Err(GifError {
-                    message: format!("GIPHY rejected the API key (error {code})."),
-                    bad_key: true,
-                });
+                return Err(rejected(code));
             }
-            Err(error) => return Err(plain(format!("GIPHY request failed: {error}"))),
+            Err(error) => return Err(failed(error.to_string())),
         }
     };
 
-    let json: serde_json::Value = serde_json::from_str(&body)
-        .map_err(|error| plain(format!("Invalid GIPHY response: {error}")))?;
+    let json: serde_json::Value = serde_json::from_str(&body).map_err(|error| {
+        plain(
+            crate::i18n::gettext(locale, "Invalid GIPHY response: {error}")
+                .replace("{error}", &error.to_string()),
+        )
+    })?;
     if let Some(message) = json["meta"]["msg"].as_str()
         && let Some(status) = json["meta"]["status"]
             .as_u64()
@@ -16109,28 +16112,31 @@ fn fetch_gif(
     path: &Path,
     approved_http: Option<&reqwest::blocking::Client>,
 ) -> Option<PathBuf> {
-    let bytes = match approved_http {
-        Some(client) => {
-            let response = client
-                .get(url)
-                .timeout(GIF_TIMEOUT)
-                .send()
-                .ok()?
-                .error_for_status()
-                .ok()?;
-            crate::enterprise_ca::read_small_http_body(response).ok()?
-        }
-        None => crate::proxy::agent()
-            .get(url)
-            .config()
-            .timeout_global(Some(GIF_TIMEOUT))
-            .build()
-            .call()
-            .and_then(|mut response| response.body_mut().read_to_vec())
-            .ok()?,
-    };
-
+    let bytes = download_gif(url, approved_http).ok()?;
     store_gif(path, &bytes)
+}
+
+fn download_gif(
+    url: &str,
+    approved_http: Option<&reqwest::blocking::Client>,
+) -> anyhow::Result<Vec<u8>> {
+    if let Some(client) = approved_http {
+        let response = client
+            .get(url)
+            .timeout(GIF_TIMEOUT)
+            .send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .map_err(reqwest::Error::without_url)?;
+        return crate::enterprise_ca::read_small_http_body(response);
+    }
+
+    let mut response = crate::proxy::agent()
+        .get(url)
+        .config()
+        .timeout_global(Some(GIF_TIMEOUT))
+        .build()
+        .call()?;
+    Ok(response.body_mut().read_to_vec()?)
 }
 
 /// Stores a downloaded GIF thumbnail only after all of its bytes are on disk.
@@ -23215,6 +23221,37 @@ mod receipt_tests {
                 })
                 .await;
             assert!(!worker.enterprise_ca_file.exists());
+
+            // Another account approves the CA after discovery but before this result arrives.
+            use rustls::pki_types::{CertificateDer, pem::PemObject};
+            let der = CertificateDer::from_pem_slice(include_bytes!(
+                "../../tests/fixtures/enterprise-ca/ca.pem"
+            ))
+            .unwrap();
+            let info = crate::enterprise_ca::certificate_info(der.as_ref()).unwrap();
+            let root = crate::enterprise_ca::NativeRoot {
+                der: der.as_ref().to_vec(),
+                sha256: info.sha256,
+            };
+            let directory = tempfile::tempdir().unwrap();
+            worker.enterprise_ca_file = directory.path().join("trust.json");
+            crate::enterprise_ca::approve_and_save(&worker.enterprise_ca_file, &root).unwrap();
+            // A file in place of the session directory stops the restart before any network I/O.
+            worker.dirs = crate::paths::AppDirs::under(&worker.enterprise_ca_file).as_account();
+            worker
+                .handle_command(Command::WhatsAppCaProbed {
+                    generation: 5,
+                    attempt: 2,
+                    trust_revision: revision,
+                    candidate: Some((root, info)),
+                })
+                .await;
+            assert_ne!(worker.ca_generation, 5);
+            assert!(
+                !events
+                    .try_iter()
+                    .any(|event| matches!(event, Event::EnterpriseCaApprovalRequired { .. }))
+            );
         });
     }
 

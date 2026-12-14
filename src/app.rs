@@ -505,6 +505,8 @@ pub struct UnreadRow {
     pub open: bool,
 }
 
+type EnterpriseCaCertificates = Result<Vec<crate::enterprise_ca::CertificateInfo>, String>;
+
 pub struct App {
     pub dirs: AppDirs,
     pub settings: Settings,
@@ -882,8 +884,10 @@ pub struct App {
     /// Actions queued by a backend event, applied on that account after the frame.
     deferred_account_actions: Vec<(AccountId, Action)>,
     enterprise_ca_pending: Vec<(AccountId, Dialog)>,
-    enterprise_ca_removal: Option<std::sync::mpsc::Receiver<Result<bool, String>>>,
-    pub enterprise_ca_certificates: Result<Vec<crate::enterprise_ca::CertificateInfo>, String>,
+    enterprise_ca_removal:
+        Option<std::sync::mpsc::Receiver<Result<(bool, EnterpriseCaCertificates), String>>>,
+    enterprise_ca_certificates_load: Option<std::sync::mpsc::Receiver<EnterpriseCaCertificates>>,
+    pub enterprise_ca_certificates: EnterpriseCaCertificates,
     /// Set while the events of an account that is not on screen are being
     /// applied: they update that account only, never the window's composer,
     /// dialogs, playback, or read state.
@@ -1855,6 +1859,7 @@ impl App {
             deferred_account_actions: Vec::new(),
             enterprise_ca_pending: Vec::new(),
             enterprise_ca_removal: None,
+            enterprise_ca_certificates_load: None,
             enterprise_ca_certificates: Ok(Vec::new()),
             events_hidden: false,
             update: None,
@@ -4257,8 +4262,51 @@ impl App {
         for index in removed.into_iter().rev() {
             self.finish_removed(index);
         }
+        self.poll_enterprise_ca_certificates();
         self.poll_enterprise_ca_removal();
         self.show_pending_enterprise_ca();
+    }
+
+    pub(crate) fn enterprise_ca_certificates_loading(&self) -> bool {
+        self.enterprise_ca_certificates_load.is_some()
+    }
+
+    fn load_enterprise_ca_certificates(&mut self) {
+        if self.enterprise_ca_certificates_loading() || self.enterprise_ca_removal_pending() {
+            return;
+        }
+        let path = self.dirs.enterprise_ca_file();
+        let waker = self.waker.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        match std::thread::Builder::new()
+            .name("read-enterprise-cas".into())
+            .spawn(move || {
+                let result = crate::enterprise_ca::approved_certificate_info(&path)
+                    .map_err(|error| error.to_string());
+                let _ = sender.send(result);
+                waker.wake();
+            }) {
+            Ok(_) => self.enterprise_ca_certificates_load = Some(receiver),
+            Err(error) => self.enterprise_ca_certificates = Err(error.to_string()),
+        }
+    }
+
+    fn poll_enterprise_ca_certificates(&mut self) {
+        let result = match self
+            .enterprise_ca_certificates_load
+            .as_ref()
+            .map(|receiver| receiver.try_recv())
+        {
+            None | Some(Err(std::sync::mpsc::TryRecvError::Empty)) => return,
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => Err(crate::i18n::gettext(
+                self.locale,
+                "Certificate read worker stopped",
+            )
+            .into_owned()),
+            Some(Ok(result)) => result,
+        };
+        self.enterprise_ca_certificates_load = None;
+        self.enterprise_ca_certificates = result;
     }
 
     pub(crate) fn enterprise_ca_removal_pending(&self) -> bool {
@@ -4272,45 +4320,87 @@ impl App {
             .map(|receiver| receiver.try_recv())
         {
             None | Some(Err(std::sync::mpsc::TryRecvError::Empty)) => return,
-            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
-                Err("Certificate removal worker stopped".to_owned())
-            }
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => Err(crate::i18n::gettext(
+                self.locale,
+                "Certificate removal worker stopped",
+            )
+            .into_owned()),
             Some(Ok(result)) => result,
         };
         self.enterprise_ca_removal = None;
         match result {
-            Ok(removed) => {
-                self.enterprise_ca_certificates = crate::enterprise_ca::approved_certificate_info(
-                    &self.dirs.enterprise_ca_file(),
-                )
-                .map_err(|error| error.to_string());
+            Ok((removed, certificates)) => {
+                self.enterprise_ca_certificates = certificates;
                 if removed {
-                    for (id, dialog) in self.enterprise_ca_pending.drain(..) {
-                        if matches!(
-                            dialog,
-                            Dialog::ConfirmEnterpriseCa {
-                                retry: crate::model::EnterpriseCaRetry::SignalSticker { .. },
-                                ..
-                            }
-                        ) && let Some(account) =
-                            self.accounts.iter_mut().find(|account| account.id == id)
-                        {
-                            account.sticker_import_pending = false;
-                        }
-                    }
                     for account in &self.accounts {
                         account.backend.send(Command::RestartEnterpriseCa);
                     }
-                    self.toast("Certificate authority removed");
+                    self.toast(crate::i18n::gettext(
+                        self.locale,
+                        "Certificate authority removed",
+                    ));
                 }
             }
-            Err(error) => {
-                self.toast_error(format!("Could not remove certificate authority: {error}"))
+            Err(error) => self.enterprise_ca_removal_error(&error),
+        }
+    }
+
+    fn enterprise_ca_removal_error(&mut self, error: &str) {
+        self.toast_error(
+            crate::i18n::gettext(
+                self.locale,
+                "Could not remove certificate authority: {error}",
+            )
+            .replace("{error}", error),
+        );
+    }
+
+    fn discard_stale_enterprise_ca_prompts(&mut self) {
+        let revision = crate::enterprise_ca::trust_revision();
+        if matches!(&self.dialog, Some(Dialog::ConfirmEnterpriseCa { retry, .. }) if retry.trust_revision() != revision)
+        {
+            self.dialog = None;
+        }
+        let mut interrupted = Vec::new();
+        self.enterprise_ca_pending.retain(|(id, dialog)| {
+            if let Dialog::ConfirmEnterpriseCa { retry, .. } = dialog
+                && retry.trust_revision() != revision
+            {
+                if matches!(retry, crate::model::EnterpriseCaRetry::SignalSticker { .. }) {
+                    interrupted.push(id.clone());
+                }
+                return false;
             }
+            true
+        });
+        for id in interrupted {
+            let live = id == self.account().id;
+            self.interrupt_enterprise_ca_sticker_import(&id, live);
+        }
+    }
+
+    fn interrupt_enterprise_ca_sticker_import(&mut self, id: &AccountId, live: bool) {
+        if self.enterprise_ca_pending.iter().any(|(account, dialog)| {
+            account == id
+                && matches!(dialog, Dialog::ConfirmEnterpriseCa {
+                    retry: retry @ crate::model::EnterpriseCaRetry::SignalSticker { .. }, ..
+                } if retry.trust_revision() == crate::enterprise_ca::trust_revision())
+        }) {
+            return;
+        }
+        if let Some(account) = self.accounts.iter_mut().find(|account| &account.id == id)
+            && std::mem::take(&mut account.sticker_import_pending)
+            && live
+        {
+            self.toast_error(crate::i18n::gettext(
+                self.locale,
+                "Certificate trust changed during the sticker import. Try importing the pack again.",
+            ));
         }
     }
 
     fn show_pending_enterprise_ca(&mut self) {
+        self.discard_stale_enterprise_ca_prompts();
         if self.dialog.is_none()
             && let Some((_, dialog)) = self
                 .enterprise_ca_pending
@@ -4369,15 +4459,9 @@ impl App {
             } => {
                 if retry.trust_revision() != crate::enterprise_ca::trust_revision() {
                     if matches!(retry, crate::model::EnterpriseCaRetry::SignalSticker { .. }) {
-                        self.sticker_import_pending = false;
+                        let account = self.account().id.clone();
+                        self.interrupt_enterprise_ca_sticker_import(&account, live);
                     }
-                    return;
-                }
-                if crate::enterprise_ca::EnterpriseCaTrust::load(&self.dirs.enterprise_ca_file())
-                    .is_ok_and(|trust| trust.is_approved(&root))
-                {
-                    self.backend
-                        .send(Command::ApproveEnterpriseCa { root, retry });
                     return;
                 }
                 let dialog = Dialog::ConfirmEnterpriseCa {
@@ -8381,6 +8465,7 @@ impl App {
         }
         match action {
             Action::ApproveEnterpriseCa { root, retry } => {
+                self.discard_stale_enterprise_ca_prompts();
                 if !matches!(&self.dialog, Some(Dialog::ConfirmEnterpriseCa { root: current, retry: current_retry, .. }) if current == &root && current_retry == &retry)
                 {
                     return;
@@ -8434,14 +8519,21 @@ impl App {
                     .name("remove-enterprise-ca".into())
                     .spawn(move || {
                         let result = crate::enterprise_ca::remove_and_save(&path, &fingerprint)
+                            .map(|removed| {
+                                let certificates =
+                                    crate::enterprise_ca::approved_certificate_info(&path)
+                                        .map_err(|error| error.to_string());
+                                (removed, certificates)
+                            })
                             .map_err(|error| error.to_string());
                         let _ = sender.send(result);
                         waker.wake();
                     }) {
-                    Ok(_) => self.enterprise_ca_removal = Some(receiver),
-                    Err(error) => {
-                        self.toast_error(format!("Could not remove certificate authority: {error}"))
+                    Ok(_) => {
+                        self.enterprise_ca_certificates_load = None;
+                        self.enterprise_ca_removal = Some(receiver);
                     }
+                    Err(error) => self.enterprise_ca_removal_error(&error.to_string()),
                 }
             }
             Action::FetchBlocklist => self.backend.send(Command::FetchBlocklist),
@@ -10322,11 +10414,7 @@ impl App {
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();
                 if dialog == Dialog::TrustedEnterpriseCas {
-                    self.enterprise_ca_certificates =
-                        crate::enterprise_ca::approved_certificate_info(
-                            &self.dirs.enterprise_ca_file(),
-                        )
-                        .map_err(|error| error.to_string());
+                    self.load_enterprise_ca_certificates();
                 }
                 if dialog == Dialog::BlockedContacts {
                     self.backend.send(Command::FetchBlocklist);
@@ -16789,34 +16877,37 @@ mod tests {
             let path = app.dirs.enterprise_ca_file();
             crate::enterprise_ca::approve_and_save(&path, &root).unwrap();
             let old_revision = crate::enterprise_ca::trust_revision();
-            let event = || Event::EnterpriseCaApprovalRequired {
+            let event = |trust_revision| Event::EnterpriseCaApprovalRequired {
                 host: "cdn.signal.org".into(),
                 root: root.clone(),
                 certificate: certificate.clone(),
                 retry: EnterpriseCaRetry::SignalSticker {
                     url: "fixture".into(),
-                    trust_revision: old_revision,
+                    trust_revision,
                 },
             };
-            app.active = 1;
-            app.sticker_import_pending = true;
-            // This second candidate is pending, as when the import failed before another account approved it.
-            app.enterprise_ca_pending.push((
-                app.account().id.clone(),
-                Dialog::ConfirmEnterpriseCa {
-                    host: "cdn.signal.org".into(),
-                    root: root.clone(),
-                    certificate: Box::new(certificate.clone()),
-                    retry: EnterpriseCaRetry::SignalSticker {
-                        url: "fixture".into(),
-                        trust_revision: old_revision,
-                    },
-                },
-            ));
-            app.active = 0;
             let ctx = egui::Context::default();
             app.apply(Action::ShowDialog(Dialog::TrustedEnterpriseCas), &ctx);
+            assert!(app.enterprise_ca_certificates_loading());
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while app.enterprise_ca_certificates_loading() {
+                app.handle_events();
+                assert!(Instant::now() < deadline, "certificate list did not load");
+                std::thread::sleep(Duration::from_millis(1));
+            }
             assert_eq!(app.enterprise_ca_certificates.as_ref().unwrap().len(), 1);
+            app.active = 1;
+            app.sticker_import_pending = true;
+            app.apply_backend_event(event(old_revision), false);
+            app.active = 0;
+            app.sticker_import_pending = true;
+            app.apply_backend_event(event(old_revision), true);
+            app.dialog = None;
+            app.show_pending_enterprise_ca();
+            assert!(matches!(
+                app.dialog,
+                Some(Dialog::ConfirmEnterpriseCa { .. })
+            ));
             // The real window marks its thread and fastframe-file rejects writes on it.
             fastframe_file::mark_ui_thread();
             app.apply(Action::RemoveEnterpriseCa(root.fingerprint()), &ctx);
@@ -16828,10 +16919,29 @@ mod tests {
                         .any(|command| matches!(command, Command::RestartEnterpriseCa))
                 );
             }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while crate::enterprise_ca::trust_revision() == old_revision {
+                assert!(
+                    Instant::now() < deadline,
+                    "certificate removal did not finish"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let revision = crate::enterprise_ca::trust_revision();
+            app.active = 1;
+            app.apply_backend_event(event(revision), false);
+            app.active = 0;
             wait_for_removal(&mut app);
             assert!(app.enterprise_ca_certificates.as_ref().unwrap().is_empty());
-            assert!(app.enterprise_ca_pending.is_empty());
-            assert!(!app.accounts[1].sticker_import_pending);
+            assert!(app.dialog.is_none());
+            assert_eq!(app.enterprise_ca_pending.len(), 1);
+            assert!(app.accounts[1].sticker_import_pending);
+            assert!(!app.sticker_import_pending);
+            assert!(
+                app.toasts
+                    .iter()
+                    .any(|toast| toast.kind == ToastKind::Error)
+            );
             assert!(
                 !crate::enterprise_ca::EnterpriseCaTrust::load(&path)
                     .unwrap()
@@ -16843,11 +16953,23 @@ mod tests {
                         .any(|command| matches!(command, Command::RestartEnterpriseCa))
                 );
             }
+            let toast_count = app.toasts.len();
+            app.enterprise_ca_pending.clear();
             app.active = 1;
             app.sticker_import_pending = true;
-            app.apply_backend_event(event(), false);
+            app.apply_backend_event(event(old_revision), false);
             assert!(app.enterprise_ca_pending.is_empty());
             assert!(!app.sticker_import_pending);
+            assert_eq!(app.toasts.len(), toast_count);
+            app.sticker_import_pending = true;
+            app.toasts.clear();
+            app.apply_backend_event(event(old_revision), true);
+            assert!(!app.sticker_import_pending);
+            assert!(
+                app.toasts
+                    .iter()
+                    .any(|toast| toast.kind == ToastKind::Error)
+            );
 
             std::fs::write(&path, b"not valid trust data").unwrap();
             app.apply(Action::RemoveEnterpriseCa(root.fingerprint()), &ctx);

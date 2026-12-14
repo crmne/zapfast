@@ -36,8 +36,9 @@ pub const CONFIG: UpdateConfig = UpdateConfig {
 
 /// An updater on the proxy-aware reqwest client.
 pub fn updater(trust: Option<&crate::enterprise_ca::EnterpriseCaTrust>) -> anyhow::Result<Updater> {
-    let tls = crate::enterprise_ca::approved_https_config(trust)?;
-    let mut builder = reqwest::blocking::Client::builder().tls_backend_preconfigured(tls);
+    crate::proxy::https_ready();
+    let mut builder = reqwest::blocking::Client::builder()
+        .tls_certs_merge(crate::enterprise_ca::approved_reqwest_certs(trust)?);
 
     if let Some(proxy) = crate::proxy::reqwest_proxy() {
         builder = builder.proxy(proxy);

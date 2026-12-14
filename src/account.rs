@@ -379,7 +379,12 @@ impl Account {
         // The worker's own words start in the interface's language, read the
         // same way the window reads it: no command can reach it that early.
         let locale = crate::i18n::resolve(legacy.interface_language);
-        let backend = Backend::spawn(dirs.clone(), app_dirs.enterprise_ca_file(), locale, waker.clone());
+        let backend = Backend::spawn(
+            dirs.clone(),
+            app_dirs.enterprise_ca_file(),
+            locale,
+            waker.clone(),
+        );
         Ok(Self::new(id, dirs, settings, backend))
     }
 
