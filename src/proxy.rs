@@ -318,16 +318,23 @@ fn bypassed(host: &str, no_proxy: &str) -> bool {
     })
 }
 
-pub(crate) fn from_env(host: &str) -> Option<Proxy> {
-    let no_proxy = std::env::var("NO_PROXY")
-        .or_else(|_| std::env::var("no_proxy"))
+fn select_proxy(
+    host: &str,
+    setting: Option<Proxy>,
+    get_env: impl Fn(&str) -> Option<String>,
+) -> Option<Proxy> {
+    if setting.is_some() {
+        return setting;
+    }
+    let no_proxy = get_env("NO_PROXY")
+        .or_else(|| get_env("no_proxy"))
         .unwrap_or_default();
     if bypassed(host, &no_proxy) {
         return None;
     }
     ENV_VARS
         .iter()
-        .filter_map(|name| std::env::var(name).ok())
+        .filter_map(|name| get_env(name))
         .find(|value| !value.trim().is_empty())
         .and_then(|value| match Proxy::parse(&value) {
             Ok(proxy) => Some(proxy),
@@ -336,6 +343,10 @@ pub(crate) fn from_env(host: &str) -> Option<Proxy> {
                 None
             }
         })
+}
+
+pub(crate) fn for_host(host: &str) -> Option<Proxy> {
+    select_proxy(host, from_settings(), |name| std::env::var(name).ok())
 }
 
 struct Configured {
@@ -377,7 +388,7 @@ pub fn from_settings() -> Option<Proxy> {
 
 /// The proxy for the WhatsApp connection: Settings, then the environment.
 pub fn for_whatsapp() -> Option<Proxy> {
-    from_settings().or_else(|| from_env("web.whatsapp.com"))
+    for_host("web.whatsapp.com")
 }
 
 /// The ureq proxy: Settings, then the environment's proxy variables.
@@ -419,6 +430,19 @@ pub fn https_ready() {
 /// itself when this is `None`.
 pub fn reqwest_proxy() -> Option<reqwest::Proxy> {
     from_settings().and_then(|proxy| reqwest::Proxy::all(&proxy.url).ok())
+}
+
+/// Applies the configured proxy policy to each request, including redirects.
+pub(crate) fn approved_reqwest_proxy() -> reqwest::Proxy {
+    reqwest_proxy_for(from_settings())
+}
+
+fn reqwest_proxy_for(setting: Option<Proxy>) -> reqwest::Proxy {
+    reqwest::Proxy::custom(move |url| {
+        url.host_str()
+            .and_then(|host| select_proxy(host, setting.clone(), |name| std::env::var(name).ok()))
+            .map(|proxy| proxy.url)
+    })
 }
 
 /// Opens the WhatsApp WebSocket through a proxy.
@@ -498,6 +522,76 @@ mod tests {
         assert!(bypassed("web.whatsapp.com", "web.whatsapp.com"));
         assert!(!bypassed("web.whatsapp.com", "app.com,,"));
         assert!(!bypassed("web.whatsapp.com", ""));
+    }
+
+    #[test]
+    fn proxy_selection_prefers_settings_then_all_proxy_and_bypasses_per_host() {
+        let env = |name: &str| match name {
+            "ALL_PROXY" => Some("http://all.example:3128".to_owned()),
+            "HTTPS_PROXY" => Some("http://https.example:3128".to_owned()),
+            "NO_PROXY" => Some(".whatsapp.com".to_owned()),
+            _ => None,
+        };
+        let setting = Proxy::parse("http://setting.example:3128").unwrap();
+        assert_eq!(
+            select_proxy("web.whatsapp.com", Some(setting.clone()), env),
+            Some(setting)
+        );
+        assert_eq!(select_proxy("web.whatsapp.com", None, env), None);
+        assert_eq!(
+            select_proxy("cdn.signal.org", None, env).unwrap().url,
+            "http://all.example:3128"
+        );
+
+        let https_only = |name: &str| match name {
+            "ALL_PROXY" => Some(" ".to_owned()),
+            "https_proxy" => Some("http://https.example:3128".to_owned()),
+            "no_proxy" => Some("cdn.signal.org".to_owned()),
+            _ => None,
+        };
+        assert_eq!(select_proxy("cdn.signal.org", None, https_only), None);
+        assert_eq!(
+            select_proxy("web.whatsapp.com", None, https_only)
+                .unwrap()
+                .url,
+            "http://https.example:3128"
+        );
+    }
+
+    #[tokio::test]
+    async fn reqwest_proxy_sends_explicit_credentials_on_connect() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+            }
+            stream
+                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            String::from_utf8(request).unwrap().to_ascii_lowercase()
+        });
+        let proxy = Proxy::parse(&format!("http://me:p%40ss@{address}")).unwrap();
+        tokio::task::spawn_blocking(move || {
+            https_ready();
+            let client = reqwest::blocking::Client::builder()
+                .proxy(reqwest_proxy_for(Some(proxy)))
+                .timeout(Duration::from_secs(2))
+                .build()
+                .unwrap();
+            assert!(client.get("https://web.whatsapp.com/").send().is_err());
+        })
+        .await
+        .unwrap();
+        let request = tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(request.starts_with("connect web.whatsapp.com:443 http/1.1\r\n"));
+        assert!(request.contains("proxy-authorization: basic bwu6cebzcw==\r\n"));
     }
 
     #[tokio::test]

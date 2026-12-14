@@ -171,10 +171,6 @@ pub enum Command {
         root: crate::enterprise_ca::NativeRoot,
         retry: crate::model::EnterpriseCaRetry,
     },
-    WhatsAppCaFailure {
-        generation: u64,
-        chain: crate::enterprise_ca::PresentedChain,
-    },
     WhatsAppCaProbed {
         generation: u64,
         attempt: u64,
@@ -722,9 +718,12 @@ pub enum Command {
     /// Imports a pack from a signal.art link.
     ImportStickerUrl {
         url: String,
+        import_id: u64,
     },
     /// Selects and imports a .wastickers or zip archive.
-    PickStickerArchive,
+    PickStickerArchive {
+        import_id: u64,
+    },
     /// Asks for an audio file to use as a notification sound.
     PickNotificationSound {
         mention: bool,
@@ -893,6 +892,7 @@ pub enum Command {
     },
     /// Internal pack-import result. An empty error means the picker was canceled.
     StickerPackImported {
+        import_id: u64,
         result: Result<String, String>,
     },
     /// Downloads a sticker pack shared in a chat so it can be viewed.
@@ -1368,6 +1368,12 @@ pub enum Event {
         state: crate::blocking::Blocklist,
     },
 
+    StickerImportFinished(u64),
+    EnterpriseCaApproved {
+        sha256: [u8; 32],
+        trust_revision: u64,
+        warning: Option<String>,
+    },
     EnterpriseCaApprovalRequired {
         host: String,
         root: crate::enterprise_ca::NativeRoot,

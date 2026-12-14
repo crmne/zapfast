@@ -185,7 +185,7 @@ pub async fn probe_server_chain_with_roots(
     extra_roots: impl IntoIterator<Item = CertificateDer<'static>>,
     webpki_roots: bool,
 ) -> anyhow::Result<Option<PresentedChain>> {
-    let proxy = crate::proxy::from_settings().or_else(|| crate::proxy::from_env(host));
+    let proxy = crate::proxy::for_host(host);
     probe_server_chain_via(
         host,
         port,
@@ -387,6 +387,12 @@ pub fn trust_revision() -> u64 {
     TRUST_REVISION.load(std::sync::atomic::Ordering::Acquire)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct TrustChange {
+    pub changed: bool,
+    pub warning: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovedEnterpriseCa {
     // Complete DER certificate (encoded as base64)
@@ -553,10 +559,14 @@ pub(crate) fn approve_and_save(path: &Path, root: &NativeRoot) -> anyhow::Result
     let _guard = TRUST_FILE_LOCK
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    approve_locked(path, root)
+    approve_locked(path, root, EnterpriseCaTrust::save).map(|change| change.changed)
 }
 
-pub fn approve_at_revision(path: &Path, root: &NativeRoot, revision: u64) -> anyhow::Result<bool> {
+pub fn approve_at_revision(
+    path: &Path,
+    root: &NativeRoot,
+    revision: u64,
+) -> anyhow::Result<TrustChange> {
     let _guard = TRUST_FILE_LOCK
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -564,45 +574,82 @@ pub fn approve_at_revision(path: &Path, root: &NativeRoot, revision: u64) -> any
         trust_revision() == revision,
         "Certificate approval expired after trust settings changed"
     );
-    approve_locked(path, root)
+    approve_locked(path, root, EnterpriseCaTrust::save)
 }
 
-fn approve_locked(path: &Path, root: &NativeRoot) -> anyhow::Result<bool> {
+fn save_locked(
+    path: &Path,
+    trust: &EnterpriseCaTrust,
+    save: impl FnOnce(&EnterpriseCaTrust, &Path) -> std::io::Result<()>,
+) -> anyhow::Result<Option<String>> {
+    if let Err(error) = save(trust, path) {
+        let error = anyhow::Error::new(error).context(format!("could not save {}", path.display()));
+        if trust
+            .contents()
+            .is_ok_and(|expected| std::fs::read(path).is_ok_and(|actual| actual == expected))
+        {
+            return Ok(Some(format!("{error:#}")));
+        }
+        return Err(error);
+    }
+    Ok(None)
+}
+
+fn approve_locked(
+    path: &Path,
+    root: &NativeRoot,
+    save: impl FnOnce(&EnterpriseCaTrust, &Path) -> std::io::Result<()>,
+) -> anyhow::Result<TrustChange> {
     let mut trust = EnterpriseCaTrust::load(path)?;
 
     let added = trust.approve(root);
 
-    if added {
+    let warning = if added {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("could not create {}", parent.display()))?;
         }
 
-        trust
-            .save(path)
-            .with_context(|| format!("could not save {}", path.display()))?;
-    }
+        save_locked(path, &trust, save)?
+    } else {
+        None
+    };
 
-    Ok(added)
+    Ok(TrustChange {
+        changed: added,
+        warning,
+    })
 }
 
-pub fn remove_and_save(path: &Path, fingerprint: &str) -> anyhow::Result<bool> {
+pub fn remove_and_save(path: &Path, fingerprint: &str) -> anyhow::Result<TrustChange> {
     let _guard = TRUST_FILE_LOCK
         .lock()
         .unwrap_or_else(|error| error.into_inner());
+    remove_locked(path, fingerprint, EnterpriseCaTrust::save)
+}
+
+fn remove_locked(
+    path: &Path,
+    fingerprint: &str,
+    save: impl FnOnce(&EnterpriseCaTrust, &Path) -> std::io::Result<()>,
+) -> anyhow::Result<TrustChange> {
     let mut trust = EnterpriseCaTrust::load(path)?;
     let old_len = trust.approved_roots.len();
     trust
         .approved_roots
         .retain(|root| root.sha256 != fingerprint);
     if trust.approved_roots.len() == old_len {
-        return Ok(false);
+        return Ok(TrustChange {
+            changed: false,
+            warning: None,
+        });
     }
-    trust
-        .save(path)
-        .with_context(|| format!("could not save {}", path.display()))?;
+    let warning = save_locked(path, &trust, save)?;
     TRUST_REVISION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-    Ok(true)
+    Ok(TrustChange {
+        changed: true,
+        warning,
+    })
 }
 
 pub fn approved_certificate_info(path: &Path) -> anyhow::Result<Vec<CertificateInfo>> {
@@ -617,14 +664,11 @@ pub(crate) fn approved_reqwest_client(
     trust: &EnterpriseCaTrust,
     redirects: reqwest::redirect::Policy,
 ) -> anyhow::Result<reqwest::blocking::Client> {
-    let mut builder = reqwest::blocking::Client::builder()
+    let builder = reqwest::blocking::Client::builder()
         .tls_backend_preconfigured(approved_https_config(trust)?)
         .redirect(redirects)
-        .connect_timeout(std::time::Duration::from_secs(10));
-
-    if let Some(proxy) = crate::proxy::reqwest_proxy() {
-        builder = builder.proxy(proxy);
-    }
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .proxy(crate::proxy::approved_reqwest_proxy());
 
     builder
         .build()
@@ -633,6 +677,11 @@ pub(crate) fn approved_reqwest_client(
 
 const APPROVED_HTTP_MAX_BODY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const APPROVED_HTTP_ERROR_BODY_BYTES: u64 = 64 * 1024;
+
+fn upload_timeout(size: u64) -> std::time::Duration {
+    // shortcut: uploads below 64 KiB/s can time out, increase this budget for slower links.
+    std::time::Duration::from_secs(30 + size.div_ceil(64 * 1024))
+}
 
 fn read_limited(mut body: impl Read, limit: u64) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
@@ -722,7 +771,10 @@ impl whatsapp_rust::http::HttpClient for ApprovedReqwestHttpClient {
             }
 
             if request.method == "POST" {
-                builder = builder.body(request.body.map(|body| body.to_vec()).unwrap_or_default());
+                let body = request.body.map(|body| body.to_vec()).unwrap_or_default();
+                builder = builder
+                    .timeout(upload_timeout(body.len() as u64))
+                    .body(body);
             }
 
             let response = builder.send().map_err(whatsapp_http_error)?;
@@ -783,7 +835,11 @@ impl whatsapp_rust::http::HttpClient for ApprovedReqwestHttpClient {
 
         let body = reqwest::blocking::Body::sized(body, content_length);
 
-        let response = builder.body(body).send().map_err(whatsapp_http_error)?;
+        let response = builder
+            .timeout(upload_timeout(content_length))
+            .body(body)
+            .send()
+            .map_err(whatsapp_http_error)?;
         whatsapp_http_response(response.status(), response)
     }
 }
@@ -793,6 +849,20 @@ mod approval_tests {
     use super::*;
     use rustls::pki_types::{PrivateKeyDer, pem::PemObject};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn upload_deadline_scales_with_the_body() {
+        use std::time::Duration;
+
+        assert_eq!(upload_timeout(0), Duration::from_secs(30));
+        assert_eq!(upload_timeout(1), Duration::from_secs(31));
+        assert_eq!(upload_timeout(64 * 1024), Duration::from_secs(31));
+        assert_eq!(
+            upload_timeout(2 * 1024 * 1024 * 1024),
+            Duration::from_secs(32_798)
+        );
+        assert!(upload_timeout(u64::MAX) > upload_timeout(2 * 1024 * 1024 * 1024));
+    }
 
     fn fixture() -> (
         CertificateDer<'static>,
@@ -878,6 +948,131 @@ mod approval_tests {
         );
     }
 
+    fn save_then_fail(trust: &EnterpriseCaTrust, path: &Path) -> std::io::Result<()> {
+        std::fs::write(path, trust.contents().map_err(std::io::Error::other)?)?;
+        Err(std::io::Error::other("simulated directory sync failure"))
+    }
+
+    #[test]
+    fn approval_reconciles_only_the_complete_installed_trust() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("trust.json");
+        let (ca, leaf, _) = fixture();
+        let first = NativeRoot {
+            sha256: Sha256::digest(ca.as_ref()).into(),
+            der: ca.as_ref().to_vec(),
+        };
+        let second = NativeRoot {
+            sha256: Sha256::digest(leaf.as_ref()).into(),
+            der: leaf.as_ref().to_vec(),
+        };
+        approve_and_save(&path, &first).unwrap();
+        let original = std::fs::read(&path).unwrap();
+
+        let _guard = TRUST_FILE_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let missing = directory.path().join("missing.json");
+        let error = approve_locked(&missing, &second, |_, _| {
+            Err(std::io::Error::other("simulated pre-replacement failure"))
+        })
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("simulated pre-replacement failure"));
+        assert!(!missing.exists());
+
+        let error = approve_locked(&path, &second, |_, _| {
+            Err(std::io::Error::other("simulated pre-replacement failure"))
+        })
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("simulated pre-replacement failure"));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+
+        let error = approve_locked(&path, &second, |trust, path| {
+            let incomplete = EnterpriseCaTrust {
+                version: trust.version,
+                approved_roots: trust.approved_roots[1..].to_vec(),
+            };
+            std::fs::write(path, incomplete.contents().map_err(std::io::Error::other)?)?;
+            Err(std::io::Error::other("simulated incomplete replacement"))
+        })
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("simulated incomplete replacement"));
+        std::fs::write(&path, original).unwrap();
+
+        let change = approve_locked(&path, &second, save_then_fail).unwrap();
+        assert!(change.changed);
+        let warning = change.warning.unwrap();
+        assert!(warning.contains("simulated directory sync failure"));
+        assert!(warning.contains(&path.display().to_string()));
+        let trust = EnterpriseCaTrust::load(&path).unwrap();
+        assert!(trust.is_approved(&first));
+        assert!(trust.is_approved(&second));
+        assert_eq!(
+            approve_locked(&path, &second, |_, _| panic!("no save expected")).unwrap(),
+            TrustChange {
+                changed: false,
+                warning: None,
+            }
+        );
+    }
+
+    #[test]
+    fn removal_with_sync_failure_still_invalidates_older_approvals() {
+        let _test = REVISION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("trust.json");
+        let (ca, leaf, _) = fixture();
+        let removed = NativeRoot {
+            sha256: Sha256::digest(ca.as_ref()).into(),
+            der: ca.as_ref().to_vec(),
+        };
+        let retained = NativeRoot {
+            sha256: Sha256::digest(leaf.as_ref()).into(),
+            der: leaf.as_ref().to_vec(),
+        };
+        approve_and_save(&path, &removed).unwrap();
+        approve_and_save(&path, &retained).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let revision = trust_revision();
+
+        let guard = TRUST_FILE_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let error = remove_locked(&path, &removed.fingerprint(), |_, _| {
+            Err(std::io::Error::other("simulated pre-replacement failure"))
+        })
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("simulated pre-replacement failure"));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(trust_revision(), revision);
+
+        let change = remove_locked(&path, &removed.fingerprint(), save_then_fail).unwrap();
+        assert!(change.changed);
+        assert!(
+            change
+                .warning
+                .unwrap()
+                .contains("simulated directory sync failure")
+        );
+        drop(guard);
+
+        assert_eq!(trust_revision(), revision + 1);
+        let trust = EnterpriseCaTrust::load(&path).unwrap();
+        assert!(!trust.is_approved(&removed));
+        assert!(trust.is_approved(&retained));
+        assert!(approve_at_revision(&path, &removed, revision).is_err());
+        assert_eq!(
+            remove_and_save(&path, &removed.fingerprint()).unwrap(),
+            TrustChange {
+                changed: false,
+                warning: None,
+            }
+        );
+        assert_eq!(trust_revision(), revision + 1);
+    }
+
     #[test]
     fn removing_an_authority_invalidates_earlier_approvals() {
         let _test = REVISION_TEST_LOCK
@@ -892,7 +1087,7 @@ mod approval_tests {
         };
         approve_and_save(&path, &root).unwrap();
         let old_revision = trust_revision();
-        assert!(remove_and_save(&path, &root.fingerprint()).unwrap());
+        assert!(remove_and_save(&path, &root.fingerprint()).unwrap().changed);
         assert!(
             EnterpriseCaTrust::load(&path)
                 .unwrap()
@@ -906,7 +1101,11 @@ mod approval_tests {
                 .approved_roots
                 .is_empty()
         );
-        assert!(approve_at_revision(&path, &root, trust_revision()).unwrap());
+        assert!(
+            approve_at_revision(&path, &root, trust_revision())
+                .unwrap()
+                .changed
+        );
     }
 
     #[tokio::test]

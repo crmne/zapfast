@@ -302,13 +302,10 @@ fn signal_client(
     }
 
     crate::proxy::https_ready();
-    let mut builder = reqwest::blocking::Client::builder()
+    let builder = reqwest::blocking::Client::builder()
         .tls_certs_only(certificates)
-        .connect_timeout(std::time::Duration::from_secs(10));
-
-    if let Some(proxy) = crate::proxy::reqwest_proxy() {
-        builder = builder.proxy(proxy);
-    }
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .proxy(crate::proxy::approved_reqwest_proxy());
 
     builder
         .build()

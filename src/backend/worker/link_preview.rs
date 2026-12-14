@@ -449,16 +449,9 @@ fn client(
             }
         }))
         .no_proxy();
-    let proxied = if let Some(proxy) = crate::proxy::from_settings() {
+    if let Some(proxy) = crate::proxy::for_host(url.host_str()?) {
         builder = builder.proxy(reqwest::Proxy::all(proxy_url_for_preview(proxy.url())).ok()?);
-        true
-    } else if let Some(proxy) = url.host_str().and_then(crate::proxy::from_env) {
-        builder = builder.proxy(reqwest::Proxy::all(proxy_url_for_preview(proxy.url())).ok()?);
-        true
     } else {
-        false
-    };
-    if !proxied {
         builder = builder.dns_resolver(Arc::new(GuardedResolver));
     }
     builder.build().ok()

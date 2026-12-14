@@ -2732,6 +2732,7 @@ pub enum EnterpriseCaRetry {
     },
     SignalSticker {
         url: String,
+        import_id: u64,
         trust_revision: u64,
     },
 }

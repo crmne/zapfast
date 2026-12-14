@@ -11007,7 +11007,11 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let trust_file = directory.path().join("trust.json");
         crate::enterprise_ca::approve_and_save(&trust_file, &root).unwrap();
-        assert!(crate::enterprise_ca::remove_and_save(&trust_file, &root.fingerprint()).unwrap());
+        assert!(
+            crate::enterprise_ca::remove_and_save(&trust_file, &root.fingerprint())
+                .unwrap()
+                .changed
+        );
         let size = egui::vec2(400.0, 300.0);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
         let long_name = "ExampleEnterpriseCertificateAuthority".repeat(12);

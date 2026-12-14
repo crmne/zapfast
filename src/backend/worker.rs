@@ -87,7 +87,7 @@ use crate::privacy::{self, PrivacyChoice, PrivacyKind};
 struct CaObservedTransport {
     inner: Box<dyn whatsapp_rust::transport::TransportFactory>,
     captured: crate::enterprise_ca::CapturedChain,
-    commands: mpsc::UnboundedSender<Command>,
+    events: mpsc::UnboundedSender<RuntimeEvent>,
     generation: u64,
 }
 
@@ -109,7 +109,7 @@ impl whatsapp_rust::transport::TransportFactory for CaObservedTransport {
         if result.is_err()
             && let Some(chain) = chain
         {
-            let _ = self.commands.send(Command::WhatsAppCaFailure {
+            let _ = self.events.send(RuntimeEvent::WhatsAppCaFailure {
                 generation: self.generation,
                 chain,
             });
@@ -1637,6 +1637,58 @@ impl Worker {
             RuntimeEvent::WhatsApp { session, event } => {
                 self.whatsapp_event(session, event).await;
             }
+            RuntimeEvent::WhatsAppLifecycle {
+                session,
+                generation,
+                event,
+            } => {
+                if generation == self.ca_generation {
+                    self.whatsapp_event(session, event).await;
+                }
+            }
+            RuntimeEvent::WhatsAppCaFailure { generation, chain } => {
+                if generation != self.ca_generation
+                    || self.ca_probe_started
+                    || self.status.is_connected()
+                {
+                    return;
+                }
+                self.ca_probe_started = true;
+                self.ca_attempt = self.ca_attempt.wrapping_add(1);
+                let attempt = self.ca_attempt;
+                let trust_revision = crate::enterprise_ca::trust_revision();
+                self.set_status(LinkStatus::Failed("Could not verify WhatsApp's connection certificate. Check your network or try again.".to_owned()));
+                let commands = self.commands.clone();
+                tokio::task::spawn_blocking(move || {
+                    let candidate = (|| {
+                        let uri: http::Uri =
+                            whatsapp_rust::wacore::net::WHATSAPP_WEB_WS_URL.parse()?;
+                        let host = uri
+                            .host()
+                            .ok_or_else(|| anyhow::anyhow!("WhatsApp URL has no host"))?;
+                        let Some(root) =
+                            crate::enterprise_ca::find_validated_root_candidate(host, &chain)?
+                        else {
+                            return Ok(None);
+                        };
+                        let info = crate::enterprise_ca::certificate_info(&root.der)?;
+                        Ok::<_, anyhow::Error>(Some((root, info)))
+                    })();
+                    let candidate = match candidate {
+                        Ok(candidate) => candidate,
+                        Err(error) => {
+                            log::debug!("Could not inspect WhatsApp TLS certificate: {error:#}");
+                            None
+                        }
+                    };
+                    let _ = commands.send(Command::WhatsAppCaProbed {
+                        generation,
+                        attempt,
+                        trust_revision,
+                        candidate,
+                    });
+                });
+            }
             RuntimeEvent::MessageRemoval { generation, event } => {
                 self.handle_session_deletion(generation, event).await;
             }
@@ -1679,6 +1731,16 @@ enum RuntimeEvent {
     WhatsApp {
         session: u64,
         event: Arc<wa_events::Event>,
+    },
+    WhatsAppLifecycle {
+        session: u64,
+        generation: u64,
+        event: Arc<wa_events::Event>,
+    },
+    /// Shares the lifecycle queue so an earlier failure cannot overtake recovery.
+    WhatsAppCaFailure {
+        generation: u64,
+        chain: crate::enterprise_ca::PresentedChain,
     },
     MessageRemoval {
         generation: u64,
@@ -1794,6 +1856,7 @@ fn privacy_backoff(attempts: u32) -> Duration {
 struct UiEvents {
     sender: mpsc::UnboundedSender<RuntimeEvent>,
     generation: u64,
+    ca_generation: u64,
     /// The account session this connection belongs to: its events reach the
     /// worker only while that session is still the worker's.
     session: u64,
@@ -1807,6 +1870,26 @@ impl wa_events::EventHandler for UiEvents {
         ) {
             RuntimeEvent::MessageRemoval {
                 generation: self.generation,
+                event,
+            }
+        } else if matches!(
+            event.as_ref(),
+            wa_events::Event::PairingQrCode(_)
+                | wa_events::Event::PairingCode(_)
+                | wa_events::Event::PairingCodeError(_)
+                | wa_events::Event::PairingQrCodesExhausted(_)
+                | wa_events::Event::PairSuccess(_)
+                | wa_events::Event::Connected(_)
+                | wa_events::Event::Disconnected(_)
+                | wa_events::Event::LoggedOut(_)
+                | wa_events::Event::ConnectFailure(_)
+                | wa_events::Event::StreamReplaced(_)
+                | wa_events::Event::TemporaryBan(_)
+                | wa_events::Event::ClientOutdated(_)
+        ) {
+            RuntimeEvent::WhatsAppLifecycle {
+                session: self.session,
+                generation: self.ca_generation,
                 event,
             }
         } else {
@@ -3906,7 +3989,7 @@ impl Worker {
         let builder = builder.with_transport_factory(CaObservedTransport {
             inner: transport,
             captured,
-            commands: self.commands.clone(),
+            events: sender.clone(),
             generation: self.ca_generation,
         });
         let builder = if let Some(http) = approved_http {
@@ -3929,6 +4012,7 @@ impl Worker {
             .with_event_handler(UiEvents {
                 sender,
                 generation: self.privacy_generation,
+                ca_generation: self.ca_generation,
                 session: self.account_session,
             })
             .build()
@@ -4901,6 +4985,8 @@ impl Worker {
                 );
             }
             E::PairingQrCode(qr) => {
+                self.ca_attempt = self.ca_attempt.wrapping_add(1);
+                self.ca_probe_started = false;
                 // The prefix lets the phone camera open WhatsApp at Linked devices.
                 self.qr = Some(format!("{NATIVE_CAMERA_DEEP_LINK_PREFIX}{}", qr.code));
                 let status = self.unlinked();
@@ -8731,49 +8817,6 @@ impl Worker {
                 failed,
             } => self.bot_names(generation, names, failed),
             Command::StarsRecovered { complete } => self.stars_recovered(complete),
-            Command::WhatsAppCaFailure { generation, chain } => {
-                if generation != self.ca_generation
-                    || self.ca_probe_started
-                    || self.status.is_connected()
-                {
-                    return;
-                }
-                self.ca_probe_started = true;
-                self.ca_attempt = self.ca_attempt.wrapping_add(1);
-                let attempt = self.ca_attempt;
-                let trust_revision = crate::enterprise_ca::trust_revision();
-                self.set_status(LinkStatus::Failed("Could not verify WhatsApp's connection certificate. Check your network or try again.".to_owned()));
-                let commands = self.commands.clone();
-                tokio::task::spawn_blocking(move || {
-                    let candidate = (|| {
-                        let uri: http::Uri =
-                            whatsapp_rust::wacore::net::WHATSAPP_WEB_WS_URL.parse()?;
-                        let host = uri
-                            .host()
-                            .ok_or_else(|| anyhow::anyhow!("WhatsApp URL has no host"))?;
-                        let Some(root) =
-                            crate::enterprise_ca::find_validated_root_candidate(host, &chain)?
-                        else {
-                            return Ok(None);
-                        };
-                        let info = crate::enterprise_ca::certificate_info(&root.der)?;
-                        Ok::<_, anyhow::Error>(Some((root, info)))
-                    })();
-                    let candidate = match candidate {
-                        Ok(candidate) => candidate,
-                        Err(error) => {
-                            log::debug!("Could not inspect WhatsApp TLS certificate: {error:#}");
-                            None
-                        }
-                    };
-                    let _ = commands.send(Command::WhatsAppCaProbed {
-                        generation,
-                        attempt,
-                        trust_revision,
-                        candidate,
-                    });
-                });
-            }
             Command::WhatsAppCaProbed {
                 generation,
                 attempt,
@@ -8838,18 +8881,34 @@ impl Worker {
                 );
 
                 match result {
-                    Ok(_) => match retry {
-                        crate::model::EnterpriseCaRetry::SignalSticker { url, .. } => {
-                            let _ = self.commands.send(Command::ImportStickerUrl { url });
+                    Ok(change) => {
+                        if change.changed {
+                            self.emit(Event::EnterpriseCaApproved {
+                                sha256: root.sha256,
+                                trust_revision: retry.trust_revision(),
+                                warning: change.warning,
+                            });
                         }
-                        crate::model::EnterpriseCaRetry::WhatsApp { .. } => {
-                            self.stop_bot().await;
-                            self.start_bot().await;
+                        match retry {
+                            crate::model::EnterpriseCaRetry::SignalSticker {
+                                url,
+                                import_id,
+                                ..
+                            } => {
+                                let _ = self
+                                    .commands
+                                    .send(Command::ImportStickerUrl { url, import_id });
+                            }
+                            crate::model::EnterpriseCaRetry::WhatsApp { .. } => {
+                                self.stop_bot().await;
+                                self.start_bot().await;
+                            }
                         }
-                    },
+                    }
                     Err(error) => match retry {
-                        crate::model::EnterpriseCaRetry::SignalSticker { .. } => {
+                        crate::model::EnterpriseCaRetry::SignalSticker { import_id, .. } => {
                             let _ = self.commands.send(Command::StickerPackImported {
+                                import_id,
                                 result: Err(format!(
                                     "Could not save approved enterprise CA: {error}"
                                 )),
@@ -8863,7 +8922,7 @@ impl Worker {
                     },
                 }
             }
-            Command::ImportStickerUrl { url } => {
+            Command::ImportStickerUrl { url, import_id } => {
                 let commands = self.commands.clone();
                 let events = self.events.clone();
                 let waker = self.waker.clone();
@@ -8875,31 +8934,40 @@ impl Worker {
                 tokio::spawn(async move {
                     let import_url = url.clone();
 
-                    let result = tokio::task::spawn_blocking(move || {
-                        let trust =
-                            crate::enterprise_ca::EnterpriseCaTrust::load(&enterprise_ca_file)
-                                .map_err(|error| {
-                                    super::sticker_import::SignalImportError::Other(
-                                        error.to_string(),
-                                    )
-                                })?;
-
-                        super::sticker_import::import_signal_pack(&import_url, &packs, Some(&trust))
+                    use super::sticker_import::SignalImportError;
+                    let (result, probe_trust) = tokio::task::spawn_blocking(move || {
+                        let trust = match crate::enterprise_ca::EnterpriseCaTrust::load(
+                            &enterprise_ca_file,
+                        ) {
+                            Ok(trust) => trust,
+                            Err(error) => {
+                                return (Err(SignalImportError::Other(error.to_string())), None);
+                            }
+                        };
+                        let result = super::sticker_import::import_signal_pack(
+                            &import_url,
+                            &packs,
+                            Some(&trust),
+                        );
+                        // Probe with the same roots that failed, even if another account just approved one.
+                        let probe =
+                            matches!(&result, Err(SignalImportError::Request(_))).then_some(trust);
+                        (result, probe)
                     })
                     .await
                     .unwrap_or_else(|error| {
-                        Err(super::sticker_import::SignalImportError::Other(format!(
-                            "Sticker import task failed: {error}"
-                        )))
+                        (
+                            Err(SignalImportError::Other(format!(
+                                "Sticker import task failed: {error}"
+                            ))),
+                            None,
+                        )
                     });
 
-                    if matches!(
-                        &result,
-                        Err(super::sticker_import::SignalImportError::Request(_))
-                    ) && let Ok(trust) =
-                        crate::enterprise_ca::EnterpriseCaTrust::load(&enterprise_ca_file_for_probe)
+                    if let Some(trust) = probe_trust
                         && let Ok(Some((root, certificate))) =
                             super::sticker_import::signal_enterprise_ca_candidate(&trust).await
+                        && !trust.is_approved(&root)
                         && let Ok(current) = crate::enterprise_ca::EnterpriseCaTrust::load(
                             &enterprise_ca_file_for_probe,
                         )
@@ -8911,27 +8979,29 @@ impl Worker {
                                 certificate,
                                 retry: crate::model::EnterpriseCaRetry::SignalSticker {
                                     url,
+                                    import_id,
                                     trust_revision,
                                 },
                             });
                             waker.wake();
                             return;
                         }
-                        if !trust.is_approved(&root)
-                            && trust_revision == crate::enterprise_ca::trust_revision()
-                        {
-                            let _ = commands.send(Command::ImportStickerUrl { url });
+                        if trust_revision == crate::enterprise_ca::trust_revision() {
+                            let _ = commands.send(Command::ImportStickerUrl { url, import_id });
                             return;
                         }
                     }
 
                     let result = result.map_err(|error| error.to_string());
 
-                    let _ = commands.send(Command::StickerPackImported { result });
+                    let _ = commands.send(Command::StickerPackImported { import_id, result });
                 });
             }
             Command::RestartEnterpriseCa => {
-                if self.handle.is_some() {
+                if self.handle.is_some()
+                    && !crate::enterprise_ca::EnterpriseCaTrust::load(&self.enterprise_ca_file)
+                        .is_ok_and(|trust| trust == self.ca_trust)
+                {
                     self.stop_bot().await;
                     self.start_bot().await;
                 }
@@ -9509,7 +9579,7 @@ impl Worker {
                 let result = result.map_err(|error| sticker_failure(self.locale, &error));
                 self.emit(Event::PictureEdited { target, result });
             }
-            Command::PickStickerArchive => {
+            Command::PickStickerArchive { import_id } => {
                 let commands = self.commands.clone();
                 let packs = self.packs_dir();
                 let locale = self.locale;
@@ -9527,7 +9597,7 @@ impl Worker {
                         // Ignore file-picker cancellation.
                         None => Err(String::new()),
                     };
-                    let _ = commands.send(Command::StickerPackImported { result });
+                    let _ = commands.send(Command::StickerPackImported { import_id, result });
                 });
             }
             Command::SaveContact {
@@ -9668,20 +9738,23 @@ impl Worker {
                     name: full_name,
                 });
             }
-            Command::StickerPackImported { result } => match result {
-                Ok(name) => {
-                    self.emit_stickers();
-                    self.emit(Event::Info(
-                        crate::i18n::gettext(self.locale, "Added sticker pack \"{name}\"")
-                            .replace("{name}", &name.to_string()),
-                    ));
+            Command::StickerPackImported { import_id, result } => {
+                self.emit(Event::StickerImportFinished(import_id));
+                match result {
+                    Ok(name) => {
+                        self.emit_stickers();
+                        self.emit(Event::Info(
+                            crate::i18n::gettext(self.locale, "Added sticker pack \"{name}\"")
+                                .replace("{name}", &name.to_string()),
+                        ));
+                    }
+                    Err(error) if error.is_empty() => self.emit_stickers(),
+                    Err(error) => self.emit(Event::Error(
+                        crate::i18n::gettext(self.locale, "Could not add sticker pack: {error}")
+                            .replace("{error}", &sticker_failure(self.locale, &error)),
+                    )),
                 }
-                Err(error) if error.is_empty() => self.emit_stickers(),
-                Err(error) => self.emit(Event::Error(
-                    crate::i18n::gettext(self.locale, "Could not add sticker pack: {error}")
-                        .replace("{error}", &sticker_failure(self.locale, &error)),
-                )),
-            },
+            }
             Command::DeleteStickerPack { dir } => {
                 let root = self.packs_dir();
                 if dir.starts_with(&root) && dir != root && std::fs::remove_dir_all(&dir).is_ok() {
@@ -9847,13 +9920,9 @@ impl Worker {
             Command::InspectUpdate => {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
-                let enterprise_ca_file = self.enterprise_ca_file.clone();
 
                 tokio::task::spawn_blocking(move || {
-                    let trust = crate::enterprise_ca::EnterpriseCaTrust::load(&enterprise_ca_file);
-
-                    let result = trust
-                        .and_then(|trust| crate::updates::updater(Some(&trust)))
+                    let result = crate::updates::updater(None)
                         .map_err(|error| format!("{error:#}"))
                         .and_then(|updater| {
                             updater.installation().map_err(|reason| reason.to_string())
@@ -9890,11 +9959,9 @@ impl Worker {
             } => {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
-                let enterprise_ca_file = self.enterprise_ca_file.clone();
 
                 tokio::task::spawn_blocking(move || {
-                    let result = crate::enterprise_ca::EnterpriseCaTrust::load(&enterprise_ca_file)
-                        .and_then(|trust| crate::updates::updater(Some(&trust)))
+                    let result = crate::updates::updater(None)
                         .and_then(|updater| updater.handoff(*prepared, arguments))
                         .map_err(|error| format!("{error:#}"));
                     let _ = events.send(Event::UpdateInstalling(result));
@@ -26517,6 +26584,202 @@ mod receipt_tests {
         );
     }
 
+    #[test]
+    fn a_fresh_qr_invalidates_the_previous_ca_probe_and_approval() {
+        let _test = crate::enterprise_ca::REVISION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            use rustls::pki_types::{CertificateDer, pem::PemObject};
+
+            let (mut worker, events, _, mut waiting) = worker();
+            let directory = tempfile::tempdir().unwrap();
+            worker.enterprise_ca_file = directory.path().join("trust.json");
+            worker.status = LinkStatus::Connecting;
+            worker.ca_generation = 5;
+            worker.ca_attempt = 1;
+            let revision = crate::enterprise_ca::trust_revision();
+            let der = CertificateDer::from_pem_slice(include_bytes!(
+                "../../tests/fixtures/enterprise-ca/ca.pem"
+            ))
+            .unwrap();
+            let info = crate::enterprise_ca::certificate_info(der.as_ref()).unwrap();
+            let root = crate::enterprise_ca::NativeRoot {
+                der: der.as_ref().to_vec(),
+                sha256: info.sha256,
+            };
+            let qr = wa_events::PairingQrCode::builder()
+                .code("fixture".into())
+                .timeout(Duration::from_secs(20))
+                .build();
+            assert!(
+                worker
+                    .wa_sender
+                    .send(RuntimeEvent::WhatsAppCaFailure {
+                        generation: 5,
+                        chain: crate::enterprise_ca::PresentedChain {
+                            end_entity: Vec::new(),
+                            intermediates: Vec::new(),
+                        },
+                    })
+                    .is_ok()
+            );
+            let handler = UiEvents {
+                sender: worker.wa_sender.clone(),
+                generation: worker.privacy_generation,
+                ca_generation: worker.ca_generation,
+                session: worker.account_session,
+            };
+            wa_events::EventHandler::handle_event(
+                &handler,
+                Arc::new(wa_events::Event::PairingQrCode(qr)),
+            );
+            for _ in 0..2 {
+                worker.runtime_event(waiting.try_recv().unwrap()).await;
+            }
+            assert_eq!(worker.ca_generation, 5);
+            assert_eq!(worker.ca_attempt, 3);
+            assert!(!worker.ca_probe_started);
+
+            worker
+                .handle_command(Command::WhatsAppCaProbed {
+                    generation: 5,
+                    attempt: 2,
+                    trust_revision: revision,
+                    candidate: Some((root.clone(), info)),
+                })
+                .await;
+            worker
+                .handle_command(Command::ApproveEnterpriseCa {
+                    root,
+                    retry: crate::model::EnterpriseCaRetry::WhatsApp {
+                        generation: 5,
+                        attempt: 2,
+                        trust_revision: revision,
+                    },
+                })
+                .await;
+            assert!(!worker.enterprise_ca_file.exists());
+            assert!(
+                !events
+                    .try_iter()
+                    .any(|event| matches!(event, Event::EnterpriseCaApprovalRequired { .. }))
+            );
+        });
+    }
+
+    #[tokio::test]
+    async fn retired_lifecycle_events_are_ignored_but_messages_are_delivered() {
+        let (mut worker, _events, _, mut inbox) = worker();
+        worker.ca_generation = 2;
+        worker.ca_attempt = 4;
+        worker.ca_probe_started = true;
+        worker.status = LinkStatus::Failed("fixture".into());
+        let old = UiEvents {
+            sender: worker.wa_sender.clone(),
+            generation: worker.privacy_generation,
+            ca_generation: 1,
+            session: worker.account_session,
+        };
+        let current = UiEvents {
+            sender: old.sender.clone(),
+            generation: old.generation,
+            ca_generation: worker.ca_generation,
+            session: old.session,
+        };
+        let connected = || {
+            Arc::new(wa_events::Event::Connected(
+                wa_events::Connected::builder().build(),
+            ))
+        };
+        wa_events::EventHandler::handle_event(&old, connected());
+        worker.runtime_event(inbox.try_recv().unwrap()).await;
+        assert!(matches!(worker.status, LinkStatus::Failed(_)));
+        assert_eq!(worker.ca_attempt, 4);
+        assert!(worker.ca_probe_started);
+
+        let (message, info) = sent_elsewhere(PEER, "queued-message", crate::util::now());
+        let inbound = wa_events::InboundMessage::builder()
+            .message(message)
+            .info(Arc::new(info))
+            .build();
+        wa_events::EventHandler::handle_event(
+            &old,
+            Arc::new(wa_events::Event::Messages(
+                wa_events::MessageBatch::builder()
+                    .messages(vec![inbound].into())
+                    .origin(wa_events::BatchOrigin::Live)
+                    .build(),
+            )),
+        );
+        worker.runtime_event(inbox.try_recv().unwrap()).await;
+        assert!(
+            worker
+                .archive
+                .message(PEER, "queued-message")
+                .unwrap()
+                .is_some()
+        );
+
+        wa_events::EventHandler::handle_event(&current, connected());
+        worker.runtime_event(inbox.try_recv().unwrap()).await;
+        assert!(matches!(worker.status, LinkStatus::Connected));
+        assert!(!worker.ca_probe_started);
+
+        let qr = wa_events::PairingQrCode::builder()
+            .code("retired".into())
+            .timeout(Duration::from_secs(20))
+            .build();
+        wa_events::EventHandler::handle_event(&old, Arc::new(wa_events::Event::PairingQrCode(qr)));
+        worker.runtime_event(inbox.try_recv().unwrap()).await;
+        assert!(worker.qr.is_none());
+        assert!(matches!(worker.status, LinkStatus::Connected));
+    }
+
+    #[tokio::test]
+    async fn local_update_actions_ignore_invalid_ca_settings() {
+        let (mut worker, events, _, _) = worker();
+        let directory = tempfile::tempdir().unwrap();
+        worker.enterprise_ca_file = directory.path().join("trust.json");
+        std::fs::write(&worker.enterprise_ca_file, b"{invalid").unwrap();
+        assert!(crate::enterprise_ca::EnterpriseCaTrust::load(&worker.enterprise_ca_file).is_err());
+
+        let expected = tokio::task::spawn_blocking(|| {
+            crate::updates::updater(None)
+                .map_err(|error| format!("{error:#}"))
+                .and_then(|updater| updater.installation().map_err(|reason| reason.to_string()))
+        })
+        .await
+        .unwrap();
+        worker.handle_command(Command::InspectUpdate).await;
+        let Event::UpdateSupport(actual) = events.recv_timeout(Duration::from_secs(15)).unwrap()
+        else {
+            panic!("expected installation support");
+        };
+        assert_eq!(actual, expected);
+
+        let installation = crate::updates::Installation {
+            executable: directory.path().join("zapfast"),
+            kind: crate::updates::Kind::Portable,
+        };
+        worker
+            .handle_command(Command::InstallUpdate {
+                prepared: Box::new(crate::updates::Prepared::sample(installation, "99.0.0")),
+                arguments: Vec::new(),
+            })
+            .await;
+        let Event::UpdateInstalling(Err(error)) =
+            events.recv_timeout(Duration::from_secs(15)).unwrap()
+        else {
+            panic!("expected the sample handoff to be refused");
+        };
+        assert!(error.contains("A sample update cannot be installed"));
+    }
+
     /// A spent QR-only link ends in a client the library shut down for good,
     /// so the worker must ask for a fresh one: reconnecting the old client
     /// left the linking screen on "Waiting for a code from WhatsApp…" forever.
@@ -29189,6 +29452,7 @@ mod chat_removal_tests {
         let old = UiEvents {
             sender: sender.clone(),
             generation: 0,
+            ca_generation: worker.ca_generation,
             session: worker.account_session,
         };
         worker.privacy_generation = 1;
@@ -29221,6 +29485,7 @@ mod chat_removal_tests {
         let current = UiEvents {
             sender,
             generation: 1,
+            ca_generation: worker.ca_generation,
             session: worker.account_session,
         };
         wa_events::EventHandler::handle_event(&current, deletion("m200"));
