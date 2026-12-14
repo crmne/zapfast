@@ -101,6 +101,9 @@ async-channel = "2.5"
 # included through the Tokio transport at these versions.
 tokio-websockets = { version = "0.13.3", default-features = false, features = ["client"] }
 http = "1"
+# The WebSocket's TLS connector, built from ZAPFAST_CA_BUNDLE. Already in the
+# tree through the Tokio transport.
+tokio-rustls = { version = "0.26", default-features = false }
 # Encodes HTTP proxy credentials. Already included through several crates.
 base64 = "0.23"
 # SQLCipher encrypts the archive; the device store shares the same library.
