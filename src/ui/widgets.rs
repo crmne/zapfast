@@ -577,20 +577,16 @@ pub fn icon_badge(
     outer
 }
 
-/// "@" in the round of a count badge: an unread message mentions us.
-pub fn mention_badge(ui: &Ui, palette: &Palette, at: egui::Pos2) -> f32 {
-    let galley =
-        ui.painter()
-            .layout_no_wrap("@".to_owned(), theme::semibold(12.0), palette.on_accent);
-    let rect = Rect::from_center_size(at, vec2(20.0, 20.0));
-    ui.painter()
-        .circle_filled(rect.center(), 10.0, palette.accent);
-    ui.painter().galley(
-        rect.center() - galley.size() / 2.0,
-        galley,
-        palette.on_accent,
-    );
-    20.0
+/// Bold accent "@" without a circle: an unread message mentions us,
+/// right-aligned to `right` and centred vertically at `center_y`.
+pub fn mention_badge(ui: &Ui, palette: &Palette, right: f32, center_y: f32) -> f32 {
+    let galley = ui
+        .painter()
+        .layout_no_wrap("@".to_owned(), theme::bold(16.0), palette.accent);
+    let size = galley.size();
+    let pos = pos2(right - size.x, center_y - size.y / 2.0 - 0.5);
+    ui.painter().galley(pos, galley, palette.accent);
+    size.x
 }
 
 /// Empty unread reminder: the same round as a count badge, with no digit.
@@ -614,6 +610,43 @@ pub fn unread_indicator(
         badge(ui, palette, at, count, muted)
     } else if marked {
         unread_dot(ui, palette, at, muted)
+    } else {
+        0.0
+    }
+}
+
+/// Same as [`unread_indicator`], but aligns the badge's right edge flush with
+/// `right` regardless of how wide the digit pill is (e.g. `3`, `14`, `99+`).
+pub fn unread_indicator_right(
+    ui: &Ui,
+    palette: &Palette,
+    right: f32,
+    center_y: f32,
+    count: u32,
+    marked: bool,
+    muted: bool,
+) -> f32 {
+    if count > 0 {
+        let label = if count > 99 {
+            "99+".to_owned()
+        } else {
+            count.to_string()
+        };
+        let galley = ui
+            .painter()
+            .layout_no_wrap(label, theme::semibold(11.0), palette.on_accent);
+        let width = (galley.size().x + 12.0).max(20.0);
+        let rect = Rect::from_center_size(pos2(right - width / 2.0, center_y), vec2(width, 20.0));
+        let fill = if muted { palette.dim } else { palette.accent };
+        ui.painter().rect_filled(rect, 10.0, fill);
+        ui.painter().galley(
+            rect.center() - galley.size() / 2.0,
+            galley,
+            palette.on_accent,
+        );
+        width
+    } else if marked {
+        unread_dot(ui, palette, pos2(right - 5.0, center_y), muted)
     } else {
         0.0
     }

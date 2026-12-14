@@ -2167,36 +2167,41 @@ fn paint_row_head(
     name.paint(ui, pos2(left, name_top), palette.text);
 
     // Leave room for badges beside the latest-message preview.
+    const BADGE_GAP: f32 = 8.0;
     let mut badge_right = right;
     let line_y = rect.top() + row_layout::LINE_TOP;
+    let badge_y = line_y + 9.0;
     if unread {
-        let width = widgets::unread_indicator(
+        let width = widgets::unread_indicator_right(
             ui,
             palette,
-            pos2(badge_right - 10.0, line_y + 8.0),
+            badge_right,
+            badge_y,
             head.count,
             head.marked_unread,
             muted,
         );
-        badge_right -= width + 6.0;
+        badge_right -= width + BADGE_GAP;
     }
     if head.mention {
-        let width = widgets::mention_badge(ui, palette, pos2(badge_right - 10.0, line_y + 8.0));
-        badge_right -= width + 6.0;
+        let width = widgets::mention_badge(ui, palette, badge_right, badge_y);
+        badge_right -= width + BADGE_GAP;
     }
     if muted {
+        let size = 16.0;
         let icon_rect =
-            Rect::from_center_size(pos2(badge_right - 8.0, line_y + 8.0), Vec2::splat(15.0));
-        Icon::VolumeX
-            .image(palette.dim, 15.0)
+            Rect::from_center_size(pos2(badge_right - size / 2.0, badge_y), Vec2::splat(size));
+        Icon::BellOff
+            .image(palette.dim, size)
             .paint_at(ui, icon_rect);
-        badge_right -= 20.0;
+        badge_right -= size + BADGE_GAP;
     }
     if head.pinned {
+        let size = 15.0;
         let icon_rect =
-            Rect::from_center_size(pos2(badge_right - 8.0, line_y + 8.0), Vec2::splat(14.0));
-        Icon::Pin.image(palette.dim, 14.0).paint_at(ui, icon_rect);
-        badge_right -= 20.0;
+            Rect::from_center_size(pos2(badge_right - size / 2.0, badge_y), Vec2::splat(size));
+        Icon::Pin.image(palette.dim, size).paint_at(ui, icon_rect);
+        badge_right -= size + BADGE_GAP;
     }
     let preview_color = if unread && !muted {
         palette.secondary
