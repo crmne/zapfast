@@ -123,9 +123,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 preview.path()
             }
             .map(Path::to_path_buf);
-            // The picture on screen, and the part of the stage a click beside
-            // it closes the viewer from.
-            let drawn = if clip {
+            if clip {
                 video(
                     app,
                     &mut body,
@@ -135,23 +133,19 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     &chat,
                     &message,
                     &mut actions,
-                )
-                .map(|drawn| (drawn, stage))
-            } else {
-                still(
-                    app,
-                    &mut body,
-                    &mut preview,
-                    shown.as_deref(),
-                    thumbnail,
-                    clip,
-                    &chat,
-                    &message,
-                    stage,
-                    &mut actions,
-                )
-            };
-            if let Some((drawn, field)) = drawn {
+                );
+            } else if let Some((drawn, field)) = still(
+                app,
+                &mut body,
+                &mut preview,
+                shown.as_deref(),
+                thumbnail,
+                clip,
+                &chat,
+                &message,
+                stage,
+                &mut actions,
+            ) {
                 field_click(ui, field, drawn, &mut actions);
             }
             if strip {
@@ -892,7 +886,7 @@ fn video(
     chat: &str,
     message: &str,
     actions: &mut Vec<Action>,
-) -> Option<Rect> {
+) {
     let palette = app.palette;
     // A clip keeps its own shape: the decoded frame knows it, and 16:9 is only
     // what an undecoded poster falls back to.
@@ -908,6 +902,8 @@ fn video(
         );
     let size = fit(aspect, stage.size());
     let media = Rect::from_center_size(stage.center(), size);
+    // Register the backdrop first so controls beside a portrait clip get their clicks.
+    field_click(ui, stage, media, actions);
     // The player pauses a clip it has not been told about for 1.5 s, so the
     // viewer has to say it is still on screen, as the chat renderer does.
     app.video.saw(message);
@@ -974,9 +970,7 @@ fn video(
         actions.push(Action::CloseImagePreview);
     }
     if let (Some(status), Some(path)) = (status.as_ref(), path) {
-        // Loaded in the player: the bubble's own controls, along the bottom of
-        // the frame (play, the time, the seek bar, the sound, and back to the
-        // message), inside the frame, since the body is clipped to the stage.
+        // A portrait clip can use the stage beside it for its controls.
         if status.frame.is_none() {
             let disc = Rect::from_center_size(media.center(), Vec2::splat(64.0));
             theme::paint_spinner(ui, disc, 28.0, palette.text);
@@ -992,7 +986,7 @@ fn video(
             },
             message,
             path,
-            media,
+            super::conversation::video_controls_area(media, stage),
             status,
             actions,
         );
@@ -1021,7 +1015,6 @@ fn video(
             );
         }
     }
-    Some(media)
 }
 
 /// The album along the bottom: a thumbnail per item, the current one ringed.

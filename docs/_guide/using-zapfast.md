@@ -66,7 +66,9 @@ view and pause when they scroll away.
 When you write a new text message with a web link and pause, ZapFast fetches
 that page, and its picture from wherever the page says it is, directly, through
 your proxy if one is set, and shows a preview card above the message box, for the first link. Edits
-and captions get no card. The card is sent with the message. ZapFast identifies
+and captions get no card. ZapFast reads the first 512 KiB of a page, or up to
+1 MiB on YouTube to reach the video title and picture.
+The card is sent with the message. ZapFast identifies
 itself to the site as ZapFast, and some sites give no preview to apps they do
 not recognise, in which case the message goes out with a plain link. ZapFast
 never looks up or contacts addresses on this computer or your local network
@@ -75,6 +77,24 @@ looks up the name instead. Click the cross on the card to send the link without
 a preview. If your phone has **Privacy > Advanced > Disable link previews** on,
 ZapFast makes no previews either, and it makes none until it has read that
 setting from your phone.
+
+Link previews in messages show a large picture above the title, description,
+and site name. Reels and other video links have a square poster with a play
+button. Clicking the preview opens the link. Article pictures keep their
+aspect ratio. Tall pictures are cropped at the top and bottom to fit the card.
+In the WhatsApp bubble style, pictures sit close to the bubble edges and the
+timestamp sits below the last link's baseline.
+When WhatsApp supplies a larger preview picture, ZapFast
+downloads it from WhatsApp into the account's cache, keeping the inline
+thumbnail while it loads. Preview pictures load even when automatic attachment
+downloads are off; the attachment setting still controls full photos and videos.
+Preview downloads stop after 20 seconds or 2 MiB. Images with excessive dimensions
+are refused; the inline thumbnail remains when a larger picture is unavailable.
+Reading a received preview does not contact the linked website.
+Small site icons keep a compact preview beside the text.
+If a preview picture fails to download, the card shows a warning. Click the
+card to open the link as usual, or right-click its message and choose
+**Download** to retry. Updated previews replace their earlier cached pictures.
 
 Right-click a message to reply, react with any emoji, edit, forward, delete, or
 check when it was sent, delivered, and read. Right-click a web or email link
@@ -523,6 +543,18 @@ speed stays for the next video until ZapFast quits. Already downloaded videos
 play from their local file. Playback
 waits for the download to finish; videos over the
 [64 MiB automatic download limit](#attachments) download when you click them.
+A video keeps its portrait or landscape frame and play button even when the
+message has no thumbnail. After the download, ZapFast samples a frame about a
+second into the video, or near the end of a shorter clip. The inline thumbnail
+stays visible while decoding or if the sample is too dark to show detail.
+Without a usable thumbnail, the video shows its decoded frame. Albums and
+forwarded videos, including TikTok shares, follow the same rule. Videos without captions carry their time
+over the bottom corner; captions stay below the video with the time beside
+them. A camera icon precedes the duration. Duration and overlaid time use plain
+white text over a bottom fade. Playback controls keep clear of the overlaid time.
+On very narrow videos, the time moves below the picture and duration labels
+are hidden when they cannot fit without overlapping.
+Automatic downloads follow your setting.
 Double-click one, or use the button at the end of its
 controls, to play it in the full-window viewer:
 Space plays and pauses, the arrows jump five seconds, M mutes, S changes the

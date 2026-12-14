@@ -318,6 +318,20 @@ pub fn call_description(locale: Locale, entry: &crate::ui::calls::Entry) -> Stri
     parts.join(", ")
 }
 
+/// The preview itself still opens the link, so retries live in the message menu.
+pub fn preview_failure(locale: Locale, preview: &crate::model::LinkPreview) -> Option<String> {
+    let image = preview.image.as_ref()?;
+    (image.path.is_none() && matches!(image.state, crate::model::MediaState::Failed(_))).then(
+        || {
+            gettext(
+                locale,
+                "Preview image download failed. Choose {download} from the message menu to retry.",
+            )
+            .replace("{download}", &gettext(locale, "Download"))
+        },
+    )
+}
+
 /// Where an attachment stands when its file is not simply there to open, or
 /// `None` once it is downloaded. `auto` says a download will start by itself,
 /// so there is nothing to report yet. Failures read the text the bubble shows
@@ -325,6 +339,10 @@ pub fn call_description(locale: Locale, entry: &crate::ui::calls::Entry) -> Stri
 pub fn attachment_state(locale: Locale, content: &Content, auto: bool) -> Option<String> {
     use crate::model::MediaState;
     let media = match content {
+        Content::Text {
+            preview: Some(preview),
+            ..
+        } => return preview_failure(locale, preview),
         Content::Image { media, .. }
         | Content::Video { media, .. }
         | Content::Audio { media, .. }

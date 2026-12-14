@@ -69,6 +69,26 @@ pub fn respond(app: &mut App) {
                 }
                 app.poll_voting.remove(&(chat, message));
             }
+            // The failed article preview retries with its bundled full-size picture.
+            Command::Download {
+                chat,
+                message,
+                card: None,
+                manual: true,
+            } if chat == super::super::SAMPLES[0].id && message == "social-preview-2" => {
+                use super::super::stock;
+                let path = stock::save_photo(&app.dirs.media_cache_dir(), stock::DUSK);
+                app.backend
+                    .deliver_demo_event(crate::backend::Event::Media {
+                        chat,
+                        message,
+                        card: None,
+                        result: path
+                            .is_file()
+                            .then_some(path)
+                            .ok_or_else(|| "Expired".into()),
+                    });
+            }
             // No network offline: only the sample's own site has a card.
             Command::FetchLinkPreview { url } => {
                 let preview = link_preview(&url);
@@ -351,6 +371,9 @@ fn link_preview(url: &str) -> Option<crate::model::ComposedPreview> {
     url.contains("spotifast.rocks")
         .then(|| crate::model::ComposedPreview {
             preview: crate::model::LinkPreview {
+image_sha256: None,
+                video: false,
+                image: None,
                 url: url.to_owned(),
                 title: Some("spotifast.rocks".into()),
                 description: Some(
