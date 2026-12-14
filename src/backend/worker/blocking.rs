@@ -146,6 +146,7 @@ impl Worker {
             Command::SendFiles {
                 chat,
                 paths,
+                zip_originals,
                 documents,
                 view_once,
                 caption,
@@ -156,6 +157,7 @@ impl Worker {
                 quoting,
                 Unsent::Files {
                     paths,
+                    zip_originals,
                     documents,
                     view_once,
                     caption,
