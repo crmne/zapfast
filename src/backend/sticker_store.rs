@@ -197,6 +197,87 @@ pub fn save(dir: &Path, path: &Path) -> Result<String, String> {
     Ok(hash)
 }
 
+/// A favorite's sound, kept beside its picture so it outlives the message's
+/// own cached file. It carries no media keys or source identifiers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedSound {
+    pub bytes: Vec<u8>,
+    pub mime: String,
+    pub seconds: Option<u32>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct SoundInfo {
+    mime: String,
+    #[serde(default)]
+    seconds: Option<u32>,
+}
+
+fn sound_path(dir: &Path, hash: &str) -> PathBuf {
+    dir.join(format!("{hash}.audio"))
+}
+
+/// Keeps a favorite's sound with its picture as one file: a JSON metadata
+/// line, then the raw bytes, written through a temporary name so a reader
+/// never sees half.
+pub fn save_sound(dir: &Path, hash: &str, sound: &SavedSound) -> Result<(), String> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let info = SoundInfo {
+        mime: sound.mime.clone(),
+        seconds: sound.seconds,
+    };
+    let info = serde_json::to_vec(&info).map_err(|error| error.to_string())?;
+    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|error| error.to_string())?;
+    file.write_all(&info)
+        .and_then(|()| file.write_all(b"\n"))
+        .and_then(|()| file.write_all(&sound.bytes))
+        .map_err(|error| error.to_string())?;
+    file.persist(sound_path(dir, hash))
+        .map_err(|error| error.error.to_string())?;
+    Ok(())
+}
+
+/// A favorite's saved sound. A missing file is none; one that cannot be read
+/// or parsed is an error, never a silent sticker.
+pub fn sound(dir: &Path, hash: &str) -> Result<Option<SavedSound>, String> {
+    let bytes = match std::fs::read(sound_path(dir, hash)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let Some(newline) = bytes.iter().position(|byte| *byte == b'\n') else {
+        return Err("its sound file is malformed".to_owned());
+    };
+    let info: SoundInfo =
+        serde_json::from_slice(&bytes[..newline]).map_err(|error| error.to_string())?;
+    Ok(Some(SavedSound {
+        bytes: bytes[newline + 1..].to_vec(),
+        mime: info.mime,
+        seconds: info.seconds,
+    }))
+}
+
+/// A favorite's sound, read only for the sticker's own file in `dir`, so an
+/// identical picture from a pack or Recent stays silent.
+pub fn sound_for(path: &Path, dir: &Path, bytes: &[u8]) -> Result<Option<SavedSound>, String> {
+    let hash = content_hash(bytes);
+    if path != dir.join(format!("{hash}.webp")) {
+        return Ok(None);
+    }
+    sound(dir, &hash)
+}
+
+/// Forgets a favorite's sound, so an identical silent picture cannot keep it.
+/// One already absent is fine; one that cannot be removed is an error.
+pub fn remove_sound(dir: &Path, hash: &str) -> Result<(), String> {
+    match std::fs::remove_file(sound_path(dir, hash)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,5 +370,36 @@ mod tests {
         save(&saved_dir, &source).expect("saves");
         save(&saved_dir, &source).expect("saves");
         assert_eq!(saved(&saved_dir).len(), 1);
+    }
+
+    #[test]
+    fn a_sound_is_read_only_for_the_favorites_own_file() {
+        let root = tempfile::tempdir().expect("temp");
+        let saved_dir = root.path().join("saved");
+        let bytes = b"webp";
+        let hash = content_hash(bytes);
+        let saved_sound = SavedSound {
+            bytes: b"ogg".to_vec(),
+            mime: "audio/ogg; codecs=opus".into(),
+            seconds: Some(2),
+        };
+        save_sound(&saved_dir, &hash, &saved_sound).expect("saves");
+
+        let own = saved_dir.join(format!("{hash}.webp"));
+        assert_eq!(sound_for(&own, &saved_dir, bytes), Ok(Some(saved_sound)));
+        let elsewhere = root.path().join("pack").join(format!("{hash}.webp"));
+        assert_eq!(sound_for(&elsewhere, &saved_dir, bytes), Ok(None));
+
+        std::fs::write(saved_dir.join(format!("{hash}.audio")), b"not a sound").expect("writes");
+        assert!(sound_for(&own, &saved_dir, bytes).is_err());
+    }
+
+    #[test]
+    fn a_sound_that_cannot_go_is_an_error_but_a_missing_one_is_not() {
+        let root = tempfile::tempdir().expect("temp");
+        let dir = root.path().join("saved");
+        std::fs::create_dir_all(dir.join("blocked.audio")).expect("dir");
+        assert!(remove_sound(&dir, "blocked").is_err());
+        assert_eq!(remove_sound(&dir, "absent"), Ok(()));
     }
 }
