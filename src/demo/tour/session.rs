@@ -77,11 +77,13 @@ pub fn respond(app: &mut App) {
             Command::SendText {
                 chat,
                 text,
+                capitalize,
                 quoting,
                 mentions,
                 preview,
             } => {
                 let quoted = quoting.and_then(|id| quote(app, &chat, id));
+                let text = crate::capitalization::capitalize_message(text, capitalize);
                 let (content, thumbnail) = match preview {
                     Some(preview) => (
                         Content::Text {

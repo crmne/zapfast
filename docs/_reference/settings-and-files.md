@@ -163,6 +163,10 @@ name or description, in the interface language or in English.
 
 - **Enter sends**: when off, Enter adds a line and `Ctrl+Enter` (Command+Enter
   on macOS) sends.
+- **Capitalize messages** is off by default. When you send a new text message,
+  it uppercases the initial letter, including inside bold, italic or strikethrough
+  text. Messages starting with an emoji, a link, an email address, a mention or
+  code stay as typed. Edits and attachment captions are unchanged.
 - **Download files automatically**: attachments up to 64 MiB download as they
   come into view. When off, click one to download it. Visible stickers still
   download automatically. Larger attachments download only when clicked.
