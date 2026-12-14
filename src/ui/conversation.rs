@@ -914,7 +914,8 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                 palette.secondary,
                                 palette.text,
                                 &comm_tip,
-                            );
+                            )
+                            .tab_stop(Stop::CommunitySwitcher);
                             if palette.vibrant() {
                                 ui.painter()
                                     .set(comm_glass, glass_button(&palette, comm_btn.rect));

@@ -972,6 +972,12 @@ pub struct AccountSettings {
     /// The chip the Calls page last showed, as
     /// [`crate::model::CallFilter::key`] writes it; `None` shows every call.
     pub call_filter: Option<String>,
+    /// Community JIDs pinned to the top of the Communities tab.
+    #[serde(default)]
+    pub pinned_communities: Vec<String>,
+    /// Community JIDs collapsed to their header row in the Communities tab.
+    #[serde(default)]
+    pub collapsed_communities: Vec<String>,
 }
 
 impl Default for AccountSettings {
@@ -988,6 +994,8 @@ impl Default for AccountSettings {
             history_prefetch: false,
             list_filter: None,
             call_filter: None,
+            pinned_communities: Vec::new(),
+            collapsed_communities: Vec::new(),
         }
     }
 }
@@ -1006,6 +1014,8 @@ impl AccountSettings {
             history_prefetch: false,
             list_filter: None,
             call_filter: None,
+            pinned_communities: Vec::new(),
+            collapsed_communities: Vec::new(),
         }
     }
 
