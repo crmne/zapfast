@@ -13193,22 +13193,14 @@ impl Worker {
 
         tokio::spawn(async move {
             let outcome = async {
-                let encoded = tokio::task::spawn_blocking(move || {
+                let photo = tokio::task::spawn_blocking(move || {
                     let image = image::RgbaImage::from_raw(width, height, rgba)
                         .ok_or_else(|| "Clipboard image data is invalid".to_owned())?;
-                    encode_jpeg(&image::DynamicImage::ImageRgba8(image), 88)
+                    InlinePhoto::new(image::DynamicImage::ImageRgba8(image), None)
                 })
                 .await
                 .map_err(|error| error.to_string())??;
-                let mut prepared = prepare_media(
-                    &client,
-                    encoded,
-                    "image/jpeg",
-                    None,
-                    false,
-                    Some(&uploading),
-                )
-                .await?;
+                let mut prepared = prepare_photo(&client, photo, Some(&uploading)).await?;
                 if view_once {
                     mark_view_once_photo(&mut prepared)?;
                 }
@@ -15283,7 +15275,93 @@ fn whatsapp_video_mime(mime: &str) -> bool {
     mime == "video/mp4"
 }
 
-/// Uploads a file and builds its message. Images are encoded as JPEG.
+/// An inline photo at full resolution, with a separate small JPEG preview.
+struct InlinePhoto {
+    bytes: Vec<u8>,
+    mime: &'static str,
+    width: u32,
+    height: u32,
+    thumbnail: Option<Vec<u8>>,
+}
+
+impl InlinePhoto {
+    fn from_file(bytes: Vec<u8>) -> Result<Self, String> {
+        let format = image::guess_format(&bytes).map_err(|error| error.to_string())?;
+        let decoded = image::load_from_memory_with_format(&bytes, format)
+            .map_err(|error| error.to_string())?;
+        let original = match format {
+            image::ImageFormat::Jpeg => Some((bytes, "image/jpeg")),
+            image::ImageFormat::Png => Some((bytes, "image/png")),
+            _ => None,
+        };
+        Self::new(decoded, original)
+    }
+
+    fn new(
+        image: image::DynamicImage,
+        original: Option<(Vec<u8>, &'static str)>,
+    ) -> Result<Self, String> {
+        let (bytes, mime) = if let Some(original) = original {
+            original
+        } else {
+            let mut png = Vec::new();
+            image
+                .write_to(&mut io::Cursor::new(&mut png), image::ImageFormat::Png)
+                .map_err(|error| error.to_string())?;
+            (png, "image/png")
+        };
+        Ok(Self {
+            bytes,
+            mime,
+            width: image.width(),
+            height: image.height(),
+            thumbnail: thumbnail_jpeg(&image),
+        })
+    }
+}
+
+/// Uploads the photo body as inline image media with its actual MIME type.
+async fn prepare_photo(
+    client: &Client,
+    photo: InlinePhoto,
+    uploading: Option<&Uploading>,
+) -> Result<Prepared, String> {
+    let InlinePhoto {
+        bytes,
+        mime,
+        width,
+        height,
+        thumbnail,
+    } = photo;
+    let upload = upload_media(client, bytes.clone(), MediaType::Image, uploading).await?;
+    let mime = mime.to_owned();
+    let mut options = ImageOptions::default().with_mimetype(mime.clone());
+    options.jpeg_thumbnail = thumbnail.clone();
+    let mut message = image_message(upload, options);
+    if let Some(image) = message.image_message.as_option_mut() {
+        image.width = Some(width);
+        image.height = Some(height);
+    }
+    Ok(Prepared {
+        message,
+        content: Content::Image {
+            motion: None,
+            caption: None,
+            media: media(
+                Some(&mime),
+                Some(bytes.len() as u64),
+                Some(width),
+                Some(height),
+            ),
+        },
+        thumbnail,
+        bytes,
+        mime,
+        file_name: None,
+    })
+}
+
+/// Uploads a file and builds its message.
 async fn prepare_media(
     client: &Client,
     bytes: Vec<u8>,
@@ -15297,46 +15375,10 @@ async fn prepare_media(
         "image/jpeg" | "image/png" | "image/webp" | "image/bmp" | "image/tiff"
     );
     if is_picture {
-        let decoded = tokio::task::spawn_blocking({
-            let bytes = bytes.clone();
-            move || image::load_from_memory(&bytes).map_err(|error| error.to_string())
-        })
-        .await
-        .map_err(|error| error.to_string())??;
-        let (width, height) = (decoded.width(), decoded.height());
-        let jpeg = if mime == "image/jpeg" {
-            bytes
-        } else {
-            encode_jpeg(&decoded, 88)?
-        };
-        let thumbnail = thumbnail_jpeg(&decoded);
-        let upload = upload_media(client, jpeg.clone(), MediaType::Image, uploading).await?;
-        let mut message = image_message(upload, {
-            let mut options = ImageOptions::default().with_mimetype("image/jpeg");
-            options.jpeg_thumbnail = thumbnail.clone();
-            options
-        });
-        if let Some(image) = message.image_message.as_option_mut() {
-            image.width = Some(width);
-            image.height = Some(height);
-        }
-        return Ok(Prepared {
-            message,
-            content: Content::Image {
-                motion: None,
-                caption: None,
-                media: media(
-                    Some(&"image/jpeg".to_owned()),
-                    Some(jpeg.len() as u64),
-                    Some(width),
-                    Some(height),
-                ),
-            },
-            thumbnail,
-            bytes: jpeg,
-            mime: "image/jpeg".to_owned(),
-            file_name: None,
-        });
+        let photo = tokio::task::spawn_blocking(move || InlinePhoto::from_file(bytes))
+            .await
+            .map_err(|error| error.to_string())??;
+        return prepare_photo(client, photo, uploading).await;
     }
     let size = bytes.len() as u64;
     let mime_owned = mime.to_owned();
@@ -15356,6 +15398,7 @@ async fn prepare_media(
             .and_then(|picture| thumbnail_jpeg(&image::DynamicImage::ImageRgb8(picture)));
         let size_in_pixels = poster.as_ref().map(|poster| (poster.width, poster.height));
         let seconds = poster.as_ref().map(|poster| poster.seconds);
+        // Only the thumbnail is encoded. Send the source MP4 as the video body.
         let upload = upload_media(client, bytes.clone(), MediaType::Video, uploading).await?;
         let mut message = video_message(upload, {
             let mut options = VideoOptions::default()
@@ -21347,17 +21390,49 @@ mod tests {
     }
 
     #[test]
-    fn pictures_get_a_thumbnail_and_a_jpeg_body() {
-        let image = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
-            300,
-            200,
-            image::Rgba([200, 30, 30, 255]),
+    fn jpeg_and_png_photo_uploads_keep_the_original_bytes_and_dimensions() {
+        let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            2600,
+            24,
+            image::Rgb([200, 30, 30]),
         ));
-        let jpeg = encode_jpeg(&image, 80).expect("encodes");
-        assert_eq!(&jpeg[..2], &[0xff, 0xd8]);
-        let thumbnail = thumbnail_jpeg(&image).expect("thumbnail");
-        let small = image::load_from_memory(&thumbnail).expect("decodes");
-        assert!(small.width() <= THUMBNAIL_SIDE && small.height() <= THUMBNAIL_SIDE);
+        for (format, mime) in [
+            (image::ImageFormat::Jpeg, "image/jpeg"),
+            (image::ImageFormat::Png, "image/png"),
+        ] {
+            let mut original = Vec::new();
+            image
+                .write_to(&mut io::Cursor::new(&mut original), format)
+                .unwrap();
+            let photo = InlinePhoto::from_file(original.clone()).unwrap();
+            assert_eq!(photo.bytes, original);
+            assert_eq!(photo.mime, mime);
+            assert_eq!((photo.width, photo.height), (2600, 24));
+            let thumbnail = photo.thumbnail.unwrap();
+            let small =
+                image::load_from_memory_with_format(&thumbnail, image::ImageFormat::Jpeg).unwrap();
+            assert!(small.width() <= THUMBNAIL_SIDE && small.height() <= THUMBNAIL_SIDE);
+        }
+    }
+
+    #[test]
+    fn pasted_and_webp_photos_keep_their_pixels_and_alpha() {
+        let pixels =
+            image::RgbaImage::from_fn(16, 16, |x, y| image::Rgba([x as u8, y as u8, 100, 128]));
+        let image = image::DynamicImage::ImageRgba8(pixels.clone());
+        let pasted = InlinePhoto::new(image.clone(), None).unwrap();
+        let mut webp = Vec::new();
+        image
+            .write_to(&mut io::Cursor::new(&mut webp), image::ImageFormat::WebP)
+            .unwrap();
+        let attached = InlinePhoto::from_file(webp).unwrap();
+        for photo in [pasted, attached] {
+            assert_eq!(photo.mime, "image/png");
+            assert_eq!((photo.width, photo.height), (16, 16));
+            let uploaded =
+                image::load_from_memory_with_format(&photo.bytes, image::ImageFormat::Png).unwrap();
+            assert_eq!(uploaded.into_rgba8(), pixels);
+        }
     }
 
     #[test]

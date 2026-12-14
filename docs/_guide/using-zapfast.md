@@ -314,12 +314,14 @@ If you add more attachments, or a refused send returns to a draft with other
 attachments, remove the extras or turn off **View once** before sending.
 ZapFast keeps this choice until you switch it off, send, or clear the draft.
 
-Pictures sent this way become photos, which WhatsApp shows inline but
-compresses: transparency and the file's metadata are lost. To send a picture as
-it is, choose **Send as document** in the plus menu beside the message field
-instead. The files you select there go as documents with their own name and
-bytes, pictures included, and show as files in the review area until you send
-them.
+Photos and compatible videos show inline at their original resolution by
+default. ZapFast uploads JPEG and PNG photos as they are. It encodes pasted
+images and other supported photos as lossless PNG, including transparency.
+Converted images can lose file metadata and carry a single frame.
+ZapFast uploads MP4 video without transcoding.
+
+**Send as document** in the plus menu sends selected files as documents with
+their own names and bytes. They show as files in the review area.
 
 Videos go as playable video messages only when they are MP4. WhatsApp does
 not deliver a video message in another format, and ZapFast does not convert
