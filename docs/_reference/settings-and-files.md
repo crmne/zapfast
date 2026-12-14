@@ -215,6 +215,30 @@ name or description, in the interface language or in English.
   chat, here or on another device, starts over. In groups, a mention of you or a reply to you always
   notifies. Settings for this account.
 
+**Audio and video**
+
+- **Microphone**: what voice messages record from and calls send. **System
+  default** follows the system's own default microphone as it changes.
+- **Speaker**: what voice messages, videos, calls, their ringing, and the
+  notification sounds ZapFast plays itself play through (the system sound,
+  and on macOS every sound that plays with a notification, follow the
+  system). The change waits until nothing plays: a sound already playing,
+  or a video left paused, keeps the previous speaker until it ends or is
+  closed, and the sounds after it use the new one. The next call starts on it.
+- **Camera**: what video calls send. **First camera** is the first camera the
+  machine reports, since cameras have no system default.
+
+Each is kept in `settings.json` by the system's own id for the device, which
+is what finds it again, so a renamed device keeps its place, together with the
+name it was listed under. One that is unplugged stays picked and is shown by
+that name as not connected (a choice saved by an older version shows its id
+until the device is seen again, and a device seen under a new name takes it);
+until it comes back the default stands in for it, and a call says so, by name.
+The menus on the arrows of the call screen's mute, camera and speaker buttons
+change only the call that is running, and the speaker button silences that
+call here without changing anything saved. The lists are read again each time
+Settings opens.
+
 **Privacy**
 
 - **Send read receipts**: the blue ticks others see, subject to the account
