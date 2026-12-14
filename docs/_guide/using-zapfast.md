@@ -77,7 +77,10 @@ ZapFast makes no previews either, and it makes none until it has read that
 setting from your phone.
 
 Right-click a message to reply, react with any emoji, edit, forward, delete, or
-check when it was sent, delivered, and read. Right-click a web or email link
+check when it was sent, delivered, and read. Empty space beside a bubble opens
+that message's menu too. Only the chat background outside message rows, such
+as the space above the first message, offers **Close chat**, which returns to
+the chat list as Escape does. Right-click a web or email link
 inside a message, or its link preview card, and choose **Copy link** to copy
 just that address. The reaction row has a **+** that
 opens the full emoji picker. Hover over a reaction to see who added it; in
