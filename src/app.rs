@@ -1375,6 +1375,14 @@ const SETTINGS_SAVE_DELAY: Duration = Duration::from_secs(2);
 /// from the phone or another linked device before ringing here.
 const READ_SYNC_GRACE: Duration = Duration::from_secs(1);
 
+/// Maximum age in seconds of a newly arrived message to qualify for alerting.
+const NOTIFY_MAX_AGE: i64 = 60;
+
+/// Extra age allowance when delivering a queued notification after `READ_SYNC_GRACE`,
+/// so a message accepted right at `NOTIFY_MAX_AGE` still delivers while stale
+/// alerts held across sleep/wake are discarded.
+const DELIVERY_AGE_ALLOWANCE: i64 = 5;
+
 struct PendingNotification {
     account: AccountId,
     chat: ChatId,
@@ -2900,7 +2908,12 @@ impl App {
             {
                 self.active = index;
                 self.events_hidden = index != real_active;
-                self.deliver_notification(&pending.chat, &pending.message, false, window_focused);
+                self.deliver_notification(
+                    &pending.chat,
+                    &pending.message,
+                    NOTIFY_MAX_AGE + DELIVERY_AGE_ALLOWANCE,
+                    window_focused,
+                );
             }
         }
         self.active = real_active;
@@ -2910,14 +2923,14 @@ impl App {
     /// Sends a desktop notification for an unseen incoming message.
     #[cfg(test)]
     fn maybe_notify(&mut self, chat_id: &str, message: &Message) {
-        self.deliver_notification(chat_id, message, true, self.window_focused);
+        self.deliver_notification(chat_id, message, NOTIFY_MAX_AGE, self.window_focused);
     }
 
     fn deliver_notification(
         &mut self,
         chat_id: &str,
         message: &Message,
-        check_age: bool,
+        max_age: i64,
         window_focused: bool,
     ) {
         if !self.account().settings.notifications || self.power.conditions().display_off {
@@ -2927,12 +2940,7 @@ impl App {
             return;
         };
         let now = crate::util::now();
-        let eligible = if check_age {
-            notification_eligible(chat, now, message.timestamp)
-        } else {
-            chat_notifiable(chat, now)
-        };
-        if !eligible {
+        if !chat_notifiable(chat, now) || now - message.timestamp > max_age {
             return;
         }
         let reading = !self.events_hidden
@@ -11889,6 +11897,7 @@ impl App {
                     ack.done();
                 }
                 fastframe_power::Event::Resumed => {
+                    self.pending_notifications.clear();
                     for account in &self.accounts {
                         account.backend.send(Command::Resumed);
                     }
@@ -14057,7 +14066,7 @@ fn chat_notifiable(chat: &Chat, now: i64) -> bool {
 }
 
 fn notification_eligible(chat: &Chat, now: i64, message_at: i64) -> bool {
-    chat_notifiable(chat, now) && now - message_at <= 60
+    chat_notifiable(chat, now) && now - message_at <= NOTIFY_MAX_AGE
 }
 
 mod calls;
@@ -30936,6 +30945,35 @@ mod app_lock_tests {
         app.flush_pending_notifications(due);
         assert_eq!(app.notifications.shown.len(), 1);
         assert_eq!(app.notifications.shown[0].body, "the engine is ready");
+    }
+
+    #[test]
+    fn stale_pending_notification_is_dropped_after_sleep() {
+        let now_ts = 1_750_000_000;
+        let _clock = crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+            now: now_ts,
+            zone: jiff::tz::TimeZone::UTC,
+            twelve_hour: false,
+        });
+        let mut app = unlocked_app();
+        let mut message = incoming(&mut app);
+        message.timestamp = now_ts;
+        app.apply_backend_event(
+            Event::Incoming {
+                chat: CHAT.into(),
+                message: Box::new(message),
+                notify: true,
+            },
+            true,
+        );
+        let due = app.pending_notifications[0].due;
+        let _later = crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+            now: now_ts + 120,
+            zone: jiff::tz::TimeZone::UTC,
+            twelve_hour: false,
+        });
+        app.flush_pending_notifications(due);
+        assert!(app.notifications.shown.is_empty());
     }
 
     #[test]
