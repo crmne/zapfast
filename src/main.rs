@@ -2,7 +2,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use zapfast::{app, backend, paths, settings, single_instance};
+use zapfast::{animation, app, backend, paths, settings, single_instance, video};
 
 use clap::Parser;
 
@@ -204,6 +204,44 @@ fn main() -> eframe::Result<()> {
     result
 }
 
+/// Panics unwind so the PDF worker and the animation and video decoders can
+/// turn a malformed input into a failed result. Every other panic must still
+/// end the process: a panic in the backend or an audio thread would otherwise
+/// leave the window showing controls whose worker is gone.
+fn install_panic_policy() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        previous(info);
+        if panic_policy_aborts(std::thread::current().name()) {
+            std::process::abort();
+        }
+    }));
+}
+
+fn panic_policy_aborts(thread: Option<&str>) -> bool {
+    let Some(thread) = thread else {
+        return true;
+    };
+    thread != zapfast::pdf::WORKER_THREAD_NAME
+        && thread != animation::DECODE_THREAD_NAME
+        && thread != video::DECODE_THREAD_NAME
+}
+
+#[cfg(test)]
+mod panic_policy_tests {
+    use super::*;
+
+    #[test]
+    fn only_guarded_workers_may_unwind() {
+        assert!(!panic_policy_aborts(Some(zapfast::pdf::WORKER_THREAD_NAME)));
+        assert!(!panic_policy_aborts(Some(animation::DECODE_THREAD_NAME)));
+        assert!(!panic_policy_aborts(Some(video::DECODE_THREAD_NAME)));
+        assert!(panic_policy_aborts(Some("voice-record")));
+        assert!(panic_policy_aborts(Some("backend")));
+        assert!(panic_policy_aborts(None));
+    }
+}
+
 fn run() -> eframe::Result<()> {
     // First, before parsing the command line or touching any state: run the
     // update helper when asked (`--apply-update <job>`, then exit), and take
@@ -331,6 +369,9 @@ fn run() -> eframe::Result<()> {
     logging
         .init()
         .map_err(|error| eframe::Error::AppCreation(error.into()))?;
+    // The logger installs its own panic hook. Wrap it only after it exists;
+    // workers that can panic start below this point.
+    install_panic_policy();
     // Moving a single-account setup into its account folder needs the
     // keyring; when it cannot finish, the log says why.
     if !demo && let Err(error) = dirs.adopt_single_account() {
@@ -409,11 +450,15 @@ fn run() -> eframe::Result<()> {
         }
     }
     #[cfg(feature = "demo")]
+    let shot_error: std::sync::Arc<std::sync::Mutex<Option<String>>> = Default::default();
+    #[cfg(feature = "demo")]
     let shot = cli.demo_shot.clone().map(|path| Shot {
         path,
         due: std::time::Instant::now() + std::time::Duration::from_millis(cli.demo_shot_delay),
+        wait_for_pdf_selection: pdf_selection_demo(cli.demo_page.as_deref()),
         asked: false,
         image: Default::default(),
+        error: std::sync::Arc::clone(&shot_error),
     });
     #[cfg(feature = "demo")]
     let demo_hover = cli.demo_hover.as_deref().and_then(|value| {
@@ -434,7 +479,7 @@ fn run() -> eframe::Result<()> {
         demo,
         update_receipt.is_some(),
     );
-    fastframe_shell::Shell::new(app, &waker)
+    let run_result = fastframe_shell::Shell::new(app, &waker)
         .start_hidden(start_hidden)
         .run(|lease| {
             let receipt = update_receipt.take();
@@ -526,8 +571,13 @@ fn run() -> eframe::Result<()> {
                     }))
                 }),
             )
-        })?;
+        });
     drop(instance);
+    run_result?;
+    #[cfg(feature = "demo")]
+    if let Some(message) = shot_error.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        return Err(eframe::Error::AppCreation(message.into()));
+    }
     Ok(())
 }
 
@@ -735,9 +785,60 @@ struct Shell {
 struct Shot {
     path: std::path::PathBuf,
     due: std::time::Instant,
+    /// PDF selection lands only after the worker's final text batch and the
+    /// page has a size, so a fixed delay cannot guarantee the capture sees it.
+    wait_for_pdf_selection: bool,
     asked: bool,
     /// The picture, once the window has drawn it.
     image: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>,
+    /// Populated when a gated screenshot aborts so `run` exits non-zero.
+    error: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+}
+
+#[cfg(feature = "demo")]
+fn pdf_selection_demo(page: Option<&str>) -> bool {
+    page.is_some_and(|page| page.split(',').any(|part| part.trim() == "pdf-selection"))
+}
+
+#[cfg(feature = "demo")]
+fn pdf_selection_abort_reason(
+    wait_for_pdf_selection: bool,
+    asked: bool,
+    selection_seeded: bool,
+    preview: Option<(
+        zapfast::pdf_preview::Status,
+        bool,
+        Option<&'static str>,
+        bool,
+    )>,
+) -> Option<&'static str> {
+    if !wait_for_pdf_selection || asked {
+        return None;
+    }
+    let Some((status, has_page_zero_texture, page_zero_error, selection_visible)) = preview else {
+        return Some("PDF preview closed before screenshot");
+    };
+    match status {
+        zapfast::pdf_preview::Status::Failed(message) => Some(message),
+        zapfast::pdf_preview::Status::Loading | zapfast::pdf_preview::Status::Ready => {
+            if !has_page_zero_texture && page_zero_error.is_some() {
+                page_zero_error
+            } else if !selection_seeded && !selection_visible {
+                Some("PDF text selection missing or offscreen before screenshot")
+            } else {
+                None
+            }
+        }
+    }
+}
+
+#[cfg(feature = "demo")]
+fn pdf_selection_capture_pending(
+    wait_for_pdf_selection: bool,
+    demo_pdf_selection: Option<(egui::Pos2, egui::Pos2)>,
+    preview_ready: Option<bool>,
+) -> bool {
+    wait_for_pdf_selection && (demo_pdf_selection.is_some() || !preview_ready.unwrap_or(false))
 }
 
 #[cfg(feature = "demo")]
@@ -760,8 +861,39 @@ impl Shell {
         let Some(shot) = self.shot.as_mut() else {
             return;
         };
+        let preview_snapshot = self.app.pdf_preview.as_ref().map(|preview| {
+            (
+                preview.status(),
+                preview.texture(0).is_some(),
+                preview.page_error(0),
+                preview.has_selection() && preview.selection_visible(),
+            )
+        });
+        if let Some(reason) = pdf_selection_abort_reason(
+            shot.wait_for_pdf_selection,
+            shot.asked,
+            self.app.demo_pdf_selection.is_some(),
+            preview_snapshot,
+        ) {
+            let message = format!("cannot capture pdf-selection demo: {reason}");
+            log::error!("{message}");
+            *shot.error.lock().unwrap_or_else(|p| p.into_inner()) = Some(message);
+            self.app.demo_pdf_selection = None;
+            self.shot = None;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         ctx.request_repaint();
-        if !shot.asked && std::time::Instant::now() >= shot.due {
+        let selection_pending = pdf_selection_capture_pending(
+            shot.wait_for_pdf_selection,
+            self.app.demo_pdf_selection,
+            self.app.pdf_preview.as_ref().map(|preview| {
+                preview.texture(0).is_some()
+                    && preview.has_selection()
+                    && preview.selection_visible()
+            }),
+        );
+        if !shot.asked && std::time::Instant::now() >= shot.due && !selection_pending {
             let taken = std::sync::Arc::clone(&shot.image);
             ctx.request_screenshot(move |image| {
                 *taken.lock().unwrap_or_else(|p| p.into_inner()) = Some(image);
@@ -1079,6 +1211,92 @@ mod target_cli_tests {
 #[cfg(all(test, feature = "demo"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn demo_shot_waits_for_pdf_selection_only_on_that_page() {
+        assert!(pdf_selection_demo(Some("pdf-preview,pdf-selection")));
+        assert!(!pdf_selection_demo(Some("pdf-preview")));
+        assert!(!pdf_selection_demo(None));
+    }
+
+    #[test]
+    fn demo_shot_aborts_pdf_selection_wait_on_preview_failure() {
+        use zapfast::pdf_preview::Status;
+
+        let loading = zapfast::pdf_preview::PreviewState::new(
+            std::path::PathBuf::from("demo.pdf"),
+            "chat".into(),
+        );
+        assert_eq!(
+            pdf_selection_abort_reason(
+                true,
+                false,
+                true,
+                Some((
+                    loading.status(),
+                    loading.texture(0).is_some(),
+                    loading.page_error(0),
+                    loading.has_selection() && loading.selection_visible(),
+                )),
+            ),
+            None
+        );
+        assert!(
+            pdf_selection_abort_reason(true, false, false, None).is_some(),
+            "missing preview before screenshot request must abort even after seed consumption"
+        );
+        assert_eq!(
+            pdf_selection_abort_reason(true, true, false, None),
+            None,
+            "closing the preview after the screenshot was requested keeps the pending image"
+        );
+        assert!(
+            pdf_selection_capture_pending(true, None, None),
+            "consumed selection without a preview must not capture the chat"
+        );
+
+        assert_eq!(
+            pdf_selection_abort_reason(true, false, false, Some((Status::Ready, true, None, true)),),
+            None
+        );
+        assert!(!pdf_selection_capture_pending(true, None, Some(true)));
+
+        assert!(
+            pdf_selection_abort_reason(
+                true,
+                false,
+                false,
+                Some((Status::Ready, true, None, false)),
+            )
+            .is_some(),
+            "clearing the selection after seed consumption aborts instead of waiting"
+        );
+        assert_eq!(
+            pdf_selection_abort_reason(true, true, false, Some((Status::Ready, true, None, false)),),
+            None,
+            "clearing the selection after requesting the screenshot preserves it"
+        );
+
+        assert_eq!(
+            pdf_selection_abort_reason(
+                true,
+                false,
+                false,
+                Some((
+                    Status::Ready,
+                    false,
+                    Some("This PDF page could not be rendered."),
+                    false,
+                )),
+            ),
+            Some("This PDF page could not be rendered.")
+        );
+        assert!(
+            pdf_selection_capture_pending(true, None, Some(false)),
+            "a page 0 raster error without a texture must block capture"
+        );
+        assert!(!pdf_selection_capture_pending(false, None, Some(false)));
+    }
 
     #[test]
     fn tour_cli_accepts_manual_and_delayed_starts() {
