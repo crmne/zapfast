@@ -12,6 +12,7 @@ pub mod conversation;
 pub mod dialogs;
 pub(crate) mod focus;
 mod glass;
+pub mod hints;
 pub mod image_editor;
 pub mod image_preview;
 pub mod info;
@@ -55,6 +56,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // Locked, nothing else is drawn: no chat list, no messages, no dialogs,
     // no toasts, and no shortcut reaches them.
     if app.app_lock.is_locked() {
+        if hints::active(ctx) {
+            hints::cancel(ctx);
+        }
         titlebar_strip(app, ui);
         lock::show(app, ui);
         focus_ring(app, ctx);
@@ -101,6 +105,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         update::show(app, ctx);
         toasts(app, ctx);
         focus_ring(app, ctx);
+        hints::paint(ctx, &app.palette);
         announce(app, ctx);
         window_chrome(app, ui);
         return;
@@ -133,6 +138,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     drop_target(app, ctx);
     toasts(app, ctx);
     focus_ring(app, ctx);
+    hints::paint(ctx, &app.palette);
     announce(app, ctx);
     window_chrome(app, ui);
 }
@@ -439,7 +445,8 @@ pub fn focus_ring_id() -> egui::Id {
     egui::Id::unique("focus-ring")
 }
 
-/// Tab shows where focus is; a pointer press hides it again. Widgets scroll
+/// Tab shows where focus is, as does a keyboard hint's click; a pointer
+/// press hides it again. Widgets scroll
 /// themselves into view through `theme::reveal_focus`. In a list that rings
 /// its current item (`list_nav::outline_only`), the keys that move the item
 /// count as keyboard navigation too: the reader may have reached the list by
@@ -479,7 +486,8 @@ fn track_keyboard_focus(ctx: &egui::Context) {
         data.get_temp::<bool>(theme::keyboard_focus_id())
             .unwrap_or(false)
     });
-    if navigated {
+    // A keyboard hint clicks through the pointer, but it was the keyboard.
+    if navigated || hints::clicked_this_pass(ctx) {
         keyboard = true;
     } else if pressed {
         keyboard = false;
