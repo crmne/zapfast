@@ -359,7 +359,6 @@ fn run() -> eframe::Result<()> {
     {
         log::warn!("could not set the Dock icon: {error}");
     }
-    let demo_persistence = demo.then(|| dirs.state.join("window.ron"));
 
     #[allow(unused_mut)]
     let mut app = if demo {
@@ -451,7 +450,7 @@ fn run() -> eframe::Result<()> {
                 )
             });
             zapfast::backdrop::set_window_transparent(transparent);
-            let geometry = if demo_persistence.is_some() {
+            let geometry = if demo {
                 fastframe_shell::window::Geometry::default()
             } else {
                 lease.peek(|app: &app::App| app.settings.window_geometry())
@@ -485,7 +484,7 @@ fn run() -> eframe::Result<()> {
             drop(activation);
             eframe::run_native(
                 "ZapFast",
-                native_options(demo_persistence.clone(), geometry, transparent),
+                native_options(demo, geometry, transparent),
                 Box::new(move |cc| {
                     let mut app = lease.take(&cc.egui_ctx);
                     app.attach(&cc.egui_ctx);
@@ -653,12 +652,11 @@ fn tour_script(name: &str) -> zapfast::demo::tour::Script {
 }
 
 fn native_options(
-    demo_persistence: Option<std::path::PathBuf>,
+    demo: bool,
     geometry: fastframe_shell::window::Geometry,
     transparent: bool,
 ) -> eframe::NativeOptions {
     let default_size = demo_size_arg().unwrap_or([1180.0, 780.0]);
-    let demo = demo_persistence.is_some();
     let viewport = egui::ViewportBuilder::default()
         .with_title(if demo { "ZapFast Demo" } else { "ZapFast" })
         .with_app_id(if demo {
@@ -690,14 +688,14 @@ fn native_options(
         // Windows and Linux: no frame when ZapFast draws its own title bar.
         // Fixed for the window's life; a new choice replaces the window.
         .with_decorations(!fastframe_titlebar::enabled());
+    // ZapFast keeps no eframe storage of its own (the `persistence` feature is
+    // off). eframe loaded the window it had saved at every start, whatever the
+    // settings remembered, so the window opened where a release before 0.20
+    // left it (#874), and egui's memory brought back a zoom that scaled that
+    // geometry a second time. The settings hold the window, in logical pixels,
+    // and the zoom.
     eframe::NativeOptions {
         viewport,
-        persistence_path: demo_persistence,
-        // The settings remember the window (fastframe_shell::window::Geometry),
-        // in logical pixels. eframe's own copy is in points at the zoom of the
-        // time, and opened smaller at every launch with the interface zoomed,
-        // since its zoom comes back only once the window exists.
-        persist_window: false,
         ..Default::default()
     }
 }
@@ -807,13 +805,6 @@ impl eframe::App for Shell {
 
         #[cfg(feature = "demo")]
         self.demo_input(_ctx, _input);
-    }
-
-    /// Does not persist egui interaction state across windows. The zoom and
-    /// the window's geometry live in the settings: egui's memory would bring
-    /// back a zoom that scales the remembered geometry a second time.
-    fn persist_egui_memory(&self) -> bool {
-        false
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -1320,5 +1311,26 @@ mod log_filter_tests {
             log::Level::Warn,
             "arboard::platform::linux"
         ));
+    }
+}
+
+#[cfg(test)]
+mod eframe_storage_tests {
+    /// ZapFast builds no eframe storage, so nothing eframe saved for it is
+    /// read at start (#874) and the window comes from the settings alone.
+    /// eframe's `persistence` feature is what brings `ron` in, through any
+    /// crate that asks for it, so its absence from eframe's own dependencies
+    /// in the lock file is the proof that the feature is off.
+    #[test]
+    fn eframe_keeps_no_storage_of_its_own() {
+        let lock = include_str!("../Cargo.lock");
+        let package = lock
+            .split("[[package]]")
+            .find(|package| package.contains("\nname = \"eframe\"\n"))
+            .expect("eframe is a dependency");
+        assert!(
+            !package.contains("\"ron\""),
+            "eframe has the persistence feature back, and reads the window a release before 0.20 saved (#874)"
+        );
     }
 }
