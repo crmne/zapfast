@@ -1026,7 +1026,7 @@ msgstr "Preencher a janela"
 
 #: src/ui/conversation.rs:11669
 msgid "Cancel selection"
-msgstr "Cancelar seleção"
+msgstr "Cancelar seleção (Esc)"
 
 #: src/ui/conversation.rs:11678 src/ui/new_group.rs:146
 #, rust-format
