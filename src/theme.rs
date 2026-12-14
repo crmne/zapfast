@@ -1095,16 +1095,22 @@ pub fn logo(ui: &egui::Ui, center: egui::Pos2, diameter: f32, disc: Color32, gly
 /// A pill-shaped text button: filled for the primary action, outlined
 /// otherwise. fastframe-ui's button, which the look draws as a pill.
 pub fn pill_button(ui: &mut egui::Ui, palette: &Palette, label: &str, primary: bool) -> Response {
+    pill_button_with_size(ui, palette, label, primary, fastframe_ui::Size::Large)
+}
+
+pub(crate) fn pill_button_with_size(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    label: &str,
+    primary: bool,
+    size: fastframe_ui::Size,
+) -> Response {
     let role = if primary {
         fastframe_ui::ButtonRole::Primary
     } else {
         fastframe_ui::ButtonRole::Normal
     };
-    let response = ui.add(
-        fastframe_ui::Button::new(label)
-            .role(role)
-            .size(fastframe_ui::Size::Large),
-    );
+    let response = ui.add(fastframe_ui::Button::new(label).role(role).size(size));
     reveal_focus(&response);
     focus_outline_on_fill(
         ui,
