@@ -798,6 +798,15 @@ leaving the chat list in place. In a narrow window showing only the list,
 the notice appears below the list header. Retry and update actions stay
 available in the notice.
 
+In an open chat, swiping right with two fingers on a touchpad over the message
+list reveals a circular back indicator along the left edge. Releasing once the
+indicator highlights (or with a quick rightward flick) closes the chat and
+returns to the list; pulling back left before lifting cancels it without
+leaving the chat. Horizontal touchpad scrolling over a multi-card carousel
+still scrolls the carousel instead. On Linux this works on Wayland; X11
+delivers horizontal touchpad scrolling as line-based wheel events, which stay
+excluded so mouse wheels do not close chats.
+
 To message someone without saving their number, open **New chat**, choose
 **Add contact**, enter the number with its country code, leave the name blank,
 and choose **Message**. A leading `+`, spaces, hyphens and brackets are fine;
