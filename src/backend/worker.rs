@@ -11699,15 +11699,24 @@ impl Worker {
             )
         });
         tokio::spawn(async move {
-            let cache_id = card.map_or_else(|| id.clone(), |index| format!("{id}-card-{index}"));
-            let cache_path = media_path(&cache, &chat, &cache_id, &mime, file_name.as_deref());
+            let slot = card.map(|index| format!("card-{index}"));
+            let unnamed = |dir: &Path| {
+                slot_media_path(
+                    dir,
+                    &chat,
+                    &id,
+                    slot.as_deref(),
+                    &mime,
+                    file_name.as_deref(),
+                )
+            };
+            let cache_path = unnamed(&cache);
             let named = file_name
                 .as_deref()
                 .filter(|_| own_folder)
                 .and_then(|name| named_media_path(&dir, &mime, name));
             let keep_others = named.is_some();
-            let path = named
-                .unwrap_or_else(|| media_path(&dir, &chat, &cache_id, &mime, file_name.as_deref()));
+            let path = named.unwrap_or_else(|| unnamed(&dir));
             let result = with_attachment_deadline(deadline, async {
                 match fetch_attachment(
                     &client,
@@ -11839,7 +11848,7 @@ impl Worker {
         let dir = self.dirs.media_cache_dir();
         let commands = self.commands.clone();
         tokio::spawn(async move {
-            let path = media_path(&dir, &chat, &format!("{id}-{suffix}"), &mime, None);
+            let path = derived_media_path(&dir, &chat, &id, suffix, &mime);
             let result = with_attachment_deadline(attachment_deadline(size), async {
                 let error = match download_attachment(
                     &client,
@@ -14029,18 +14038,79 @@ fn named_media_path(dir: &Path, mime: &str, file_name: &str) -> Option<PathBuf> 
     Some(dir.join(format!("{stem}.{extension}")))
 }
 
+/// Where message `id`'s attachment lives in `dir`: a document keeps its name
+/// after a digest that tells it from every other message's file.
 fn media_path(dir: &Path, chat: &str, id: &str, mime: &str, file_name: Option<&str>) -> PathBuf {
+    slot_media_path(dir, chat, id, None, mime, file_name)
+}
+
+/// Where a file derived from message `id` (a motion photo's clip, an audio
+/// sticker's sound, a carousel card's picture) lives in the cache: `slot`
+/// names which one, kept apart from every message's own file.
+fn derived_media_path(dir: &Path, chat: &str, id: &str, slot: &str, mime: &str) -> PathBuf {
+    slot_media_path(dir, chat, id, Some(slot), mime, None)
+}
+
+/// A digest of everything that tells one cached file from another: the
+/// chat, the message id, and the derived file's slot. The id is the
+/// sender's to choose and `sanitize` folds every other character into `_`,
+/// so without it a message sent with another chat's id and document name,
+/// or with an id ending in `-motion`, `_audio` or `-card-0`, was saved over
+/// that file, and the other message opened the sender's bytes.
+fn media_key(chat: &str, id: &str, slot: Option<&str>) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    // Each part is preceded by its length, so no two lists of parts hash
+    // alike; a slot is marked present apart from an empty one.
+    for part in [Some(chat), Some(id), slot] {
+        match part {
+            Some(part) => {
+                hasher.update([1]);
+                hasher.update((part.len() as u64).to_le_bytes());
+                hasher.update(part.as_bytes());
+            }
+            None => hasher.update([0]),
+        }
+    }
+    hasher.finalize()[..MEDIA_KEY_BYTES]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Bytes of the digest a cached file's name carries: 64 bits, so finding
+/// another message's name takes about 2^64 tries.
+const MEDIA_KEY_BYTES: usize = 8;
+
+fn slot_media_path(
+    dir: &Path,
+    chat: &str,
+    id: &str,
+    slot: Option<&str>,
+    mime: &str,
+    file_name: Option<&str>,
+) -> PathBuf {
     let extension = extension_for(mime, file_name);
+    let key = media_key(chat, id, slot);
+    // The key keeps every file its own, so the readable parts before it can
+    // be cut to fit.
+    let room = MAX_STEM_BYTES.saturating_sub(key.len() + 1);
     let stem = match file_name.and_then(|name| Path::new(name).file_stem()?.to_str()) {
         Some(name) => {
-            // A sender's document name can be any length, so only it is cut:
-            // the id stays whole and keeps every message's file its own.
-            let id = sanitize(id);
+            let mut id = sanitize(id);
+            cut_to_bytes(&mut id, room / 2);
             let mut name = sanitize(name);
-            cut_to_bytes(&mut name, MAX_STEM_BYTES.saturating_sub(id.len() + 1));
-            format!("{id}-{name}")
+            cut_to_bytes(&mut name, room.saturating_sub(id.len() + 1));
+            format!("{id}-{key}-{name}")
         }
-        None => format!("{}-{}", sanitize(chat), sanitize(id)),
+        None => {
+            let mut readable = format!("{}-{}", sanitize(chat), sanitize(id));
+            if let Some(slot) = slot {
+                readable = format!("{readable}-{}", sanitize(slot));
+            }
+            cut_to_bytes(&mut readable, room);
+            format!("{readable}-{key}")
+        }
     };
     // The stem contains only ASCII alphanumerics, '_' and '-', and the validated
     // extension only alphanumerics and '-'. The single literal dot cannot create
@@ -17639,22 +17709,67 @@ mod tests {
     #[test]
     fn media_paths_keep_document_names_and_map_mimes() {
         let dir = Path::new("/cache");
+        let chat = "1@s.whatsapp.net";
+        let name = |path: PathBuf| path.file_name().unwrap().to_str().unwrap().to_owned();
+        let key = media_key(chat, "ABC", None);
+        assert_eq!(key.len(), 2 * MEDIA_KEY_BYTES);
         assert_eq!(
-            media_path(dir, "1@s.whatsapp.net", "ABC", "image/jpeg", None),
-            PathBuf::from("/cache/1_s_whatsapp_net-ABC.jpg")
+            name(media_path(dir, chat, "ABC", "image/jpeg", None)),
+            format!("1_s_whatsapp_net-ABC-{key}.jpg")
         );
         assert_eq!(
-            media_path(
+            name(media_path(
                 dir,
-                "1@s.whatsapp.net",
+                chat,
                 "ABC",
                 "application/pdf",
                 Some("tax return.pdf")
-            ),
-            PathBuf::from("/cache/ABC-tax_return.pdf")
+            )),
+            format!("ABC-{key}-tax_return.pdf")
+        );
+        assert_eq!(
+            name(derived_media_path(dir, chat, "ABC", "motion", "video/mp4")),
+            format!(
+                "1_s_whatsapp_net-ABC-motion-{}.mp4",
+                media_key(chat, "ABC", Some("motion"))
+            )
         );
         assert_eq!(extension_for("audio/ogg; codecs=opus", None), "ogg");
         assert_eq!(extension_for("application/x-unknown", None), "x-unknown");
+    }
+
+    /// A sender chooses its message ids, and `sanitize` folds everything but
+    /// letters and digits into `_`: no id, chat or slot it can pick names
+    /// another message's cached file, which the download would replace.
+    #[test]
+    fn a_sender_cannot_name_another_messages_cached_file() {
+        let dir = Path::new("/cache");
+        let group = "120363000000000000@g.us";
+        let peer = "1@s.whatsapp.net";
+        let pdf =
+            |chat: &str, id: &str| media_path(dir, chat, id, "application/pdf", Some("report.pdf"));
+        // The same id and document name, sent in another chat.
+        assert_ne!(pdf(group, "3EB0AA"), pdf(peer, "3EB0AA"));
+        // Ids that `sanitize` makes alike.
+        assert_ne!(pdf(peer, "3EB0-AA"), pdf(peer, "3EB0_AA"));
+        let video = |id: &str| media_path(dir, group, id, "video/mp4", None);
+        let derived = |slot: &str| derived_media_path(dir, group, "3EB0AA", slot, "video/mp4");
+        // A motion photo's clip, an audio sticker's sound or a card's
+        // picture, against a message whose id spells it out.
+        for slot in ["motion", "audio", "card-0"] {
+            for id in [
+                format!("3EB0AA-{slot}"),
+                format!("3EB0AA_{}", slot.replace('-', "_")),
+            ] {
+                assert_ne!(derived(slot), video(&id), "{id}");
+            }
+        }
+        assert_ne!(derived("motion"), video("3EB0AA"));
+        assert_ne!(derived("card-0"), derived("card-1"));
+        // An empty slot is not the message's own file.
+        assert_ne!(derived(""), video("3EB0AA"));
+        // The same message always finds its own file again.
+        assert_eq!(pdf(group, "3EB0AA"), pdf(group, "3EB0AA"));
     }
 
     #[test]
