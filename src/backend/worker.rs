@@ -1409,6 +1409,7 @@ pub async fn run(
         link_previews_unknown,
         link_previews_reading: false,
         preview_fetch: None,
+        preview_clients: Default::default(),
         online_wanted: false,
         online_changed: Instant::now(),
         online_sent: None,
@@ -2033,6 +2034,7 @@ struct Worker {
     link_previews_reading: bool,
     /// The composer's page fetch in flight; a newer request aborts it.
     preview_fetch: Option<tokio::task::JoinHandle<()>>,
+    preview_clients: link_preview::Clients,
     /// The stored phone setting could not be read at startup; it is read
     /// again when needed, and chats stay archived until it is.
     phone_unarchive_unread: bool,
@@ -10953,8 +10955,9 @@ impl Worker {
         }
         let events = self.events.clone();
         let waker = self.waker.clone();
+        let clients = self.preview_clients.clone();
         self.preview_fetch = Some(tokio::spawn(async move {
-            let preview = link_preview::fetch(url.clone()).await;
+            let preview = link_preview::fetch(url.clone(), clients).await;
             let _ = events.send(Event::LinkPreview { url, preview });
             waker.wake();
         }));
@@ -22858,6 +22861,7 @@ mod receipt_tests {
             link_previews_unknown: false,
             link_previews_reading: false,
             preview_fetch: None,
+            preview_clients: Default::default(),
             online_wanted: false,
             online_changed: Instant::now(),
             online_sent: None,
