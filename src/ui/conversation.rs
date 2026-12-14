@@ -2806,6 +2806,9 @@ pub(crate) fn reply_strip_id() -> egui::Id {
 struct View<'a> {
     palette: Palette,
     locale: crate::i18n::Locale,
+    /// The account on screen, for actions the bubble queues: applying
+    /// one after an account switch must not act for the wrong account.
+    account: crate::model::AccountId,
     chat: &'a Chat,
     me: Option<&'a str>,
     auto_download: bool,
@@ -3318,6 +3321,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     let view = View {
         palette,
         locale: app.locale,
+        account: app.account().id.clone(),
         chat,
         me: app.me.as_deref(),
         auto_download: app.account().settings.auto_download,
@@ -5314,6 +5318,7 @@ fn bubble(
     // Greys that read on the panel can vanish on the bubble; use its own.
     let view = &View {
         palette: view.palette.on_bubble(own),
+        account: view.account.clone(),
         ..*view
     };
     let with_avatar = !own && shows_sender_pictures(view.chat);
@@ -6321,6 +6326,7 @@ fn bubble_frame(
     // circles beside your own light Messages bubble (#1386).
     let beside = &View {
         palette: *chat_palette,
+        account: view.account.clone(),
         ..*view
     };
     reaction_affordance(ui, beside, message, &bubble, &tiles, actions);
@@ -7942,6 +7948,7 @@ pub(crate) fn list_menu(
     let view = View {
         palette: app.palette,
         locale: app.locale,
+        account: app.account().id.clone(),
         chat,
         me: app.me.as_deref(),
         auto_download: app.settings.auto_download,
@@ -8658,7 +8665,7 @@ fn inner_entries(view: &View<'_>, message: &Message) -> Vec<InnerEntry> {
                         &[("name", &named)],
                     ),
                     icon: Icon::UserPlus,
-                    action: Some(add_contact_action(&contact, account)),
+                    action: Some(add_contact_action(view, &contact, account)),
                     enabled: true,
                     hint: None,
                 });
@@ -9137,11 +9144,12 @@ fn parse_shared_contact(card: &[String], fallback_name: &str) -> Option<SharedCo
 /// its chat without saving anything, which is not what **Add** promises.
 /// Split where the card's first name ends, so a first name of several
 /// words stays whole.
-fn add_contact_action(contact: &SharedContact, account: &str) -> Action {
+fn add_contact_action(view: &View<'_>, contact: &SharedContact, account: &str) -> Action {
     let phone = format!("+{account}");
     let (first, last) = crate::util::editor_names(&contact.name, contact.first_name.as_deref());
     if first.trim().is_empty() && last.trim().is_empty() {
         Action::OpenNewContactEditor {
+            account: view.account.clone(),
             phone,
             first: contact
                 .first_name
@@ -9198,7 +9206,7 @@ fn shared_contact_buttons(
             )
             .clicked()
         {
-            actions.push(add_contact_action(contact, account));
+            actions.push(add_contact_action(view, contact, account));
         }
     });
 }
@@ -13689,41 +13697,47 @@ END:VCARD"
     /// instead of opening its chat without saving anything.
     #[test]
     fn an_unnamed_shared_contact_opens_the_name_editor() {
-        let contact = |name: &str, first_name: Option<&str>| SharedContact {
-            name: name.into(),
-            number: "+15550105678".into(),
-            account: Some("15550105678".into()),
-            first_name: first_name.map(str::to_owned),
-        };
-        assert!(
-            matches!(
-                add_contact_action(&contact("Bob Smith", None), "15550105678"),
-                Action::NewContact {
-                    ref first,
-                    ref last,
-                    ..
-                } if first == "Bob Smith" && last.is_empty()
-            ),
-            "a named contact still saves directly"
-        );
-        assert!(
-            matches!(
-                add_contact_action(&contact("", None), "15550105678"),
-                Action::OpenNewContactEditor {
-                    ref phone,
-                    ref first,
-                    ref last,
-                } if phone == "+15550105678" && first.is_empty() && last.is_empty()
-            ),
-            "an unnamed contact opens the editor with its number"
-        );
-        assert!(
-            matches!(
-                add_contact_action(&contact("", Some("Bob")), "15550105678"),
-                Action::OpenNewContactEditor { ref first, .. } if first == "Bob"
-            ),
-            "a first name from the card's N property prefills the editor"
-        );
+        with_still_view(|view| {
+            let contact = |name: &str, first_name: Option<&str>| SharedContact {
+                name: name.into(),
+                number: "+15550105678".into(),
+                account: Some("15550105678".into()),
+                first_name: first_name.map(str::to_owned),
+            };
+            assert!(
+                matches!(
+                    add_contact_action(view, &contact("Bob Smith", None), "15550105678"),
+                    Action::NewContact {
+                        ref first,
+                        ref last,
+                        ..
+                    } if first == "Bob Smith" && last.is_empty()
+                ),
+                "a named contact still saves directly"
+            );
+            assert!(
+                matches!(
+                    add_contact_action(view, &contact("", None), "15550105678"),
+                    Action::OpenNewContactEditor {
+                        ref account,
+                        ref phone,
+                        ref first,
+                        ref last,
+                    } if account == &view.account
+                        && phone == "+15550105678"
+                        && first.is_empty()
+                        && last.is_empty()
+                ),
+                "an unnamed contact opens its own account's editor with its number"
+            );
+            assert!(
+                matches!(
+                    add_contact_action(view, &contact("", Some("Bob")), "15550105678"),
+                    Action::OpenNewContactEditor { ref first, .. } if first == "Bob"
+                ),
+                "a first name from the card's N property prefills the editor"
+            );
+        });
     }
 
     /// Every person a shared-contacts card names is reachable from the
@@ -15069,6 +15083,7 @@ END:VCARD"
         let view = View {
             palette: Palette::dark(),
             locale: app.locale,
+            account: app.account().id.clone(),
             chat: &chat,
             me: None,
             auto_download: app.settings.auto_download,

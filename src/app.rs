@@ -10224,12 +10224,26 @@ impl App {
                     to_phone: self.account().settings.save_contacts_to_phone,
                 });
             }
-            Action::OpenNewContactEditor { phone, first, last } => {
+            Action::OpenNewContactEditor {
+                account,
+                phone,
+                first,
+                last,
+            } => {
+                // The editor's drafts and its submit act on the account
+                // on screen: an account switch queued earlier in this
+                // frame applies first, and must not inherit this card's
+                // number or save-to-phone setting.
+                if self.account().id != account {
+                    return;
+                }
                 self.new_contact_to_phone = self.account().settings.save_contacts_to_phone;
                 self.new_contact_phone = phone;
                 self.new_contact_name = first;
                 self.new_contact_last = last;
-                self.new_contact_pending = false;
+                // A lookup already running keeps its pending flag and
+                // request id: submission stays disabled until it
+                // settles, and its failure is still reported.
                 self.contact_edit = None;
                 self.group_name_edit = None;
                 self.group_description_edit = None;
@@ -26613,23 +26627,32 @@ mod tests {
     }
 
     /// Opening the contact editor from a card fills in the number and
-    /// any name already known, ready to save or just to message.
+    /// any name already known, ready to save or just to message. It
+    /// opens only for the account whose card queued it, and a lookup
+    /// already running stays pending until it settles.
     #[test]
     fn opening_the_contact_editor_prefills_the_number() {
         let mut app = app();
         let ctx = egui::Context::default();
-        app.apply(
-            Action::OpenNewContactEditor {
-                phone: "+15550002222".into(),
-                first: "Bob".into(),
-                last: String::new(),
-            },
-            &ctx,
-        );
+        let open = |account: crate::model::AccountId| Action::OpenNewContactEditor {
+            account,
+            phone: "+15550002222".into(),
+            first: "Bob".into(),
+            last: String::new(),
+        };
+        app.new_contact_pending = true;
+        app.apply(open(crate::model::AccountId("other".into())), &ctx);
+        assert_eq!(app.dialog, None, "another account's card opens nothing");
+        assert!(app.new_contact_pending, "the running lookup stays pending");
+        app.apply(open(app.account().id.clone()), &ctx);
         assert_eq!(app.dialog, Some(Dialog::NewContact));
         assert_eq!(app.new_contact_phone, "+15550002222");
         assert_eq!(app.new_contact_name, "Bob");
         assert_eq!(app.new_contact_last, "");
+        assert!(
+            app.new_contact_pending,
+            "still pending until the earlier lookup settles"
+        );
     }
 
     /// A queued avatar fetch asks the named account's backend once per
