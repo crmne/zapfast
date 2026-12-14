@@ -3465,6 +3465,14 @@ pub enum Action {
         last: String,
         to_phone: Option<bool>,
     },
+    /// Opens the new-contact editor with this number (and any name
+    /// already known) filled in, for a contact that has no name to
+    /// save yet.
+    OpenNewContactEditor {
+        phone: String,
+        first: String,
+        last: String,
+    },
     /// Searches GIFs or lists trending results for an empty query.
     SearchGifs(String),
     MoreGifs,

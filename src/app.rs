@@ -10224,6 +10224,17 @@ impl App {
                     to_phone: self.account().settings.save_contacts_to_phone,
                 });
             }
+            Action::OpenNewContactEditor { phone, first, last } => {
+                self.new_contact_to_phone = self.account().settings.save_contacts_to_phone;
+                self.new_contact_phone = phone;
+                self.new_contact_name = first;
+                self.new_contact_last = last;
+                self.new_contact_pending = false;
+                self.contact_edit = None;
+                self.group_name_edit = None;
+                self.group_description_edit = None;
+                self.dialog = Some(Dialog::NewContact);
+            }
             Action::NewContact {
                 phone,
                 first,
@@ -26599,6 +26610,26 @@ mod tests {
         );
         assert!(!old, "the old picture is gone, so the new file is read");
         assert_eq!(app.avatars.get(group), Some(&Some(path)));
+    }
+
+    /// Opening the contact editor from a card fills in the number and
+    /// any name already known, ready to save or just to message.
+    #[test]
+    fn opening_the_contact_editor_prefills_the_number() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.apply(
+            Action::OpenNewContactEditor {
+                phone: "+15550002222".into(),
+                first: "Bob".into(),
+                last: String::new(),
+            },
+            &ctx,
+        );
+        assert_eq!(app.dialog, Some(Dialog::NewContact));
+        assert_eq!(app.new_contact_phone, "+15550002222");
+        assert_eq!(app.new_contact_name, "Bob");
+        assert_eq!(app.new_contact_last, "");
     }
 
     /// A queued avatar fetch asks the named account's backend once per
