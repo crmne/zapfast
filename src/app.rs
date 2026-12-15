@@ -12812,8 +12812,10 @@ impl App {
         crate::ui::overlay::settle(self, ctx);
         // The old colours, if a change is being revealed, go over everything.
         self.theme_transition.paint(ctx);
-        // Release the image caches of everything that scrolled away.
+        // Release the image caches of everything that scrolled away, and the
+        // frames of animations that stopped.
         crate::image_cache::sweep(ctx);
+        crate::animation::sweep(ctx);
         // Only fading info toasts animate. Errors wait for the reader.
         if self
             .toasts
