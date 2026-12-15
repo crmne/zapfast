@@ -894,6 +894,7 @@ mod tests {
         );
         // Words that overlap are one match.
         assert_eq!(found("ana banana", "ban nana"), ["banana"]);
+        assert_eq!(found("The engine", "engine ENGINE"), ["engine"]);
         // Behind an ellipsis, each range still covers its word.
         let line = "We talked for a very long time about everything before the engine failed";
         assert_eq!(found(line, "failed engine"), ["engine", "failed"]);
