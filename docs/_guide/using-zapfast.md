@@ -321,11 +321,13 @@ instead. The files you select there go as documents with their own name and
 bytes, pictures included, and show as files in the review area until you send
 them.
 
-Videos go as playable video messages only when they are MP4. WhatsApp does
-not deliver a video message in another format, and ZapFast does not convert
-videos, so a QuickTime `.mov`, WebM, MKV, or AVI file goes as a document
-instead and arrives as the original file. Audio works the same way: MP3, M4A,
-AAC, AMR, and OGG go as audio messages, other formats as documents.
+Videos go as playable video messages as MP4. WhatsApp does not deliver a video
+message in another format, so when `ffmpeg` is installed with an H.264 encoder,
+QuickTime `.mov`, M4V, 3GP, WebM, MKV, AVI, and WMV files are converted to MP4
+before sending. When `ffmpeg` is not installed or conversion fails, they go as
+documents instead and arrive as the original file. Choosing **Send as
+document** always sends the original file unchanged. Audio works as before:
+MP3, M4A, AAC, AMR, and OGG go as audio messages, other formats as documents.
 
 Staged attachments stay with their chat, along with their caption and reply,
 when you switch chats or accounts, and come back when you return. Unlike text

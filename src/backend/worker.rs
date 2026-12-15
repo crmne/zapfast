@@ -67,6 +67,7 @@ mod star_recovery;
 mod statuses;
 mod sticker_pace;
 mod stickers;
+mod video_convert;
 #[cfg(test)]
 mod write_batching;
 
@@ -13065,15 +13066,45 @@ impl Worker {
 
             tokio::spawn(async move {
                 let outcome = async {
-                    let bytes = tokio::fs::read(&path)
-                        .await
-                        .map_err(|error| format!("{}: {error}", path.display()))?;
                     let mime = mime_guess2::from_path(&path)
                         .first_or_octet_stream()
                         .to_string();
                     let file_name = path
                         .file_name()
                         .map(|name| name.to_string_lossy().into_owned());
+                    let converted = if !documents
+                        && let Some(demuxer) = video_convert::demuxer_for(&path, &mime)
+                    {
+                        let source = path.clone();
+                        let gate = uploading.gate.clone();
+                        match tokio::task::spawn_blocking(move || {
+                            video_convert::convert_to_mp4(&source, demuxer, &gate)
+                        })
+                        .await
+                        {
+                            Ok(video_convert::Outcome::Converted(mp4)) => Some(mp4),
+                            Ok(video_convert::Outcome::Cancelled) => {
+                                return Err(UPLOAD_CANCELLED.to_owned());
+                            }
+                            Ok(video_convert::Outcome::Fallback) | Err(_) => None,
+                        }
+                    } else {
+                        None
+                    };
+                    let (bytes, mime, file_name) = match converted {
+                        Some(mp4) => (
+                            mp4,
+                            "video/mp4".to_owned(),
+                            video_convert::mp4_file_name(file_name.as_deref()),
+                        ),
+                        None => (
+                            tokio::fs::read(&path)
+                                .await
+                                .map_err(|error| format!("{}: {error}", path.display()))?,
+                            mime,
+                            file_name,
+                        ),
+                    };
                     let mut prepared = if documents {
                         prepare_document(
                             &client,
@@ -15277,8 +15308,10 @@ fn whatsapp_audio_mime(mime: &str) -> Option<&'static str> {
 /// Whether an attached video goes as a video message. Phones play only MP4
 /// inline, and WhatsApp drops a video message in another container (a
 /// QuickTime `.mov`, WebM, MKV, AVI) without telling either side, so the
-/// recipient gets nothing (#553). Those go as documents and arrive as the
-/// original file; ZapFast does not transcode.
+/// recipient gets nothing (#553). When `ffmpeg` is available on `PATH`,
+/// `video_convert` transcodes those containers to MP4 before calling
+/// `prepare_media`; otherwise they fall through here as documents and arrive as
+/// the original file.
 fn whatsapp_video_mime(mime: &str) -> bool {
     mime == "video/mp4"
 }
