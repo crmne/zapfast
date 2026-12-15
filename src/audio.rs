@@ -123,6 +123,12 @@ pub struct Player {
     bars: HashMap<String, Vec<u8>>,
     /// Message whose clip just played to its end, waiting to be taken.
     finished: Option<String>,
+    /// Where clips let go part way through stopped (position, length), so
+    /// starting another voice message does not send this one back to the
+    /// start. Kept until the chat changes (`keep_held_for`).
+    held: HashMap<String, (Duration, Duration)>,
+    /// The chat the held positions belong to.
+    held_scope: Option<String>,
 }
 
 struct Loaded {
@@ -174,6 +180,39 @@ impl Player {
             stretching: None,
             bars: HashMap::new(),
             finished: None,
+            held: HashMap::new(),
+            held_scope: None,
+        }
+    }
+
+    /// Forgets held positions once the reader is in another chat (or none).
+    pub fn keep_held_for(&mut self, scope: Option<&str>) {
+        if self.held_scope.as_deref() != scope {
+            self.held.clear();
+            self.held_scope = scope.map(str::to_owned);
+        }
+    }
+
+    /// Forgets every held position.
+    pub fn forget_held(&mut self) {
+        self.held.clear();
+    }
+
+    /// Remembers where the loaded clip stands before it is let go, unless it
+    /// has not started or played to its end.
+    fn hold_loaded(&mut self) {
+        let Some(loaded) = self.loaded.as_ref().filter(|loaded| !loaded.done) else {
+            return;
+        };
+        let total = clip_length(loaded.samples.len());
+        let position = self
+            .output
+            .as_ref()
+            .map(|(_, sink)| loaded.base + sink.get_pos().mul_f32(loaded.factor))
+            .unwrap_or(loaded.base)
+            .min(total);
+        if position > Duration::ZERO && position < total {
+            self.held.insert(loaded.message.clone(), (position, total));
         }
     }
 
@@ -327,7 +366,18 @@ impl Player {
                 self.output = None;
                 Ok(())
             }
-            _ => self.load(message, path, 0.0),
+            _ => {
+                // A clip stopped part way resumes where it was.
+                let start = self
+                    .held
+                    .get(message)
+                    .filter(|(_, total)| *total > Duration::ZERO)
+                    .map(|(position, total)| {
+                        (position.as_secs_f64() / total.as_secs_f64()).clamp(0.0, 1.0) as f32
+                    })
+                    .unwrap_or(0.0);
+                self.load(message, path, start)
+            }
         }
     }
 
@@ -339,8 +389,10 @@ impl Player {
         }
     }
 
-    /// Clears the loaded clip and releases the output device.
+    /// Clears the loaded clip and releases the output device. Where it
+    /// stood is held, for the same chat to resume it.
     pub fn stop(&mut self) {
+        self.hold_loaded();
         self.output = None;
         self.loaded = None;
         self.decoding = None;
@@ -432,7 +484,14 @@ impl Player {
                     total,
                 }
             }
-            _ => Status::IDLE,
+            _ => match self.held.get(message) {
+                Some(&(position, total)) => Status {
+                    state: State::Paused,
+                    position,
+                    total,
+                },
+                None => Status::IDLE,
+            },
         }
     }
 
@@ -538,6 +597,7 @@ impl Player {
 
     fn load(&mut self, message: &str, path: &Path, start: f32) -> Result<(), String> {
         self.stop();
+        self.held.remove(message);
         let slot: Decoded = Default::default();
         let path = path.to_owned();
         let waker = self.waker.clone();
@@ -1040,6 +1100,40 @@ pub fn recording_path(dir: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Starting another voice message keeps the paused one's place, and it
+    /// resumes from there, until the reader leaves the chat.
+    #[test]
+    fn a_voice_message_left_part_way_keeps_its_place_in_the_chat() {
+        let mut player = Player::new(Waker::default());
+        player.keep_held_for(Some("chat"));
+        player.hold_paused("first");
+        // Playing the second one lets the first go (it decodes first).
+        player
+            .toggle("second", Path::new("/missing/second.ogg"))
+            .unwrap();
+        let first = player.status("first");
+        assert_eq!(first.state, State::Paused);
+        assert_eq!(first.position, Duration::from_secs(1));
+        assert_eq!(first.total, clip_length(48_000 * 4));
+        // Back on the first: it decodes to start where it stopped.
+        player
+            .toggle("first", Path::new("/missing/first.ogg"))
+            .unwrap();
+        let decoding = player.decoding.as_ref().expect("decoding");
+        assert_eq!(decoding.message, "first");
+        assert!((decoding.start - 0.25).abs() < 1e-3);
+        assert!(!player.held.contains_key("first"));
+
+        // Another chat forgets the place.
+        player.hold_paused("first");
+        player.stop();
+        assert_eq!(player.status("first").state, State::Paused);
+        player.keep_held_for(Some("chat"));
+        assert_eq!(player.status("first").state, State::Paused);
+        player.keep_held_for(Some("other"));
+        assert_eq!(player.status("first").state, State::Idle);
+    }
 
     #[test]
     fn a_low_rate_file_is_bounded_by_its_time_not_its_samples() {

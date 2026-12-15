@@ -12513,16 +12513,31 @@ fn voice_player(
                 // transcript with it.
                 ui.set_width(wave_width.max(0.0));
                 ui.spacing_mut().item_spacing.y = 2.0;
+                // Dragging scrubs, as on the phone: the waveform takes the
+                // drag, so it no longer falls through to selecting messages.
                 let (rect, response) =
-                    ui.allocate_exact_size(vec2(wave_width, bar_height), Sense::click());
+                    ui.allocate_exact_size(vec2(wave_width, bar_height), Sense::click_and_drag());
                 wave_middle = Some(rect.center().y);
                 let pitch = 3.0;
                 let count = (rect.width() / pitch).floor() as usize;
-                let fraction = if status.total > Duration::ZERO {
+                let at_pointer = |x: f32| {
+                    if rect.width() > 0.0 {
+                        ((x - rect.left()) / rect.width()).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    }
+                };
+                // Where a drag holds the knob, shown before the seek lands.
+                let scrubbing = (media.path.is_some()
+                    && (response.dragged() || response.drag_stopped()))
+                .then(|| response.interact_pointer_pos())
+                .flatten()
+                .map(|pointer| at_pointer(pointer.x));
+                let fraction = scrubbing.unwrap_or(if status.total > Duration::ZERO {
                     status.position.as_secs_f32() / status.total.as_secs_f32()
                 } else {
                     0.0
-                };
+                });
                 let played_until = rect.left() + fraction * rect.width();
                 let quiet = palette.secondary.gamma_multiply(0.7);
                 let kind = if voice_note {
@@ -12548,7 +12563,9 @@ fn voice_player(
                         let level = f32::from(bars[index * bars.len() / count]) / 100.0;
                         let height = (2.0 + level * (bar_height - 4.0)).max(2.0);
                         let x = rect.left() + index as f32 * pitch + 1.0;
-                        let colour = if status.state != State::Idle && x <= played_until {
+                        let colour = if (status.state != State::Idle || scrubbing.is_some())
+                            && x <= played_until
+                        {
                             palette.accent
                         } else {
                             quiet
@@ -12563,7 +12580,9 @@ fn voice_player(
                         );
                     }
                 }
-                if (!voice_note || matches!(status.state, State::Playing | State::Paused))
+                if (!voice_note
+                    || scrubbing.is_some()
+                    || matches!(status.state, State::Playing | State::Paused))
                     && rect.width() >= 10.0
                 {
                     let knob = played_until.clamp(rect.left() + 5.0, rect.right() - 5.0);
@@ -12576,14 +12595,17 @@ fn voice_player(
                 if let Some(path) = &media.path {
                     controls = controls.union(rect);
                     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if response.clicked()
-                        && let Some(pointer) = response.interact_pointer_pos()
-                    {
-                        let fraction = if rect.width() > 0.0 {
-                            ((pointer.x - rect.left()) / rect.width()).clamp(0.0, 1.0)
-                        } else {
-                            0.0
-                        };
+                    // A click seeks at once; a drag seeks where it is let go.
+                    let seek = if response.clicked() {
+                        response
+                            .interact_pointer_pos()
+                            .map(|pointer| at_pointer(pointer.x))
+                    } else if response.drag_stopped() {
+                        scrubbing
+                    } else {
+                        None
+                    };
+                    if let Some(fraction) = seek {
                         actions.push(Action::SeekVoice {
                             message: message.id.clone(),
                             path: path.clone(),
@@ -12591,17 +12613,29 @@ fn voice_player(
                         });
                     }
                 }
-                // Show playback position while active, otherwise total duration.
-                let shown = match status.state {
-                    State::Playing | State::Paused => {
-                        crate::util::duration(status.position.as_secs() as u32)
+                // Show playback position while active (or where a drag holds
+                // it), otherwise total duration.
+                let length = if status.total > Duration::ZERO {
+                    Some(status.total.as_secs_f32())
+                } else {
+                    seconds.map(|seconds| seconds as f32)
+                };
+                let shown = match (scrubbing, length) {
+                    (Some(fraction), Some(length)) => {
+                        crate::util::duration((fraction * length) as u32)
                     }
-                    _ => seconds
-                        .or_else(|| {
-                            (status.total > Duration::ZERO).then_some(status.total.as_secs() as u32)
-                        })
-                        .map(crate::util::duration)
-                        .unwrap_or_else(|| crate::util::bytes(media.size)),
+                    _ => match status.state {
+                        State::Playing | State::Paused => {
+                            crate::util::duration(status.position.as_secs() as u32)
+                        }
+                        _ => seconds
+                            .or_else(|| {
+                                (status.total > Duration::ZERO)
+                                    .then_some(status.total.as_secs() as u32)
+                            })
+                            .map(crate::util::duration)
+                            .unwrap_or_else(|| crate::util::bytes(media.size)),
+                    },
                 };
                 let (text, font) = match &media.state {
                     MediaState::Failed(error) => (

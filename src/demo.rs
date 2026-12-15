@@ -19141,6 +19141,47 @@ mod tests {
         assert_eq!(selected(&app), ["ada-doc", "ada-voice"]);
     }
 
+    /// Dragging along a voice message's waveform scrubs it, as on the phone,
+    /// rather than sweeping messages into a selection.
+    #[test]
+    fn dragging_a_voice_waveform_scrubs_instead_of_selecting() {
+        let mut app = app();
+        apply_flags(&mut app, Some("voice"));
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        for _ in 0..3 {
+            render(&mut app, &ctx);
+        }
+        let chat = sample_ids()[0].to_owned();
+        let id = crate::ui::conversation::bubble_id(&chat, "ada-voice").with("voice-waveform");
+        let wave = ctx
+            .data(|data| data.get_temp::<egui::Rect>(id))
+            .expect("the voice message is on screen");
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let from = egui::pos2(wave.left() + wave.width() * 0.2, wave.center().y);
+        let to = egui::pos2(wave.left() + wave.width() * 0.7, wave.center().y);
+        frame_with(&mut app, &ctx, vec![egui::Event::PointerMoved(from)]);
+        frame_with(&mut app, &ctx, vec![button(from, true)]);
+        for step in 1..=5 {
+            let pos = from.lerp(to, step as f32 / 5.0);
+            frame_with(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+            assert!(app.sweep.is_none(), "the drag sweeps no messages");
+        }
+        frame_with(&mut app, &ctx, vec![button(to, false)]);
+        render(&mut app, &ctx);
+        assert!(app.selection.is_none(), "scrubbing selects nothing");
+        assert_ne!(
+            app.player.status("ada-voice").state,
+            crate::audio::State::Idle,
+            "letting go seeks there"
+        );
+    }
+
     /// #1054: while selecting, a voice message's play button and waveform
     /// keep their clicks, so one can be heard without losing the selection,
     /// and the rest of its row still picks it.
@@ -19191,6 +19232,7 @@ mod tests {
         );
         assert_eq!(selected(&app), ["ada-doc"], "playing selects nothing");
         app.player.stop();
+        app.player.forget_held();
         click(&mut app, rect("ada-voice", "voice-waveform").center());
         assert_ne!(
             app.player.status("ada-voice").state,
