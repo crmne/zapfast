@@ -8315,13 +8315,31 @@ fn context_menu(
     } else {
         Vec::new()
     };
+    // Where the rows below the section start, set below and stored at the
+    // end of this menu so the next pass can reserve their height.
+    let mut below_top = None;
     if !entries.is_empty() {
         widgets::menu_separator(ui, &palette);
         // A card naming many people adds a row per action above: bound
         // the section and scroll it, so every row stays reachable by
-        // keyboard focus instead of clipping past the popup's edge.
+        // keyboard focus instead of clipping past the popup's edge. The
+        // bound leaves room for the rows below the section too, which sit
+        // outside any scroll area: on a short window a full 300 points
+        // here would push them off the bottom. Their height comes from
+        // the last pass (a generous allowance on the first), the rows
+        // above are measured from the popup's top as they are drawn.
+        // The reserved height includes both frame margins: the rows
+        // above are measured from inside the top one.
+        let frame = widgets::menu_frame(&palette).inner_margin;
+        let below = ui
+            .ctx()
+            .data(|data| data.get_temp::<f32>(menu_below_height_id(ui.layer_id().id)))
+            .unwrap_or(320.0)
+            + (frame.top + frame.bottom) as f32;
+        let above = ui.cursor().top() - ui.min_rect().top();
+        let max_height = inner_entries_max_height(ui.ctx().content_rect().height(), above, below);
         egui::ScrollArea::vertical()
-            .max_height(300.0)
+            .max_height(max_height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 for entry in entries {
@@ -8358,6 +8376,9 @@ fn context_menu(
                     }
                 }
             });
+        // The separator under the section counts as part of the rows
+        // below it, so their measured height includes it.
+        below_top = Some(ui.cursor().top());
         widgets::menu_separator(ui, &palette);
     }
     let context_link = ui
@@ -8554,6 +8575,14 @@ fn context_menu(
     ) {
         actions.push(Action::CopyText(message.id.clone()));
     }
+    if let Some(top) = below_top {
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(
+                menu_below_height_id(ui.layer_id().id),
+                ui.cursor().top() - top,
+            );
+        });
+    }
 }
 
 /// One menu entry for something inside a message: a link, a poll option or
@@ -8722,6 +8751,21 @@ fn inner_entries(view: &View<'_>, message: &Message) -> Vec<InnerEntry> {
 /// Where a message menu's popup records whether the keys opened it.
 fn keys_menu_id(popup: egui::Id) -> egui::Id {
     popup.with("opened-by-keys")
+}
+
+/// Where a message menu's popup records how tall the rows below its
+/// inner-entries section were on the last pass, so the section can leave
+/// them room on a short window.
+fn menu_below_height_id(popup: egui::Id) -> egui::Id {
+    popup.with("menu-below-height")
+}
+
+/// The most height the keys menu's inner-entries section may take: 300
+/// points in a tall window, less when the rows above it (measured this
+/// pass) and below it (measured last pass, frame margin included) would
+/// otherwise push the bottom rows off the bottom of a short window.
+fn inner_entries_max_height(screen_height: f32, above: f32, below: f32) -> f32 {
+    (screen_height - above - below).clamp(24.0, 300.0)
 }
 
 /// Where a message menu's popup records the link that was right-clicked.
@@ -13793,6 +13837,17 @@ END:VCARD"
                     .any(|entry| matches!(entry.action, Some(Action::NewContact { .. })))
             );
         });
+    }
+
+    #[test]
+    fn inner_entries_section_height_leaves_room_for_the_rows_around_it() {
+        // A tall window keeps the 300-point cap.
+        assert_eq!(inner_entries_max_height(780.0, 190.0, 170.0), 300.0);
+        // A short one shrinks the section by what the rows above and
+        // below it take, so the bottom rows stay on screen.
+        assert_eq!(inner_entries_max_height(560.0, 190.0, 170.0), 200.0);
+        // The floor keeps the section usable when nothing fits.
+        assert_eq!(inner_entries_max_height(300.0, 190.0, 170.0), 24.0);
     }
 
     #[test]
