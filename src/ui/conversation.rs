@@ -12056,8 +12056,13 @@ pub(crate) fn video_controls(
             );
         }
         ui.painter().circle_filled(knob, 4.5, Color32::WHITE);
+        let volume_label = crate::i18n::gettext(controls.locale, "Volume");
         vol_response.widget_info(|| {
-            egui::WidgetInfo::slider(true, f64::from((displayed_vol * 100.0).round()), "%")
+            egui::WidgetInfo::slider(
+                true,
+                f64::from((displayed_vol * 100.0).round()),
+                volume_label.as_ref(),
+            )
         });
         let slider_focused = sound_response.has_focus() || vol_response.has_focus();
         let adjust =
