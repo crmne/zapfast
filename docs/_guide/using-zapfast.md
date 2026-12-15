@@ -840,7 +840,9 @@ messages stored on this computer; and finds contacts without an existing chat.
 Names match as they do in **New chat**: each word you type can start a word of
 the name, in order, so `will shak` finds William Shakespeare. Case and accents
 do not matter, in names or in messages: `angela` finds Ângela, `aydin` finds
-Aydın, and `voce` finds a message saying "Você". Use `↑`/`↓` to select a matching chat and Enter to open it ready for typing.
+Aydın, and `voce` finds a message saying "Você". A message matches when it
+has every word you type, in any order: `marco boleto` finds "Boleto de março".
+Use `↑`/`↓` to select a matching chat and Enter to open it ready for typing.
 Click a message result to jump to it, or a contact to start a chat. Use
 `Alt+↑/↓`, or `Ctrl+Shift+[` and `Ctrl+Shift+]` as in WhatsApp, to switch chats
 without leaving the composer (Command instead of Ctrl on macOS), and
@@ -948,8 +950,8 @@ Messages older than the archiving, duplicate deliveries, and history replay
 leave archived chats in place.
 
 The search icon in a chat's header (`Ctrl+F`) opens a pane listing that
-chat's matches, newest first, ignoring case and accents as the search bar
-does. Its calendar narrows them to one day.
+chat's matches, newest first, by the same rules as the search bar. Its
+calendar narrows them to one day.
 
 Click the chat header, or choose **Info** in its menu, to open the info panel
 beside the chat. It shows the picture, the number or the members, and the
