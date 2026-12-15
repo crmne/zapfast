@@ -547,7 +547,7 @@ pub struct App {
     /// What each profile picture file held when egui last read it, so a
     /// lookup that answers with the same picture keeps it on screen rather
     /// than reading it afresh, which flashed it whenever a chat opened.
-    picture_digests: HashMap<PathBuf, u64>,
+    picture_digests: HashMap<PathBuf, PictureStamp>,
     /// When remembered profile pictures were last checked against the disk.
     pictures_checked: Instant,
     pub composer: String,
@@ -11740,6 +11740,12 @@ impl App {
         for uri in std::mem::take(&mut self.stale_images) {
             crate::image_cache::forget(ctx, &uri);
         }
+        // A picture that failed to load is read afresh once its file is
+        // back or rewritten, whichever event (or none) brought it.
+        for path in crate::ui::widgets::failed_pictures_back(ctx) {
+            self.picture_digests.remove(&path);
+            crate::image_cache::forget(ctx, &crate::util::image_uri(&path));
+        }
         self.tick(ctx);
         self.tick_audio(ctx);
         self.tick_video(ctx);
@@ -11759,8 +11765,24 @@ impl App {
     /// Whether the picture file at `path` holds something other than what
     /// egui last read from it, remembering what it holds now. A file that
     /// cannot be read counts as changed.
+    ///
+    /// A file with the size and time it had when last read is taken as
+    /// unchanged without reading it again, so the usual answer (a chat
+    /// opened, its picture still fresh on disk) costs this thread a look at
+    /// the file's metadata, not a read. Only a file a lookup rewrote is read
+    /// and compared.
     fn picture_changed(&mut self, path: &std::path::Path) -> bool {
         use std::hash::{Hash, Hasher};
+        let Ok(metadata) = std::fs::metadata(path) else {
+            self.picture_digests.remove(path);
+            return true;
+        };
+        let len = metadata.len();
+        let modified = metadata.modified().ok();
+        let known = self.picture_digests.get(path).copied();
+        if known.is_some_and(|known| known.len == len && known.modified == modified) {
+            return false;
+        }
         let Ok(bytes) = std::fs::read(path) else {
             self.picture_digests.remove(path);
             return true;
@@ -11768,7 +11790,15 @@ impl App {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         bytes.hash(&mut hasher);
         let digest = hasher.finish();
-        self.picture_digests.insert(path.to_path_buf(), digest) != Some(digest)
+        self.picture_digests.insert(
+            path.to_path_buf(),
+            PictureStamp {
+                digest,
+                len,
+                modified,
+            },
+        );
+        known.is_none_or(|known| known.digest != digest)
     }
 
     fn forget_vanished_pictures(&mut self, now: Instant) {
@@ -14024,6 +14054,15 @@ fn composer_format_spans(
         from += line.len() + 1;
     }
     spans
+}
+
+/// What a profile picture file held when egui last read it, and the size
+/// and time it had then, which say whether it needs reading again.
+#[derive(Clone, Copy)]
+struct PictureStamp {
+    digest: u64,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
 }
 
 #[cfg(test)]
@@ -26724,7 +26763,10 @@ mod tests {
         };
         assert!(arrives(b"picture"), "a first picture is read");
         assert!(!arrives(b"picture"), "the same picture stays loaded");
-        assert!(arrives(b"another"), "a changed picture is read afresh");
+        assert!(
+            arrives(b"another picture"),
+            "a changed picture is read afresh"
+        );
         std::fs::remove_file(&path).unwrap();
         assert!(
             app.picture_changed(&path),

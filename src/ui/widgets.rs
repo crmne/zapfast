@@ -434,11 +434,15 @@ pub fn paint_avatar(
             }
             // The file may be gone from the cache folder: wake once the app
             // next checks pictures against the disk, so it fetches it again.
-            // A file that is there but unreadable has nothing to wait for.
-            Err(_) if !picture.is_file() => {
-                ui.ctx().request_repaint_after(crate::app::PICTURE_CHECK);
+            // A file that is there but unreadable has nothing to wait for
+            // until it changes. Either way egui keeps the failure, so it is
+            // noted for the app to forget once the file is back or rewritten.
+            Err(_) => {
+                note_failed_picture(ui.ctx(), picture);
+                if !picture.is_file() {
+                    ui.ctx().request_repaint_after(crate::app::PICTURE_CHECK);
+                }
             }
-            Err(_) => {}
         }
     }
     if !painted {
@@ -459,6 +463,57 @@ pub fn paint_avatar(
             }
         }
     }
+}
+
+/// Pictures whose load failed, with the time their file had then (none
+/// while it was missing).
+#[derive(Clone, Default)]
+struct FailedPictures(std::collections::HashMap<std::path::PathBuf, Option<std::time::SystemTime>>);
+
+fn failed_pictures_id() -> egui::Id {
+    egui::Id::unique("failed-pictures")
+}
+
+fn modified(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+}
+
+/// Notes that `picture` failed to load, unless it already is.
+fn note_failed_picture(ctx: &egui::Context, picture: &Path) {
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<FailedPictures>(failed_pictures_id())
+            .0
+            .entry(picture.to_path_buf())
+            .or_insert_with(|| modified(picture));
+    });
+}
+
+/// Takes the pictures that failed to load and whose file has since come
+/// back or been rewritten, for the app to have egui read them afresh. A
+/// file still missing, or unchanged and unreadable, stays noted, so a broken
+/// file is not reread every frame.
+pub fn failed_pictures_back(ctx: &egui::Context) -> Vec<std::path::PathBuf> {
+    let Some(failed) = ctx.data(|data| data.get_temp::<FailedPictures>(failed_pictures_id()))
+    else {
+        return Vec::new();
+    };
+    let back: Vec<_> = failed
+        .0
+        .iter()
+        .filter(|(path, at)| modified(path).is_some_and(|now| Some(now) != **at))
+        .map(|(path, _)| path.clone())
+        .collect();
+    if !back.is_empty() {
+        ctx.data_mut(|data| {
+            let failed = data.get_temp_mut_or_default::<FailedPictures>(failed_pictures_id());
+            for path in &back {
+                failed.0.remove(path);
+            }
+        });
+    }
+    back
 }
 
 /// What an avatar without a picture shows on its coloured circle.
@@ -1971,6 +2026,35 @@ mod tests {
         // Out of range values are held to the ends.
         assert_eq!(text_size_at(50), text_size_at(80));
         assert_eq!(text_size_at(200), text_size_at(120));
+    }
+
+    /// A picture that failed to load is handed back once its file returns or
+    /// changes, and not before: a broken file is not reread every frame.
+    #[test]
+    fn a_failed_picture_is_read_again_once_its_file_is_back() {
+        let ctx = egui::Context::default();
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("fixture.jpg");
+        note_failed_picture(&ctx, &path);
+        assert!(failed_pictures_back(&ctx).is_empty(), "still missing");
+        std::fs::write(&path, b"broken").unwrap();
+        assert_eq!(
+            failed_pictures_back(&ctx),
+            std::slice::from_ref(&path),
+            "back on disk"
+        );
+        assert!(failed_pictures_back(&ctx).is_empty(), "handed back once");
+        // Unreadable and unchanged: it waits for the file to change.
+        note_failed_picture(&ctx, &path);
+        assert!(failed_pictures_back(&ctx).is_empty());
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        assert_eq!(failed_pictures_back(&ctx), [path], "rewritten");
     }
     use super::*;
 
