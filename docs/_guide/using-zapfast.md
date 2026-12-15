@@ -529,6 +529,12 @@ Space plays and pauses, the arrows jump five seconds, M mutes, S changes the
 speed, and Escape closes the viewer and stops the video. The built-in player
 supports H.264 video in MP4 files; other formats open in your system player.
 
+GIFs and animated stickers play inside their message. One larger than 4096
+pixels on a side, or that needs more than 64 MiB to decode, does not play. A
+GIF sent as a video in a codec other than H.264 plays through `ffmpeg` when it
+is installed, and only from an MP4, MOV, 3GP, WebM, or Matroska file; ZapFast
+lets `ffmpeg` read that local file and nothing else.
+
 Click a downloaded JPEG, PNG, or WebP photo to open it in the full-window
 viewer, with zoom (wheel, Ctrl+wheel, or a pinch, and a double-click between
 fitting the window and the original size) and **Copy image**. **Open in the
