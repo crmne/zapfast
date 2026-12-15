@@ -632,6 +632,35 @@ fn ffmpeg_format(path: &Path) -> Option<&'static str> {
     }
 }
 
+/// The size a video shows at, from ffprobe's `key=value` lines: its stored
+/// width and height, swapped when it is turned a quarter turn. ffmpeg turns
+/// the frames upright before `scale`, so sizing them from the stored axes
+/// stretched a portrait video into landscape.
+fn displayed_size(probe: &str) -> Option<(u32, u32)> {
+    let (mut width, mut height, mut rotation, mut tag) = (None, None, None, None);
+    for line in probe.lines() {
+        let Some((key, value)) = line.trim().split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        match key {
+            "width" => width = value.parse::<u32>().ok(),
+            "height" => height = value.parse::<u32>().ok(),
+            // The display matrix's angle, else the older `rotate` tag.
+            "rotation" => rotation = value.parse::<f64>().ok(),
+            "TAG:rotate" => tag = value.parse::<f64>().ok(),
+            _ => {}
+        }
+    }
+    let (width, height) = (width.filter(|&w| w > 0)?, height.filter(|&h| h > 0)?);
+    let quarter_turns = (rotation.or(tag).unwrap_or(0.0) / 90.0).round();
+    if quarter_turns.is_finite() && quarter_turns % 2.0 != 0.0 {
+        Some((height, width))
+    } else {
+        Some((width, height))
+    }
+}
+
 /// The size ffmpeg scales a `width` x `height` video to: at most
 /// [`MAX_WIDTH`] wide and [`MAX_IMAGE_SIDE`] tall, as decoded WebP and GIF
 /// frames are, keeping the aspect ratio, with an even height.
@@ -938,20 +967,14 @@ fn decode_with_ffmpeg(path: &Path, limit: usize) -> Option<Decoded> {
             "-select_streams",
             "v:0",
             "-show_entries",
-            "stream=width,height",
+            "stream=width,height:stream_side_data=rotation:stream_tags=rotate",
             "-of",
-            "csv=p=0",
+            "default=noprint_wrappers=1",
         ])
         .arg(path)
         .output()
         .ok()?;
-    let dimensions = String::from_utf8_lossy(&probe.stdout);
-    let mut parts = dimensions.trim().split(',');
-    let width: u32 = parts.next()?.trim().parse().ok()?;
-    let height: u32 = parts.next()?.trim().parse().ok()?;
-    if width == 0 || height == 0 {
-        return None;
-    }
+    let (width, height) = displayed_size(&String::from_utf8_lossy(&probe.stdout))?;
     let (out_width, out_height) = ffmpeg_size(width, height);
     let fps = 15u32;
     let mut child = Command::new("ffmpeg")
@@ -1142,6 +1165,44 @@ mod tests {
         ] {
             assert_eq!(ffmpeg_format(Path::new(name)), format, "{name}");
         }
+    }
+
+    /// ffmpeg turns a rotated video upright before scaling it, so its
+    /// frames are sized from the axes it shows at, not the stored ones.
+    #[test]
+    fn ffmpeg_sizes_rotated_videos_upright() {
+        let size = displayed_size;
+        assert_eq!(size("width=1920\nheight=1080\n"), Some((1920, 1080)));
+        assert_eq!(
+            size("width=1920\r\nheight=1080\r\nrotation=90\r\n"),
+            Some((1080, 1920))
+        );
+        assert_eq!(
+            size("width=1920\nheight=1080\nrotation=-90\n"),
+            Some((1080, 1920))
+        );
+        assert_eq!(
+            size("width=1920\nheight=1080\nrotation=180\n"),
+            Some((1920, 1080))
+        );
+        assert_eq!(
+            size("width=1920\nheight=1080\nTAG:rotate=270\n"),
+            Some((1080, 1920))
+        );
+        // The display matrix wins over a stale tag.
+        assert_eq!(
+            size("width=1920\nheight=1080\nTAG:rotate=90\nrotation=0\n"),
+            Some((1920, 1080))
+        );
+        assert_eq!(size("width=1920\n"), None);
+        assert_eq!(size("width=0\nheight=1080\n"), None);
+        assert_eq!(
+            size("width=1920\nheight=1080\nrotation=NaN\n"),
+            Some((1920, 1080))
+        );
+        // A portrait video recorded on its side fits the box upright.
+        let (width, height) = displayed_size("width=1920\nheight=1080\nrotation=-90\n").unwrap();
+        assert_eq!(ffmpeg_size(width, height), (320, 568));
     }
 
     /// ffmpeg's frames fit the same box as WebP and GIF frames, whatever
