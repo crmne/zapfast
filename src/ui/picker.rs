@@ -86,17 +86,12 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         return;
     };
     let screen = ctx.content_rect();
+    let opened = super::anim::appear(ctx, area_id(), super::anim::OPEN);
+
     let x = anchor
         .left()
         .clamp(screen.left() + 8.0, (screen.right() - WIDTH - 8.0).max(8.0));
     let y = (anchor.top() - HEIGHT - 10.0).max(screen.top() + 8.0);
-    let opened = super::anim::appear(ctx, area_id(), super::anim::OPEN);
-    super::anim::grow_layer(
-        ctx,
-        egui::LayerId::new(egui::Order::Foreground, area_id()),
-        pos2(x, y + HEIGHT),
-        opened,
-    );
     let area = egui::Area::new(area_id())
         .fixed_pos(pos2(x, y))
         .order(egui::Order::Foreground)
@@ -128,6 +123,14 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     });
                 });
         });
+    // It grows from its bottom-left corner, by the composer's button, from
+    // wherever it was placed.
+    super::anim::grow_layer(
+        ctx,
+        egui::LayerId::new(egui::Order::Foreground, area_id()),
+        area.response.rect.left_bottom(),
+        opened,
+    );
     // Close on outside clicks, except on the toggle button, a sticker menu, or
     // a dialog the picker opened. The rect is where the opening picker is
     // drawn, not where it will settle.
@@ -1530,7 +1533,6 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     let grid = GridContext {
         locale,
         animate: app.window_focused,
-        autoplay: app.settings.autoplay_stickers,
         local: &local,
     };
     let mut choices = StickerChoices::default();
@@ -1897,8 +1899,6 @@ struct GridContext<'a> {
     locale: crate::i18n::Locale,
     /// Play animated stickers on hover.
     animate: bool,
-    /// Play them without a hover too.
-    autoplay: bool,
     /// Local packs a sticker can be filed into.
     local: &'a [StickerPack],
 }
@@ -1929,8 +1929,11 @@ fn sticker_grid(
                     ui.ctx()
                         .data_mut(|data| data.insert_temp(first_tile_id(), rect));
                 }
-                let play = response.hovered() || grid.autoplay;
-                paint_tile(ui, palette, path, rect, response.hovered(), animate && play);
+                // Only under the pointer, whatever the autoplay setting: a
+                // page of stickers all playing outgrows the animation budget,
+                // so tiles evict each other and some never finish loading.
+                let hovered = response.hovered();
+                paint_tile(ui, palette, path, rect, hovered, animate && hovered);
                 fastframe_ui::Menu::new().show_context(&response, |ui| {
                     // Lottie is receive-only; picker send/favorite/pack
                     // actions currently assume raw WebP bytes.
