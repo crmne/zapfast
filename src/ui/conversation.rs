@@ -11973,7 +11973,8 @@ pub(crate) fn video_controls(
         window.center().x
     };
     let sound = Rect::from_center_size(pos2(sound_x, bar.center().y), Vec2::splat(26.0));
-    let muted = controls.player.muted();
+    let volume_level = controls.player.volume();
+    let muted = controls.player.muted() || volume_level <= 0.0;
     theme::paint_icon(
         ui,
         if muted { Icon::VolumeX } else { Icon::Volume2 },
@@ -11994,6 +11995,45 @@ pub(crate) fn video_controls(
     {
         actions.push(Action::ToggleVideoSound);
     }
+    let right_of_speed = if bar.width() >= 280.0 {
+        let slider = Rect::from_min_max(
+            pos2(sound.left() - 60.0, bar.center().y - 9.0),
+            pos2(sound.left() - 4.0, bar.center().y + 9.0),
+        );
+        let vol_response = ui
+            .interact(slider, id.with("volume"), Sense::click_and_drag())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let pointed_vol = vol_response
+            .interact_pointer_pos()
+            .map(|pointer| ((pointer.x - slider.left()) / slider.width()).clamp(0.0, 1.0));
+        let displayed_vol = match pointed_vol {
+            Some(level) if vol_response.dragged() => level,
+            _ => volume_level,
+        };
+        let track_line = Rect::from_center_size(slider.center(), vec2(slider.width(), 3.0));
+        ui.painter()
+            .rect_filled(track_line, 1.5, Color32::from_white_alpha(90));
+        let knob = pos2(
+            track_line.left() + displayed_vol * track_line.width(),
+            track_line.center().y,
+        );
+        if displayed_vol > 0.0 {
+            ui.painter().rect_filled(
+                Rect::from_min_max(track_line.min, pos2(knob.x, track_line.bottom())),
+                1.5,
+                Color32::WHITE,
+            );
+        }
+        ui.painter().circle_filled(knob, 4.0, Color32::WHITE);
+        let adjust = vol_response.clicked() || vol_response.dragged();
+        vol_response.on_hover_text(format!("{}%", (displayed_vol * 100.0).round() as u32));
+        if adjust && let Some(level) = pointed_vol {
+            actions.push(Action::SetVideoVolume(level));
+        }
+        slider.left()
+    } else {
+        sound.left()
+    };
     // The playback speed, cycled by a click as the voice message chip is.
     let speed_label = crate::audio::speed_label(controls.player.speed());
     let speed_galley = ui.painter().layout_no_wrap(
@@ -12003,7 +12043,7 @@ pub(crate) fn video_controls(
     );
     let speed = Rect::from_center_size(
         pos2(
-            sound.left() - 4.0 - (speed_galley.size().x + 10.0) / 2.0,
+            right_of_speed - 4.0 - (speed_galley.size().x + 10.0) / 2.0,
             bar.center().y,
         ),
         vec2(speed_galley.size().x + 10.0, 18.0),
