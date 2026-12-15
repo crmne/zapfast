@@ -3798,6 +3798,16 @@ impl App {
     /// a list can copy only the rows it draws.
     pub fn visible_chat_indices(&self) -> Vec<usize> {
         let needle = crate::util::search_key(self.search.trim());
+        // A query written like a display number finds the raw digits without
+        // formatting every phone title on every frame.
+        let phone_needle = if crate::model::is_number_only(&needle) {
+            needle
+                .chars()
+                .filter(char::is_ascii_digit)
+                .collect::<String>()
+        } else {
+            needle.clone()
+        };
         let locked = self.locked_folder_open();
         let filtering = !locked && needle.is_empty() && !self.show_archived;
         let mut chats: Vec<(usize, &Chat)> = self
@@ -3833,7 +3843,9 @@ impl App {
                     || self
                         .chat_title_without_phone(chat)
                         .is_some_and(|title| self.name_matches(&title, &needle))
-                    || chat.phone().is_some_and(|phone| phone.contains(&needle))
+                    || chat
+                        .phone()
+                        .is_some_and(|phone| phone.contains(&phone_needle))
                     || chat
                         .last
                         .as_ref()
@@ -27372,8 +27384,10 @@ mod tests {
         ));
         assert!(app.chat_title_without_phone(&app.chats[0]).is_none());
         assert_eq!(app.chat_title(&app.chats[0]), "+55 11 99999-9999");
-        app.search = "55119999".into();
-        assert_eq!(app.visible_chats().len(), 1);
+        for query in ["55119999", "+55 11 99999-9999", "55 11 9999"] {
+            app.search = query.into();
+            assert_eq!(app.visible_chats().len(), 1, "{query}");
+        }
         app.search = "ana".into();
         assert!(app.visible_chats().is_empty());
     }
