@@ -714,7 +714,7 @@ pub fn search_matches(name: &str, needle: &str) -> bool {
 
 /// The words of a name or query. Spaces and ASCII punctuation separate them,
 /// so "~John Doe" and "John-Doe" both have "john" and "doe".
-fn search_words(text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn search_words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| c.is_whitespace() || c.is_ascii_punctuation())
         .filter(|word| !word.is_empty())
 }

@@ -3798,16 +3798,6 @@ impl App {
     /// a list can copy only the rows it draws.
     pub fn visible_chat_indices(&self) -> Vec<usize> {
         let needle = crate::util::search_key(self.search.trim());
-        // A query written like a display number finds the raw digits without
-        // formatting every phone title on every frame.
-        let phone_needle = if crate::model::is_number_only(&needle) {
-            needle
-                .chars()
-                .filter(char::is_ascii_digit)
-                .collect::<String>()
-        } else {
-            needle.clone()
-        };
         let locked = self.locked_folder_open();
         let filtering = !locked && needle.is_empty() && !self.show_archived;
         let mut chats: Vec<(usize, &Chat)> = self
@@ -3845,7 +3835,7 @@ impl App {
                         .is_some_and(|title| self.name_matches(&title, &needle))
                     || chat
                         .phone()
-                        .is_some_and(|phone| phone.contains(&phone_needle))
+                        .is_some_and(|phone| Self::phone_search_matches(phone, &needle))
                     || chat
                         .last
                         .as_ref()
@@ -3871,6 +3861,32 @@ impl App {
             })
         });
         chats.into_iter().map(|(index, _)| index).collect()
+    }
+
+    /// Whether an unnamed phone chat matches `needle` by its displayed title.
+    /// The formatter's title starts with `+` and groups the digits into
+    /// words; matching query words in order against the raw digits keeps the
+    /// old word-prefix matches without formatting every number every frame.
+    fn phone_search_matches(digits: &str, needle: &str) -> bool {
+        if needle == "+" {
+            return true;
+        }
+        if !needle.bytes().any(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        if digits.contains(needle) {
+            return true;
+        }
+        let mut rest = digits;
+        let mut any = false;
+        for part in crate::util::search_words(needle) {
+            any = true;
+            let Some(at) = rest.find(part) else {
+                return false;
+            };
+            rest = &rest[at + part.len()..];
+        }
+        any
     }
 
     /// Whether the chat list keeps the phone's favorites order instead of the
@@ -27384,7 +27400,7 @@ mod tests {
         ));
         assert!(app.chat_title_without_phone(&app.chats[0]).is_none());
         assert_eq!(app.chat_title(&app.chats[0]), "+55 11 99999-9999");
-        for query in ["55119999", "+55 11 99999-9999", "55 11 9999"] {
+        for query in ["55119999", "+55 11 99999-9999", "55 11 9999", "55 99", "+"] {
             app.search = query.into();
             assert_eq!(app.visible_chats().len(), 1, "{query}");
         }
