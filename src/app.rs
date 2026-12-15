@@ -2188,6 +2188,8 @@ impl App {
         self.scroll_anchor = None;
         self.dialog = None;
         self.player.stop();
+        // Another account's messages, even under the same chat id.
+        self.player.forget_held();
         self.video.stop();
         self.video_chat = None;
         self.video_status = None;
@@ -12015,6 +12017,10 @@ impl App {
 
     /// Polls audio state and schedules repaints while it changes.
     fn tick_audio(&mut self, ctx: &egui::Context) {
+        // Voice messages stopped part way keep their place until the reader
+        // leaves the chat.
+        let chat = self.open_chat.clone();
+        self.player.keep_held_for(chat.as_deref());
         if let Err(error) = self.player.poll() {
             self.toast_error(error);
         }
