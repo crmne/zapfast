@@ -14,6 +14,13 @@
     <key>LSMinimumSystemVersion</key><string>11.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.social-networking</string>
     <key>NSHighResolutionCapable</key><true/>
+    <!-- macOS 26 keeps freed memory for reuse and still counts it as used by the app; 0 lets
+         the system take it back at once. Applies when launched from Finder, the Dock or at
+         login. -->
+    <key>LSEnvironment</key>
+    <dict>
+        <key>MallocLargeCache</key><string>0</string>
+    </dict>
     <!-- Draw on whichever GPU drives the screen on dual-GPU Intel Macs; without it a
          forced switch to the integrated GPU leaves windows blank until a relaunch. -->
     <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
