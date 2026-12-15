@@ -11868,31 +11868,125 @@ mod tests {
         for _ in 0..8 {
             render(&mut app, &ctx);
         }
-        let labels = accessible_labels(&mut app, &ctx);
-        let zeds: Vec<_> = labels
-            .iter()
-            .filter(|label| label.starts_with("Abe "))
-            .collect();
-        assert!(!zeds.is_empty(), "rows in view are drawn: {labels:?}");
-        assert!(zeds.len() < 100, "{} of 300 rows drawn", zeds.len());
-        assert!(!labels.iter().any(|label| label.starts_with("Abe 299")));
-        let mut sorted = zeds.clone();
+        // The rows drawn, top to bottom by where they are on screen: the
+        // tree's own order comes from a hash map.
+        // A tall window, so the whole list is on screen: AccessKit names only
+        // what is.
+        let tall = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1180.0, 1400.0),
+            )),
+            ..Default::default()
+        };
+        let rows = |app: &mut App| {
+            let _ = ctx.run_ui(tall(), |ui| app.frame_ui(ui));
+            // Turned on again, AccessKit sends the whole tree, not changes.
+            ctx.enable_accesskit();
+            let mut output = ctx.run_ui(tall(), |ui| app.frame_ui(ui));
+            output.textures_delta.clear();
+            let scale = ctx.pixels_per_point() as f64;
+            let mut rows: Vec<(String, f32)> = output
+                .platform_output
+                .accesskit_update
+                .expect("accessibility tree")
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| {
+                    let label = node.label()?.to_owned();
+                    let bounds = node.bounds()?;
+                    (node.role() == egui::accesskit::Role::Button && label.starts_with("Abe "))
+                        .then(|| (label, ((bounds.y0 + bounds.y1) / 2.0 / scale) as f32))
+                })
+                .collect();
+            rows.sort_by(|a, b| a.1.total_cmp(&b.1));
+            rows.dedup_by(|a, b| a.0 == b.0);
+            rows
+        };
+        let drawn = rows(&mut app);
+        assert!(!drawn.is_empty(), "rows in view are drawn");
+        assert!(drawn.len() < 100, "{} of 300 rows drawn", drawn.len());
+        assert!(!drawn.iter().any(|(label, _)| label.starts_with("Abe 299")));
+        let labels: Vec<_> = drawn.iter().map(|(label, _)| label.clone()).collect();
+        let mut sorted = labels.clone();
         sorted.sort();
-        assert_eq!(zeds, sorted, "in name order");
+        assert_eq!(labels, sorted, "in name order on screen");
+        // Every row keeps one pitch, so the rows skipped above a drawn one
+        // took exactly their room.
+        let pitch = drawn[1].1 - drawn[0].1;
+        for pair in drawn.windows(2) {
+            assert!(((pair[1].1 - pair[0].1) - pitch).abs() < 0.5, "{pair:?}");
+        }
+        let top = drawn[0].1;
         assert_eq!(
             ctx.data(|data| data.get_temp::<String>(revealed)),
             None,
             "a skipped row lets go of its scroll"
         );
-        // A search still finds a far row, highlighted and drawn.
-        app.new_chat_search = "Abe 299".into();
+        // Tab walks down past the rows in view: the next row is drawn, so
+        // focus reaches it, and the list scrolls it into view.
+        let target = "Abe 020";
+        let mut reached = false;
+        for _ in 0..40 {
+            press_key(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::NONE);
+            render(&mut app, &ctx);
+            if focused_label(&mut app, &ctx).is_some_and(|label| label.starts_with(target)) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab reaches {target}");
+        let at = rows(&mut app)
+            .into_iter()
+            .find(|(label, _)| label.starts_with(target))
+            .map(|(_, y)| y)
+            .expect("the focused row is drawn");
+        assert!(at < top + 420.0, "{target} scrolled into view at {at}");
+
+        // A broad search, scrolled far down, cleared and typed again, shows
+        // its first match again.
+        let search = |app: &mut App, text: &str| {
+            app.new_chat_search = text.into();
+            for _ in 0..4 {
+                render(app, &ctx);
+            }
+        };
+        search(&mut app, "Abe 2");
+        let over = egui::pos2(590.0, top);
+        for _ in 0..6 {
+            frame_with(
+                &mut app,
+                &ctx,
+                vec![
+                    egui::Event::PointerMoved(over),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -2000.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ],
+            );
+        }
         for _ in 0..4 {
             render(&mut app, &ctx);
         }
-        let labels = accessible_labels(&mut app, &ctx);
+        search(&mut app, "");
+        search(&mut app, "Abe 2");
+        let first = rows(&mut app)
+            .into_iter()
+            .find(|(label, _)| label.starts_with("Abe 200"))
+            .map(|(_, y)| y)
+            .expect("the first match is drawn");
+        assert!(first < top + 420.0, "the first match is in view at {first}");
+
+        // A search still finds a far row, highlighted and drawn.
+        search(&mut app, "Abe 299");
         assert!(
-            labels.iter().any(|label| label.starts_with("Abe 299")),
-            "{labels:?}"
+            rows(&mut app)
+                .iter()
+                .any(|(label, _)| label.starts_with("Abe 299"))
         );
     }
 
