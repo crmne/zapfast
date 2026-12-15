@@ -322,12 +322,14 @@ bytes, pictures included, and show as files in the review area until you send
 them.
 
 Videos go as playable video messages as MP4. WhatsApp does not deliver a video
-message in another format, so when `ffmpeg` is installed with an H.264 encoder,
-QuickTime `.mov`, M4V, 3GP, WebM, MKV, AVI, and WMV files are converted to MP4
-before sending. When `ffmpeg` is not installed or conversion fails, they go as
-documents instead and arrive as the original file. Choosing **Send as
-document** always sends the original file unchanged. Audio works as before:
-MP3, M4A, AAC, AMR, and OGG go as audio messages, other formats as documents.
+message in another format, so when `ffmpeg` is on `PATH` with the `libx264` or
+`libopenh264` H.264 encoder, QuickTime `.mov`, M4V, 3GP, WebM, MKV, AVI, and WMV
+files are converted to MP4 before sending. When `ffmpeg` is missing, lacks those
+encoders, or conversion fails, they go as documents instead and arrive as the
+original file. Restart ZapFast after installing `ffmpeg` if you already sent a
+video during the same session. Choosing **Send as document** always sends the
+original file unchanged. Audio works as before: MP3, M4A, AAC, AMR, and OGG go
+as audio messages, other formats as documents.
 
 Staged attachments stay with their chat, along with their caption and reply,
 when you switch chats or accounts, and come back when you return. Unlike text

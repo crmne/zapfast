@@ -1451,6 +1451,7 @@ pub async fn run(
         poll_sending: HashSet::new(),
         prefetch: prefetch::State::default(),
         chat_export: chat_export::State::default(),
+        video_conversions: video_convert::State::default(),
         older_serial: 0,
         late_older: VecDeque::new(),
         older_ids_match: false,
@@ -1589,6 +1590,7 @@ pub async fn run(
         }
     }
     worker.stop_chat_export().await;
+    worker.video_conversions.stop().await;
     worker.shutdown_call().await;
     worker.stop_bot().await;
 }
@@ -1939,6 +1941,9 @@ struct Worker {
     /// Serial background phone-history prefetch.
     prefetch: prefetch::State,
     chat_export: chat_export::State,
+    /// Account-owned outgoing non-MP4 video conversions, cancelled on shutdown
+    /// or account reset.
+    video_conversions: video_convert::State,
     /// Numbers phone-history requests, so a send result or a late answer is
     /// matched to the request it belongs to rather than to whichever request
     /// the chat has now.
@@ -5456,6 +5461,7 @@ impl Worker {
 
     async fn on_logged_out(&mut self) {
         self.stop_chat_export().await;
+        self.video_conversions.stop().await;
         self.contact_generation = self.contact_generation.wrapping_add(1);
         self.privacy_generation = self.privacy_generation.wrapping_add(1);
         self.message_removals_in_flight.clear();
@@ -10059,6 +10065,7 @@ impl Worker {
                 }
             }
             Command::RemoveAccount => {
+                self.video_conversions.stop().await;
                 // A link that does not answer must not keep the account:
                 // the folders go once the backend stops either way.
                 if let Some(client) = self.client.clone()
@@ -13063,6 +13070,7 @@ impl Worker {
                 name,
             );
             let locale = self.locale;
+            let video_conversions = self.video_conversions.handle();
 
             tokio::spawn(async move {
                 let outcome = async {
@@ -13075,18 +13083,15 @@ impl Worker {
                     let converted = if !documents
                         && let Some(demuxer) = video_convert::demuxer_for(&path, &mime)
                     {
-                        let source = path.clone();
-                        let gate = uploading.gate.clone();
-                        match tokio::task::spawn_blocking(move || {
-                            video_convert::convert_to_mp4(&source, demuxer, &gate)
-                        })
-                        .await
+                        match video_conversions
+                            .convert(path.clone(), demuxer, uploading.gate.clone())
+                            .await
                         {
-                            Ok(video_convert::Outcome::Converted(mp4)) => Some(mp4),
-                            Ok(video_convert::Outcome::Cancelled) => {
+                            video_convert::Outcome::Converted(mp4) => Some(mp4),
+                            video_convert::Outcome::Cancelled => {
                                 return Err(UPLOAD_CANCELLED.to_owned());
                             }
-                            Ok(video_convert::Outcome::Fallback) | Err(_) => None,
+                            video_convert::Outcome::Fallback => None,
                         }
                     } else {
                         None
@@ -22932,6 +22937,7 @@ mod receipt_tests {
             poll_sending: HashSet::new(),
             prefetch: prefetch::State::default(),
             chat_export: chat_export::State::default(),
+            video_conversions: video_convert::State::default(),
             older_serial: 0,
             late_older: VecDeque::new(),
             older_ids_match: false,
