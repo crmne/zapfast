@@ -11973,7 +11973,8 @@ pub(crate) fn video_controls(
         window.center().x
     };
     let sound = Rect::from_center_size(pos2(sound_x, bar.center().y), Vec2::splat(26.0));
-    let muted = controls.player.muted();
+    let volume_level = controls.player.volume();
+    let muted = controls.player.muted() || volume_level <= 0.0;
     theme::paint_icon(
         ui,
         if muted { Icon::VolumeX } else { Icon::Volume2 },
@@ -11986,13 +11987,105 @@ pub(crate) fn video_controls(
     } else {
         crate::i18n::gettext(controls.locale, "Mute")
     };
-    if ui
+    let sound_response = ui
         .interact(sound, id.with("sound"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tooltip.as_ref())
-        .clicked()
-    {
+        .on_hover_text(tooltip.as_ref());
+    if sound_response.clicked() {
         actions.push(Action::ToggleVideoSound);
+    }
+    let popup_id = id.with("volume-popup");
+    let slider_id = id.with("volume-slider");
+    let popup_height = (bar.top() - 4.0 - (rect.top() + 4.0)).clamp(48.0, 92.0);
+    let popup_rect = Rect::from_min_max(
+        pos2(sound.center().x - 14.0, bar.top() - 4.0 - popup_height),
+        pos2(sound.center().x + 14.0, bar.top() - 4.0),
+    );
+    let hover_zone = Rect::from_min_max(
+        pos2(popup_rect.left() - 4.0, popup_rect.top() - 4.0),
+        pos2(popup_rect.right() + 4.0, sound.bottom() + 2.0),
+    );
+    let was_open = ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(popup_id).unwrap_or(false));
+    let pointer_pos = ui
+        .ctx()
+        .pointer_hover_pos()
+        .or_else(|| ui.ctx().pointer_interact_pos());
+    let dragging_slider =
+        ui.ctx().is_being_dragged(slider_id) || ui.ctx().drag_stopped_id() == Some(slider_id);
+    let over_sound = sound_response.hovered() || pointer_pos.is_some_and(|p| sound.contains(p));
+    let in_hover_zone = pointer_pos.is_some_and(|p| hover_zone.contains(p));
+    let focused = sound_response.has_focus() || ui.memory(|m| m.has_focus(slider_id));
+    let open = dragging_slider || over_sound || focused || (was_open && in_hover_zone);
+    ui.ctx().data_mut(|data| data.insert_temp(popup_id, open));
+    if open {
+        ui.painter()
+            .rect_filled(popup_rect, 14.0, Color32::from_black_alpha(190));
+        ui.painter().rect_stroke(
+            popup_rect,
+            14.0,
+            Stroke::new(1.0, Color32::from_white_alpha(35)),
+            egui::StrokeKind::Inside,
+        );
+        let vol_response = ui
+            .interact(popup_rect, slider_id, Sense::click_and_drag())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let track_line = Rect::from_min_max(
+            pos2(popup_rect.center().x - 1.5, popup_rect.top() + 12.0),
+            pos2(popup_rect.center().x + 1.5, popup_rect.bottom() - 12.0),
+        );
+        let pointed_vol = vol_response
+            .interact_pointer_pos()
+            .map(|p| ((track_line.bottom() - p.y) / track_line.height()).clamp(0.0, 1.0));
+        let displayed_vol = match pointed_vol {
+            Some(level) if vol_response.dragged() => level,
+            _ => volume_level,
+        };
+        ui.painter()
+            .rect_filled(track_line, 1.5, Color32::from_white_alpha(90));
+        let knob = pos2(
+            track_line.center().x,
+            track_line.bottom() - displayed_vol * track_line.height(),
+        );
+        if displayed_vol > 0.0 {
+            ui.painter().rect_filled(
+                Rect::from_min_max(pos2(track_line.left(), knob.y), track_line.max),
+                1.5,
+                Color32::WHITE,
+            );
+        }
+        ui.painter().circle_filled(knob, 4.5, Color32::WHITE);
+        let volume_label = crate::i18n::gettext(controls.locale, "Volume");
+        vol_response.widget_info(|| {
+            egui::WidgetInfo::slider(
+                true,
+                f64::from((displayed_vol * 100.0).round()),
+                volume_label.as_ref(),
+            )
+        });
+        let slider_focused = sound_response.has_focus() || vol_response.has_focus();
+        let adjust =
+            vol_response.clicked() || vol_response.dragged() || vol_response.drag_stopped();
+        let mut next_volume = if adjust { pointed_vol } else { None };
+        if slider_focused {
+            let delta = ui.input_mut(|i| {
+                let up = i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+                let down = i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+                match (up, down) {
+                    (true, false) => Some(0.1),
+                    (false, true) => Some(-0.1),
+                    _ => None,
+                }
+            });
+            if let Some(step) = delta {
+                next_volume = Some((volume_level + step).clamp(0.0, 1.0));
+            }
+        }
+        vol_response.on_hover_text(format!("{}%", (displayed_vol * 100.0).round() as u32));
+        if let Some(level) = next_volume {
+            actions.push(Action::SetVideoVolume(level));
+        }
     }
     // The playback speed, cycled by a click as the voice message chip is.
     let speed_label = crate::audio::speed_label(controls.player.speed());

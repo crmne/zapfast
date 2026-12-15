@@ -9642,6 +9642,7 @@ impl App {
             }
             Action::SeekVideo { message, fraction } => self.video.seek(&message, fraction),
             Action::ToggleVideoSound => self.video.toggle_mute(),
+            Action::SetVideoVolume(volume) => self.video.set_volume(volume),
             Action::CycleVideoSpeed => self.video.cycle_speed(),
             Action::ExpandVideo { message, path } => self.expand_video(message, path, ctx),
             Action::SeekVoice {

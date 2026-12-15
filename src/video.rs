@@ -272,7 +272,7 @@ fn queue_sound(sink: &rodio::Player, track: AacTrack, speed: f32) {
 impl Sound {
     /// Opens the file's sound, paused at `from`. A video without a sound
     /// track, or a computer without an output device, plays silently.
-    fn open(path: &Path, from: Duration, muted: bool, speed: f32) -> Option<Self> {
+    fn open(path: &Path, from: Duration, volume: f32, speed: f32) -> Option<Self> {
         let decoder = sound_decoder(path, from)?;
         let device = match crate::audio::open_output(None) {
             Ok(device) => device,
@@ -283,7 +283,7 @@ impl Sound {
         };
         let sink = rodio::Player::connect_new(device.mixer());
         sink.pause();
-        sink.set_volume(if muted { 0.0 } else { 1.0 });
+        sink.set_volume(volume);
         queue_sound(&sink, decoder, speed);
         Some(Self {
             device,
@@ -296,10 +296,10 @@ impl Sound {
     /// Queues the sound again from `from` at `speed`, paused. A fresh player
     /// keeps the seek off the audio thread, which `Player::try_seek` would
     /// wait for.
-    fn restart(&mut self, path: &Path, from: Duration, muted: bool, speed: f32) {
+    fn restart(&mut self, path: &Path, from: Duration, volume: f32, speed: f32) {
         let sink = rodio::Player::connect_new(self.device.mixer());
         sink.pause();
-        sink.set_volume(if muted { 0.0 } else { 1.0 });
+        sink.set_volume(volume);
         if let Some(decoder) = sound_decoder(path, from) {
             queue_sound(&sink, decoder, speed);
         }
@@ -619,7 +619,7 @@ impl Session {
     /// Drops a sound whose output keeps failing (#507), and opens it again at
     /// the clock's position after a wait that doubles with each failure, so
     /// the video plays on silently in between.
-    fn recover_sound(&mut self, now: Instant, muted: bool, speed: f32) {
+    fn recover_sound(&mut self, now: Instant, volume: f32, speed: f32) {
         if self
             .sound
             .as_ref()
@@ -634,7 +634,7 @@ impl Session {
         if self.sound.is_some() || now < at {
             return;
         }
-        self.sound = Sound::open(&self.path, self.clock.position(now), muted, speed);
+        self.sound = Sound::open(&self.path, self.clock.position(now), volume, speed);
         match &self.sound {
             Some(sound) if self.state == State::Playing => sound.sink.play(),
             Some(_) => {}
@@ -671,6 +671,9 @@ pub struct Player {
     waker: Waker,
     session: Option<Session>,
     muted: bool,
+    /// Unmuted output level in `0.0..=1.0`, kept across mute toggles and
+    /// videos.
+    volume: f32,
     /// Whether videos open the sound device. Tests and demo screenshots
     /// play silently.
     audible: bool,
@@ -697,6 +700,7 @@ impl Player {
             waker,
             session: None,
             muted: false,
+            volume: 1.0,
             audible: true,
             seen: Cell::new(Instant::now()),
             side: MAX_SIDE,
@@ -720,7 +724,7 @@ impl Player {
             return;
         }
         self.speed = speed;
-        let muted = self.muted;
+        let volume = self.volume();
         let Some(session) = self.session.as_mut() else {
             return;
         };
@@ -728,7 +732,7 @@ impl Player {
         session.clock.set_speed(speed, now);
         let position = session.clock.position(now);
         if let Some(sound) = &mut session.sound {
-            sound.restart(&session.path, position, muted, speed);
+            sound.restart(&session.path, position, volume, speed);
             if session.state == State::Playing {
                 sound.sink.play();
             }
@@ -778,7 +782,7 @@ impl Player {
 
     /// Decodes again from `to`, keeping the video playing or paused.
     fn restart(&mut self, to: Duration) {
-        let (muted, side) = (self.muted, self.side);
+        let (volume, side) = (self.volume(), self.side);
         let Some(session) = self.session.as_mut() else {
             return;
         };
@@ -798,7 +802,7 @@ impl Player {
         session.frames = spawn_decoder(&session.path, to, side, self.waker.clone());
         let speed = self.speed;
         if let Some(sound) = &mut session.sound {
-            sound.restart(&session.path, to, muted, speed);
+            sound.restart(&session.path, to, volume, speed);
         }
     }
 
@@ -849,14 +853,45 @@ impl Player {
         self.muted
     }
 
+    /// Current effective output volume in `0.0..=1.0` (`0.0` while muted).
+    pub fn volume(&self) -> f32 {
+        if self.muted { 0.0 } else { self.volume }
+    }
+
+    /// Sets the video output volume in `0.0..=1.0`. Setting `0.0` mutes while
+    /// preserving the previous non-zero level for unmuting; any positive level
+    /// unmutes immediately.
+    pub fn set_volume(&mut self, volume: f32) {
+        let volume = if volume.is_nan() {
+            0.0
+        } else {
+            volume.clamp(0.0, 1.0)
+        };
+        if volume == 0.0 {
+            self.muted = true;
+        } else {
+            self.volume = volume;
+            self.muted = false;
+        }
+        self.apply_volume();
+    }
+
     pub fn toggle_mute(&mut self) {
         self.muted = !self.muted;
+        if !self.muted && self.volume <= 0.0 {
+            self.volume = 1.0;
+        }
+        self.apply_volume();
+    }
+
+    fn apply_volume(&self) {
+        let level = self.volume();
         if let Some(sound) = self
             .session
             .as_ref()
             .and_then(|session| session.sound.as_ref())
         {
-            sound.sink.set_volume(if self.muted { 0.0 } else { 1.0 });
+            sound.sink.set_volume(level);
         }
     }
 
@@ -953,7 +988,7 @@ impl Player {
             clock,
             sound: self
                 .audible
-                .then(|| Sound::open(path, from, self.muted, self.speed))
+                .then(|| Sound::open(path, from, self.volume(), self.speed))
                 .flatten(),
             sound_retry: None,
             total: Duration::ZERO,
@@ -965,6 +1000,7 @@ impl Player {
     /// Takes decoded frames, shows the one that is due, and schedules the
     /// next repaint while the video plays.
     pub fn poll(&mut self, ctx: &egui::Context) -> Option<Notice> {
+        let volume = self.volume();
         let session = self.session.as_mut()?;
         let now = Instant::now();
         if now.saturating_duration_since(self.seen.get()) > UNSEEN {
@@ -1027,7 +1063,7 @@ impl Player {
                 return None;
             }
         }
-        session.recover_sound(now, self.muted, self.speed);
+        session.recover_sound(now, volume, self.speed);
         if session.state != State::Playing {
             return None;
         }
@@ -2195,5 +2231,42 @@ mod tests {
             (missing - 1.0).abs() < 0.05,
             "a second in left {missing} s less"
         );
+    }
+
+    #[test]
+    fn volume_slider_clamps_preserves_level_across_mute_and_restores_on_unmute() {
+        let mut player = Player::new(Waker::default());
+        assert!(!player.muted());
+        assert_eq!(player.volume(), 1.0);
+
+        player.set_volume(0.35);
+        assert!(!player.muted());
+        assert!((player.volume() - 0.35).abs() < f32::EPSILON);
+
+        // Muting zeroes effective volume, and unmuting restores 0.35.
+        player.toggle_mute();
+        assert!(player.muted());
+        assert_eq!(player.volume(), 0.0);
+        player.toggle_mute();
+        assert!(!player.muted());
+        assert!((player.volume() - 0.35).abs() < f32::EPSILON);
+
+        // Dragging down to 0.0 mutes while keeping 0.35 for a later unmute click.
+        player.set_volume(0.0);
+        assert!(player.muted());
+        assert_eq!(player.volume(), 0.0);
+        player.toggle_mute();
+        assert!(!player.muted());
+        assert!((player.volume() - 0.35).abs() < f32::EPSILON);
+
+        // Clamping & NaN safety.
+        player.set_volume(1.8);
+        assert!((player.volume() - 1.0).abs() < f32::EPSILON);
+        player.set_volume(f32::NAN);
+        assert!(player.muted());
+        assert_eq!(player.volume(), 0.0);
+        player.set_volume(0.6);
+        assert!(!player.muted());
+        assert!((player.volume() - 0.6).abs() < f32::EPSILON);
     }
 }
