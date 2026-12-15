@@ -1718,6 +1718,7 @@ pub(super) fn contact_row(app: &mut App, ui: &mut egui::Ui, contact: &Contact, s
     let detail = crate::model::phone_of(&contact.id).map(crate::util::phone);
     if person_row(app, ui, &contact.id, &name, detail.as_deref(), selected).clicked() {
         app.actions.push(Action::StartChat {
+            account: None,
             id: contact.id.clone(),
             name,
             dismiss_dialog: true,

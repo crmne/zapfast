@@ -3054,6 +3054,10 @@ pub enum Action {
     ToggleCallFullscreen,
     /// Creates and opens a chat for a contact without one.
     StartChat {
+        /// The account whose chat to open, when queued by that
+        /// account's view; `None` is whichever account stands active
+        /// at apply time, as before.
+        account: Option<AccountId>,
         id: ChatId,
         name: String,
         dismiss_dialog: bool,
@@ -3460,6 +3464,10 @@ pub enum Action {
     /// `to_phone` is the dialog's "Save to phone" choice; `None` uses the
     /// last one.
     NewContact {
+        /// The account to save the contact in, when queued by that
+        /// account's view; `None` is whichever account stands active
+        /// at apply time, as before.
+        account: Option<AccountId>,
         phone: String,
         first: String,
         last: String,

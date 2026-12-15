@@ -384,6 +384,7 @@ fn run() -> eframe::Result<()> {
     // the chat is opened here. The app drains its queue after the frame.
     if let Some(request) = &target {
         app.actions.push(zapfast::model::Action::StartChat {
+            account: None,
             name: request.display_name(),
             id: request.chat.clone(),
             dismiss_dialog: true,

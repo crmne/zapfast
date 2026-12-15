@@ -2668,6 +2668,7 @@ impl App {
                     // started into the tray shows one first.
                     self.actions.push(Action::ShowWindow);
                     self.actions.push(Action::StartChat {
+                        account: None,
                         dismiss_dialog: true,
                         name: request.display_name(),
                         id: request.chat.clone(),
@@ -5433,6 +5434,7 @@ impl App {
                         .filter(|name| !name.is_empty())
                         .unwrap_or_else(|| crate::util::phone(&id));
                     self.actions.push(Action::StartChat {
+                        account: None,
                         id,
                         name,
                         dismiss_dialog: false,
@@ -8349,6 +8351,7 @@ impl App {
                     let name = self.display_name(&chat);
                     self.apply(
                         Action::StartChat {
+                            account: None,
                             id: chat,
                             name,
                             dismiss_dialog: false,
@@ -8446,10 +8449,36 @@ impl App {
             Action::NavigateBack => self.navigate_back(ctx),
             Action::NavigateForward => self.navigate_forward(ctx),
             Action::StartChat {
+                account,
                 id,
                 name,
                 dismiss_dialog,
             } => {
+                // Bound to the account whose view queued it: an account
+                // switch queued earlier in this frame applies first, so
+                // resolve the named account (and restore the active one)
+                // instead of opening the chat in the wrong account. A
+                // removed account opens nothing.
+                if let Some(wanted) = &account
+                    && *wanted != self.account().id
+                {
+                    let Some(index) = self.accounts.iter().position(|a| &a.id == wanted) else {
+                        return;
+                    };
+                    let previous = self.active;
+                    self.active = index;
+                    self.apply(
+                        Action::StartChat {
+                            account: None,
+                            id,
+                            name,
+                            dismiss_dialog,
+                        },
+                        ctx,
+                    );
+                    self.active = previous;
+                    return;
+                }
                 if self.chat(&id).is_none() {
                     self.chats.push(Chat::new(id.clone(), name.clone()));
                     self.backend.send(Command::EnsureChat {
@@ -8493,6 +8522,7 @@ impl App {
                     } else {
                         self.apply(
                             Action::StartChat {
+                                account: None,
                                 id,
                                 name: crate::i18n::gettext(self.locale, "You").into_owned(),
                                 dismiss_dialog: true,
@@ -9122,6 +9152,7 @@ impl App {
                 let name = self.display_name_or(&recipient, original.sender_name.as_deref());
                 self.apply(
                     Action::StartChat {
+                        account: None,
                         id: recipient.clone(),
                         name,
                         dismiss_dialog: true,
@@ -10243,18 +10274,47 @@ impl App {
                 self.new_contact_last = last;
                 // A lookup already running keeps its pending flag and
                 // request id: submission stays disabled until it
-                // settles, and its failure is still reported.
+                // settles, and its failure is still reported. It does
+                // not keep dialog ownership, though: settling must not
+                // dismiss this editor, which it did not open.
+                self.new_contact_dialog_request = None;
                 self.contact_edit = None;
                 self.group_name_edit = None;
                 self.group_description_edit = None;
                 self.dialog = Some(Dialog::NewContact);
             }
             Action::NewContact {
+                account,
                 phone,
                 first,
                 last,
                 to_phone,
             } => {
+                // Bound to the account whose view queued it, as
+                // StartChat above: resolve that account (restoring the
+                // active one afterwards) so the save and its
+                // save-to-phone setting land in the right account.
+                if let Some(wanted) = &account
+                    && *wanted != self.account().id
+                {
+                    let Some(index) = self.accounts.iter().position(|a| &a.id == wanted) else {
+                        return;
+                    };
+                    let previous = self.active;
+                    self.active = index;
+                    self.apply(
+                        Action::NewContact {
+                            account: None,
+                            phone,
+                            first,
+                            last,
+                            to_phone,
+                        },
+                        ctx,
+                    );
+                    self.active = previous;
+                    return;
+                }
                 let Some(phone) =
                     crate::util::international_phone_with_default(&phone, self.home_region())
                 else {
@@ -11851,6 +11911,7 @@ impl App {
             Deferred::Chat(request) => {
                 self.actions.push(Action::ShowWindow);
                 self.actions.push(Action::StartChat {
+                    account: None,
                     dismiss_dialog: true,
                     name: request.display_name(),
                     id: request.chat.clone(),
@@ -15791,6 +15852,7 @@ mod tests {
             let ctx = egui::Context::default();
             app.apply(
                 Action::NewContact {
+                    account: None,
                     phone: "15550000001".into(),
                     first: String::new(),
                     last: String::new(),
@@ -15844,6 +15906,7 @@ mod tests {
         app.apply(Action::ShowDialog(Dialog::NewContact), &ctx);
         app.apply(
             Action::NewContact {
+                account: None,
                 phone: "15550000001".into(),
                 first: String::new(),
                 last: String::new(),
@@ -15885,6 +15948,7 @@ mod tests {
             app.dialog = dialog.clone();
             app.apply(
                 Action::NewContact {
+                    account: None,
                     phone: "15550000001".into(),
                     first: String::new(),
                     last: String::new(),
@@ -15925,6 +15989,7 @@ mod tests {
         app.backend = backend;
         app.apply(
             Action::NewContact {
+                account: None,
                 phone: "+1 555 1234567 ext. 89".into(),
                 first: String::new(),
                 last: String::new(),
@@ -15944,6 +16009,7 @@ mod tests {
         app.backend = backend;
         let ctx = egui::Context::default();
         let lookup = |phone: &str| Action::NewContact {
+            account: None,
             phone: phone.into(),
             first: String::new(),
             last: String::new(),
@@ -16024,6 +16090,7 @@ mod tests {
             app.accounts.push(second);
             let ctx = egui::Context::default();
             let lookup = || Action::NewContact {
+                account: None,
                 phone: "15550000001".into(),
                 first: String::new(),
                 last: String::new(),
@@ -16079,6 +16146,7 @@ mod tests {
         app.backend = backend;
         let ctx = egui::Context::default();
         let lookup = || Action::NewContact {
+            account: None,
             phone: "15550000001".into(),
             first: String::new(),
             last: String::new(),
@@ -17410,6 +17478,7 @@ mod tests {
 
         app.apply(
             Action::StartChat {
+                account: None,
                 dismiss_dialog: true,
                 id: chat.into(),
                 name: "Peer".into(),
@@ -17452,6 +17521,7 @@ mod tests {
             app.chats.push(Chat::new(chat.into(), "Peer".into()));
             app.apply(
                 Action::StartChat {
+                    account: None,
                     dismiss_dialog: true,
                     id: chat.into(),
                     name: "Peer".into(),
@@ -17493,6 +17563,7 @@ mod tests {
         app.chats.push(Chat::new(chat.into(), "Peer".into()));
         app.apply(
             Action::StartChat {
+                account: None,
                 dismiss_dialog: true,
                 id: chat.into(),
                 name: "Peer".into(),
@@ -17523,6 +17594,7 @@ mod tests {
         app.chats.push(Chat::new(chat.into(), "Peer".into()));
         app.apply(
             Action::StartChat {
+                account: None,
                 dismiss_dialog: true,
                 id: chat.into(),
                 name: "Peer".into(),
@@ -17556,6 +17628,7 @@ mod tests {
 
         app.apply(
             Action::StartChat {
+                account: None,
                 dismiss_dialog: true,
                 id: chat.into(),
                 name: "Peer".into(),
@@ -17593,6 +17666,7 @@ mod tests {
 
         app.apply(
             Action::StartChat {
+                account: None,
                 dismiss_dialog: true,
                 id: chat.into(),
                 name: "Peer".into(),
@@ -18031,6 +18105,7 @@ mod tests {
         app.apply(Action::ShowDialog(Dialog::NewContact), &ctx);
         assert!(app.new_contact_to_phone, "on until turned off");
         let add = |to_phone, first: &str| Action::NewContact {
+            account: None,
             phone: "15550002222".into(),
             first: first.into(),
             last: String::new(),
@@ -26641,10 +26716,21 @@ mod tests {
             last: String::new(),
         };
         app.new_contact_pending = true;
+        app.new_contact_request = Some(7);
+        app.new_contact_dialog_request = Some(7);
         app.apply(open(crate::model::AccountId("other".into())), &ctx);
         assert_eq!(app.dialog, None, "another account's card opens nothing");
         assert!(app.new_contact_pending, "the running lookup stays pending");
         app.apply(open(app.account().id.clone()), &ctx);
+        assert_eq!(
+            app.new_contact_dialog_request, None,
+            "the earlier lookup no longer owns this dialog's dismissal"
+        );
+        assert_eq!(
+            app.new_contact_request,
+            Some(7),
+            "the earlier lookup keeps its request id"
+        );
         assert_eq!(app.dialog, Some(Dialog::NewContact));
         assert_eq!(app.new_contact_phone, "+15550002222");
         assert_eq!(app.new_contact_name, "Bob");
@@ -26653,6 +26739,35 @@ mod tests {
             app.new_contact_pending,
             "still pending until the earlier lookup settles"
         );
+    }
+
+    /// A chat action bound to an account that is not on screen opens
+    /// nothing here; bound to the account on screen it opens as usual.
+    #[test]
+    fn a_chat_action_bound_elsewhere_opens_nothing_here() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let id = "15550002222@s.whatsapp.net";
+        app.apply(
+            Action::StartChat {
+                account: Some(crate::model::AccountId("other".into())),
+                id: id.into(),
+                name: "Bob".into(),
+                dismiss_dialog: true,
+            },
+            &ctx,
+        );
+        assert_eq!(app.open_chat.as_deref(), None);
+        app.apply(
+            Action::StartChat {
+                account: Some(app.account().id.clone()),
+                id: id.into(),
+                name: "Bob".into(),
+                dismiss_dialog: true,
+            },
+            &ctx,
+        );
+        assert_eq!(app.open_chat.as_deref(), Some(id));
     }
 
     /// A queued avatar fetch asks the named account's backend once per
@@ -29679,6 +29794,7 @@ mod app_lock_tests {
 
         app.apply(
             Action::StartChat {
+                account: None,
                 dismiss_dialog: true,
                 id: CHAT.into(),
                 name: "+1 555 000 0000".into(),
@@ -29765,6 +29881,7 @@ mod app_lock_tests {
         app.apply(Action::OpenUrl(INVITE.into()), &ctx);
         app.apply(
             Action::StartChat {
+                account: None,
                 id: CHAT.into(),
                 name: "+1 555 000 0000".into(),
                 dismiss_dialog: true,
@@ -29780,6 +29897,7 @@ mod app_lock_tests {
         app.chats = vec![Chat::new(CHAT.into(), "Ada Lovelace".into())];
         app.apply(
             Action::StartChat {
+                account: None,
                 id: CHAT.into(),
                 name: "+1 555 000 0000".into(),
                 dismiss_dialog: true,
@@ -29804,6 +29922,7 @@ mod app_lock_tests {
         app.apply(Action::OpenUrl(INVITE.into()), &ctx);
         app.apply(
             Action::StartChat {
+                account: None,
                 id: CHAT.into(),
                 name: "+1 555 000 0000".into(),
                 dismiss_dialog: true,
@@ -29832,6 +29951,7 @@ mod app_lock_tests {
 
         app.apply(
             Action::StartChat {
+                account: None,
                 dismiss_dialog: true,
                 id: CHAT.into(),
                 name: "+1 555 000 0000".into(),
@@ -29858,6 +29978,7 @@ mod app_lock_tests {
         let mut app = app_with(settings(Some(PASSWORD)));
         app.apply(
             Action::StartChat {
+                account: None,
                 dismiss_dialog: true,
                 id: CHAT.into(),
                 name: "+1 555 0000".into(),

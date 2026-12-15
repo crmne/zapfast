@@ -8317,39 +8317,47 @@ fn context_menu(
     };
     if !entries.is_empty() {
         widgets::menu_separator(ui, &palette);
-        for entry in entries {
-            // Hover text is out of a screen reader's reach, so an unavailable
-            // entry says why in its name too: both read in this language.
-            let accessible = match entry.hint {
-                Some(hint) if !entry.enabled => crate::a11y::fill(
-                    &crate::i18n::gettext(view.locale, "{option}, unavailable: {reason}"),
-                    &[
-                        ("option", &entry.label),
-                        ("reason", &hint.said(view.locale)),
-                    ],
-                ),
-                _ => entry.label.clone(),
-            };
-            let response = widgets::menu_item_focusable(
-                ui,
-                &palette,
-                Some(entry.icon),
-                &entry.label,
-                &accessible,
-                entry.enabled,
-                entry.enabled,
-            );
-            if entry.enabled {
-                first.get_or_insert(response.id);
-            }
-            let clicked = response.clicked();
-            if let Some(hint) = entry.hint {
-                response.on_hover_text(hint.said(view.locale));
-            }
-            if clicked && let Some(action) = entry.action {
-                actions.push(action);
-            }
-        }
+        // A card naming many people adds a row per action above: bound
+        // the section and scroll it, so every row stays reachable by
+        // keyboard focus instead of clipping past the popup's edge.
+        egui::ScrollArea::vertical()
+            .max_height(300.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for entry in entries {
+                    // Hover text is out of a screen reader's reach, so an unavailable
+                    // entry says why in its name too: both read in this language.
+                    let accessible = match entry.hint {
+                        Some(hint) if !entry.enabled => crate::a11y::fill(
+                            &crate::i18n::gettext(view.locale, "{option}, unavailable: {reason}"),
+                            &[
+                                ("option", &entry.label),
+                                ("reason", &hint.said(view.locale)),
+                            ],
+                        ),
+                        _ => entry.label.clone(),
+                    };
+                    let response = widgets::menu_item_focusable(
+                        ui,
+                        &palette,
+                        Some(entry.icon),
+                        &entry.label,
+                        &accessible,
+                        entry.enabled,
+                        entry.enabled,
+                    );
+                    if entry.enabled {
+                        first.get_or_insert(response.id);
+                    }
+                    let clicked = response.clicked();
+                    if let Some(hint) = entry.hint {
+                        response.on_hover_text(hint.said(view.locale));
+                    }
+                    if clicked && let Some(action) = entry.action {
+                        actions.push(action);
+                    }
+                }
+            });
         widgets::menu_separator(ui, &palette);
     }
     let context_link = ui
@@ -8651,6 +8659,7 @@ fn inner_entries(view: &View<'_>, message: &Message) -> Vec<InnerEntry> {
                 ),
                 icon: Icon::MessageCircle,
                 action: Some(Action::StartChat {
+                    account: Some(view.account.clone()),
                     id: id.clone(),
                     name: named.clone(),
                     dismiss_dialog: true,
@@ -9161,6 +9170,7 @@ fn add_contact_action(view: &View<'_>, contact: &SharedContact, account: &str) -
         }
     } else {
         Action::NewContact {
+            account: Some(view.account.clone()),
             phone,
             first,
             last,
@@ -9192,6 +9202,7 @@ fn shared_contact_buttons(
         .clicked()
         {
             actions.push(Action::StartChat {
+                account: Some(view.account.clone()),
                 id: id.clone(),
                 name: contact.name.clone(),
                 dismiss_dialog: true,
@@ -10993,6 +11004,7 @@ fn rich_body(
                     });
                     if message_clicked {
                         actions.push(Action::NewContact {
+                            account: None,
                             phone: phone.to_owned(),
                             first: String::new(),
                             last: String::new(),
