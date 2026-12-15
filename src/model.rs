@@ -3153,6 +3153,17 @@ pub enum Action {
         id: String,
         full: bool,
     },
+    /// Asks again for a profile picture an earlier lookup missed (the
+    /// cached result is known to be a miss), at most once per
+    /// revalidation interval per id and size. Views queue this for
+    /// people whose bubble shows initials from a cached miss, so a
+    /// picture that has since become available replaces them without
+    /// waiting for a restart or the person's own chat to open.
+    RevalidateAvatar {
+        account: AccountId,
+        id: String,
+        full: bool,
+    },
     ReloadHistory {
         chat: ChatId,
         message: String,

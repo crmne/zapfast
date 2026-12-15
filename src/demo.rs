@@ -9469,8 +9469,8 @@ mod tests {
         });
         press_key(&mut app, &ctx, egui::Key::F10, egui::Modifiers::SHIFT);
         let mut remaining = vec![
-            format!("Alice · {}", crate::util::phone("15550101234")),
-            "Bob · 555-0123".to_owned(),
+            format!("{} · Alice", crate::util::phone("15550101234")),
+            "555-0123 · Bob".to_owned(),
         ];
         for _ in 0..40 {
             let tree = tree_after(&mut app, &ctx, Some(egui::Key::Tab));
@@ -9505,8 +9505,15 @@ mod tests {
             render_sized(&mut app, &ctx, egui::vec2(1180.0, height));
             let mut vcard = String::new();
             for i in 1..=10 {
+                // The first name is long enough that a name-first label
+                // would truncate its number off the row's end.
+                let name = if i == 1 {
+                    "Contact One With A Very Long Name For Hiding Numbers".to_owned()
+                } else {
+                    format!("Contact {i}")
+                };
                 vcard.push_str(&format!(
-                    "BEGIN:VCARD\nFN:Contact {i}\nTEL:+155501010{i:02}\nEND:VCARD\n"
+                    "BEGIN:VCARD\nFN:{name}\nTEL:+155501010{i:02}\nEND:VCARD\n"
                 ));
             }
             focus_fixture_message_sized(
@@ -9545,6 +9552,32 @@ mod tests {
                     "{label} is off the bottom of a {height}pt window"
                 );
             }
+            // The long-named contact's copy row leads with its number
+            // and fits the window width: truncation takes the name's
+            // tail, never the number.
+            let long_number = crate::util::phone("15550101001");
+            let long_row = tree
+                .nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    let label = node.label()?;
+                    label
+                        .starts_with(&long_number)
+                        .then(|| (label.to_owned(), node.bounds()))
+                })
+                .expect("the long-named contact's copy row is in the menu");
+            assert!(
+                long_row
+                    .0
+                    .starts_with(&format!("{long_number} · Contact One With A Very Long")),
+                "long-name row leads with its number: {:?}",
+                long_row.0
+            );
+            assert!(
+                long_row.1.is_some_and(|bounds| bounds.x1 / scale <= 1180.0),
+                "long-name row spills past the window width: {:?}",
+                long_row.1
+            );
             // And Tab still reaches the last row without a pointer.
             let mut reached = false;
             for _ in 0..40 {

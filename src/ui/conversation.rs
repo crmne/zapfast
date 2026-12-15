@@ -3298,8 +3298,19 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     for id in shared_people {
         let cached = app.account().avatars.get(&id).cloned();
         match cached {
-            Some(known) => {
-                avatars.insert(id, known);
+            Some(Some(known)) => {
+                avatars.insert(id, Some(known));
+            }
+            Some(None) => {
+                // An earlier lookup missed. Ask again (throttled by the
+                // account's revalidation interval) instead of keeping
+                // initials forever: the person's picture may exist now.
+                avatars.insert(id.clone(), None);
+                app.actions.push(Action::RevalidateAvatar {
+                    account: account.clone(),
+                    id,
+                    full: false,
+                });
             }
             None => {
                 avatars.insert(id.clone(), None);
@@ -6480,7 +6491,12 @@ fn bubble_frame(
             .map(|entry| entry.label)
             .collect();
         let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
-        width.max(widgets::menu_width(ui, &labels, true))
+        // Cap the widened menu at the window: an uncapped widest label
+        // (a very long contact name) would spill past the window edge
+        // instead of truncating its row, as a menu row does.
+        width
+            .max(widgets::menu_width(ui, &labels, true))
+            .min((ui.ctx().content_rect().width() - 16.0).max(160.0))
     } else {
         width
     };
@@ -8675,13 +8691,16 @@ fn inner_entries(view: &View<'_>, message: &Message) -> Vec<InnerEntry> {
     } = &message.content
     {
         // Keep every displayed number reachable, including local numbers
-        // for which the card offers neither Chat nor Add.
+        // for which the card offers neither Chat nor Add. The number
+        // leads the label: menu rows truncate from the end, so a long
+        // name would otherwise cut the number off before the reader
+        // could check it before copying.
         for contact in shared_contacts(vcard, display_name) {
             let number = shared_contact_number(&contact);
             let label = if contact.name.trim().is_empty() {
                 number.clone()
             } else {
-                format!("{} · {number}", contact.name)
+                format!("{number} · {}", contact.name)
             };
             entries.push(InnerEntry {
                 label,
@@ -8771,7 +8790,11 @@ fn menu_below_height_id(popup: egui::Id) -> egui::Id {
 /// pass) and below it (measured last pass, frame margin included) would
 /// otherwise push the bottom rows off the bottom of a short window.
 fn inner_entries_max_height(screen_height: f32, above: f32, below: f32) -> f32 {
-    (screen_height - above - below).clamp(24.0, 300.0)
+    // No floor above zero: when the rows around the section leave less
+    // than any positive minimum, a floor would push the rows below the
+    // section off a short window. The section then takes what is left
+    // (possibly nothing) and its rows stay reachable by scrolling.
+    (screen_height - above - below).clamp(0.0, 300.0)
 }
 
 /// Where a message menu's popup records the link that was right-clicked.
@@ -9042,6 +9065,11 @@ struct SharedContact {
     /// The first name from the card's structured `N` property, middle names
     /// included, for the contact editor; none when the card has none.
     first_name: Option<String>,
+    /// Whether the card itself named this contact (a non-empty `FN`), as
+    /// opposed to `name` holding the message's fallback title. **Add**
+    /// saves directly only in the first case: saving the fallback would
+    /// store the message title (say, "2 contacts") as the person's name.
+    named_by_card: bool,
 }
 
 /// The first name in a vCard `N` value
@@ -9081,7 +9109,15 @@ fn vcard_tel_account(property: &str, value: &str) -> Option<String> {
         name.eq_ignore_ascii_case("WAID")
             .then(|| digits(value.trim_matches('"')))
     });
-    waid.or_else(|| value.trim().starts_with('+').then(|| digits(value)))
+    // A `tel:` URI value (`TEL;VALUE=uri:tel:+1...`) names the account
+    // the same way once its scheme is stripped; a local `tel:` number
+    // without a country code still names none.
+    let value = value.trim();
+    let number = match value.get(..4) {
+        Some(prefix) if prefix.eq_ignore_ascii_case("tel:") => value[4..].trim(),
+        _ => value,
+    };
+    waid.or_else(|| number.starts_with('+').then(|| digits(number)))
         .filter(|account| account.len() >= 7)
 }
 
@@ -9199,6 +9235,7 @@ fn parse_shared_contact(card: &[String], fallback_name: &str) -> Option<SharedCo
         }
     }
     let (number, account) = preferred_phone.map(|(_, phone)| phone).or(first_phone)?;
+    let named_by_card = name.as_deref().is_some_and(|name| !name.is_empty());
     let name = name
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| fallback_name.to_owned());
@@ -9207,6 +9244,7 @@ fn parse_shared_contact(card: &[String], fallback_name: &str) -> Option<SharedCo
         number,
         account,
         first_name,
+        named_by_card,
     })
 }
 
@@ -9219,7 +9257,11 @@ fn parse_shared_contact(card: &[String], fallback_name: &str) -> Option<SharedCo
 fn add_contact_action(view: &View<'_>, contact: &SharedContact, account: &str) -> Action {
     let phone = format!("+{account}");
     let (first, last) = crate::util::editor_names(&contact.name, contact.first_name.as_deref());
-    if first.trim().is_empty() && last.trim().is_empty() {
+    // A card that did not name itself (no `FN`, or an empty one) opens
+    // the editor instead of saving directly: its display name is the
+    // message's fallback title, which is not the person's name. The
+    // editor still prefills whatever first name the card's `N` gave.
+    if !contact.named_by_card || (first.trim().is_empty() && last.trim().is_empty()) {
         Action::OpenNewContactEditor {
             account: view.account.clone(),
             phone,
@@ -13518,11 +13560,25 @@ mod tests {
     }
 
     fn contact(name: &str, number: &str, account: Option<&str>) -> Option<SharedContact> {
+        named_contact(name, number, account, true)
+    }
+
+    fn contact_unnamed(name: &str, number: &str, account: Option<&str>) -> Option<SharedContact> {
+        named_contact(name, number, account, false)
+    }
+
+    fn named_contact(
+        name: &str,
+        number: &str,
+        account: Option<&str>,
+        named_by_card: bool,
+    ) -> Option<SharedContact> {
         Some(SharedContact {
             name: name.to_owned(),
             number: number.to_owned(),
             account: account.map(str::to_owned),
             first_name: None,
+            named_by_card,
         })
     }
 
@@ -13658,12 +13714,55 @@ END:VCARD"
     fn shared_contact_without_vcard_name_uses_message_name_and_rejects_missing_phone() {
         assert_eq!(
             first_contact("BEGIN:VCARD\nTEL:+1234567\nEND:VCARD", "Shared person"),
-            contact("Shared person", "+1234567", Some("1234567"))
+            contact_unnamed("Shared person", "+1234567", Some("1234567"))
         );
         assert_eq!(
             first_contact("BEGIN:VCARD\nFN:No phone\nEND:VCARD", "Fallback"),
             None
         );
+    }
+
+    #[test]
+    fn a_tel_uri_number_names_its_account() {
+        // `TEL;VALUE=uri:tel:+1...` without a WAID names the account the
+        // same written international number does, so **Chat** and **Add**
+        // are offered; a local `tel:` number still names none.
+        let contact = first_contact(
+            "BEGIN:VCARD\nFN:Uri\nTEL;VALUE=uri:tel:+12025550101\nEND:VCARD",
+            "Fallback",
+        )
+        .expect("a contact");
+        assert_eq!(contact.account.as_deref(), Some("12025550101"));
+        let local = first_contact(
+            "BEGIN:VCARD\nFN:Local uri\nTEL;VALUE=uri:tel:5550101\nEND:VCARD",
+            "Fallback",
+        )
+        .expect("a contact");
+        assert_eq!(local.account, None);
+    }
+
+    #[test]
+    fn a_card_with_only_a_structured_name_opens_the_editor_instead_of_saving_the_title() {
+        // No `FN`: the message title ("2 contacts") is only the display
+        // fallback. **Add** must not save it as the person's name; it
+        // opens the editor with the card's own first name prefilled.
+        let contact = first_contact(
+            "BEGIN:VCARD\nN:;Bob;;;\nTEL:+15550105678\nEND:VCARD",
+            "2 contacts",
+        )
+        .expect("a contact");
+        assert_eq!(contact.name, "2 contacts");
+        assert!(!contact.named_by_card);
+        assert_eq!(contact.first_name.as_deref(), Some("Bob"));
+        with_still_view(|view| {
+            assert!(
+                matches!(
+                    add_contact_action(view, &contact, "15550105678"),
+                    Action::OpenNewContactEditor { ref first, .. } if first == "Bob"
+                ),
+                "the editor opens prefilled with Bob, not a save as '2 contacts'"
+            );
+        });
     }
 
     #[test]
@@ -13700,7 +13799,7 @@ END:VCARD"
         assert_eq!(
             shared_contacts(patchy, "Several contacts"),
             vec![
-                contact("Several contacts", "+15550101234", Some("15550101234")).unwrap(),
+                contact_unnamed("Several contacts", "+15550101234", Some("15550101234")).unwrap(),
                 contact("Carol", "+15550109012", Some("15550109012")).unwrap(),
             ]
         );
@@ -13709,14 +13808,14 @@ END:VCARD"
         // not spend the fallback either.
         assert_eq!(
             shared_contacts("\nBEGIN:VCARD\nTEL:+15550101234\nEND:VCARD", "Fallback"),
-            vec![contact("Fallback", "+15550101234", Some("15550101234")).unwrap()]
+            vec![contact_unnamed("Fallback", "+15550101234", Some("15550101234")).unwrap()]
         );
         assert_eq!(
             shared_contacts(
                 "BEGIN:VCARD\nFN:No phone\nEND:VCARD\nBEGIN:VCARD\nTEL:+15550101234\nEND:VCARD",
                 "Several contacts"
             ),
-            vec![contact("Several contacts", "+15550101234", Some("15550101234")).unwrap()]
+            vec![contact_unnamed("Several contacts", "+15550101234", Some("15550101234")).unwrap()]
         );
         assert!(shared_contacts("", "Fallback").is_empty());
         assert_eq!(
@@ -13778,6 +13877,7 @@ END:VCARD"
                 number: "+15550105678".into(),
                 account: Some("15550105678".into()),
                 first_name: first_name.map(str::to_owned),
+                named_by_card: !name.trim().is_empty(),
             };
             assert!(
                 matches!(
@@ -13852,8 +13952,10 @@ END:VCARD"
         // A short one shrinks the section by what the rows above and
         // below it take, so the bottom rows stay on screen.
         assert_eq!(inner_entries_max_height(560.0, 190.0, 170.0), 200.0);
-        // The floor keeps the section usable when nothing fits.
-        assert_eq!(inner_entries_max_height(300.0, 190.0, 170.0), 24.0);
+        // No floor: when nothing is left, the section takes nothing
+        // rather than pushing the rows below it off the window.
+        assert_eq!(inner_entries_max_height(300.0, 190.0, 170.0), 0.0);
+        assert_eq!(inner_entries_max_height(400.0, 247.0, 172.0), 0.0);
     }
 
     #[test]

@@ -8668,6 +8668,13 @@ impl App {
                     }
                 }
             }
+            Action::RevalidateAvatar { account, id, full } => {
+                // Bound to its account as FetchAvatar above; the account
+                // throttles repeats to its revalidation interval.
+                if let Some(account) = self.accounts.iter_mut().find(|a| a.id == account) {
+                    account.revalidate_avatar(&id, full, Instant::now());
+                }
+            }
             Action::ReloadHistory { chat, message } => {
                 if !self.is_connected() {
                     return;
@@ -26870,6 +26877,48 @@ mod tests {
             commands.try_recv(),
             Ok(Command::FetchAvatar { full: true, .. })
         ));
+    }
+
+    /// A queued revalidation asks again at once for a picture an earlier
+    /// lookup missed (forced, so the worker's own cache does not answer
+    /// from its stale miss), and not again within the interval. A removed
+    /// account asks nothing.
+    #[test]
+    fn a_queued_avatar_revalidation_asks_again_after_a_cached_miss_once() {
+        let mut app = app();
+        let (backend, mut commands, _events) = Backend::recording_with_events();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let id = "15550002222@s.whatsapp.net";
+        let account = app.account().id.clone();
+        app.avatars.insert(id.into(), None);
+        let revalidate = |account: AccountId, id: &str| Action::RevalidateAvatar {
+            account,
+            id: id.into(),
+            full: false,
+        };
+        app.apply(revalidate(account.clone(), id), &ctx);
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::FetchAvatar {
+                id: asked,
+                full: false,
+                force: true,
+            }) if asked == id
+        ));
+        app.apply(revalidate(account.clone(), id), &ctx);
+        assert!(
+            commands.try_recv().is_err(),
+            "a second revalidation inside the interval asks nothing"
+        );
+        app.apply(
+            revalidate(AccountId("gone".into()), "15550003333@s.whatsapp.net"),
+            &ctx,
+        );
+        assert!(
+            commands.try_recv().is_err(),
+            "a removed account asks for nothing"
+        );
     }
 
     /// A picture whose file is deleted while the app runs, as when the cache
