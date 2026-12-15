@@ -470,9 +470,10 @@ impl Player {
                 message,
                 buffer: Arc::clone(&samples),
                 factor: 1.0,
+                base: clip_length(samples.len()).mul_f32(start.clamp(0.0, 1.0)),
                 samples,
-                base: Duration::ZERO,
-                paused: false,
+                // Until the output opens: if it cannot, play tries again.
+                paused: true,
             });
             self.restart(start)?;
             self.ensure_stretch();
