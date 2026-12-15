@@ -4211,6 +4211,7 @@ impl Worker {
     }
 
     fn learn_pair(&mut self, a: &Jid, b: &Jid) {
+        let (a, b) = (Self::account_jid(a), Self::account_jid(b));
         if a.is_lid() && b.is_pn() {
             self.learn_lid(a.user_base(), b.user_base());
         } else if a.is_pn() && b.is_lid() {
@@ -4232,8 +4233,21 @@ impl Worker {
         }
     }
 
+    /// The ordinary account a JID belongs to. A business on WhatsApp's Cloud
+    /// API sends from a hosted device (`:99@hosted`, `:99@hosted.lid`), and
+    /// the library leaves that server on the message's chat; filed as it is,
+    /// the business's answers land in a chat of their own, called "Unknown".
+    fn account_jid(jid: &Jid) -> std::borrow::Cow<'_, Jid> {
+        if jid.server.user_server() == jid.server {
+            std::borrow::Cow::Borrowed(jid)
+        } else {
+            std::borrow::Cow::Owned(jid.to_user_jid())
+        }
+    }
+
     /// Returns the archive id for a JID, resolving known privacy ids.
     fn canonical(&self, jid: &Jid) -> String {
+        let jid = Self::account_jid(jid);
         if jid.is_lid()
             && let Some(pn) = self.lid_to_pn.get(jid.user_base())
         {
@@ -4326,6 +4340,8 @@ impl Worker {
     /// Server updates and the blocklist may name a privacy id before a message
     /// teaches the UI its mapping. Consult the library's persisted mapping too.
     async fn canonical_sync_chat(&mut self, jid: &Jid) -> String {
+        let jid = Self::account_jid(jid);
+        let jid: &Jid = &jid;
         if jid.is_lid()
             && !self.lid_to_pn.contains_key(jid.user_base())
             && let Some(client) = self.client.clone()
@@ -4345,6 +4361,8 @@ impl Worker {
     /// chat is split in two and the half under the privacy id can only be
     /// called "Unknown" (#1257).
     async fn resolve_lid_chat(&mut self, chat: &Jid) {
+        let chat = Self::account_jid(chat);
+        let chat: &Jid = &chat;
         if !chat.is_lid() || self.lid_to_pn.contains_key(chat.user_base()) {
             return;
         }
@@ -19993,6 +20011,24 @@ mod tests {
         worker.download_folder = None;
         assert_eq!(worker.download_dir(chat), worker.dirs.media_cache_dir());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A business on WhatsApp's Cloud API answers from a hosted device
+    /// (`:99@hosted` or `:99@hosted.lid`), which belongs to the ordinary
+    /// account: its messages go in the chat with that number, never a chat
+    /// of their own called "Unknown".
+    #[test]
+    fn hosted_devices_file_under_their_account() {
+        let (mut worker, _events, _, _) = receipt_tests::worker();
+        let pn = "12025550123@s.whatsapp.net";
+        let hosted: Jid = "12025550123:99@hosted".parse().unwrap();
+        assert_eq!(worker.canonical(&hosted), pn);
+
+        let hosted_lid: Jid = "100000000001:99@hosted.lid".parse().unwrap();
+        assert_eq!(worker.canonical(&hosted_lid), "100000000001@lid");
+        worker.learn_pair(&hosted_lid, &hosted);
+        assert_eq!(worker.canonical(&hosted_lid), pn);
+        assert_eq!(worker.canonical_str("100000000001@hosted.lid"), pn);
     }
 
     /// Canonical phone and privacy ids name the same destination, including groups.
