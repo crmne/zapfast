@@ -86,6 +86,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         return;
     };
     let screen = ctx.content_rect();
+    let opened = super::anim::appear(ctx, area_id(), super::anim::OPEN);
+
     let x = anchor
         .left()
         .clamp(screen.left() + 8.0, (screen.right() - WIDTH - 8.0).max(8.0));
@@ -94,9 +96,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .fixed_pos(pos2(x, y))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
+            ui.multiply_opacity(opened);
             Frame::new()
                 .fill(palette.overlay)
-                .stroke(Stroke::new(1.0, palette.outline))
+                .stroke(palette.edge())
                 .corner_radius(CornerRadius::same(theme::RADIUS + 4))
                 .inner_margin(Margin::same(10))
                 .shadow(palette.float_shadow())
@@ -120,9 +123,18 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     });
                 });
         });
+    // It grows from its bottom-left corner, by the composer's button, from
+    // wherever it was placed.
+    super::anim::grow_layer(
+        ctx,
+        egui::LayerId::new(egui::Order::Foreground, area_id()),
+        area.response.rect.left_bottom(),
+        opened,
+    );
     // Close on outside clicks, except on the toggle button, a sticker menu, or
-    // a dialog the picker opened.
-    let rect = area.response.rect;
+    // a dialog the picker opened. The rect is where the opening picker is
+    // drawn, not where it will settle.
+    let rect = on_screen(ctx, &area.response);
     let clicked_outside = !egui::Popup::is_any_open(ctx)
         && app.dialog.is_none()
         && ctx.input(|input| {
@@ -504,20 +516,18 @@ fn reaction_picker(app: &mut App, ctx: &egui::Context) {
     } else {
         place_picker(screen, menu, outer_width, outer_height)
     };
-    let preview = app
-        .conversations
-        .get(&chat)
-        .and_then(|conversation| conversation.message(&message))
-        .map(|message| {
-            (
-                app.display_name(&message.sender),
-                message.content.summary_in(app.locale),
-            )
-        });
+    let opened = super::anim::appear(ctx, reaction_area_id(), super::anim::OPEN);
+    super::anim::grow_layer(
+        ctx,
+        egui::LayerId::new(egui::Order::Foreground, reaction_area_id()),
+        pos + vec2(outer_width / 2.0, outer_height / 2.0),
+        opened,
+    );
     let area = egui::Area::new(reaction_area_id())
         .fixed_pos(pos)
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
+            ui.multiply_opacity(opened);
             // Picker chrome stays LTR even in RTL chats, matching WhatsApp.
             ui.allocate_ui_with_layout(
                 vec2(outer_width, outer_height),
@@ -525,7 +535,7 @@ fn reaction_picker(app: &mut App, ctx: &egui::Context) {
                 |ui| {
                     Frame::new()
                         .fill(palette.overlay)
-                        .stroke(Stroke::new(1.0, palette.outline))
+                        .stroke(palette.edge())
                         .corner_radius(CornerRadius::same(theme::RADIUS + 4))
                         .inner_margin(Margin::same(FRAME_MARGIN))
                         .shadow(palette.float_shadow())
@@ -555,22 +565,7 @@ fn reaction_picker(app: &mut App, ctx: &egui::Context) {
                                     }
                                 });
                             });
-                            if let Some((name, summary)) = &preview {
-                                let line = widgets::line(
-                                    ui,
-                                    &format!("{name}: {summary}"),
-                                    theme::regular(12.0),
-                                    palette.secondary,
-                                    width,
-                                    1,
-                                );
-                                let (rect, _) = ui.allocate_exact_size(
-                                    vec2(width, line.size().y),
-                                    Sense::hover(),
-                                );
-                                line.paint(ui, rect.min, palette.secondary);
-                            }
-                            let body_height = HEIGHT - 100.0;
+                            let body_height = HEIGHT - 80.0;
                             ui.allocate_ui_with_layout(
                                 vec2(width, body_height),
                                 Layout::top_down(Align::Min),
@@ -615,7 +610,7 @@ fn reaction_picker(app: &mut App, ctx: &egui::Context) {
                 },
             );
         });
-    let rect = area.response.rect;
+    let rect = on_screen(ctx, &area.response);
     ctx.data_mut(|data| data.insert_temp(egui::Id::unique("reaction-picker-rect"), rect));
     let clicked_outside = ctx.input(|input| {
         input.pointer.any_pressed()
@@ -688,6 +683,46 @@ fn category_tabs(
             }
         },
     );
+}
+
+/// The category a click on its tab chose, which stays the current one
+/// until the grid is scrolled away from where that jump left it. The last
+/// categories never reach the top of the grid, since the list ends first,
+/// so the scroll position alone would keep naming an earlier one.
+fn chosen_category(
+    ui: &egui::Ui,
+    scroll_salt: &str,
+    jump: Option<&'static str>,
+    reset: bool,
+    offset: f32,
+) -> Option<&'static str> {
+    let id = egui::Id::unique(("emoji-chosen", scroll_salt));
+    let previous = ui
+        .ctx()
+        .data(|data| data.get_temp::<(&'static str, Option<f32>)>(id));
+    if jump.is_some() {
+        // Show the tab as current on the next frame, not the next input.
+        ui.ctx().request_repaint();
+    }
+    let chosen = match (jump, previous) {
+        (Some(label), _) => Some((label, None)),
+        _ if reset => None,
+        // The frame after the jump: note where the grid landed.
+        (None, Some((label, None))) => Some((label, Some(offset))),
+        (None, Some((label, Some(landed)))) if (landed - offset).abs() < 1.0 => {
+            Some((label, Some(landed)))
+        }
+        _ => None,
+    };
+    ui.ctx().data_mut(|data| match chosen {
+        Some(chosen) => {
+            data.insert_temp(id, chosen);
+        }
+        None => {
+            data.remove::<(&'static str, Option<f32>)>(id);
+        }
+    });
+    chosen.map(|(label, _)| label)
 }
 
 fn visible_category(ui: &egui::Ui, scroll_salt: &str, query: &str) -> Option<&'static str> {
@@ -827,7 +862,7 @@ fn emoji_grid(
     let offset = egui::scroll_area::State::load(ui.ctx(), scroll_id)
         .map_or(0.0, |state| state.clamped_offset().y);
     let visible_index = (offset / row_height).floor() as usize;
-    let visible_label = rows
+    let scrolled_to = rows
         .iter()
         .take(visible_index.saturating_add(1).min(rows.len()))
         .rev()
@@ -835,6 +870,9 @@ fn emoji_grid(
             Row::Header(label) => Some(*label),
             Row::Emoji { .. } => None,
         });
+    let visible_label =
+        chosen_category(ui, scroll_salt, jump, newly_opened || query_changed, offset)
+            .or(scrolled_to);
     ui.ctx().data_mut(|data| {
         data.insert_temp(
             egui::Id::unique(("emoji-visible", scroll_salt)),
@@ -874,7 +912,7 @@ fn emoji_grid(
                                     ui.painter().rect_stroke(
                                         rect.shrink(2.0),
                                         6.0,
-                                        Stroke::new(1.0, palette.accent),
+                                        palette.decor(Stroke::new(1.0, palette.accent)),
                                         egui::StrokeKind::Inside,
                                     );
                                 } else if response.hovered() {
@@ -913,6 +951,37 @@ fn emoji_grid(
 #[cfg(test)]
 mod emoji_tests {
     use super::*;
+
+    /// A clicked tab stays current where the grid's end stops the scroll
+    /// short of its header, and gives way once the grid is scrolled.
+    #[test]
+    fn a_clicked_category_stays_current_until_the_grid_scrolls() {
+        let ctx = egui::Context::default();
+        let mut seen = Vec::new();
+        let mut frame = |jump: Option<&'static str>, reset: bool, offset: f32| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                seen.push(chosen_category(ui, "grid", jump, reset, offset));
+            });
+            output.textures_delta.clear();
+        };
+        frame(Some("Flags"), false, 100.0);
+        frame(None, false, 900.0);
+        frame(None, false, 900.0);
+        frame(None, false, 860.0);
+        frame(Some("Symbols"), false, 860.0);
+        frame(None, true, 0.0);
+        assert_eq!(
+            seen,
+            [
+                Some("Flags"),
+                Some("Flags"),
+                Some("Flags"),
+                None,
+                Some("Symbols"),
+                None
+            ]
+        );
+    }
 
     /// The pictures queued as a picker opens are what its first frame shows:
     /// the category tabs, then the recent emoji, then the first group.
@@ -1095,6 +1164,7 @@ mod emoji_tests {
 // --- GIFs ---------------------------------------------------------------
 
 fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
+    let autoplay = app.settings.autoplay_stickers;
     // Ask for a key when none is set or GIPHY rejects it.
     let bad_key = app.gif_error.as_ref().is_some_and(|error| error.bad_key);
     if app.settings.effective_giphy_key().is_none() || bad_key {
@@ -1229,15 +1299,16 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                                     extension: extension.clone(),
                                 });
                             }
-                            // Visible tiles play; the animation player pauses
-                            // tiles that are off screen. The still stays
-                            // underneath while a preview decodes or fails.
+                            // Visible tiles play, or only the hovered one with
+                            // autoplay off; the animation player pauses tiles
+                            // that are off screen. The still stays underneath
+                            // while a preview decodes or fails.
                             let playing = gif.animated.as_ref().and_then(|path| {
                                 match crate::animation::frame_with_cache(
                                     ui,
                                     path,
                                     rect,
-                                    true,
+                                    autoplay || response.hovered(),
                                     gif_animations(),
                                 ) {
                                     crate::animation::Frame::Ready(texture) => Some(texture),
@@ -1811,6 +1882,12 @@ fn remove_pack_id() -> egui::Id {
     egui::Id::unique("remove-pack-button")
 }
 
+/// `response`'s rect as its layer's transform shows it on screen.
+fn on_screen(ctx: &egui::Context, response: &egui::Response) -> Rect {
+    ctx.layer_transform_to_global(response.layer_id)
+        .map_or(response.rect, |transform| transform * response.rect)
+}
+
 /// Where the first tile of the last grid was drawn, so interaction tests and
 /// the demo tour can click it.
 pub fn first_tile_id() -> egui::Id {
@@ -1852,7 +1929,11 @@ fn sticker_grid(
                     ui.ctx()
                         .data_mut(|data| data.insert_temp(first_tile_id(), rect));
                 }
-                paint_tile(ui, palette, path, rect, response.hovered(), animate);
+                // Only under the pointer, whatever the autoplay setting: a
+                // page of stickers all playing outgrows the animation budget,
+                // so tiles evict each other and some never finish loading.
+                let hovered = response.hovered();
+                paint_tile(ui, palette, path, rect, hovered, animate && hovered);
                 fastframe_ui::Menu::new().show_context(&response, |ui| {
                     // Lottie is receive-only; picker send/favorite/pack
                     // actions currently assume raw WebP bytes.
@@ -1898,7 +1979,7 @@ fn sticker_grid(
 }
 
 /// Draws one sticker tile. Only visible animated stickers decode, and they
-/// keep a still first frame until the focused pointer hovers the tile.
+/// keep a still first frame unless `animate` says to play.
 fn paint_tile(
     ui: &mut egui::Ui,
     palette: &Palette,
@@ -1916,7 +1997,7 @@ fn paint_tile(
     let shown = rect.shrink(4.0);
     let animated = moves(ui.ctx(), path);
     let played = animated
-        && match crate::animation::frame(ui, path, rect, animate && hovered) {
+        && match crate::animation::frame(ui, path, rect, animate) {
             crate::animation::Frame::Ready(texture) => {
                 let size = texture.resolution_vec2();
                 let scale = (shown.width() / size.x).min(shown.height() / size.y);
@@ -1956,7 +2037,8 @@ pub fn sticker_preview_grid(
         ui.horizontal(|ui| {
             for path in row {
                 let (rect, response) = ui.allocate_exact_size(Vec2::splat(cell), Sense::hover());
-                paint_tile(ui, palette, path, rect, response.hovered(), animate);
+                let hovered = response.hovered();
+                paint_tile(ui, palette, path, rect, hovered, animate && hovered);
             }
         });
     }

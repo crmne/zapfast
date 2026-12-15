@@ -1,6 +1,7 @@
 //! Window layout: panels, overlays, keyboard shortcuts.
 
 pub mod accounts;
+pub(crate) mod anim;
 mod attachment_preview;
 mod blocking;
 pub mod call;
@@ -48,6 +49,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let ctx = &ctx;
     track_keyboard_focus(ctx);
+    widgets::set_bubble_text_percent(app.settings.bubble_text_percent);
     info::release_thumbnails(app, ctx);
     picker::release_gif_animations(app, ctx);
     // The message list sets it again when it is drawn with focus.
@@ -198,6 +200,16 @@ fn main_view(app: &mut App, ui: &mut egui::Ui, list_only: bool) {
                 ui,
                 egui::Rect::from_min_size(top.min, vec2(top.width(), theme::TOP_BAR_HEIGHT)),
             );
+            // A page or chat that comes on screen fades in from part way,
+            // so the switch reads as one without a flash of the panel.
+            let shown = (format!("{:?}", app.page), app.open_chat.clone());
+            let switched = anim::on_change(
+                ui.ctx(),
+                egui::Id::unique("page-switch"),
+                &shown,
+                anim::SWITCH,
+            );
+            ui.multiply_opacity(0.3 + 0.7 * switched);
             match app.page {
                 Page::Settings => settings::show(app, ui),
                 Page::Chats => conversation::show(app, ui),
@@ -362,7 +374,7 @@ fn central_frame(app: &App) -> Frame {
         } else {
             egui::Color32::from_rgba_unmultiplied(10, 10, 10, 32)
         };
-        Stroke::new(1.0, color)
+        app.palette.decor(Stroke::new(1.0, color))
     } else {
         Stroke::NONE
     };
@@ -512,7 +524,9 @@ fn focus_ring(app: &App, ctx: &egui::Context) {
     if custom.is_none() && list_nav::is_outline_only(ctx, response.id) {
         return;
     }
-    if !keyboard && !ctx.text_edit_focused() {
+    // A borderless palette rings only what the keyboard reached; a field
+    // shows it is active by its caret.
+    if !keyboard && (!ctx.text_edit_focused() || app.palette.borderless) {
         return;
     }
     let rect = custom.map_or(response.rect, |outline| outline.rect);
@@ -563,7 +577,7 @@ fn drop_target(app: &mut App, ctx: &egui::Context) {
         .show(ctx, |ui| {
             Frame::new()
                 .fill(palette.overlay)
-                .stroke(Stroke::new(2.0, palette.accent))
+                .stroke(palette.decor(Stroke::new(2.0, palette.accent)))
                 .corner_radius(CornerRadius::same(theme::RADIUS + 4))
                 .inner_margin(Margin::symmetric(28, 20))
                 .show(ui, |ui| {
@@ -747,7 +761,7 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
                 ui.set_opacity(alpha);
                 Frame::new()
                     .fill(palette.overlay)
-                    .stroke(Stroke::new(1.0, palette.outline))
+                    .stroke(palette.edge())
                     .corner_radius(CornerRadius::same(theme::RADIUS))
                     .inner_margin(Margin::symmetric(14, 10))
                     .shadow(palette.float_shadow())
@@ -918,7 +932,7 @@ fn title_strip(app: &App, ui: &mut egui::Ui) {
                     egui::pos2(rect.right(), rect.bottom()),
                 ),
                 0.0,
-                palette.outline,
+                palette.hairline(),
             );
         });
 }

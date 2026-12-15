@@ -544,6 +544,10 @@ pub struct App {
     /// the next frame: it caches a picture by its URI for as long as it is
     /// on screen, and a chat's picture keeps one file name across changes.
     stale_images: Vec<String>,
+    /// What each profile picture file held when egui last read it, so a
+    /// lookup that answers with the same picture keeps it on screen rather
+    /// than reading it afresh, which flashed it whenever a chat opened.
+    picture_digests: HashMap<PathBuf, PictureStamp>,
     /// When remembered profile pictures were last checked against the disk.
     pictures_checked: Instant,
     pub composer: String,
@@ -1671,8 +1675,11 @@ impl App {
             .unwrap_or_else(|| match settings.theme {
                 ThemeChoice::Light => Palette::light(),
                 ThemeChoice::Messages => Palette::messages(),
+                ThemeChoice::Amoled => Palette::amoled(),
                 _ => Palette::dark(),
-            });
+            })
+            .with_accent(settings.accent_color())
+            .with_bubble_shape(settings.bubble_shape);
         let locale = crate::i18n::resolve(settings.interface_language);
         // With a password set, ZapFast starts locked.
         let app_lock = crate::app_lock::AppLock::new(settings.app_lock_hash.is_some());
@@ -1700,6 +1707,7 @@ impl App {
             wallpaper_image: crate::wallpaper::CustomImage::default(),
             scroll_chats_to_top: false,
             stale_images: Vec::new(),
+            picture_digests: HashMap::new(),
             pictures_checked: Instant::now(),
             composer: String::new(),
             composer_mentions: Vec::new(),
@@ -4979,9 +4987,14 @@ impl App {
             }
             Event::Avatar { id, full, path } => {
                 // A changed picture arrives under the file name of the one it
-                // replaces, which egui would otherwise keep showing.
-                self.stale_images
-                    .extend(path.iter().map(|path| crate::util::image_uri(path)));
+                // replaces, which egui would otherwise keep showing; the same
+                // picture again (a chat opened looks it up anew) stays.
+                if let Some(path) = &path
+                    && self.picture_changed(path)
+                {
+                    self.stale_images.push(crate::util::image_uri(path));
+                }
+                let current = path.clone();
                 let previous = if full {
                     self.avatar_full_requests.remove(&id);
                     self.avatars_full.insert(id, path)
@@ -4989,11 +5002,13 @@ impl App {
                     self.avatar_requests.remove(&id);
                     self.avatars.insert(id, path)
                 };
-                self.stale_images.extend(
-                    previous
-                        .flatten()
-                        .map(|previous| crate::util::image_uri(&previous)),
-                );
+                // Another file, or none now: the old one goes.
+                if let Some(previous) = previous.flatten()
+                    && Some(&previous) != current.as_ref()
+                {
+                    self.picture_digests.remove(&previous);
+                    self.stale_images.push(crate::util::image_uri(&previous));
+                }
             }
             Event::Gifs {
                 query,
@@ -8061,7 +8076,7 @@ impl App {
     fn apply_theme(&mut self, ctx: &egui::Context) {
         let preference = self.settings.cached_palette().map_or_else(
             || match self.settings.theme {
-                ThemeChoice::Dark => egui::ThemePreference::Dark,
+                ThemeChoice::Dark | ThemeChoice::Amoled => egui::ThemePreference::Dark,
                 ThemeChoice::Light => egui::ThemePreference::Light,
                 // Messages follows the system's appearance, as Messages does.
                 ThemeChoice::System | ThemeChoice::Messages => egui::ThemePreference::System,
@@ -8114,12 +8129,17 @@ impl App {
                 } else {
                     Palette::messages_light()
                 }
+            } else if self.settings.theme == ThemeChoice::Amoled {
+                Palette::amoled()
             } else if dark {
                 Palette::dark()
             } else {
                 Palette::light()
             }
         });
+        let palette = palette
+            .with_accent(self.settings.accent_color())
+            .with_bubble_shape(self.settings.bubble_shape);
         if crate::theme::apply_text_rendering_change(ctx) {
             self.applied_dark = None;
         }
@@ -10758,6 +10778,26 @@ impl App {
                 self.mark_settings_dirty();
                 self.apply_theme(ctx);
             }
+            Action::SetAccent(accent) => {
+                self.settings.accent = accent;
+                self.mark_settings_dirty();
+                self.apply_theme(ctx);
+            }
+            Action::SetBubbleTextSize(percent) => {
+                self.settings.bubble_text_percent = percent;
+                self.mark_settings_dirty();
+            }
+            Action::SetBubbleShape(shape) => {
+                self.settings.bubble_shape = shape;
+                self.mark_settings_dirty();
+                self.apply_theme(ctx);
+            }
+            Action::SetCustomAccent(rgb) => {
+                self.settings.accent = crate::settings::AccentColor::Custom;
+                self.settings.accent_custom = Some(rgb);
+                self.mark_settings_dirty();
+                self.apply_theme(ctx);
+            }
             Action::SetFont(choice) => {
                 self.settings.font = choice;
                 self.mark_settings_dirty();
@@ -11700,6 +11740,12 @@ impl App {
         for uri in std::mem::take(&mut self.stale_images) {
             crate::image_cache::forget(ctx, &uri);
         }
+        // A picture that failed to load is read afresh once its file is
+        // back or rewritten, whichever event (or none) brought it.
+        for path in crate::ui::widgets::failed_pictures_back(ctx) {
+            self.picture_digests.remove(&path);
+            crate::image_cache::forget(ctx, &crate::util::image_uri(&path));
+        }
         self.tick(ctx);
         self.tick_audio(ctx);
         self.tick_video(ctx);
@@ -11716,6 +11762,45 @@ impl App {
     /// be emptied while the app runs (macOS purges it under disk pressure,
     /// and cleaners delete it), and a forgotten path would draw initials
     /// until a restart.
+    /// Whether the picture file at `path` holds something other than what
+    /// egui last read from it, remembering what it holds now. A file that
+    /// cannot be read counts as changed.
+    ///
+    /// A file with the size and time it had when last read is taken as
+    /// unchanged without reading it again, so the usual answer (a chat
+    /// opened, its picture still fresh on disk) costs this thread a look at
+    /// the file's metadata, not a read. Only a file a lookup rewrote is read
+    /// and compared.
+    fn picture_changed(&mut self, path: &std::path::Path) -> bool {
+        use std::hash::{Hash, Hasher};
+        let Ok(metadata) = std::fs::metadata(path) else {
+            self.picture_digests.remove(path);
+            return true;
+        };
+        let len = metadata.len();
+        let modified = metadata.modified().ok();
+        let known = self.picture_digests.get(path).copied();
+        if known.is_some_and(|known| known.len == len && known.modified == modified) {
+            return false;
+        }
+        let Ok(bytes) = std::fs::read(path) else {
+            self.picture_digests.remove(path);
+            return true;
+        };
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        let digest = hasher.finish();
+        self.picture_digests.insert(
+            path.to_path_buf(),
+            PictureStamp {
+                digest,
+                len,
+                modified,
+            },
+        );
+        known.is_none_or(|known| known.digest != digest)
+    }
+
     fn forget_vanished_pictures(&mut self, now: Instant) {
         if now.duration_since(self.pictures_checked) < PICTURE_CHECK {
             return;
@@ -11726,6 +11811,9 @@ impl App {
                 pictures.retain(|_, path| path.as_ref().is_none_or(|path| path.is_file()));
             }
         }
+        // A vanished file may have left a failed read behind in egui: the
+        // same picture fetched again must be read afresh, not kept.
+        self.picture_digests.retain(|path, _| path.is_file());
     }
 
     /// Answers the system's sleep and wake. Every account reconnects its link
@@ -13966,6 +14054,15 @@ fn composer_format_spans(
         from += line.len() + 1;
     }
     spans
+}
+
+/// What a profile picture file held when egui last read it, and the size
+/// and time it had then, which say whether it needs reading again.
+#[derive(Clone, Copy)]
+struct PictureStamp {
+    digest: u64,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
 }
 
 #[cfg(test)]
@@ -26650,6 +26747,39 @@ mod tests {
         );
         assert!(!old, "the old picture is gone, so the new file is read");
         assert_eq!(app.avatars.get(group), Some(&Some(path)));
+    }
+
+    /// Opening a chat looks its picture up again, and the answer is usually
+    /// the same picture: egui keeps showing it rather than reading it afresh,
+    /// which made the picture flash. A changed file is read afresh.
+    #[test]
+    fn the_same_picture_again_stays_on_screen() {
+        let mut app = app();
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("fixture.jpg");
+        let mut arrives = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            app.picture_changed(&path)
+        };
+        assert!(arrives(b"picture"), "a first picture is read");
+        assert!(!arrives(b"picture"), "the same picture stays loaded");
+        assert!(
+            arrives(b"another picture"),
+            "a changed picture is read afresh"
+        );
+        std::fs::remove_file(&path).unwrap();
+        assert!(
+            app.picture_changed(&path),
+            "a missing file counts as changed"
+        );
+        // A file that vanishes between lookups comes back read afresh, even
+        // with the same picture: egui may hold a failed read of it.
+        std::fs::write(&path, b"picture").unwrap();
+        assert!(app.picture_changed(&path));
+        std::fs::remove_file(&path).unwrap();
+        app.forget_vanished_pictures(Instant::now() + PICTURE_CHECK * 2);
+        std::fs::write(&path, b"picture").unwrap();
+        assert!(app.picture_changed(&path), "a restored file is read afresh");
     }
 
     /// A picture whose file is deleted while the app runs, as when the cache

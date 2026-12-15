@@ -1,4 +1,4 @@
-use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke};
+use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText};
 
 use crate::app::App;
 use crate::model::Action;
@@ -18,7 +18,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let mut close = false;
     let frame = Frame::new()
         .fill(palette.overlay)
-        .stroke(Stroke::new(1.0, palette.outline))
+        .stroke(palette.edge())
         .corner_radius(CornerRadius::same(theme::RADIUS + 4))
         .inner_margin(Margin::same(22))
         .shadow(palette.modal_shadow());

@@ -161,6 +161,8 @@ name or description, in the interface language or in English.
 
 **Chats**
 
+- **Play stickers and GIFs automatically**: on by default; when off, they move
+  only under the pointer.
 - **Enter sends**: when off, Enter adds a line and `Ctrl+Enter` (Command+Enter
   on macOS) sends.
 - **Download files automatically**: attachments up to 64 MiB download as they
@@ -202,11 +204,12 @@ name or description, in the interface language or in English.
   sender, the text, or a picture, as behind the app lock, and plays only the
   message sound. Clicking one still opens the message. Applies to every
   account.
-- **Message sound** and **Mention sound**: Pidgin's sounds, the system sound,
-  none, or an audio file. On macOS, Pidgin's sounds and the system sound play
-  with the notification, so Do Not Disturb, Focus, and the notification
-  settings for ZapFast silence them; an audio file of your own plays
-  regardless.
+- **Message sound** and **Mention sound**: Pidgin's sounds, eight of
+  ZapFast's own (Glass, Marimba, Kalimba, Harp, Crystal, Vibraphone, Steel drum
+  and Echo), the system sound, none, or an audio file. On macOS, Pidgin's sounds
+  and the system sound play with the notification, so Do Not Disturb, Focus,
+  and the notification settings for ZapFast silence them; ZapFast's own sounds
+  and an audio file of your own play regardless.
 - **Play sounds for group messages**: when off, only mentions and replies to
   you make a sound in groups.
 - **Limit repeat notifications**: off by default. Choose **Direct messages**,

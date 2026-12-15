@@ -407,19 +407,42 @@ pub fn paint_avatar(
         let image = scaled_image(ui, picture, Vec2::splat(size))
             .fit_to_exact_size(Vec2::splat(size))
             .corner_radius(size / 2.0);
+        // The last texture this picture had at any size, so a size still
+        // decoding (the header's, when a chat opens) shows the picture
+        // scaled rather than flashing the initials.
+        let shown = egui::Id::unique(("avatar-shown", picture));
         match image.load_for_size(ui.ctx(), Vec2::splat(size)) {
-            Ok(egui::load::TexturePoll::Ready { .. }) => {
+            Ok(egui::load::TexturePoll::Ready { texture }) => {
                 image.paint_at(ui, rect);
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(shown, texture.id));
                 painted = true;
             }
-            Ok(egui::load::TexturePoll::Pending { .. }) => {}
+            Ok(egui::load::TexturePoll::Pending { .. }) => {
+                // The cache may have freed that texture since: only one
+                // still held is painted, or the initials stand in.
+                if let Some(texture) = ui
+                    .ctx()
+                    .data(|data| data.get_temp::<egui::TextureId>(shown))
+                    .filter(|&texture| texture_alive(ui.ctx(), texture))
+                {
+                    egui::Image::new((texture, Vec2::splat(size)))
+                        .corner_radius(size / 2.0)
+                        .paint_at(ui, rect);
+                    painted = true;
+                }
+            }
             // The file may be gone from the cache folder: wake once the app
             // next checks pictures against the disk, so it fetches it again.
-            // A file that is there but unreadable has nothing to wait for.
-            Err(_) if !picture.is_file() => {
-                ui.ctx().request_repaint_after(crate::app::PICTURE_CHECK);
+            // A file that is there but unreadable has nothing to wait for
+            // until it changes. Either way egui keeps the failure, so it is
+            // noted for the app to forget once the file is back or rewritten.
+            Err(_) => {
+                note_failed_picture(ui.ctx(), picture);
+                if !picture.is_file() {
+                    ui.ctx().request_repaint_after(crate::app::PICTURE_CHECK);
+                }
             }
-            Err(_) => {}
         }
     }
     if !painted {
@@ -440,6 +463,57 @@ pub fn paint_avatar(
             }
         }
     }
+}
+
+/// Pictures whose load failed, with the time their file had then (none
+/// while it was missing).
+#[derive(Clone, Default)]
+struct FailedPictures(std::collections::HashMap<std::path::PathBuf, Option<std::time::SystemTime>>);
+
+fn failed_pictures_id() -> egui::Id {
+    egui::Id::unique("failed-pictures")
+}
+
+fn modified(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+}
+
+/// Notes that `picture` failed to load, unless it already is.
+fn note_failed_picture(ctx: &egui::Context, picture: &Path) {
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<FailedPictures>(failed_pictures_id())
+            .0
+            .entry(picture.to_path_buf())
+            .or_insert_with(|| modified(picture));
+    });
+}
+
+/// Takes the pictures that failed to load and whose file has since come
+/// back or been rewritten, for the app to have egui read them afresh. A
+/// file still missing, or unchanged and unreadable, stays noted, so a broken
+/// file is not reread every frame.
+pub fn failed_pictures_back(ctx: &egui::Context) -> Vec<std::path::PathBuf> {
+    let Some(failed) = ctx.data(|data| data.get_temp::<FailedPictures>(failed_pictures_id()))
+    else {
+        return Vec::new();
+    };
+    let back: Vec<_> = failed
+        .0
+        .iter()
+        .filter(|(path, at)| modified(path).is_some_and(|now| Some(now) != **at))
+        .map(|(path, _)| path.clone())
+        .collect();
+    if !back.is_empty() {
+        ctx.data_mut(|data| {
+            let failed = data.get_temp_mut_or_default::<FailedPictures>(failed_pictures_id());
+            for path in &back {
+                failed.0.remove(path);
+            }
+        });
+    }
+    back
 }
 
 /// What an avatar without a picture shows on its coloured circle.
@@ -525,7 +599,12 @@ pub fn badge(ui: &Ui, palette: &Palette, at: egui::Pos2, count: u32, muted: bool
             .layout_no_wrap(badge_label(count), theme::semibold(11.0), palette.on_accent);
     let width = (galley.size().x + 12.0).max(20.0);
     let rect = Rect::from_center_size(at, vec2(width, 20.0));
-    let fill = if muted { palette.dim } else { palette.accent };
+    // The accent, muted or not: a muted chat's count is quieter by its
+    // missing sound and the row's mute icon, not by a grey badge.
+    let fill = {
+        let _ = muted;
+        palette.accent
+    };
     ui.painter().rect_filled(rect, 10.0, fill);
     ui.painter().galley(
         rect.center() - galley.size() / 2.0,
@@ -595,8 +674,8 @@ pub fn mention_badge(ui: &Ui, palette: &Palette, at: egui::Pos2) -> f32 {
 
 /// Empty unread reminder: the same round as a count badge, with no digit.
 pub fn unread_dot(ui: &Ui, palette: &Palette, at: egui::Pos2, muted: bool) -> f32 {
-    let fill = if muted { palette.dim } else { palette.accent };
-    ui.painter().circle_filled(at, 5.0, fill);
+    let _ = muted;
+    ui.painter().circle_filled(at, 5.0, palette.accent);
     10.0
 }
 
@@ -1050,11 +1129,8 @@ fn next_with_letter(letters: &[Option<char>], from: Option<usize>, typed: char) 
 
 pub fn menu_separator(ui: &mut Ui, palette: &Palette) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover());
-    ui.painter().hline(
-        rect.x_range().shrink(6.0),
-        rect.center().y,
-        Stroke::new(1.0, palette.outline),
-    );
+    ui.painter()
+        .hline(rect.x_range().shrink(6.0), rect.center().y, palette.edge());
 }
 
 /// Shows `frame` raised like a message bubble: the same soft lift shadow
@@ -1074,7 +1150,7 @@ pub fn raised<R>(
 pub fn menu_frame(palette: &Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(palette.overlay)
-        .stroke(Stroke::new(1.0, palette.outline))
+        .stroke(palette.edge())
         .corner_radius(CornerRadius::same(theme::RADIUS))
         .inner_margin(egui::Margin::same(6))
         .shadow(palette.float_shadow())
@@ -1486,7 +1562,7 @@ pub fn paint_shadow_below(ui: &Ui, palette: &Palette, left: f32, right: f32, edg
     ui.painter().rect_filled(
         Rect::from_min_max(pos2(left, edge - 1.0), pos2(right, edge)),
         0.0,
-        palette.outline,
+        palette.hairline(),
     );
     let rect = Rect::from_min_max(pos2(left, edge), pos2(right, edge + SHADOW_REACH));
     ui.painter()
@@ -1504,7 +1580,7 @@ pub fn paint_edge_beside(ui: &Ui, palette: &Palette, panel: Rect) {
             pos2(panel.right(), panel.bottom()),
         ),
         0.0,
-        palette.outline,
+        palette.hairline(),
     );
 }
 
@@ -1587,6 +1663,10 @@ pub fn bubble_shape(
         let outline = messages_balloon(rect, tail, MESSAGES_SCALE);
         return egui::Shape::mesh(fill_outline(&outline, color, 1.0 / pixels_per_point));
     }
+    let shape = palette.bubble_shape;
+    if shape != theme::BubbleShape::Classic {
+        return shaped_bubble(palette, rect, fill, tail, shape);
+    }
     let corners = bubble_corners(tail);
     let shadow = palette.bubble_shadow();
     let mut shapes = vec![egui::Shape::Rect(shadow.as_shape(rect, corners))];
@@ -1638,10 +1718,69 @@ pub fn bubble_shape(
     egui::Shape::Vec(shapes)
 }
 
+/// A bubble in one of the tailless shapes Settings offers.
+fn shaped_bubble(
+    palette: &Palette,
+    rect: Rect,
+    fill: Color32,
+    tail: Option<Side>,
+    shape: theme::BubbleShape,
+) -> egui::Shape {
+    use theme::BubbleShape;
+    let corners = match shape {
+        BubbleShape::Soft => {
+            let mut corners = CornerRadius::same(18);
+            // The first of a run points at its sender with a tucked corner.
+            match tail {
+                Some(Side::Left) => corners.nw = 4,
+                Some(Side::Right) => corners.ne = 4,
+                None => {}
+            }
+            corners
+        }
+        BubbleShape::Pill => CornerRadius::from((rect.height() / 2.0).min(22.0)),
+        BubbleShape::Flat | BubbleShape::Classic => CornerRadius::same(BUBBLE_RADIUS),
+    };
+    let mut shapes = Vec::new();
+    if shape == BubbleShape::Soft {
+        let shadow = palette.bubble_shadow();
+        shapes.push(egui::Shape::Rect(shadow.as_shape(rect, corners)));
+        shapes.push(egui::Shape::rect_filled(
+            rect.translate(vec2(0.0, -theme::RAISED_EDGE)),
+            corners,
+            palette.raised_edge(fill),
+        ));
+    }
+    shapes.push(egui::Shape::rect_filled(rect, corners, fill));
+    egui::Shape::Vec(shapes)
+}
+
 pub use fastframe_ui::paint::{MESSAGES_TEXT_SIZE, messages_balloon};
 
 /// The size of a message's text in ZapFast, every theme alike.
 pub const MESSAGE_TEXT_SIZE: f32 = 14.5;
+
+thread_local! {
+    /// The chosen size of the text in message bubbles, in percent, for
+    /// [`bubble_text_size`]. Set each frame from Settings, on the thread
+    /// that draws, so windows drawn on other threads (tests) keep theirs.
+    static BUBBLE_TEXT_PERCENT: std::cell::Cell<u8> = const { std::cell::Cell::new(100) };
+}
+
+/// Sets the size of the text in message bubbles, in percent.
+pub fn set_bubble_text_percent(percent: u8) {
+    BUBBLE_TEXT_PERCENT.with(|cell| cell.set(percent.clamp(80, 120)));
+}
+
+/// The size of a message's text inside its bubble, as Settings scales it.
+pub fn bubble_text_size() -> f32 {
+    text_size_at(BUBBLE_TEXT_PERCENT.with(std::cell::Cell::get))
+}
+
+/// A bubble's text size at `percent` of the usual, held to 80–120%.
+fn text_size_at(percent: u8) -> f32 {
+    MESSAGE_TEXT_SIZE * f32::from(percent.clamp(80, 120)) / 100.0
+}
 /// How much larger than Messages' own a ZapFast balloon is drawn: its
 /// geometry keeps Apple's proportions to the text it holds.
 pub const MESSAGES_SCALE: f32 = MESSAGE_TEXT_SIZE / MESSAGES_TEXT_SIZE;
@@ -1818,15 +1957,24 @@ fn dotted_chip(
             } else {
                 (palette.surface, palette.surface_active)
             };
-            if response.hovered() {
-                ui.painter().rect_filled(rect, radius, hover);
+            if palette.borderless {
+                let fill = if response.hovered() {
+                    palette.surface_hover
+                } else {
+                    palette.surface
+                };
+                ui.painter().rect_filled(rect, radius, fill);
+            } else {
+                if response.hovered() {
+                    ui.painter().rect_filled(rect, radius, hover);
+                }
+                ui.painter().rect_stroke(
+                    rect,
+                    radius,
+                    Stroke::new(1.0, edge),
+                    egui::StrokeKind::Inside,
+                );
             }
-            ui.painter().rect_stroke(
-                rect,
-                radius,
-                Stroke::new(1.0, edge),
-                egui::StrokeKind::Inside,
-            );
         }
         if let Some(dot) = dot {
             ui.painter()
@@ -1859,8 +2007,55 @@ fn unread_chats_label(locale: crate::i18n::Locale, label: &str, count: usize) ->
     format!("{label}, {unread}")
 }
 
+/// Whether egui still holds `texture`, so painting it draws something.
+fn texture_alive(ctx: &egui::Context, texture: egui::TextureId) -> bool {
+    match texture {
+        egui::TextureId::Managed(_) => ctx.tex_manager().read().meta(texture).is_some(),
+        egui::TextureId::User(_) => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn bubble_text_scales_in_steps_between_80_and_120_percent() {
+        assert_eq!(text_size_at(100), MESSAGE_TEXT_SIZE);
+        assert!((text_size_at(80) - MESSAGE_TEXT_SIZE * 0.8).abs() < 1e-4);
+        assert!((text_size_at(120) - MESSAGE_TEXT_SIZE * 1.2).abs() < 1e-4);
+        // Out of range values are held to the ends.
+        assert_eq!(text_size_at(50), text_size_at(80));
+        assert_eq!(text_size_at(200), text_size_at(120));
+    }
+
+    /// A picture that failed to load is handed back once its file returns or
+    /// changes, and not before: a broken file is not reread every frame.
+    #[test]
+    fn a_failed_picture_is_read_again_once_its_file_is_back() {
+        let ctx = egui::Context::default();
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("fixture.jpg");
+        note_failed_picture(&ctx, &path);
+        assert!(failed_pictures_back(&ctx).is_empty(), "still missing");
+        std::fs::write(&path, b"broken").unwrap();
+        assert_eq!(
+            failed_pictures_back(&ctx),
+            std::slice::from_ref(&path),
+            "back on disk"
+        );
+        assert!(failed_pictures_back(&ctx).is_empty(), "handed back once");
+        // Unreadable and unchanged: it waits for the file to change.
+        note_failed_picture(&ctx, &path);
+        assert!(failed_pictures_back(&ctx).is_empty());
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        assert_eq!(failed_pictures_back(&ctx), [path], "rewritten");
+    }
     use super::*;
 
     /// A person known only by their number gets the person icon, never two
