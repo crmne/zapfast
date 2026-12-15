@@ -395,6 +395,20 @@ pub(crate) enum InfoFocus {
     Back,
     /// The media row, after Back returned to the overview.
     MediaRow,
+    /// The members' View all row, after Back left the Members page.
+    MembersRow,
+    /// The first group in common the overview did not show, after View all
+    /// showed the rest.
+    CommonGroup(usize),
+}
+
+/// The info overview's sections shown in full rather than in part.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct InfoExpanded {
+    /// The group description, past its first lines.
+    pub description: bool,
+    /// The groups in common, past the first few.
+    pub common_groups: bool,
 }
 
 /// The "unread messages" divider of the open chat. It stays until another
@@ -606,6 +620,12 @@ pub struct App {
     /// The shown group's members in display order, sorted once per change
     /// rather than every frame.
     pub(crate) info_members: Option<(ChatId, Vec<(String, String)>)>,
+    /// What the Members page's search holds. It starts empty each time the
+    /// page opens.
+    pub(crate) info_member_search: String,
+    /// The overview's sections opened in full for the chat shown, until the
+    /// panel shows another chat or closes.
+    pub(crate) info_expanded: InfoExpanded,
     /// The shown group's invite link, asked for when its row is drawn and
     /// dropped with the panel: it is a secret, never kept longer.
     pub info_invite: Option<(ChatId, crate::group_admin::LinkState)>,
@@ -673,6 +693,9 @@ pub struct App {
     /// Demo/test: keep the open chat's header menu open.
     #[cfg(any(test, feature = "demo"))]
     pub open_header_menu: Option<ChatId>,
+    /// Demo/test: keep the call screen's microphone or camera menu open.
+    #[cfg(any(test, feature = "demo"))]
+    pub open_call_device_menu: Option<crate::calls::DeviceKind>,
     /// Demo/test: keep this group member's menu open in the info panel.
     #[cfg(any(test, feature = "demo"))]
     pub open_member_menu: Option<ChatId>,
@@ -930,8 +953,9 @@ pub struct App {
     call_surface_until: Option<Instant>,
     /// The microphones and speakers the call screen offers.
     pub call_devices: crate::calls::DeviceList,
-    /// Whether the call screen shows its device pickers.
-    pub call_devices_open: bool,
+    /// Whether one of the call screen's device menus is open, as the last
+    /// frame drew it.
+    pub call_device_menu_open: bool,
     /// Whether the full call screen is put aside so a chat can be read while
     /// the call runs. The call itself is untouched; a bar offers the way back.
     pub call_surface_hidden: bool,
@@ -1559,6 +1583,7 @@ impl App {
                 crate::util::twelve_hour_clock();
             })
             .ok();
+        app.apply_device_preferences();
         let folder = app.settings.download_folder.clone();
         for account in &app.accounts {
             account
@@ -1707,6 +1732,8 @@ impl App {
             info_media_request: 0,
             info_media_failed: false,
             info_members: None,
+            info_member_search: String::new(),
+            info_expanded: InfoExpanded::default(),
             info_invite: None,
             info_focus: None,
             chat_search: String::new(),
@@ -1749,6 +1776,8 @@ impl App {
             open_chat_menu: None,
             #[cfg(any(test, feature = "demo"))]
             open_header_menu: None,
+            #[cfg(any(test, feature = "demo"))]
+            open_call_device_menu: None,
             #[cfg(any(test, feature = "demo"))]
             open_member_menu: None,
             #[cfg(any(test, feature = "demo"))]
@@ -1864,7 +1893,7 @@ impl App {
             call_account: None,
             call_surface_until: None,
             call_devices: crate::calls::DeviceList::default(),
-            call_devices_open: false,
+            call_device_menu_open: false,
             call_surface_hidden: false,
             call_fullscreen: false,
             call_notified: None,
@@ -2236,6 +2265,9 @@ impl App {
         account.backend.send(Command::SetDownloadFolder(
             self.settings.download_folder.clone(),
         ));
+        account
+            .backend
+            .send(Command::SetPreferredDevices(self.settings.devices.clone()));
         account.backend.send(Command::SetKeepChatsArchived(
             self.settings.keep_chats_archived,
         ));
@@ -4334,7 +4366,15 @@ impl App {
             Event::LinkPreview { url, preview } => self.link_preview_arrived(url, preview),
             Event::Call(update) => self.handle_call_update(*update),
             Event::PhoneOnlyCall(update) => self.handle_phone_only_call(*update),
-            Event::CallDevices(devices) => self.call_devices = *devices,
+            Event::CallDevices(devices) => {
+                // A picked device seen again under another name, or picked
+                // before names were saved, takes the name it has now.
+                if self.settings.devices.refresh_names(&devices) {
+                    self.mark_settings_dirty();
+                    self.apply_device_preferences();
+                }
+                self.call_devices = *devices;
+            }
             Event::CallVideo {
                 local,
                 remote,
@@ -6161,6 +6201,8 @@ impl App {
             // when this chat cannot be asked for yet.
             self.reset_info_media();
             self.info_members = None;
+            self.info_member_search.clear();
+            self.info_expanded = InfoExpanded::default();
             self.info_invite = None;
             self.revalidate_avatar(&chat, true, Instant::now());
             self.info = Some(InfoPanel {
@@ -6202,6 +6244,8 @@ impl App {
         self.info = None;
         self.reset_info_media();
         self.info_members = None;
+        self.info_member_search.clear();
+        self.info_expanded = InfoExpanded::default();
         self.info_invite = None;
         self.info_focus = None;
         self.contact_edit = None;
@@ -7872,6 +7916,22 @@ impl App {
         self.settings_dirty = true;
     }
 
+    /// Hands the devices picked in Settings to everything that opens one: the
+    /// sound threads (recording and the shared output) and every account's
+    /// calls. A recording or call already running keeps its own.
+    fn apply_device_preferences(&mut self) {
+        let devices = self.settings.devices.clone();
+        crate::audio::set_preferred(crate::audio::Preferred {
+            microphone: devices.microphone.clone(),
+            speaker: devices.speaker.clone(),
+        });
+        for account in &self.accounts {
+            account
+                .backend
+                .send(Command::SetPreferredDevices(devices.clone()));
+        }
+    }
+
     /// A lock cancels exports for every account, including those off screen.
     fn sync_chat_export_permission(&mut self) {
         let allowed = !self.app_lock.is_locked();
@@ -8240,6 +8300,11 @@ impl App {
                 if page == Page::Settings && self.page != Page::Settings && self.is_connected() {
                     self.backend.send(Command::FetchAccountPrivacy);
                 }
+                // Devices come and go: list them again whenever Settings
+                // opens, for its microphone, speaker and camera pickers.
+                if page == Page::Settings && self.page != Page::Settings {
+                    self.backend.send(Command::RefreshCallDevices);
+                }
                 // The cache grows with every download: measure it again
                 // whenever Settings opens.
                 if page == Page::Settings && self.page != Page::Settings {
@@ -8325,6 +8390,7 @@ impl App {
             | Action::HangupCall
             | Action::StartVideoCall(_)
             | Action::SetCallMuted(_)
+            | Action::SetCallSpeakerMuted(_)
             | Action::SetCallCamera(_)
             | Action::SetCallMicrophone(_)
             | Action::SetCallSpeaker(_)
@@ -10664,12 +10730,17 @@ impl App {
                     // The keyboard follows the view: Back after the media row
                     // opened the media view, the row after Back closed it.
                     self.info_focus = match (info.view, view) {
-                        (InfoView::Overview, InfoView::Media(_) | InfoView::Permissions) => {
-                            Some(InfoFocus::Back)
-                        }
+                        (
+                            InfoView::Overview,
+                            InfoView::Media(_) | InfoView::Permissions | InfoView::Members,
+                        ) => Some(InfoFocus::Back),
                         (InfoView::Media(_), InfoView::Overview) => Some(InfoFocus::MediaRow),
+                        (InfoView::Members, InfoView::Overview) => Some(InfoFocus::MembersRow),
                         _ => None,
                     };
+                    if view == InfoView::Members && info.view != view {
+                        self.info_member_search.clear();
+                    }
                     info.view = view;
                 }
             }
@@ -11058,6 +11129,20 @@ impl App {
                 for account in &self.accounts {
                     account.backend.send(Command::SetProxy(value.clone()));
                 }
+            }
+            Action::SetPreferredDevice(kind, device) => {
+                if self.settings.devices.get(kind) == device.as_deref() {
+                    return;
+                }
+                // The name it is listed under now, saved so Settings can name
+                // it while it is unplugged.
+                let name = device
+                    .as_deref()
+                    .and_then(|id| self.call_devices.label(kind, id))
+                    .map(str::to_owned);
+                self.settings.devices.set(kind, device, name);
+                self.mark_settings_dirty();
+                self.apply_device_preferences();
             }
             Action::SetStartWithSystem(enabled) => {
                 let waker = self.waker.clone();

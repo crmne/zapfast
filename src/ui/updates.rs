@@ -580,12 +580,17 @@ fn post(
                 radius,
                 background_color(status.background.unwrap_or(BACKGROUNDS[0])),
             );
-            let font = theme::semibold(22.0);
-            let height = ui
-                .painter()
-                .layout(text.clone(), font.clone(), Color32::WHITE, inner.width())
-                .size()
-                .y;
+            // Laid out as a message body is, so Arabic and Hebrew read
+            // right to left (#1409), with each row centred on the card.
+            let laid = widgets::paragraph(
+                ui,
+                text,
+                theme::semibold(22.0),
+                Color32::WHITE,
+                inner.width(),
+                Align::Center,
+            );
+            let height = laid.size().y;
             // Long statuses scroll inside the card instead of leaving it.
             egui::ScrollArea::vertical()
                 .id_salt(("status-text", &status.id))
@@ -594,11 +599,7 @@ fn post(
                 .show(ui, |ui| {
                     ui.vertical_centered(|ui| {
                         ui.add_space(((inner.height() - height) / 2.0).max(0.0));
-                        ui.add(
-                            egui::Label::new(RichText::new(text).font(font).color(Color32::WHITE))
-                                .wrap()
-                                .selectable(false),
-                        );
+                        laid.show(ui, Color32::WHITE);
                     });
                 });
         }
@@ -727,18 +728,22 @@ fn post(
     }
 }
 
+/// A caption laid out as a message body is, so right-to-left text reads in
+/// its order (#1409), each row centred under the picture.
+fn caption_text(ui: &egui::Ui, palette: &Palette, inner: Rect, caption: &str) -> widgets::Line {
+    widgets::paragraph(
+        ui,
+        caption,
+        theme::regular(14.0),
+        palette.text,
+        inner.width(),
+        Align::Center,
+    )
+}
+
 /// The room a caption takes under a post's picture or video.
 fn caption_height(ui: &egui::Ui, palette: &Palette, inner: Rect, caption: &str) -> f32 {
-    GAP + ui
-        .painter()
-        .layout(
-            caption.to_owned(),
-            theme::regular(14.0),
-            palette.text,
-            inner.width(),
-        )
-        .size()
-        .y
+    GAP + caption_text(ui, palette, inner, caption).size().y
 }
 
 /// A caption under the picture or video it describes.
@@ -751,15 +756,7 @@ fn caption_below(ui: &mut egui::Ui, palette: &Palette, inner: Rect, above: Rect,
             ))
             .layout(Layout::top_down(Align::Center)),
     );
-    below.add(
-        egui::Label::new(
-            RichText::new(caption)
-                .font(theme::regular(14.0))
-                .color(palette.text),
-        )
-        .wrap()
-        .selectable(false),
-    );
+    caption_text(&below, palette, inner, caption).show(&mut below, palette.text);
 }
 
 /// What a post says while its picture or video is not here.

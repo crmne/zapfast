@@ -121,10 +121,11 @@ native-packages build \
 Secret configuration applies to future builds. Existing published DMGs retain
 their original signatures; this setup does not replace release assets.
 
-Linux releases build in a Debian 12 container, so the binaries need glibc 2.36
-or newer and the packages install on Debian 12, Ubuntu 22.10 and Fedora 37
-onwards. Ubuntu 22.04 is not supported: its libpipewire is older than the
-0.3.53 fastframe-audio's PipeWire output builds against. native-packages derives the `libc6`/`glibc` floor from the binary; do
+Linux releases build in a Debian 12 container. The binaries need glibc 2.35 or
+newer (the newest symbol they use), and the packages install on Debian 12,
+Ubuntu 22.10 and Fedora 37 onwards. Ubuntu 22.04 has glibc 2.35 but is not
+supported: its libpipewire is older than the 0.3.53 fastframe-audio's PipeWire
+output builds against. native-packages derives the `libc6`/`glibc` floor from the binary; do
 not declare one. DEB/RPM recipes declare runtime-loaded Wayland, X11 and EGL
 libraries as well as ALSA (`libasound2t64 | libasound2`, the package's name
 before and after the 64-bit time transition) and libpipewire
@@ -228,26 +229,73 @@ submitting. The manifests use the current Freedesktop 26.08 runtime; the CI buil
 container is 25.08 and installs the runtime and SDK named by the manifest. The GitHub release job includes the bundle
 in `checksums.txt`. No existing release files are replaced by this change.
 
-## Fedora COPR and openSUSE OBS
+## openSUSE OBS
 
 `packaging/rpm/zapfast.spec` builds ZapFast from its release source for the
-[paolino/zapfast](https://copr.fedorainfracloud.org/coprs/paolino/zapfast/) COPR
-and the `home:paolino` OBS project. Fill in `@VERSION@` and `@DATE@` (in RPM
-changelog form, such as `Tue Nov 03 2026`), then build a source RPM and submit
-it. Cargo fetches the locked dependencies during the build, so the COPR project
-has network access turned on for builds. Fedora 44 and newer ship a new enough
-Rust. Submissions are a manual maintainer step that needs a COPR API token:
-`~/.config/copr`, also in 1Password as "Fedora COPR API". It lasts 180 days
-from the COPR API page; the current one expires on 2026-12-03. `copr-cli` is
-not packaged for Arch, so run it from a Fedora container with the config
-mounted read-only.
+`home:paolino` OBS project. Fill in `@VERSION@` and `@DATE@` (in RPM changelog
+form, such as `Tue Nov 03 2026`), then build a source RPM and submit it. Cargo
+fetches the locked dependencies during the build, so the OBS package needs
+network access during builds.
 
 ```sh
 sed -e "s/@VERSION@/X.Y.Z/g" -e "s/@DATE@/$(LC_ALL=C date '+%a %b %d %Y')/" \
   packaging/rpm/zapfast.spec > zapfast.spec
 spectool -g -R zapfast.spec && rpmbuild -bs zapfast.spec
-copr-cli build paolino/zapfast ~/rpmbuild/SRPMS/zapfast-X.Y.Z-1.*.src.rpm
 ```
+
+Fedora users install ZapFast from the RPM repository at `https://pkgs.plenty.is`
+(Package repositories above), which the one-line installer adds to dnf.
+
+## Fedora COPR bridge
+
+The [paolino/zapfast](https://copr.fedorainfracloud.org/coprs/paolino/zapfast/)
+COPR is retired; its last regular build was 0.21.3. One more build, 0.22.1,
+moves its users to `pkgs.plenty.is` on their next `dnf upgrade`. The same spec
+makes it: on Fedora only (`%if 0%{?fedora}`) it adds a `%post` scriptlet,
+`packaging/rpm/copr-bridge.sh`, which
+
+- writes `/etc/yum.repos.d/plenty.repo` and
+  `/etc/pki/rpm-gpg/RPM-GPG-KEY-plenty` exactly as the installer's dnf branch
+  does (`repo_gpgcheck=1`, `gpgkey=` the local key), from text bundled in the
+  script, never from the network;
+- never replaces either file, so a system where the installer ran stays as it
+  is, and adds nothing when another key holds that name;
+- sets `enabled=0` in the COPR's repository file
+  (`_copr:copr.fedorainfracloud.org:paolino:zapfast.repo`, or the older
+  `_copr_paolino-zapfast.repo`), leaving the file in place;
+- never fails the transaction, changes nothing when run again, and does
+  nothing on erase.
+
+The package does not own those files, as the `pkgs.plenty.is` build does not:
+rpm would erase them when that build replaces this one. On Fedora the spec's
+release is `0.1`, below that build's `1`, so `pkgs.plenty.is`'s 0.22.1 replaces
+the bridge as soon as it is published. openSUSE builds are unchanged.
+`packaging/rpm/test-copr-bridge.sh` checks the bundled key's fingerprint and
+runs the scriptlet's cases as root in a throwaway Fedora container:
+
+```sh
+docker run --rm -v "$PWD:/src:ro" fedora:44 sh /src/packaging/rpm/test-copr-bridge.sh
+```
+
+Submitting needs a COPR API token in `~/.config/copr` (also in 1Password as
+"Fedora COPR API"; it lasts 180 days from the COPR API page). `copr-cli` is not
+packaged for Arch, so build the source RPM and submit it from a Fedora
+container with the config mounted read-only, from the `v0.22.1` tag:
+
+```sh
+git fetch origin tag v0.22.1
+git archive --format=tar.gz --prefix=zapfast-0.22.1/ -o zapfast-0.22.1.tar.gz v0.22.1
+docker run --rm -v "$HOME/.config/copr:/root/.config/copr:ro" -v "$PWD:/work" -w /work fedora:44 sh -ec '
+  dnf -y -q install rpm-build copr-cli
+  tar -xzOf zapfast-0.22.1.tar.gz zapfast-0.22.1/packaging/rpm/zapfast.spec |
+    sed -e "s/@VERSION@/0.22.1/g" -e "s/@DATE@/$(LC_ALL=C date "+%a %b %d %Y")/" > zapfast.spec
+  rpmbuild -bs --define "_sourcedir $PWD" --define "_srcrpmdir $PWD" zapfast.spec
+  copr-cli build paolino/zapfast zapfast-0.22.1-0.1.fc44.src.rpm'
+```
+
+`git archive` makes the tag's tree that `Source0` names, without a download.
+The COPR project keeps network access on for builds, since Cargo fetches the
+locked dependencies.
 
 ## winget
 

@@ -37,17 +37,19 @@ do seu sistema.
 
 ## Como instalar
 
-Todos os pacotes estão na [página de download](/download/#linux) (em inglês).
-Em resumo:
+Rode isto num terminal:
 
-| Distribuição | Como |
-| --- | --- |
-| Arch, Manjaro, CachyOS, Omarchy | `yay -S zapfast-bin`, pelo AUR |
-| Fedora | `sudo dnf copr enable paolino/zapfast` e depois `sudo dnf install zapfast` |
-| Debian, Ubuntu, Linux Mint, Pop!_OS | o `.deb` da página de download: `sudo apt install ./zapfast_*_amd64.deb` |
-| Outras distribuições com RPM | o `.rpm` da página de download |
-| NixOS e Nix | `nix profile install github:crmne/zapfast`, ou o módulo do Home Manager |
-| Qualquer distribuição | o pacote Flatpak ou o AppImage |
+```sh
+curl -fsSL https://zapfast.rocks/install | sh
+```
+
+O comando adiciona o repositório de pacotes assinado da Plenty ao apt, dnf,
+zypper ou pacman e instala o ZapFast, que passa a ser atualizado junto com o
+resto do sistema. Funciona no Debian, Ubuntu, Linux Mint, Pop!_OS, Fedora,
+openSUSE, Arch, Manjaro, CachyOS e Omarchy. Se não funcionar no seu caso, a
+página de download tem
+[todas as outras formas de instalar](/download/#if-the-installer-doesnt-work)
+(em inglês): o AUR, Nix e Home Manager, Flatpak, o AppImage e mais.
 
 Também há versões para [macOS e Windows](/download/).
 
@@ -78,9 +80,8 @@ do mesmo jeito que o WhatsApp Web.
 
 ### Como usar o WhatsApp no Ubuntu?
 
-Baixe o `.deb` na [página de download](/download/#linux), instale com
-`sudo apt install ./zapfast_*_amd64.deb`, abra o ZapFast pelos seus apps e
-escaneie o QR code com o celular em **Dispositivos conectados**.
+Rode `curl -fsSL https://zapfast.rocks/install | sh` num terminal, abra o
+ZapFast pelos seus apps e escaneie o QR code com o celular em **Dispositivos conectados**.
 
 ### O celular precisa ficar ligado?
 

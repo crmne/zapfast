@@ -62,7 +62,7 @@ nfpm:
     file_info:
       mode: 493
   # native-packages adds the C library (libc6, glibc) at the version the
-  # binary needs: 2.36, as the release builds run in Debian 12.
+  # binary needs: 2.35, the newest symbol the Debian 12 build uses.
   overrides:
     deb:
       depends:
