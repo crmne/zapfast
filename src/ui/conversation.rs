@@ -8639,9 +8639,22 @@ fn inner_entries(view: &View<'_>, message: &Message) -> Vec<InnerEntry> {
         vcard,
     } = &message.content
     {
-        // What each contact card's **Chat** and **Add** do, for every
-        // person the card names: the keys reach them only here (#1363).
+        // Keep every displayed number reachable, including local numbers
+        // for which the card offers neither Chat nor Add.
         for contact in shared_contacts(vcard, display_name) {
+            let number = shared_contact_number(&contact);
+            let label = if contact.name.trim().is_empty() {
+                number.clone()
+            } else {
+                format!("{} · {number}", contact.name)
+            };
+            entries.push(InnerEntry {
+                label,
+                icon: Icon::Copy,
+                action: Some(Action::CopyText(number)),
+                enabled: true,
+                hint: None,
+            });
             let Some(account) = &contact.account else {
                 continue;
             };

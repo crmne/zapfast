@@ -9433,6 +9433,42 @@ mod tests {
         );
     }
 
+    #[test]
+    fn keyboard_menu_reaches_every_shared_contact_number() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        ctx.enable_accesskit();
+        render(&mut app, &ctx);
+        focus_fixture_message(&mut app, &ctx, Content::Contact {
+            display_name: "Several contacts".into(),
+            vcard: "BEGIN:VCARD\nFN:Alice\nTEL:+15550101234\nEND:VCARD\nBEGIN:VCARD\nFN:Bob\nTEL:555-0123\nEND:VCARD".into(),
+        });
+        press_key(&mut app, &ctx, egui::Key::F10, egui::Modifiers::SHIFT);
+        let mut remaining = vec![
+            format!("Alice · {}", crate::util::phone("15550101234")),
+            "Bob · 555-0123".to_owned(),
+        ];
+        for _ in 0..40 {
+            let tree = tree_after(&mut app, &ctx, Some(egui::Key::Tab));
+            if let Some(label) = tree
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == tree.focus)
+                .and_then(|(_, node)| node.label())
+            {
+                remaining.retain(|name| name != label);
+            }
+            if remaining.is_empty() {
+                break;
+            }
+        }
+        assert!(
+            remaining.is_empty(),
+            "unreached contact rows: {remaining:?}"
+        );
+    }
+
     /// Shift+F10 lands on a row of the menu whatever the message holds: a
     /// deleted message has no Reply, Star or Select, and its menu still
     /// takes focus rather than leaving it on the list behind.
