@@ -1138,10 +1138,10 @@ keyboard layouts that use it. On every platform, `zapfast quit` in a terminal or
 the running copy the same way, and does nothing when none runs. A copy from
 before this command is left running, and the command says so and fails.
 With several numbers linked, a notification's title also names the number it
-came to. The tray icon shows how many chats are unread, up to 9+. It is white on a dark
-panel and black on a light one: on Windows it follows the taskbar, and on Linux
-the desktop's colour scheme (GNOME's top bar counts as dark). A Linux desktop
-that does not say keeps the green icon. Launchers that support
+came to. The tray icon shows how many chats are unread, up to 9+. On Windows it keeps
+the full-colour green icon; on Linux it is white on a dark panel and black on a
+light one following the desktop's colour scheme (GNOME's top bar counts as
+dark), or keeps the green icon when the desktop does not say. Launchers that support
 the Unity Launcher API
 show the unread count as a badge on the app icon: KDE Plasma's taskbar, with
 **Show badges** enabled in the Task Manager settings, and GNOME's Dash to Dock

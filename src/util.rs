@@ -987,6 +987,7 @@ pub fn tray_template_rgba(size: usize) -> Vec<u8> {
 
 /// Whether the Windows taskbar is dark, when Windows says.
 #[cfg(windows)]
+#[allow(dead_code)]
 pub fn windows_taskbar_dark() -> Option<bool> {
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
