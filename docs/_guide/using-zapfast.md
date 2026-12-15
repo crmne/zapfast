@@ -516,11 +516,12 @@ reply actions remain unavailable.
 ## Videos and photos
 
 Click a video to download it to the local cache and play it in its message,
-with sound, a seek bar, a speed chip, and a mute switch; round video messages
-play inside their circle. Click the speed chip to cycle 1x, 1.5x, and 2x, as on
-voice messages: voices keep their pitch, stereo sound stays stereo, and the
-speed stays for the next video until ZapFast quits. Already downloaded videos
-play from their local file. Playback
+with sound, a seek bar, a speed chip, and a mute switch (hover the mute
+switch for a vertical volume slider; clicking mutes or unmutes while remembering
+the level); round video messages play inside their circle. Click the speed chip
+to cycle 1x, 1.5x, and 2x, as on voice messages: voices keep their pitch, stereo
+sound stays stereo, and the volume and speed stay for the next video until
+ZapFast quits. Already downloaded videos play from their local file. Playback
 waits for the download to finish; videos over the
 [64 MiB automatic download limit](#attachments) download when you click them.
 Double-click one, or use the button at the end of its
