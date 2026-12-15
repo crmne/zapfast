@@ -306,6 +306,10 @@ epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "b6bb69b89
 # On macOS a quit Apple Event's sender waits for the answer, and the held
 # letter stays out of the accent picker's choice.
 winit = { git = "https://github.com/crmne/winit", rev = "87de1de06e4561e7a77a1f05ab337fbaac4adbb9" }
+# openh264-sys2 0.9.9 with cisco/openh264#3954, without which the decoder
+# predicts from the wrong long-term reference in CABAC streams, as phones send
+# in calls (#1249). Drop this once openh264-sys2 bundles an OpenH264 with it.
+openh264-sys2 = { git = "https://github.com/jgoyvaerts/openh264-rs", rev = "9451150cf78d45e1b7b879c0532b2307f5c61f76" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-tokio-crypto-rust"] }

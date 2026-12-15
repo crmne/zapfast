@@ -4616,6 +4616,43 @@ mod tests {
         assert_eq!(decoded.dimensions(), (width, height));
     }
 
+    /// Every picture the call screen's decoder makes of a stream, as RGB.
+    fn decoded_pictures(stream: &[u8]) -> Vec<Vec<u8>> {
+        use openh264::formats::YUVSource as _;
+        let mut decoder = openh264::decoder::Decoder::new().expect("the decoder starts");
+        openh264::nal_units(stream)
+            .filter_map(|unit| {
+                let yuv = decoder.decode(unit).expect("the decoder reads it")?;
+                let (width, height) = yuv.dimensions();
+                let mut rgb = vec![0; width * height * 3];
+                yuv.write_rgb8(&mut rgb);
+                Some(rgb)
+            })
+            .collect()
+    }
+
+    /// Phones send call video in which every picture is a long-term reference and each slice
+    /// moves the one it predicts from to the front of its list by long-term number (CABAC, MMCO 6,
+    /// `modification_of_pic_nums_idc` 2). OpenH264 2.5 to 2.7 looked those up by a number MMCO 6
+    /// never sets and predicted from the wrong picture, smearing the video in blocks (#1249,
+    /// cisco/openh264#3954). The fixtures are one 64x64 x264 clip (Main, CABAC, two references):
+    /// as encoded, and with only its slice headers rewritten to name the same references by
+    /// long-term index, so both decode to the same pictures.
+    #[test]
+    fn long_term_references_decode_like_the_short_term_ones() {
+        let short = decoded_pictures(include_bytes!(
+            "../tests/fixtures/video/short-term-references.h264"
+        ));
+        let long = decoded_pictures(include_bytes!(
+            "../tests/fixtures/video/long-term-references.h264"
+        ));
+        assert_eq!(short.len(), 8, "every picture decodes");
+        assert!(
+            long == short,
+            "the long-term stream decodes to the same pictures"
+        );
+    }
+
     /// A grainy frame: a gradient under a layer of noise, which costs an encoder what a real
     /// camera's sensor noise does, so a rate change shows up in the size of what it makes.
     fn noise_frame(seed: &mut u32, len: usize) -> Vec<u8> {
