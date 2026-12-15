@@ -7856,6 +7856,7 @@ fn message_menu_labels(locale: crate::i18n::Locale) -> Vec<String> {
         gettext(locale, "Open in system player"),
         gettext(locale, "Open file"),
         gettext(locale, "Copy image"),
+        gettext(locale, "Copy video"),
         gettext(locale, "Save as…"),
         gettext(locale, "Show in folder"),
         gettext(locale, "Downloading…"),
@@ -8415,6 +8416,16 @@ fn context_menu(
                 {
                     actions.push(Action::CopyImage(path.clone()));
                 }
+                if matches!(message.content, Content::Video { .. })
+                    && widgets::menu_item(
+                        ui,
+                        &palette,
+                        Some(Icon::Copy),
+                        &crate::i18n::gettext(view.locale, "Copy video"),
+                    )
+                {
+                    actions.push(Action::CopyFile(path.clone()));
+                }
                 if widgets::menu_item(
                     ui,
                     &palette,
@@ -8787,6 +8798,7 @@ pub(crate) fn copy_key_action(
     }
     match &message.content {
         Content::Image { media, .. } => media.path.clone().map(Action::CopyImage),
+        Content::Video { media, .. } => media.path.clone().map(Action::CopyFile),
         _ => None,
     }
 }

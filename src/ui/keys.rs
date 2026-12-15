@@ -812,15 +812,15 @@ fn preview_keys(app: &mut App, ctx: &egui::Context) {
         }
         let copy_shortcut = input.consume_key(Modifiers::COMMAND, Key::C)
             || input.consume_key(Modifiers::CTRL, Key::C);
-        // The header leaves the copy action out while a clip is on screen, so
-        // the shortcut does the same: copying a clip would decode a video as an
-        // image and fail.
         if copy_shortcut
             && let Some(preview) = &app.image_preview
             && let Some(path) = preview.path()
-            && !preview.shows_video(&app.viewer_media)
         {
-            actions.push(Action::CopyImage(path.to_owned()));
+            actions.push(if preview.shows_video(&app.viewer_media) {
+                Action::CopyFile(path.to_owned())
+            } else {
+                Action::CopyImage(path.to_owned())
+            });
         }
         let mut event_actions = Vec::new();
         for event in &input.events {
@@ -1972,7 +1972,7 @@ mod tests {
         app.actions.clear();
         app.image_preview = showing("/cache/clip.mp4", "m2");
         copy(&mut app, &ctx);
-        assert!(app.actions.is_empty(), "a clip is played, not copied");
+        assert!(matches!(app.actions.as_slice(), [Action::CopyFile(_)]));
     }
 
     /// Under the cropper, Enter on a focused button the reader can reach
