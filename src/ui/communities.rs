@@ -342,6 +342,15 @@ fn entry_row(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> egui::Respon
             muted,
         );
         line_right -= width + 6.0;
+        // The badge is the accent either way, so a muted subgroup says so
+        // with the icon a chat row has.
+        if muted {
+            Icon::VolumeX.image(palette.dim, 15.0).paint_at(
+                ui,
+                Rect::from_center_size(pos2(line_right - 8.0, line_y + 8.0), Vec2::splat(15.0)),
+            );
+            line_right -= 20.0;
+        }
     } else if entry.chevron {
         Icon::ChevronRight.image(palette.dim, 14.0).paint_at(
             ui,

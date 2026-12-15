@@ -545,9 +545,12 @@ pub fn badge(ui: &Ui, palette: &Palette, at: egui::Pos2, count: u32, muted: bool
     let width = (galley.size().x + 12.0).max(20.0);
     let rect = Rect::from_center_size(at, vec2(width, 20.0));
     // The accent, muted or not: a muted chat's count is quieter by its
-    // missing sound, not by a grey badge.
-    let _ = muted;
-    ui.painter().rect_filled(rect, 10.0, palette.accent);
+    // missing sound and the row's mute icon, not by a grey badge.
+    let fill = {
+        let _ = muted;
+        palette.accent
+    };
+    ui.painter().rect_filled(rect, 10.0, fill);
     ui.painter().galley(
         rect.center() - galley.size() / 2.0,
         galley,
