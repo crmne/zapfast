@@ -51,6 +51,18 @@ pub fn layout_editor(
     (galley, clusters)
 }
 
+/// `text` as a bidi isolate, for a name or other text that is placed inside
+/// an interface string, such as "Name: " before a message.
+///
+/// Laid out bare, a right-to-left name sets the direction of the whole
+/// line, which moves the string's own punctuation to the other side of it:
+/// "بابا: " read as ":بابا". Isolated, the name takes its direction from its
+/// own first strong letter and leaves the line's direction to the string
+/// around it. The isolate marks are invisible and take no space.
+pub fn isolate(text: &str) -> String {
+    format!("\u{2068}{text}\u{2069}")
+}
+
 /// Places each line of `galley` in visual order and records logical caret
 /// direction: fastframe-ui's `bidi::reorder`, for a galley held by value.
 pub fn reorder_rtl_runs(galley: &mut Galley) {
