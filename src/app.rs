@@ -8454,29 +8454,16 @@ impl App {
                 name,
                 dismiss_dialog,
             } => {
-                // Bound to the account whose view queued it: an account
-                // switch queued earlier in this frame applies first, so
-                // resolve the named account (and restore the active one)
-                // instead of opening the chat in the wrong account. A
-                // removed account opens nothing.
+                // Bound to the account whose view queued it. If an
+                // account switch queued earlier in this frame already
+                // applied, this action is stale: opening the chat here
+                // would park the other account's composer draft under
+                // this chat and load this account's draft into its
+                // composer. Drop it instead of mixing drafts across
+                // accounts; a removed account is stale the same way.
                 if let Some(wanted) = &account
                     && *wanted != self.account().id
                 {
-                    let Some(index) = self.accounts.iter().position(|a| &a.id == wanted) else {
-                        return;
-                    };
-                    let previous = self.active;
-                    self.active = index;
-                    self.apply(
-                        Action::StartChat {
-                            account: None,
-                            id,
-                            name,
-                            dismiss_dialog,
-                        },
-                        ctx,
-                    );
-                    self.active = previous;
                     return;
                 }
                 if self.chat(&id).is_none() {
@@ -26768,6 +26755,72 @@ mod tests {
             &ctx,
         );
         assert_eq!(app.open_chat.as_deref(), Some(id));
+    }
+
+    /// A bound StartChat that an account switch this frame made stale
+    /// opens nothing and mixes no drafts: each account's composer text
+    /// stays with its own chat. (Two accounts, nonempty drafts.)
+    #[test]
+    fn a_stale_bound_start_chat_leaves_both_drafts_with_their_chats() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _commands) = two_accounts(directory.path());
+        let ctx = egui::Context::default();
+        let x = "15550001111@s.whatsapp.net";
+        let y = "15550003333@s.whatsapp.net";
+        let z = "15550002222@s.whatsapp.net";
+        app.chats.push(Chat::new(x.into(), "X".into()));
+        app.chats.push(Chat::new(z.into(), "Z".into()));
+        app.accounts[1].chats.push(Chat::new(y.into(), "Y".into()));
+        // Account 2 remembers chat Y, with a draft parked on it; account 1
+        // has a parked draft on Z, the shared contact about to be clicked.
+        app.accounts[1].open_chat = Some(y.into());
+        app.accounts[1]
+            .drafts
+            .insert(y.into(), "draft for Y in account 2".into());
+        app.accounts[0]
+            .drafts
+            .insert(z.into(), "draft for Z in account 1".into());
+        app.apply(Action::OpenChat(x.into()), &ctx);
+        app.composer = "draft for X in account 1".into();
+        // Ctrl+Shift+A and Z's Chat click land in the same frame, switch
+        // queued first.
+        app.actions
+            .push(Action::SwitchAccount(AccountId::parse("2").unwrap()));
+        app.actions.push(Action::StartChat {
+            account: Some(AccountId::parse("1").unwrap()),
+            id: z.into(),
+            name: "Z".into(),
+            dismiss_dialog: true,
+        });
+        app.apply_actions(&ctx);
+        assert_eq!(app.active, 1, "the switch applied");
+        assert_eq!(
+            app.open_chat.as_deref(),
+            Some(y),
+            "account 2 still shows its remembered chat, not Z"
+        );
+        assert_eq!(
+            app.composer, "draft for Y in account 2",
+            "account 2's composer still holds its own draft"
+        );
+        assert_eq!(
+            app.accounts[0].drafts.get(x).map(String::as_str),
+            Some("draft for X in account 1"),
+            "account 1's X draft was parked by the switch, not overwritten"
+        );
+        assert_eq!(
+            app.accounts[0].drafts.get(z).map(String::as_str),
+            Some("draft for Z in account 1"),
+            "account 1's Z draft was not loaded into account 2's composer"
+        );
+        assert!(
+            app.accounts[1].chats.iter().all(|chat| chat.id != z),
+            "Z was not opened (or created) in account 2"
+        );
+        assert!(
+            !app.accounts[1].drafts.contains_key(y),
+            "account 2's Y draft was not parked under another chat"
+        );
     }
 
     /// A queued avatar fetch asks the named account's backend once per
