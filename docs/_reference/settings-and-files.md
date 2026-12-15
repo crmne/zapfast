@@ -139,7 +139,8 @@ name or description, in the interface language or in English.
   the next window. On macOS, changing between an opaque and translucent
   theme replaces the window while keeping the current chat and connection.
 - **Wallpaper**: WhatsApp's light and dark chat wallpaper colours, with or
-  without doodles.
+  without doodles. With a picture of your own, a reopened window shows the
+  colour until the picture loads, and keeps it if the file cannot be read.
 - **Zoom**: interface scale, also `Ctrl+Plus`, `Ctrl+Minus` and `Ctrl+0`.
 - **Language**: the interface language, or **Auto** to follow the system.
   Brazilian Portuguese, European Portuguese, German, Spanish, Italian, French,
