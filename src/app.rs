@@ -12816,6 +12816,7 @@ impl App {
         // frames of animations that stopped.
         crate::image_cache::sweep(ctx);
         crate::animation::sweep(ctx);
+        crate::animation::sweep_scope(ctx, crate::ui::picker::gif_animations());
         // Only fading info toasts animate. Errors wait for the reader.
         if self
             .toasts
