@@ -447,6 +447,24 @@ impl Player {
         self.bars.get(message).map(Vec::as_slice)
     }
 
+    /// Takes a decoded clip, paused at `start` until the output opens: if it
+    /// cannot, play tries again, with the faster copy on its way.
+    fn hold(&mut self, message: String, samples: Vec<f32>, start: f32) {
+        let samples = Arc::new(samples);
+        self.bars
+            .entry(message.clone())
+            .or_insert_with(|| voice::waveform(&samples));
+        self.loaded = Some(Loaded {
+            message,
+            buffer: Arc::clone(&samples),
+            factor: 1.0,
+            base: clip_length(samples.len()).mul_f32(start.clamp(0.0, 1.0)),
+            samples,
+            paused: true,
+        });
+        self.ensure_stretch();
+    }
+
     /// Handles completed decodes and finished playback once per frame.
     pub fn poll(&mut self) -> Result<(), String> {
         let decoded = self.decoding.as_ref().and_then(|decoding| {
@@ -462,21 +480,8 @@ impl Player {
             if samples.is_empty() {
                 return Err("The clip is empty".to_owned());
             }
-            let samples = Arc::new(samples);
-            self.bars
-                .entry(message.clone())
-                .or_insert_with(|| voice::waveform(&samples));
-            self.loaded = Some(Loaded {
-                message,
-                buffer: Arc::clone(&samples),
-                factor: 1.0,
-                base: clip_length(samples.len()).mul_f32(start.clamp(0.0, 1.0)),
-                samples,
-                // Until the output opens: if it cannot, play tries again.
-                paused: true,
-            });
+            self.hold(message, samples, start);
             self.restart(start)?;
-            self.ensure_stretch();
         }
         let compressed = self
             .stretching
@@ -1039,6 +1044,18 @@ pub fn recording_path(dir: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is left when the sound device cannot open.
+    #[test]
+    fn a_decoded_clip_waits_paused_with_its_faster_copy_on_the_way() {
+        let mut player = Player::new(Waker::default());
+        player.set_speed(2.0);
+        player.hold("clip".to_owned(), vec![0.0; 48_000], 0.5);
+        let status = player.status("clip");
+        assert_eq!(status.state, State::Paused);
+        assert_eq!(status.position, Duration::from_millis(500));
+        assert_eq!(player.stretching.as_ref().map(|job| job.factor), Some(2.0));
+    }
 
     #[test]
     fn a_low_rate_file_is_bounded_by_its_time_not_its_samples() {
