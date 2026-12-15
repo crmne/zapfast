@@ -7,6 +7,7 @@
 
 pub use fastframe_i18n::{gettext, ngettext, pgettext};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 include!(concat!(env!("OUT_DIR"), "/catalogs.rs"));
 
@@ -46,11 +47,13 @@ pub enum Locale {
     Dutch,
     #[serde(rename = "pl")]
     Polish,
+    #[serde(rename = "he")]
+    Hebrew,
 }
 
 impl Locale {
     /// Every locale shown in the language picker, in a stable order.
-    pub const ALL: [Locale; 16] = [
+    pub const ALL: [Locale; 17] = [
         Self::English,
         Self::PortugueseBrazil,
         Self::PortuguesePortugal,
@@ -67,6 +70,7 @@ impl Locale {
         Self::Sundanese,
         Self::Dutch,
         Self::Polish,
+        Self::Hebrew,
     ];
 
     /// The language's own name, for the picker.
@@ -88,6 +92,7 @@ impl Locale {
             Self::Sundanese => "Basa Sunda",
             Self::Dutch => "Nederlands",
             Self::Polish => "Polski",
+            Self::Hebrew => "עברית",
         }
     }
 
@@ -123,6 +128,7 @@ impl Locale {
             "su" => Self::Sundanese,
             "nl" => Self::Dutch,
             "pl" => Self::Polish,
+            "he" | "iw" => Self::Hebrew,
             "zh" => match (tag.script.as_deref(), tag.region.as_deref()) {
                 // An explicit script decides on its own: a tag that asks for
                 // Simplified and names a region where Traditional is the
@@ -160,8 +166,26 @@ impl fastframe_i18n::Locale for Locale {
             Self::Sundanese => Some(&su::Translator),
             Self::Dutch => Some(&nl::Translator),
             Self::Polish => Some(&pl::Translator),
+            Self::Hebrew => Some(&he::Translator),
             Self::English => None,
         }
+    }
+}
+
+/// Uses the general translation until a locale has translated the new context.
+pub(crate) fn pgettext_with_fallback(
+    locale: Locale,
+    context: &'static str,
+    source: &'static str,
+) -> Cow<'static, str> {
+    let Some(catalog) = fastframe_i18n::Locale::catalog(locale) else {
+        return Cow::Borrowed(source);
+    };
+    let translated = catalog.translate(source, Some(context));
+    if translated == source {
+        catalog.translate(source, None)
+    } else {
+        translated
     }
 }
 
@@ -187,6 +211,45 @@ pub fn resolve(interface_language: Option<Locale>) -> Locale {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hebrew_is_detected_and_preserved_as_a_language_choice() {
+        for identifier in ["he", "he-IL", "he_IL.UTF-8", "iw", "iw-IL"] {
+            assert_eq!(Locale::from_system(identifier), Some(Locale::Hebrew));
+        }
+        assert!(Locale::ALL.contains(&Locale::Hebrew));
+        assert_eq!(Locale::Hebrew.label(), "עברית");
+        assert_eq!(serde_json::to_string(&Locale::Hebrew).unwrap(), "\"he\"");
+        assert_eq!(
+            serde_json::from_str::<Locale>("\"he\"").unwrap(),
+            Locale::Hebrew
+        );
+        assert_eq!(resolve(Some(Locale::Hebrew)), Locale::Hebrew);
+    }
+
+    #[test]
+    fn hebrew_distinguishes_message_fields_actions_and_statuses() {
+        let he = Locale::Hebrew;
+        assert_eq!(gettext(he, "Message"), "שליחת הודעה");
+        assert_eq!(
+            pgettext_with_fallback(he, "composer field", "Message"),
+            "הודעה"
+        );
+        assert_eq!(gettext(he, "Unread"), "לא נקראו");
+        assert_eq!(
+            pgettext_with_fallback(he, "message status", "Unread"),
+            "לא נקראה"
+        );
+        assert_eq!(gettext(he, "Starred"), "מסומנות בכוכב");
+        assert_eq!(
+            pgettext_with_fallback(he, "message status", "Starred"),
+            "ההודעה סומנה בכוכב"
+        );
+        assert_eq!(
+            pgettext_with_fallback(Locale::German, "message status", "Unread"),
+            "Ungelesen"
+        );
+    }
 
     #[test]
     fn dutch_is_detected_and_preserved_as_a_language_choice() {

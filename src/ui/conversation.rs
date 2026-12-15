@@ -2042,7 +2042,8 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                     ui.ctx().request_discard("composer height changed");
                                 }
                                 let response = output.response.response.clone().tab_stop(Stop::Composer);
-                                let label = crate::i18n::gettext(app.locale, "Message");
+                let label =
+                    crate::i18n::pgettext_with_fallback(app.locale, "composer field", "Message");
                 ui.ctx()
                     .accesskit_node_builder(response.id, |node| node.set_label(label.as_ref()));
                                 let keyboard_menu = response.has_focus()

@@ -4512,7 +4512,11 @@ impl App {
                 // would stack a toast each.
                 if local && live {
                     if starred {
-                        self.toast(crate::i18n::gettext(self.locale, "Starred"));
+                        self.toast(crate::i18n::pgettext_with_fallback(
+                            self.locale,
+                            "message status",
+                            "Starred",
+                        ));
                     } else {
                         self.toast(crate::i18n::gettext(self.locale, "Star removed"));
                     }
