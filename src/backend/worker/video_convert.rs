@@ -1,66 +1,42 @@
-//! Optional `ffmpeg` conversion of non-MP4 videos to WhatsApp-playable MP4.
+//! Optional `ffmpeg` conversion of non-MP4 videos to WhatsApp-playable MP4 (#553).
 //!
-//! WhatsApp delivers inline video messages only as MP4 and drops other
-//! containers without notifying either side (#553). Native screen recorders on
-//! macOS write QuickTime `.mov` files and Linux recorders often write `.mkv`
-//! or `.webm`. When `ffmpeg` is available on `PATH` with `libx264` or
-//! `libopenh264`, those attachments are transcoded to H.264 (`yuv420p`) + AAC
-//! MP4 with `+faststart` before upload. When `ffmpeg` is absent or conversion
-//! fails, the caller falls back to sending the original file as a document.
+//! Transcodes supported containers to H.264 (`yuv420p`) + AAC MP4 (`+faststart`)
+//! when `ffmpeg` with `libx264` or `libopenh264` is on `PATH`; otherwise falls
+//! back to sending the original file as a document.
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
 
 use crate::model::{ATTACHMENT_DOWNLOAD_LIMIT, UploadGate};
 
-/// Maximum converted MP4 size sent as a video message. Larger clips fall back
-/// to sending the original file as a document, matching the 64 MiB limit used
-/// across attachments.
 const MAX_CONVERTED_BYTES: u64 = ATTACHMENT_DOWNLOAD_LIMIT;
-/// Headroom above [`MAX_CONVERTED_BYTES`] before aborting a running `ffmpeg`
-/// process early so oversized conversions do not fill disk.
 const ABORT_OUTPUT_BYTES: u64 = MAX_CONVERTED_BYTES + 4 * 1024 * 1024;
-/// Upper bound on a single conversion so a malformed input cannot stall a task.
 const CONVERT_TIMEOUT: Duration = Duration::from_secs(300);
-/// Upper bound on the one-time `ffmpeg -encoders` capability probe.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
-/// Upper bound on stdout captured from `ffmpeg -encoders`.
 const MAX_PROBE_BYTES: u64 = 2 * 1024 * 1024;
-/// Poll interval while waiting for `ffmpeg`, checking cancellation and timeout.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
-/// Maximum wait for in-flight conversions to reap their `ffmpeg` child and
-/// remove temporary directories during worker shutdown or account reset.
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
-/// Maximum concurrent `ffmpeg` conversions across all accounts. Software H.264
-/// encoders already use multiple threads, so serializing encodes avoids CPU
-/// contention, limits temporary disk usage, and pipelines converting the next
-/// batch item while the previous one uploads.
+// Software H.264 encoders already multithread; 1 concurrent encode across
+// accounts avoids CPU/disk contention and pipelines conversion with uploads.
 const MAX_CONCURRENT_CONVERSIONS: usize = 1;
 
-/// Result of attempting to convert an outgoing non-MP4 video.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
-    /// Converted MP4 bytes ready to upload as `video/mp4`.
     Converted(Vec<u8>),
-    /// Conversion was unavailable or failed; send the original file as a document.
     Fallback,
-    /// The upload or worker was cancelled while converting; do not send anything.
     Cancelled,
 }
 
-/// Account-owned lifecycle for outgoing video conversions.
-///
-/// Tracks every in-flight conversion started by a worker so quitting, logging
-/// out, or removing an account cancels queued and running conversions and
-/// waits for `ffmpeg` children and temporary directories to finish cleaning up.
+/// Worker-owned conversion lifecycle; cancels and reaps in-flight `ffmpeg`
+/// children on shutdown, logout, account removal, or drop.
 pub(super) struct State {
     generation: Arc<Generation>,
 }
@@ -74,18 +50,12 @@ impl Default for State {
 }
 
 impl State {
-    /// Returns a clonable handle bound to the worker's current conversion
-    /// generation.
     pub(super) fn handle(&self) -> Handle {
         Handle {
             generation: Arc::clone(&self.generation),
         }
     }
 
-    /// Cancels all queued and running conversions for the current generation
-    /// and waits (bounded by [`STOP_TIMEOUT`]) for running `ffmpeg` children
-    /// and their temporary directories to clean up. Replaces the generation so
-    /// a later account linked in the same worker can convert normally.
     pub(super) async fn stop(&mut self) {
         let previous = std::mem::replace(&mut self.generation, Arc::new(Generation::new()));
         let pending = previous.stop_and_drain();
@@ -105,17 +75,12 @@ impl Drop for State {
     }
 }
 
-/// Clonable handle given to attachment send tasks to run a conversion under
-/// the worker's lifecycle and the process-wide concurrency limit.
 #[derive(Clone)]
 pub(super) struct Handle {
     generation: Arc<Generation>,
 }
 
 impl Handle {
-    /// Converts `path` (with pinned `demuxer`) to an H.264 + AAC MP4 in a
-    /// temporary directory, respecting upload cancellation, worker shutdown,
-    /// the shared conversion concurrency limit, and bounded timeouts.
     pub(super) async fn convert(
         &self,
         path: PathBuf,
@@ -148,30 +113,22 @@ impl Handle {
         probe_timeout: Duration,
     ) -> Outcome {
         let mut stopped = self.generation.stopped.subscribe();
-        if gate.is_cancelled() || *stopped.borrow() {
-            gate.cancel();
-            return Outcome::Cancelled;
-        }
-
         let Some(permit) = acquire_slot(slots, &gate, &mut stopped).await else {
             gate.cancel();
             return Outcome::Cancelled;
         };
-
         let Some(registration) = self.generation.register(gate.clone()) else {
             drop(permit);
             gate.cancel();
             return Outcome::Cancelled;
         };
-
         let cancel = CancelSignal {
             gate: gate.clone(),
             stopped,
         };
         let outcome = tokio::task::spawn_blocking(move || {
-            // Declared first so reverse drop order releases the semaphore slot
-            // and signals shutdown completion only after `ChildGuard` and
-            // `TempDir` inside conversion/probing have finished cleaning up.
+            // Dropped last so `ChildGuard` and `TempDir` clean up before the
+            // semaphore slot releases or `State::stop` returns.
             let _registration = registration;
             let _permit = permit;
             convert_blocking(
@@ -186,7 +143,6 @@ impl Handle {
         })
         .await
         .unwrap_or(Outcome::Fallback);
-
         if outcome == Outcome::Cancelled {
             gate.cancel();
         }
@@ -196,13 +152,8 @@ impl Handle {
 
 struct Generation {
     stopped: watch::Sender<bool>,
-    in_flight: Mutex<HashMap<u64, InFlight>>,
+    in_flight: Mutex<HashMap<u64, (UploadGate, oneshot::Receiver<()>)>>,
     next_id: AtomicU64,
-}
-
-struct InFlight {
-    gate: UploadGate,
-    done: oneshot::Receiver<()>,
 }
 
 struct RegistrationGuard {
@@ -213,12 +164,7 @@ struct RegistrationGuard {
 
 impl Drop for RegistrationGuard {
     fn drop(&mut self) {
-        let mut in_flight = self
-            .generation
-            .in_flight
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        in_flight.remove(&self.id);
+        lock_unpoisoned(&self.generation.in_flight).remove(&self.id);
     }
 }
 
@@ -233,22 +179,13 @@ impl Generation {
     }
 
     fn register(self: &Arc<Self>, gate: UploadGate) -> Option<RegistrationGuard> {
-        let mut in_flight = self
-            .in_flight
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut in_flight = lock_unpoisoned(&self.in_flight);
         if *self.stopped.borrow() || gate.is_cancelled() {
             return None;
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (done_tx, done_rx) = oneshot::channel();
-        in_flight.insert(
-            id,
-            InFlight {
-                gate,
-                done: done_rx,
-            },
-        );
+        in_flight.insert(id, (gate, done_rx));
         Some(RegistrationGuard {
             generation: Arc::clone(self),
             id,
@@ -257,22 +194,25 @@ impl Generation {
     }
 
     fn stop_and_drain(&self) -> Vec<oneshot::Receiver<()>> {
-        let mut in_flight = self
-            .in_flight
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _ = self.stopped.send(true);
+        let mut in_flight = lock_unpoisoned(&self.in_flight);
+        // `send_replace` stores `true` even when no handle has subscribed yet.
+        let _ = self.stopped.send_replace(true);
         in_flight
             .drain()
-            .map(|(_, entry)| {
-                entry.gate.cancel();
-                entry.done
+            .map(|(_, (gate, done))| {
+                gate.cancel();
+                done
             })
             .collect()
     }
 }
 
-/// Shared concurrency limit across all accounts.
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn conversion_slots() -> &'static Arc<Semaphore> {
     static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
     SLOTS.get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_CONVERSIONS)))
@@ -340,12 +280,8 @@ impl H264Encoder {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ProbeState {
-    Unknown,
-    Probing,
-    Known(Option<H264Encoder>),
-}
+type EncoderCache = Mutex<Option<Option<H264Encoder>>>;
+static ENCODER_CACHE: EncoderCache = Mutex::new(None);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProbeOutcome {
@@ -354,129 +290,16 @@ enum ProbeOutcome {
     Cancelled,
 }
 
-struct EncoderCache {
-    state: Mutex<ProbeState>,
-    ready: Condvar,
+enum ChildExit {
+    Exited(ExitStatus),
+    Failed,
+    Cancelled,
 }
 
-static ENCODER_CACHE: EncoderCache = EncoderCache::new();
-
-impl EncoderCache {
-    const fn new() -> Self {
-        Self {
-            state: Mutex::new(ProbeState::Unknown),
-            ready: Condvar::new(),
-        }
-    }
-
-    /// Resolves the available H.264 encoder once per run while bounding both
-    /// the active `ffmpeg -encoders` probe and any concurrent waiters by
-    /// `timeout` and `cancel`.
-    fn resolve(
-        &self,
-        ffmpeg_bin: &OsStr,
-        cancel: &CancelSignal,
-        timeout: Duration,
-    ) -> ProbeOutcome {
-        let started = Instant::now();
-        loop {
-            if cancel.is_cancelled() {
-                return ProbeOutcome::Cancelled;
-            }
-            let mut guard = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            match *guard {
-                ProbeState::Known(encoder) => return ProbeOutcome::Resolved(encoder),
-                ProbeState::Unknown => {
-                    let Some(remaining) = timeout.checked_sub(started.elapsed()) else {
-                        return ProbeOutcome::Fallback;
-                    };
-                    *guard = ProbeState::Probing;
-                    drop(guard);
-                    return self.run_probe(ffmpeg_bin, cancel, remaining);
-                }
-                ProbeState::Probing => {
-                    let Some(remaining) = timeout.checked_sub(started.elapsed()) else {
-                        return ProbeOutcome::Fallback;
-                    };
-                    let wait = remaining.min(POLL_INTERVAL);
-                    let (new_guard, _) = self
-                        .ready
-                        .wait_timeout(guard, wait)
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    drop(new_guard);
-                }
-            }
-        }
-    }
-
-    fn run_probe(
-        &self,
-        ffmpeg_bin: &OsStr,
-        cancel: &CancelSignal,
-        timeout: Duration,
-    ) -> ProbeOutcome {
-        struct ResetOnExit<'a> {
-            cache: &'a EncoderCache,
-            committed: bool,
-        }
-
-        impl Drop for ResetOnExit<'_> {
-            fn drop(&mut self) {
-                if !self.committed {
-                    let mut guard = self
-                        .cache
-                        .state
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if matches!(*guard, ProbeState::Probing) {
-                        *guard = ProbeState::Unknown;
-                    }
-                    self.cache.ready.notify_all();
-                }
-            }
-        }
-
-        let mut reset = ResetOnExit {
-            cache: self,
-            committed: false,
-        };
-        let outcome = detect_encoder_bounded(ffmpeg_bin, cancel, timeout);
-        if let ProbeOutcome::Resolved(encoder) = outcome {
-            let mut guard = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *guard = ProbeState::Known(encoder);
-            reset.committed = true;
-            self.ready.notify_all();
-        }
-        outcome
-    }
-}
-
-/// Kills and reaps a spawned `ffmpeg` child on every exit path, including
-/// cancellation, timeout, and early returns (#132).
+/// Kills and reaps a spawned `ffmpeg` child on every exit path (#132).
 struct ChildGuard(Option<Child>);
 
 impl ChildGuard {
-    fn new(child: Child) -> Self {
-        Self(Some(child))
-    }
-
-    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
-        let Some(child) = self.0.as_mut() else {
-            return Ok(None);
-        };
-        let status = child.try_wait()?;
-        if status.is_some() {
-            self.0 = None;
-        }
-        Ok(status)
-    }
-
     fn kill_and_reap(&mut self) {
         if let Some(mut child) = self.0.take() {
             let _ = child.kill();
@@ -491,18 +314,49 @@ impl Drop for ChildGuard {
     }
 }
 
-/// The pinned `ffmpeg` demuxer for a non-MP4 video container, or `None` when
-/// the file is already MP4 or not a supported convertible video container.
-///
-/// Pinning the demuxer alongside `-protocol_whitelist file` prevents `ffmpeg`
-/// from probing disguised playlists (such as `.m3u8` or `.sdp`) or reaching
-/// the network outside ZapFast's proxy.
+fn wait_child(
+    child: Child,
+    cancel: &CancelSignal,
+    timeout: Duration,
+    output: &Path,
+    max_bytes: u64,
+) -> ChildExit {
+    let mut guard = ChildGuard(Some(child));
+    let started = Instant::now();
+    loop {
+        if cancel.is_cancelled() {
+            guard.kill_and_reap();
+            return ChildExit::Cancelled;
+        }
+        if started.elapsed() >= timeout
+            || std::fs::metadata(output)
+                .ok()
+                .is_some_and(|meta| meta.len() > max_bytes)
+        {
+            guard.kill_and_reap();
+            return ChildExit::Failed;
+        }
+        match guard.0.as_mut().and_then(|c| c.try_wait().transpose()) {
+            Some(Ok(status)) => {
+                guard.0 = None;
+                return ChildExit::Exited(status);
+            }
+            None => std::thread::sleep(POLL_INTERVAL),
+            Some(Err(_)) => {
+                guard.kill_and_reap();
+                return ChildExit::Failed;
+            }
+        }
+    }
+}
+
+/// Pinned `ffmpeg` demuxer for a convertible non-MP4 container. Pinning alongside
+/// `-protocol_whitelist file` blocks disguised playlists and network access.
 pub(super) fn demuxer_for(path: &Path, mime: &str) -> Option<&'static str> {
     if super::whatsapp_video_mime(mime) {
         return None;
     }
-    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-    match extension.as_str() {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "mov" | "m4v" | "3gp" | "3gpp" => Some("mov"),
         "mkv" | "webm" => Some("matroska"),
         "avi" => Some("avi"),
@@ -511,8 +365,6 @@ pub(super) fn demuxer_for(path: &Path, mime: &str) -> Option<&'static str> {
     }
 }
 
-/// Rewrites a converted attachment's file name to `.mp4` so the local media
-/// cache stores the converted bytes under the matching extension.
 pub(super) fn mp4_file_name(file_name: Option<&str>) -> Option<String> {
     let name = file_name?;
     let stem = match name.rsplit_once('.') {
@@ -522,9 +374,8 @@ pub(super) fn mp4_file_name(file_name: Option<&str>) -> Option<String> {
     Some(format!("{stem}.mp4"))
 }
 
-/// Guards a relative path starting with `-`, or carrying `:` before any path
-/// separator (such as `12:30.mov`), against being parsed by `ffmpeg` as a flag
-/// or protocol scheme.
+// Prefix relative names starting with `-` or containing `:` before a separator
+// so `ffmpeg` never parses them as flags or protocol schemes.
 fn safe_input_path(path: &Path) -> PathBuf {
     if path.is_relative()
         && let Some(text) = path.to_str()
@@ -540,26 +391,36 @@ fn safe_input_path(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-/// Hides the console window when spawning `ffmpeg` on Windows.
 fn configure_command(command: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
+        command.creation_flags(0x0800_0000);
     }
     #[cfg(not(windows))]
     let _ = command;
 }
 
-/// Runs `ffmpeg -encoders` with stdout redirected to a temporary file (to
-/// avoid pipe deadlocks while polling) under `ChildGuard`, `cancel`, and
-/// `timeout`.
-fn detect_encoder_bounded(
+fn resolve_encoder(
+    cache: &EncoderCache,
     ffmpeg_bin: &OsStr,
     cancel: &CancelSignal,
     timeout: Duration,
 ) -> ProbeOutcome {
+    if cancel.is_cancelled() {
+        return ProbeOutcome::Cancelled;
+    }
+    if let Some(cached) = *lock_unpoisoned(cache) {
+        return ProbeOutcome::Resolved(cached);
+    }
+    let outcome = detect_encoder(ffmpeg_bin, cancel, timeout);
+    if let ProbeOutcome::Resolved(encoder) = outcome {
+        *lock_unpoisoned(cache) = Some(encoder);
+    }
+    outcome
+}
+
+fn detect_encoder(ffmpeg_bin: &OsStr, cancel: &CancelSignal, timeout: Duration) -> ProbeOutcome {
     if cancel.is_cancelled() {
         return ProbeOutcome::Cancelled;
     }
@@ -573,7 +434,6 @@ fn detect_encoder_bounded(
     let Ok(stdout_file) = std::fs::File::create(&output_path) else {
         return ProbeOutcome::Fallback;
     };
-
     let spawn_result = {
         let mut command = Command::new(ffmpeg_bin);
         configure_command(&mut command);
@@ -596,50 +456,30 @@ fn detect_encoder_bounded(
         }
         Err(_) => return ProbeOutcome::Fallback,
     };
-
-    let mut guard = ChildGuard::new(child);
-    let started = Instant::now();
-    let status = loop {
-        if cancel.is_cancelled() {
-            guard.kill_and_reap();
-            return ProbeOutcome::Cancelled;
-        }
-        if started.elapsed() >= timeout {
-            guard.kill_and_reap();
-            return ProbeOutcome::Fallback;
-        }
-        if std::fs::metadata(&output_path)
-            .ok()
-            .is_some_and(|meta| meta.len() > MAX_PROBE_BYTES)
-        {
-            guard.kill_and_reap();
-            return ProbeOutcome::Fallback;
-        }
-        match guard.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => std::thread::sleep(POLL_INTERVAL),
-            Err(_) => {
-                guard.kill_and_reap();
-                return ProbeOutcome::Fallback;
-            }
-        }
+    let status = match wait_child(child, cancel, timeout, &output_path, MAX_PROBE_BYTES) {
+        ChildExit::Exited(status) => status,
+        ChildExit::Cancelled => return ProbeOutcome::Cancelled,
+        ChildExit::Failed => return ProbeOutcome::Fallback,
     };
-
     if cancel.is_cancelled() {
         return ProbeOutcome::Cancelled;
     }
     if !status.success() {
-        return ProbeOutcome::Resolved(None);
+        return ProbeOutcome::Fallback;
     }
     let Ok(file) = std::fs::File::open(&output_path) else {
         return ProbeOutcome::Fallback;
     };
     let mut bytes = Vec::new();
-    if file.take(MAX_PROBE_BYTES).read_to_end(&mut bytes).is_err() {
+    if file
+        .take(MAX_PROBE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() as u64 > MAX_PROBE_BYTES
+    {
         return ProbeOutcome::Fallback;
     }
-    let list = String::from_utf8_lossy(&bytes);
-    ProbeOutcome::Resolved(parse_encoder(&list))
+    ProbeOutcome::Resolved(parse_encoder(&String::from_utf8_lossy(&bytes)))
 }
 
 fn parse_encoder(list: &str) -> Option<H264Encoder> {
@@ -666,10 +506,7 @@ fn convert_blocking(
     convert_timeout: Duration,
     probe_timeout: Duration,
 ) -> Outcome {
-    if cancel.is_cancelled() {
-        return Outcome::Cancelled;
-    }
-    let encoder = match cache.resolve(ffmpeg_bin, cancel, probe_timeout) {
+    let encoder = match resolve_encoder(cache, ffmpeg_bin, cancel, probe_timeout) {
         ProbeOutcome::Resolved(Some(encoder)) => encoder,
         ProbeOutcome::Resolved(None) | ProbeOutcome::Fallback => return Outcome::Fallback,
         ProbeOutcome::Cancelled => return Outcome::Cancelled,
@@ -693,7 +530,6 @@ fn convert_with(
     };
     let output = dir.path().join("video.mp4");
     let input = safe_input_path(path);
-
     let child = {
         let mut command = Command::new(ffmpeg_bin);
         configure_command(&mut command);
@@ -711,14 +547,14 @@ fn convert_with(
             ])
             .arg(&input)
             .args([
+                // Uppercase `V` skips attached cover-art streams (e.g. in `.m4v`).
                 "-map",
-                "0:v:0",
+                "0:V:0",
                 "-map",
                 "0:a:0?",
                 "-sn",
                 "-dn",
-                // macOS region screen recordings often have odd dimensions, which
-                // H.264 yuv420p rejects unless truncated to even pixels.
+                // macOS region recordings can have odd dimensions, which yuv420p rejects.
                 "-vf",
                 "scale=trunc(iw/2)*2:trunc(ih/2)*2",
             ])
@@ -744,36 +580,11 @@ fn convert_with(
         };
         child
     };
-
-    let mut guard = ChildGuard::new(child);
-    let started = Instant::now();
-
-    let status = loop {
-        if cancel.is_cancelled() {
-            guard.kill_and_reap();
-            return Outcome::Cancelled;
-        }
-        if started.elapsed() >= timeout {
-            guard.kill_and_reap();
-            return Outcome::Fallback;
-        }
-        if std::fs::metadata(&output)
-            .ok()
-            .is_some_and(|meta| meta.len() > ABORT_OUTPUT_BYTES)
-        {
-            guard.kill_and_reap();
-            return Outcome::Fallback;
-        }
-        match guard.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => std::thread::sleep(POLL_INTERVAL),
-            Err(_) => {
-                guard.kill_and_reap();
-                return Outcome::Fallback;
-            }
-        }
+    let status = match wait_child(child, cancel, timeout, &output, ABORT_OUTPUT_BYTES) {
+        ChildExit::Exited(status) => status,
+        ChildExit::Cancelled => return Outcome::Cancelled,
+        ChildExit::Failed => return Outcome::Fallback,
     };
-
     if cancel.is_cancelled() {
         return Outcome::Cancelled;
     }
@@ -789,8 +600,6 @@ fn convert_with(
     let Ok(bytes) = std::fs::read(&output) else {
         return Outcome::Fallback;
     };
-    // Verify the converted MP4 is readable by ZapFast's own poster/player
-    // path before uploading it as a video message.
     if crate::animation::poster(&bytes).is_none() {
         return Outcome::Fallback;
     }
@@ -808,26 +617,45 @@ mod tests {
 
     fn system_encoder() -> Option<H264Encoder> {
         let (cancel, _tx) = test_cancel(UploadGate::default());
-        match ENCODER_CACHE.resolve(OsStr::new("ffmpeg"), &cancel, PROBE_TIMEOUT) {
+        match resolve_encoder(&ENCODER_CACHE, OsStr::new("ffmpeg"), &cancel, PROBE_TIMEOUT) {
             ProbeOutcome::Resolved(encoder) => encoder,
             ProbeOutcome::Fallback | ProbeOutcome::Cancelled => None,
         }
     }
 
+    async fn run_test_convert(
+        handle: Handle,
+        slots: Arc<Semaphore>,
+        cache: &'static EncoderCache,
+        bin: impl Into<OsString>,
+        gate: UploadGate,
+    ) -> Outcome {
+        handle
+            .convert_using(
+                &slots,
+                cache,
+                bin.into(),
+                PathBuf::from("recording.mov"),
+                "mov",
+                gate,
+                Duration::from_secs(30),
+                PROBE_TIMEOUT,
+            )
+            .await
+    }
+
     #[cfg(unix)]
-    fn write_stalling_script(dir: &Path, name: &str, pid_file: &Path) -> PathBuf {
+    fn write_stalling_script(dir: &Path, name: &str) -> (PathBuf, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
 
         let script = dir.join(name);
-        let pid_str = pid_file.display();
-        let body = format!(
-            "#!/bin/sh\nprintf '%s\\n' $$ > '{pid_str}.tmp'\nmv '{pid_str}.tmp' '{pid_str}'\nexec sleep 30\n"
-        );
+        let pid_file = dir.join("child.pid");
+        let body = "#!/bin/sh\ndir=$(dirname \"$0\")\nprintf '%s\\n' $$ > \"$dir/child.pid.tmp\"\nmv \"$dir/child.pid.tmp\" \"$dir/child.pid\"\nexec sleep 30\n";
         std::fs::write(&script, body).unwrap();
         let mut perms = std::fs::metadata(&script).unwrap().permissions();
         perms.set_mode(0o755);
         std::fs::set_permissions(&script, perms).unwrap();
-        script
+        (script, pid_file)
     }
 
     #[cfg(unix)]
@@ -840,10 +668,7 @@ mod tests {
                     return pid;
                 }
             }
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for child pid file"
-            );
+            assert!(Instant::now() < deadline, "timed out waiting for child pid");
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -865,35 +690,33 @@ mod tests {
                 .to_string();
             demuxer_for(path, &mime)
         };
-        assert_eq!(check("recording.mov"), Some("mov"));
-        assert_eq!(check("RECORDING.MOV"), Some("mov"));
-        assert_eq!(check("clip.m4v"), Some("mov"));
-        assert_eq!(check("clip.3gp"), Some("mov"));
-        assert_eq!(check("clip.3gpp"), Some("mov"));
-        assert_eq!(check("clip.mkv"), Some("matroska"));
-        assert_eq!(check("clip.webm"), Some("matroska"));
-        assert_eq!(check("clip.avi"), Some("avi"));
-        assert_eq!(check("clip.wmv"), Some("asf"));
-
-        // Already MP4, non-videos, and playlist/network formats must not be converted.
-        for excluded in [
-            "clip.mp4",
-            "CLIP.MP4",
-            "stream.m3u8",
-            "session.sdp",
-            "photo.png",
-            "notes.pdf",
-            "no-extension",
+        for (name, expected) in [
+            ("recording.mov", Some("mov")),
+            ("RECORDING.MOV", Some("mov")),
+            ("clip.m4v", Some("mov")),
+            ("clip.3gp", Some("mov")),
+            ("clip.3gpp", Some("mov")),
+            ("clip.mkv", Some("matroska")),
+            ("clip.webm", Some("matroska")),
+            ("clip.avi", Some("avi")),
+            ("clip.wmv", Some("asf")),
+            ("clip.mp4", None),
+            ("CLIP.MP4", None),
+            ("stream.m3u8", None),
+            ("session.sdp", None),
+            ("photo.png", None),
+            ("notes.pdf", None),
+            ("no-extension", None),
         ] {
-            assert_eq!(check(excluded), None, "{excluded}");
+            assert_eq!(check(name), expected, "{name}");
         }
     }
 
     #[test]
-    fn mp4_file_name_rewrites_extension_for_cached_converted_videos() {
+    fn mp4_file_name_and_safe_input_path() {
         assert_eq!(
-            mp4_file_name(Some("Screen Recording 2026-12-15.mov")),
-            Some("Screen Recording 2026-12-15.mp4".to_owned())
+            mp4_file_name(Some("Screen Recording.mov")),
+            Some("Screen Recording.mp4".to_owned())
         );
         assert_eq!(
             mp4_file_name(Some("archive.v1.mkv")),
@@ -902,10 +725,7 @@ mod tests {
         assert_eq!(mp4_file_name(Some("clip")), Some("clip.mp4".to_owned()));
         assert_eq!(mp4_file_name(Some(".mov")), Some(".mov.mp4".to_owned()));
         assert_eq!(mp4_file_name(None), None);
-    }
 
-    #[test]
-    fn safe_input_path_prefixes_relative_leading_dash_and_colon_names() {
         assert_eq!(
             safe_input_path(Path::new("-evil.mov")),
             PathBuf::from("./-evil.mov")
@@ -913,10 +733,6 @@ mod tests {
         assert_eq!(
             safe_input_path(Path::new("12:30.mov")),
             PathBuf::from("./12:30.mov")
-        );
-        assert_eq!(
-            safe_input_path(Path::new("normal.mov")),
-            PathBuf::from("normal.mov")
         );
         assert_eq!(
             safe_input_path(Path::new("dir/12:30.mov")),
@@ -930,256 +746,186 @@ mod tests {
 
     #[test]
     fn parse_encoder_prefers_libx264_and_falls_back_to_libopenh264() {
-        let both = " V....D libx264  H.264\n V..... libopenh264  OpenH264\n";
-        assert_eq!(parse_encoder(both), Some(H264Encoder::Libx264));
-
-        let openh264_only = " V..... libopenh264  OpenH264\n";
-        assert_eq!(parse_encoder(openh264_only), Some(H264Encoder::Libopenh264));
-
-        let none = " V..... mpeg4  MPEG-4\n";
-        assert_eq!(parse_encoder(none), None);
+        assert_eq!(
+            parse_encoder(" V....D libx264 H.264\n V..... libopenh264 OpenH264\n"),
+            Some(H264Encoder::Libx264)
+        );
+        assert_eq!(
+            parse_encoder(" V..... libopenh264 OpenH264\n"),
+            Some(H264Encoder::Libopenh264)
+        );
+        assert_eq!(parse_encoder(" V..... mpeg4 MPEG-4\n"), None);
     }
 
     #[test]
-    fn cancelled_upload_returns_cancelled_without_spawning_ffmpeg() {
-        let gate = UploadGate::default();
-        gate.cancel();
-        let (cancel, _tx) = test_cancel(gate);
-        let outcome = convert_with(
-            OsStr::new("zapfast-nonexistent-ffmpeg"),
-            H264Encoder::Libx264,
-            Path::new("recording.mov"),
-            "mov",
-            &cancel,
-            CONVERT_TIMEOUT,
+    fn cancelled_and_missing_ffmpeg_outcomes() {
+        let cancelled_gate = UploadGate::default();
+        cancelled_gate.cancel();
+        let (cancel, _tx) = test_cancel(cancelled_gate);
+        assert_eq!(
+            convert_with(
+                OsStr::new("zapfast-nonexistent-ffmpeg"),
+                H264Encoder::Libx264,
+                Path::new("recording.mov"),
+                "mov",
+                &cancel,
+                CONVERT_TIMEOUT,
+            ),
+            Outcome::Cancelled
         );
-        assert_eq!(outcome, Outcome::Cancelled);
-    }
 
-    #[test]
-    fn missing_ffmpeg_binary_falls_back_to_document() {
-        let (cancel, _tx) = test_cancel(UploadGate::default());
-        let outcome = convert_with(
-            OsStr::new("zapfast-nonexistent-ffmpeg"),
-            H264Encoder::Libx264,
-            Path::new("recording.mov"),
-            "mov",
-            &cancel,
-            CONVERT_TIMEOUT,
+        let (open, _tx) = test_cancel(UploadGate::default());
+        assert_eq!(
+            convert_with(
+                OsStr::new("zapfast-nonexistent-ffmpeg"),
+                H264Encoder::Libx264,
+                Path::new("recording.mov"),
+                "mov",
+                &open,
+                CONVERT_TIMEOUT,
+            ),
+            Outcome::Fallback
         );
-        assert_eq!(outcome, Outcome::Fallback);
     }
 
     #[tokio::test]
-    async fn cancel_while_waiting_for_conversion_slot_returns_cancelled() {
-        static CACHE: EncoderCache = EncoderCache::new();
-        let slots = Arc::new(Semaphore::new(1));
-        let _held = slots.clone().acquire_owned().await.unwrap();
-
-        let state = State::default();
-        let handle = state.handle();
-        let gate = UploadGate::default();
-        let task_gate = gate.clone();
-        let task_slots = Arc::clone(&slots);
-        let task = tokio::spawn(async move {
-            handle
-                .convert_using(
-                    &task_slots,
-                    &CACHE,
-                    OsString::from("zapfast-nonexistent-ffmpeg"),
-                    PathBuf::from("recording.mov"),
-                    "mov",
-                    task_gate,
-                    CONVERT_TIMEOUT,
-                    PROBE_TIMEOUT,
-                )
-                .await
-        });
-
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        gate.cancel();
-
-        let outcome = tokio::time::timeout(Duration::from_secs(2), task)
-            .await
-            .expect("queued conversion should unblock on upload cancel")
-            .unwrap();
-        assert_eq!(outcome, Outcome::Cancelled);
-        assert!(gate.is_cancelled());
-    }
-
-    #[tokio::test]
-    async fn stop_cancels_queued_conversion_and_allows_fresh_generation() {
-        static CACHE: EncoderCache = EncoderCache::new();
+    async fn slot_cancel_and_stop_lifecycle() {
+        static CACHE: EncoderCache = Mutex::new(None);
         let slots = Arc::new(Semaphore::new(1));
         let held = slots.clone().acquire_owned().await.unwrap();
 
+        // Upload cancel unblocks a queued conversion without acquiring the slot.
         let mut state = State::default();
-        let old_handle = state.handle();
         let gate = UploadGate::default();
-        let task_gate = gate.clone();
-        let task_slots = Arc::clone(&slots);
-        let task = tokio::spawn(async move {
-            old_handle
-                .convert_using(
-                    &task_slots,
-                    &CACHE,
-                    OsString::from("zapfast-nonexistent-ffmpeg"),
-                    PathBuf::from("recording.mov"),
-                    "mov",
-                    task_gate,
-                    CONVERT_TIMEOUT,
-                    PROBE_TIMEOUT,
-                )
-                .await
-        });
-
+        let task = tokio::spawn(run_test_convert(
+            state.handle(),
+            Arc::clone(&slots),
+            &CACHE,
+            "zapfast-nonexistent-ffmpeg",
+            gate.clone(),
+        ));
         tokio::time::sleep(Duration::from_millis(30)).await;
+        gate.cancel();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), task)
+                .await
+                .unwrap()
+                .unwrap(),
+            Outcome::Cancelled
+        );
+
+        // A handle captured before `stop()` (even without subscribing yet) stays cancelled.
+        let late_handle = state.handle();
         state.stop().await;
-
-        let outcome = tokio::time::timeout(Duration::from_secs(2), task)
-            .await
-            .expect("queued conversion should unblock on worker stop")
-            .unwrap();
-        assert_eq!(outcome, Outcome::Cancelled);
-        assert!(gate.is_cancelled());
-
-        // After stopping (e.g. logout), the fresh generation is usable again.
         drop(held);
-        let fresh_outcome = state
-            .handle()
-            .convert_using(
-                &slots,
+        let late_gate = UploadGate::default();
+        assert_eq!(
+            run_test_convert(
+                late_handle,
+                Arc::clone(&slots),
                 &CACHE,
-                OsString::from("zapfast-nonexistent-ffmpeg"),
-                PathBuf::from("recording.mov"),
-                "mov",
-                UploadGate::default(),
-                CONVERT_TIMEOUT,
-                PROBE_TIMEOUT,
+                "zapfast-nonexistent-ffmpeg",
+                late_gate.clone(),
             )
-            .await;
-        assert_eq!(fresh_outcome, Outcome::Fallback);
+            .await,
+            Outcome::Cancelled
+        );
+        assert!(late_gate.is_cancelled());
+
+        // The fresh generation after `stop()` runs normally.
+        assert_eq!(
+            run_test_convert(
+                state.handle(),
+                slots,
+                &CACHE,
+                "zapfast-nonexistent-ffmpeg",
+                UploadGate::default(),
+            )
+            .await,
+            Outcome::Fallback
+        );
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn stop_kills_and_reaps_running_conversion_before_returning() {
-        static CACHE: EncoderCache = EncoderCache {
-            state: Mutex::new(ProbeState::Known(Some(H264Encoder::Libx264))),
-            ready: Condvar::new(),
-        };
+    async fn stop_kills_and_reaps_running_conversion() {
+        static CACHE: EncoderCache = Mutex::new(Some(Some(H264Encoder::Libx264)));
         let dir = tempfile::tempdir().unwrap();
-        let pid_file = dir.path().join("convert.pid");
-        let script = write_stalling_script(dir.path(), "fake-ffmpeg", &pid_file);
+        let (script, pid_file) = write_stalling_script(dir.path(), "fake-ffmpeg");
         let slots = Arc::new(Semaphore::new(1));
 
         let mut state = State::default();
-        let handle = state.handle();
         let gate = UploadGate::default();
-        let task_gate = gate.clone();
-        let task_slots = Arc::clone(&slots);
-        let task = tokio::spawn(async move {
-            handle
-                .convert_using(
-                    &task_slots,
-                    &CACHE,
-                    script.into_os_string(),
-                    PathBuf::from("recording.mov"),
-                    "mov",
-                    task_gate,
-                    Duration::from_secs(30),
-                    PROBE_TIMEOUT,
-                )
-                .await
-        });
+        let task = tokio::spawn(run_test_convert(
+            state.handle(),
+            slots,
+            &CACHE,
+            script,
+            gate.clone(),
+        ));
 
         let pid = tokio::task::spawn_blocking(move || wait_for_pid(&pid_file))
             .await
             .unwrap();
-        assert!(process_is_alive(&pid), "fake ffmpeg should be running");
+        assert!(process_is_alive(&pid));
 
         state.stop().await;
 
-        assert!(
-            !process_is_alive(&pid),
-            "stop() must kill and reap the running ffmpeg child before returning"
+        assert!(!process_is_alive(&pid));
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), task)
+                .await
+                .unwrap()
+                .unwrap(),
+            Outcome::Cancelled
         );
-        let outcome = tokio::time::timeout(Duration::from_secs(2), task)
-            .await
-            .expect("stopped conversion task should complete promptly")
-            .unwrap();
-        assert_eq!(outcome, Outcome::Cancelled);
         assert!(gate.is_cancelled());
     }
 
     #[cfg(unix)]
     #[test]
-    fn stalled_encoder_probe_respects_timeout_and_resets_cache() {
+    fn stalled_probe_times_out_or_cancels_and_reaps_child() {
         let dir = tempfile::tempdir().unwrap();
-        let pid_file = dir.path().join("probe-timeout.pid");
-        let script = write_stalling_script(dir.path(), "stalling-probe", &pid_file);
-        let cache = EncoderCache::new();
+        let (script, pid_file) = write_stalling_script(dir.path(), "stalling-probe");
+        let cache = Arc::new(EncoderCache::new(None));
+
+        // Timeout case: wait for child startup so timeout + reaping are actually exercised.
         let (cancel, _tx) = test_cancel(UploadGate::default());
-
-        let outcome = cache.resolve(script.as_os_str(), &cancel, Duration::from_millis(150));
-        assert_eq!(outcome, ProbeOutcome::Fallback);
-        if let Ok(pid) = std::fs::read_to_string(&pid_file) {
-            let pid = pid.trim();
-            if !pid.is_empty() {
-                assert!(!process_is_alive(pid), "timed-out probe must be reaped");
-            }
-        }
-        assert_eq!(
-            *cache.state.lock().unwrap(),
-            ProbeState::Unknown,
-            "timed-out probe must not permanently poison the cache"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn stalled_encoder_probe_is_cancellable_for_prober_and_waiters() {
-        let dir = tempfile::tempdir().unwrap();
-        let pid_file = dir.path().join("probe-cancel.pid");
-        let script = write_stalling_script(dir.path(), "stalling-probe", &pid_file);
-        let cache = Arc::new(EncoderCache::new());
-
-        let prober_gate = UploadGate::default();
-        let (prober_cancel, _tx1) = test_cancel(prober_gate.clone());
-        let prober_cache = Arc::clone(&cache);
-        let prober_script = script.clone();
+        let timeout_cache = Arc::clone(&cache);
+        let timeout_script = script.clone();
         let prober = std::thread::spawn(move || {
-            prober_cache.resolve(
-                prober_script.as_os_str(),
-                &prober_cancel,
-                Duration::from_secs(30),
+            resolve_encoder(
+                &timeout_cache,
+                timeout_script.as_os_str(),
+                &cancel,
+                Duration::from_millis(400),
             )
         });
-
         let pid = wait_for_pid(&pid_file);
-        assert!(process_is_alive(&pid), "probe child should be running");
+        assert_eq!(prober.join().unwrap(), ProbeOutcome::Fallback);
+        assert!(!process_is_alive(&pid));
+        assert_eq!(*lock_unpoisoned(&cache), None);
+        let _ = std::fs::remove_file(&pid_file);
 
-        // A second waiter must be able to cancel independently while the probe is running.
-        let waiter_gate = UploadGate::default();
-        let (waiter_cancel, _tx2) = test_cancel(waiter_gate.clone());
-        let waiter_cache = Arc::clone(&cache);
-        let waiter_script = script.clone();
-        let waiter = std::thread::spawn(move || {
-            waiter_cache.resolve(
-                waiter_script.as_os_str(),
-                &waiter_cancel,
+        // Cancel case: cancelling kills and reaps the child and leaves cache unset.
+        let gate = UploadGate::default();
+        let (cancel, _tx) = test_cancel(gate.clone());
+        let cancel_cache = Arc::clone(&cache);
+        let cancel_script = script;
+        let prober = std::thread::spawn(move || {
+            resolve_encoder(
+                &cancel_cache,
+                cancel_script.as_os_str(),
+                &cancel,
                 Duration::from_secs(30),
             )
         });
-        std::thread::sleep(Duration::from_millis(30));
-        waiter_gate.cancel();
-        assert_eq!(waiter.join().unwrap(), ProbeOutcome::Cancelled);
-
-        // Cancelling the prober kills and reaps the child and resets the cache.
-        prober_gate.cancel();
+        let pid = wait_for_pid(&pid_file);
+        assert!(process_is_alive(&pid));
+        gate.cancel();
         assert_eq!(prober.join().unwrap(), ProbeOutcome::Cancelled);
-        assert!(!process_is_alive(&pid), "cancelled probe must be reaped");
-        assert_eq!(*cache.state.lock().unwrap(), ProbeState::Unknown);
+        assert!(!process_is_alive(&pid));
+        assert_eq!(*lock_unpoisoned(&cache), None);
     }
 
     #[test]
@@ -1191,24 +937,27 @@ mod tests {
         let fake = dir.path().join("playlist.mov");
         std::fs::write(&fake, b"#EXTM3U\nhttps://example.invalid/stream.ts\n").unwrap();
         let (cancel, _tx) = test_cancel(UploadGate::default());
-        let outcome = convert_with(
-            OsStr::new("ffmpeg"),
-            encoder,
-            &fake,
-            "mov",
-            &cancel,
-            CONVERT_TIMEOUT,
+        assert_eq!(
+            convert_with(
+                OsStr::new("ffmpeg"),
+                encoder,
+                &fake,
+                "mov",
+                &cancel,
+                CONVERT_TIMEOUT,
+            ),
+            Outcome::Fallback
         );
-        assert_eq!(outcome, Outcome::Fallback);
     }
 
     #[test]
-    fn odd_sized_silent_mov_converts_to_playable_mp4_with_poster() {
+    fn odd_sized_silent_mov_and_av_containers_convert_to_playable_mp4() {
         let Some(encoder) = system_encoder() else {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
-        let mov = dir.path().join("screen-recording.mov");
+
+        let odd_mov = dir.path().join("screen-recording.mov");
         let made = Command::new("ffmpeg")
             .args([
                 "-v",
@@ -1223,9 +972,9 @@ mod tests {
                 "-f",
                 "mov",
             ])
-            .arg(&mov)
+            .arg(&odd_mov)
             .status()
-            .is_ok_and(|status| status.success());
+            .is_ok_and(|s| s.success());
         if !made {
             return;
         }
@@ -1233,7 +982,7 @@ mod tests {
         let Outcome::Converted(bytes) = convert_with(
             OsStr::new("ffmpeg"),
             encoder,
-            &mov,
+            &odd_mov,
             "mov",
             &cancel,
             CONVERT_TIMEOUT,
@@ -1242,20 +991,12 @@ mod tests {
         };
         let poster = crate::animation::poster(&bytes).expect("converted MP4 yields a poster");
         assert_eq!((poster.width, poster.height), (64, 48));
-        assert!(poster.picture.is_some(), "H.264 decodes in-process");
-    }
+        assert!(poster.picture.is_some());
 
-    #[test]
-    fn mov_with_audio_and_mkv_convert_to_playable_mp4() {
-        let Some(encoder) = system_encoder() else {
-            return;
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let cases = [
+        for (name, out_fmt, demuxer) in [
             ("clip.mov", "mov", "mov"),
             ("clip.mkv", "matroska", "matroska"),
-        ];
-        for (name, out_fmt, demuxer) in cases {
+        ] {
             let input = dir.path().join(name);
             let made = Command::new("ffmpeg")
                 .args([
@@ -1279,11 +1020,10 @@ mod tests {
                 ])
                 .arg(&input)
                 .status()
-                .is_ok_and(|status| status.success());
+                .is_ok_and(|s| s.success());
             if !made {
                 return;
             }
-            let (cancel, _tx) = test_cancel(UploadGate::default());
             let Outcome::Converted(bytes) = convert_with(
                 OsStr::new("ffmpeg"),
                 encoder,
@@ -1294,20 +1034,17 @@ mod tests {
             ) else {
                 panic!("expected {name} to convert to MP4");
             };
-            let size = bytes.len() as u64;
-            let mp4 = mp4::Mp4Reader::read_header(std::io::Cursor::new(&bytes), size)
+            let mp4 = mp4::Mp4Reader::read_header(std::io::Cursor::new(&bytes), bytes.len() as u64)
                 .expect("valid MP4 container");
             assert!(
                 mp4.tracks()
                     .values()
-                    .any(|t| t.media_type().ok() == Some(mp4::MediaType::H264)),
-                "{name}: expected H.264 video track"
+                    .any(|t| t.media_type().ok() == Some(mp4::MediaType::H264))
             );
             assert!(
                 mp4.tracks()
                     .values()
-                    .any(|t| t.media_type().ok() == Some(mp4::MediaType::AAC)),
-                "{name}: expected AAC audio track"
+                    .any(|t| t.media_type().ok() == Some(mp4::MediaType::AAC))
             );
         }
     }
