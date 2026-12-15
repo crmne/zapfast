@@ -223,6 +223,9 @@ Animated stickers play on hover. Lottie (`.was`) stickers received from
 WhatsApp also play here; sending and favoriting `.was` require native
 wire-format support and are not offered.
 
+**Reopen the picker on the last tab** (on by default) makes the emoji
+button open Emoji, GIFs or Stickers, whichever you used last.
+
 **Recent** holds the stickers you sent, not the ones you received.
 Right-click one to take it out of Recent here and on your phone. A sticker
 you sent long ago may be gone from WhatsApp's servers: it joins Recent once

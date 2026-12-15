@@ -460,6 +460,11 @@ pub struct Settings {
     /// Whether Enter sends. Off, Enter adds a line and Ctrl+Enter (Cmd+Enter
     /// on macOS) sends.
     pub enter_sends: bool,
+    /// The emoji button opens the picker on the tab used last, rather than
+    /// always on Emoji.
+    pub remember_picker_tab: bool,
+    /// The picker's tab when it last closed, for `remember_picker_tab`.
+    pub picker_tab: crate::model::PickerTab,
     /// Send read receipts, subject to the account privacy setting.
     pub send_read_receipts: bool,
     /// Send typing state while composing.
@@ -695,6 +700,8 @@ impl Default for Settings {
             search_pane_width: 380.0,
             info_pane_width: 380.0,
             enter_sends: true,
+            remember_picker_tab: true,
+            picker_tab: crate::model::PickerTab::Emoji,
             send_read_receipts: true,
             send_typing: true,
             auto_download: true,

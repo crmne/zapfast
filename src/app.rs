@@ -9736,6 +9736,10 @@ impl App {
                     self.refocus_composer(ctx);
                 } else {
                     self.picker = Some(tab);
+                    if self.settings.picker_tab != tab {
+                        self.settings.picker_tab = tab;
+                        self.save_settings();
+                    }
                     self.picker_search.clear();
                     self.picker_focus = tab == PickerTab::Emoji;
                     if tab == PickerTab::Emoji {
