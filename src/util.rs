@@ -803,7 +803,10 @@ pub fn phone_title_matches(digits: &str, needle: &str) -> bool {
     if digits.contains(needle) || needle == "+" {
         return true;
     }
-    if !needle.bytes().any(|b| b.is_ascii_digit()) {
+    if !needle
+        .chars()
+        .all(|c| c.is_ascii_digit() || c.is_whitespace() || matches!(c, '+' | '-'))
+    {
         return false;
     }
     search_matches(&formatted_phone(digits), needle)

@@ -3798,7 +3798,6 @@ impl App {
     /// a list can copy only the rows it draws.
     pub fn visible_chat_indices(&self) -> Vec<usize> {
         let needle = crate::util::search_key(self.search.trim());
-        let phone_query = needle == "+" || needle.bytes().any(|b| b.is_ascii_digit());
         let locked = self.locked_folder_open();
         let filtering = !locked && needle.is_empty() && !self.show_archived;
         let mut chats: Vec<(usize, &Chat)> = self
@@ -3834,15 +3833,11 @@ impl App {
                     || match self.chat_title_without_phone(chat) {
                         Some(title) => {
                             self.name_matches(&title, &needle)
-                                || (phone_query
-                                    && chat.phone().is_some_and(|phone| phone.contains(&needle)))
+                                || chat.phone().is_some_and(|phone| phone.contains(&needle))
                         }
-                        None => {
-                            phone_query
-                                && chat.phone().is_some_and(|phone| {
-                                    crate::util::phone_title_matches(phone, &needle)
-                                })
-                        }
+                        None => chat
+                            .phone()
+                            .is_some_and(|phone| crate::util::phone_title_matches(phone, &needle)),
                     }
                     || chat
                         .last
@@ -27397,6 +27392,8 @@ mod tests {
         assert_eq!(app.visible_chats()[0].name, "Ada");
         app.search = "1 1 9".into();
         assert!(app.visible_chats().is_empty());
+        app.search = "-".into();
+        assert_eq!(app.visible_chats().len(), 1, "punctuation in the title");
         app.search = "ana".into();
         assert!(app.visible_chats().is_empty());
     }
