@@ -12012,10 +12012,12 @@ pub(crate) fn video_controls(
         .ctx()
         .pointer_hover_pos()
         .or_else(|| ui.ctx().pointer_interact_pos());
-    let dragging_slider = ui.ctx().is_being_dragged(slider_id);
+    let dragging_slider =
+        ui.ctx().is_being_dragged(slider_id) || ui.ctx().drag_stopped_id() == Some(slider_id);
     let over_sound = sound_response.hovered() || pointer_pos.is_some_and(|p| sound.contains(p));
     let in_hover_zone = pointer_pos.is_some_and(|p| hover_zone.contains(p));
-    let open = dragging_slider || over_sound || (was_open && in_hover_zone);
+    let focused = sound_response.has_focus() || ui.memory(|m| m.has_focus(slider_id));
+    let open = dragging_slider || over_sound || focused || (was_open && in_hover_zone);
     ui.ctx().data_mut(|data| data.insert_temp(popup_id, open));
     if open {
         ui.painter()
@@ -12054,10 +12056,29 @@ pub(crate) fn video_controls(
             );
         }
         ui.painter().circle_filled(knob, 4.5, Color32::WHITE);
+        vol_response.widget_info(|| {
+            egui::WidgetInfo::slider(true, f64::from((displayed_vol * 100.0).round()), "%")
+        });
+        let slider_focused = sound_response.has_focus() || vol_response.has_focus();
         let adjust =
             vol_response.clicked() || vol_response.dragged() || vol_response.drag_stopped();
+        let mut next_volume = if adjust { pointed_vol } else { None };
+        if slider_focused {
+            let delta = ui.input_mut(|i| {
+                let up = i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+                let down = i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+                match (up, down) {
+                    (true, false) => Some(0.1),
+                    (false, true) => Some(-0.1),
+                    _ => None,
+                }
+            });
+            if let Some(step) = delta {
+                next_volume = Some((volume_level + step).clamp(0.0, 1.0));
+            }
+        }
         vol_response.on_hover_text(format!("{}%", (displayed_vol * 100.0).round() as u32));
-        if adjust && let Some(level) = pointed_vol {
+        if let Some(level) = next_volume {
             actions.push(Action::SetVideoVolume(level));
         }
     }

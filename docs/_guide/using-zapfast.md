@@ -526,9 +526,9 @@ waits for the download to finish; videos over the
 [64 MiB automatic download limit](#attachments) download when you click them.
 Double-click one, or use the button at the end of its
 controls, to play it in the full-window viewer:
-Space plays and pauses, the arrows jump five seconds, M mutes, S changes the
-speed, and Escape closes the viewer and stops the video. The built-in player
-supports H.264 video in MP4 files; other formats open in your system player.
+Space plays and pauses, the left and right arrows jump five seconds, the up and
+down arrows adjust the volume, M mutes, S changes the speed, and Escape closes
+the viewer and stops the video. The built-in player supports H.264 video in MP4 files; other formats open in your system player.
 
 Click a downloaded JPEG, PNG, or WebP photo to open it in the full-window
 viewer, with zoom (wheel, Ctrl+wheel, or a pinch, and a double-click between
