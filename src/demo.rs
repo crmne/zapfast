@@ -19087,6 +19087,58 @@ mod tests {
 
     /// #241: while selecting, a click on a message's text or beside its
     /// bubble adds it, not only a click on the bubble's padding.
+    /// Settings' message text size reaches the bubbles through their own
+    /// layout: the text is drawn at that size, the bubble is measured for it,
+    /// and the composer keeps its size.
+    #[test]
+    fn the_message_text_size_scales_bubbles_but_not_the_composer() {
+        let measure = |percent: u8| {
+            let mut app = app();
+            app.settings.bubble_text_percent = percent;
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            for _ in 0..3 {
+                render(&mut app, &ctx);
+            }
+            let chat = sample_ids()[0].to_owned();
+            let bubble = crate::ui::conversation::bubble_id(&chat, "ada-reply");
+            let get = |id: egui::Id| {
+                ctx.data(|data| data.get_temp::<egui::Rect>(id))
+                    .expect("drawn")
+            };
+            (
+                get(bubble.with("body")),
+                get(bubble.with("rect")),
+                get(crate::ui::composer_rect_id()),
+            )
+        };
+        let (small_body, small_bubble, small_composer) = measure(80);
+        let (body, bubble, composer) = measure(100);
+        let (large_body, large_bubble, large_composer) = measure(120);
+        // The drawn text follows the size, near enough in proportion.
+        for (sized, factor) in [(small_body, 0.8), (large_body, 1.2)] {
+            let ratio = sized.height() / body.height();
+            assert!(
+                (ratio - factor).abs() < 0.1,
+                "text at {factor}x is {ratio}x as tall"
+            );
+        }
+        // The bubble is measured at the same size: it grows by what its
+        // text grew, and no wider text is left to wrap onto another line.
+        for (text, frame) in [(small_body, small_bubble), (large_body, large_bubble)] {
+            let grown = frame.height() - bubble.height();
+            let text_grown = text.height() - body.height();
+            assert!(
+                (grown - text_grown).abs() <= 2.0,
+                "the bubble grew {grown} for text that grew {text_grown}"
+            );
+        }
+        assert!(small_bubble.width() < bubble.width() && bubble.width() < large_bubble.width());
+        // The composer is not a bubble.
+        assert_eq!(small_composer.height(), composer.height());
+        assert_eq!(large_composer.height(), composer.height());
+    }
+
     #[test]
     fn while_selecting_a_click_on_the_text_or_beside_it_selects() {
         let mut app = app();

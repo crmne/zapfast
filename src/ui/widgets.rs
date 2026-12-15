@@ -1705,18 +1705,21 @@ pub use fastframe_ui::paint::{MESSAGES_TEXT_SIZE, messages_balloon};
 /// The size of a message's text in ZapFast, every theme alike.
 pub const MESSAGE_TEXT_SIZE: f32 = 14.5;
 
-/// The chosen size of the text in message bubbles, in percent, for
-/// [`bubble_text_size`]. Set each frame from Settings.
-static BUBBLE_TEXT_PERCENT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(100);
+thread_local! {
+    /// The chosen size of the text in message bubbles, in percent, for
+    /// [`bubble_text_size`]. Set each frame from Settings, on the thread
+    /// that draws, so windows drawn on other threads (tests) keep theirs.
+    static BUBBLE_TEXT_PERCENT: std::cell::Cell<u8> = const { std::cell::Cell::new(100) };
+}
 
 /// Sets the size of the text in message bubbles, in percent.
 pub fn set_bubble_text_percent(percent: u8) {
-    BUBBLE_TEXT_PERCENT.store(percent.clamp(80, 120), std::sync::atomic::Ordering::Relaxed);
+    BUBBLE_TEXT_PERCENT.with(|cell| cell.set(percent.clamp(80, 120)));
 }
 
 /// The size of a message's text inside its bubble, as Settings scales it.
 pub fn bubble_text_size() -> f32 {
-    text_size_at(BUBBLE_TEXT_PERCENT.load(std::sync::atomic::Ordering::Relaxed))
+    text_size_at(BUBBLE_TEXT_PERCENT.with(std::cell::Cell::get))
 }
 
 /// A bubble's text size at `percent` of the usual, held to 80–120%.
