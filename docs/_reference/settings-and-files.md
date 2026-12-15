@@ -27,6 +27,8 @@ On Linux:
 Back up the archive if you need its history. WhatsApp sends only recent
 history to a new device, although ZapFast can request some older messages from
 the phone. Clearing the media cache makes ZapFast download attachments again.
+Each cached file's name starts with a digest of its chat and message, so one
+message's download never replaces another's; a document's own name follows it.
 A message deleted for everyone, or deleted for you, takes its downloaded file
 out of the media cache, unless another message uses the same file; a deleted
 for everyone message also keeps no copy of its original in the archive. Files

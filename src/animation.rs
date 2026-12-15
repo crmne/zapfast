@@ -623,8 +623,11 @@ fn decode_video(path: &Path, limit: usize) -> Option<Decoded> {
 fn ffmpeg_format(path: &Path) -> Option<&'static str> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     match extension.as_str() {
-        "mp4" | "m4v" | "mov" | "3gp" => Some("mov"),
-        "webm" | "mkv" => Some("matroska"),
+        // The cache names a file without its own name by its MIME subtype,
+        // so `video/quicktime`, `video/x-m4v` and `video/x-matroska` arrive
+        // under those.
+        "mp4" | "m4v" | "mov" | "3gp" | "quicktime" | "x-m4v" => Some("mov"),
+        "webm" | "mkv" | "x-matroska" => Some("matroska"),
         _ => None,
     }
 }
@@ -1128,6 +1131,9 @@ mod tests {
             ("clip.MOV", Some("mov")),
             ("clip.3gp", Some("mov")),
             ("clip.webm", Some("matroska")),
+            ("clip.quicktime", Some("mov")),
+            ("clip.x-m4v", Some("mov")),
+            ("clip.x-matroska", Some("matroska")),
             ("list.m3u8", None),
             ("session.sdp", None),
             ("concat.ffconcat", None),

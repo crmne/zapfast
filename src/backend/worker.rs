@@ -14038,8 +14038,9 @@ fn named_media_path(dir: &Path, mime: &str, file_name: &str) -> Option<PathBuf> 
     Some(dir.join(format!("{stem}.{extension}")))
 }
 
-/// Where message `id`'s attachment lives in `dir`: a document keeps its name
-/// after a digest that tells it from every other message's file.
+/// Where message `id`'s attachment lives in `dir`: a digest that tells it
+/// from every other message's file, then a readable part (a document keeps
+/// its name).
 fn media_path(dir: &Path, chat: &str, id: &str, mime: &str, file_name: Option<&str>) -> PathBuf {
     slot_media_path(dir, chat, id, None, mime, file_name)
 }
@@ -14092,16 +14093,18 @@ fn slot_media_path(
 ) -> PathBuf {
     let extension = extension_for(mime, file_name);
     let key = media_key(chat, id, slot);
-    // The key keeps every file its own, so the readable parts before it can
-    // be cut to fit.
+    // The key comes first in every name, at the same place and length, so
+    // two names alike share a key, and so the chat, id and slot: no
+    // readable part, a document's name included, can spell out another
+    // file's key. The readable parts after it can be cut to fit.
     let room = MAX_STEM_BYTES.saturating_sub(key.len() + 1);
-    let stem = match file_name.and_then(|name| Path::new(name).file_stem()?.to_str()) {
+    let readable = match file_name.and_then(|name| Path::new(name).file_stem()?.to_str()) {
         Some(name) => {
             let mut id = sanitize(id);
             cut_to_bytes(&mut id, room / 2);
             let mut name = sanitize(name);
             cut_to_bytes(&mut name, room.saturating_sub(id.len() + 1));
-            format!("{id}-{key}-{name}")
+            format!("{id}-{name}")
         }
         None => {
             let mut readable = format!("{}-{}", sanitize(chat), sanitize(id));
@@ -14109,9 +14112,10 @@ fn slot_media_path(
                 readable = format!("{readable}-{}", sanitize(slot));
             }
             cut_to_bytes(&mut readable, room);
-            format!("{readable}-{key}")
+            readable
         }
     };
+    let stem = format!("{key}-{readable}");
     // The stem contains only ASCII alphanumerics, '_' and '-', and the validated
     // extension only alphanumerics and '-'. The single literal dot cannot create
     // a path component, drive prefix or alternate data stream on either OS.
@@ -17715,7 +17719,7 @@ mod tests {
         assert_eq!(key.len(), 2 * MEDIA_KEY_BYTES);
         assert_eq!(
             name(media_path(dir, chat, "ABC", "image/jpeg", None)),
-            format!("1_s_whatsapp_net-ABC-{key}.jpg")
+            format!("{key}-1_s_whatsapp_net-ABC.jpg")
         );
         assert_eq!(
             name(media_path(
@@ -17725,12 +17729,12 @@ mod tests {
                 "application/pdf",
                 Some("tax return.pdf")
             )),
-            format!("ABC-{key}-tax_return.pdf")
+            format!("{key}-ABC-tax_return.pdf")
         );
         assert_eq!(
             name(derived_media_path(dir, chat, "ABC", "motion", "video/mp4")),
             format!(
-                "1_s_whatsapp_net-ABC-motion-{}.mp4",
+                "{}-1_s_whatsapp_net-ABC-motion.mp4",
                 media_key(chat, "ABC", Some("motion"))
             )
         );
@@ -17768,6 +17772,16 @@ mod tests {
         assert_ne!(derived("card-0"), derived("card-1"));
         // An empty slot is not the message's own file.
         assert_ne!(derived(""), video("3EB0AA"));
+        // A document whose id is the chat's readable name, beside an image
+        // whose id is the document's key, the document named after the
+        // image's key: with the key at different places in the two layouts,
+        // both were `1_s_whatsapp_net-{document key}-{image key}.png`.
+        let document_id = "1_s_whatsapp_net";
+        let image_id = media_key(peer, document_id, None);
+        let image = media_path(dir, peer, &image_id, "image/png", None);
+        let name = format!("{}.png", media_key(peer, &image_id, None));
+        let document = media_path(dir, peer, document_id, "image/png", Some(&name));
+        assert_ne!(document, image);
         // The same message always finds its own file again.
         assert_eq!(pdf(group, "3EB0AA"), pdf(group, "3EB0AA"));
     }
