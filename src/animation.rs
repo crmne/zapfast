@@ -354,8 +354,13 @@ impl Playing {
 /// poster, those scrolled away included, which [`frame`] no longer sees.
 /// Called once per frame; asks for another when the next one is due.
 pub fn sweep(ctx: &egui::Context) {
+    sweep_scope(ctx, egui::Id::unique("default"));
+}
+
+/// [`sweep`] for what a [`frame_with_cache`] scope holds.
+pub fn sweep_scope(ctx: &egui::Context, scope: egui::Id) {
     let now = Instant::now();
-    let cache = cache(ctx);
+    let cache = cache_for(ctx, scope);
     let mut animations = cache.0.lock().unwrap_or_else(|p| p.into_inner());
     let mut next: Option<Duration> = None;
     for entry in animations.entries.values_mut() {
@@ -1585,7 +1590,8 @@ mod tests {
             })
         };
         let (stopped, recent) = (Path::new("stopped.webp"), Path::new("recent.webp"));
-        let store = cache(&ctx);
+        let scope = egui::Id::unique("a picker");
+        let store = cache_for(&ctx, scope);
         {
             let mut animations = store.0.lock().expect("animation cache");
             let long_ago = Instant::now() - LINGER;
@@ -1596,7 +1602,7 @@ mod tests {
                 .entries
                 .insert(recent.into(), played("recent", Instant::now()));
         }
-        sweep(&ctx);
+        sweep_scope(&ctx, scope);
         let animations = store.0.lock().expect("animation cache");
         let Some(Entry::Ready(poster)) = animations.entries.get(stopped) else {
             panic!("the stopped animation lost its poster");

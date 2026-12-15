@@ -57,11 +57,14 @@ fn gif_tab_shown(app: &App) -> bool {
         && !app.app_lock.is_locked()
 }
 
-/// Frees the GIF tab's animations once it is not drawn. The tab is their only
-/// caller, so they would never reach another idle sweep. Called before the
-/// lock screen's early return, since a locked app draws no picker either.
+/// Frees the GIF tab's animations once it is not drawn, and while it is, the
+/// frames of those that stopped. The tab is their only caller, so they would
+/// never reach another idle sweep. Called before the lock screen's early
+/// return, since a locked app draws no picker either.
 pub fn release_gif_animations(app: &App, ctx: &egui::Context) {
-    if !gif_tab_shown(app) {
+    if gif_tab_shown(app) {
+        crate::animation::sweep_scope(ctx, gif_animations());
+    } else {
         crate::animation::release(ctx, gif_animations());
     }
 }
