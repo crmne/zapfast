@@ -625,8 +625,8 @@ fn ffmpeg_format(path: &Path) -> Option<&'static str> {
     match extension.as_str() {
         // The cache names a file without its own name by its MIME subtype,
         // so `video/quicktime`, `video/x-m4v` and `video/x-matroska` arrive
-        // under those.
-        "mp4" | "m4v" | "mov" | "3gp" | "quicktime" | "x-m4v" => Some("mov"),
+        // under those, and one sent as `video/3GPP` under `3gpp`.
+        "mp4" | "m4v" | "mov" | "3gp" | "3gpp" | "quicktime" | "x-m4v" => Some("mov"),
         "webm" | "mkv" | "x-matroska" => Some("matroska"),
         _ => None,
     }
@@ -1130,6 +1130,7 @@ mod tests {
             ("clip.mp4", Some("mov")),
             ("clip.MOV", Some("mov")),
             ("clip.3gp", Some("mov")),
+            ("clip.3gpp", Some("mov")),
             ("clip.webm", Some("matroska")),
             ("clip.quicktime", Some("mov")),
             ("clip.x-m4v", Some("mov")),
