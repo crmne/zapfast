@@ -3830,12 +3830,15 @@ impl App {
                 // not a query to match.
                 (self.locked_folder && !self.chat_lock_authenticated())
                     || needle.is_empty()
-                    || self
-                        .chat_title_without_phone(chat)
-                        .is_some_and(|title| self.name_matches(&title, &needle))
-                    || chat
-                        .phone()
-                        .is_some_and(|phone| Self::phone_search_matches(phone, &needle))
+                    || match self.chat_title_without_phone(chat) {
+                        Some(title) => {
+                            self.name_matches(&title, &needle)
+                                || chat.phone().is_some_and(|phone| phone.contains(&needle))
+                        }
+                        None => chat
+                            .phone()
+                            .is_some_and(|phone| Self::phone_search_matches(phone, &needle)),
+                    }
                     || chat
                         .last
                         .as_ref()
@@ -27400,10 +27403,19 @@ mod tests {
         ));
         assert!(app.chat_title_without_phone(&app.chats[0]).is_none());
         assert_eq!(app.chat_title(&app.chats[0]), "+55 11 99999-9999");
+        app.chats.push(Chat::new(
+            "5511988887777@s.whatsapp.net".into(),
+            "Ada".into(),
+        ));
         for query in ["55119999", "+55 11 99999-9999", "55 11 9999", "55 99", "+"] {
             app.search = query.into();
             assert_eq!(app.visible_chats().len(), 1, "{query}");
         }
+        // A named chat with a phone id still matches its raw digits, but not
+        // the shortcut for a formatted phone title.
+        app.search = "55119888".into();
+        assert_eq!(app.visible_chats().len(), 1);
+        assert_eq!(app.visible_chats()[0].name, "Ada");
         app.search = "ana".into();
         assert!(app.visible_chats().is_empty());
     }
