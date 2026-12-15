@@ -622,11 +622,18 @@ pub(super) fn contact_choices(app: &App, needle: &str) -> Vec<String> {
                 Some(name) => app.folded_key(name),
                 None => format!("+{phone}"),
             };
-            if !needle.is_empty()
-                && !crate::util::search_matches(&key, needle)
-                && !phone.contains(needle)
-            {
-                return;
+            if !needle.is_empty() {
+                let named = display
+                    .as_ref()
+                    .is_some_and(|_| crate::util::search_matches(&key, needle));
+                let matched_phone = if display.is_some() {
+                    phone.contains(needle)
+                } else {
+                    phone_fallback_matches(app, phone, needle)
+                };
+                if !named && !matched_phone {
+                    return;
+                }
             }
             choices.push((key, id.to_owned()));
         };
@@ -644,6 +651,36 @@ pub(super) fn contact_choices(app: &App, needle: &str) -> Vec<String> {
     }
     choices.sort_by(|a, b| a.0.cmp(&b.0));
     choices.into_iter().map(|(_, id)| id).collect()
+}
+
+/// Whether an unnamed phone contact matches `needle` by its displayed number.
+/// Digit queries need no formatting; a formatted query formats only numbers
+/// whose raw digits contain its digit words in order.
+fn phone_fallback_matches(app: &App, phone: &str, needle: &str) -> bool {
+    if phone.contains(needle) || needle == "+" {
+        return true;
+    }
+    if !needle
+        .chars()
+        .all(|c| c.is_ascii_digit() || c.is_whitespace() || matches!(c, '+' | '-' | '(' | ')'))
+    {
+        return false;
+    }
+    let mut rest = phone;
+    for part in needle.split(|c: char| c.is_whitespace() || c.is_ascii_punctuation()) {
+        if part.is_empty() {
+            continue;
+        }
+        if !part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        let Some(at) = rest.find(part) else {
+            return false;
+        };
+        rest = &rest[at + part.len()..];
+    }
+    let formatted = crate::util::phone(phone);
+    app.name_matches(&formatted, needle)
 }
 
 /// Draws recipient selection or, for two or more recipients, their
@@ -2367,11 +2404,22 @@ mod tests {
         let phone = "5511999999999@s.whatsapp.net";
         app.chats.push(Chat::new(phone.into(), String::new()));
 
-        let search = |query: &str| super::contact_choices(&app, &crate::util::search_key(query));
-        assert_eq!(search(""), [phone, chat, ada]);
-        assert_eq!(search("chat"), [chat]);
-        assert_eq!(search("debora"), [ada]);
-        assert_eq!(search("55119999"), [phone]);
+        let search = |app: &crate::app::App, query: &str| {
+            super::contact_choices(app, &crate::util::search_key(query))
+        };
+        assert_eq!(search(&app, ""), [phone, chat, ada]);
+        assert_eq!(search(&app, "chat"), [chat]);
+        assert_eq!(search(&app, "debora"), [ada]);
+        assert_eq!(search(&app, "55119999"), [phone]);
+        let italian = "393331234567@s.whatsapp.net";
+        app.contacts.insert(
+            italian.into(),
+            crate::model::Contact {
+                id: italian.into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(search(&app, "333 123"), [italian]);
     }
 
     /// Frame cost of the member picker's contact list over a busy account:
