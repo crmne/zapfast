@@ -11933,6 +11933,10 @@ impl Worker {
                 log::warn!("sticker downloads paused: the server asked to slow down");
                 self.sticker_pace.limited(Instant::now());
                 self.sticker_resume = true;
+                if clicked {
+                    // Still wanted when the picker asks again after the pause.
+                    self.sticker_clicked.insert(key);
+                }
             } else if clicked {
                 // Asked for in its chat meanwhile: try again as that click,
                 // which may ask the phone to re-upload it.
@@ -30199,6 +30203,26 @@ mod saved_download_tests {
             );
             assert!(file.path().is_file());
         }
+    }
+
+    /// A click on a sticker the picker is fetching outlives a rate limit: if the file then fails
+    /// for another reason, it is tried again as that click.
+    #[tokio::test]
+    async fn a_rate_limit_keeps_the_click_on_a_sticker() {
+        let (mut worker, _events, _, _) = receipt_tests::worker();
+        let message = fixture(Target::Document);
+        let key = (message.chat, message.id);
+        worker.sticker_clicked.insert(key.clone());
+        worker.sticker_downloads.insert(key.clone());
+        let limited = Err("MediaFailure { iq_code: Some(429) }".to_owned());
+        finish(&mut worker, Target::Document, limited).await;
+        assert!(worker.sticker_resume);
+        assert!(worker.sticker_clicked.contains(&key));
+        worker.sticker_downloads.insert(key.clone());
+        let gone = Err("MediaFailure { http_status: Some(404) }".to_owned());
+        finish(&mut worker, Target::Document, gone).await;
+        assert!(!worker.sticker_clicked.contains(&key), "used once");
+        assert!(!worker.sticker_download_failed.contains(&key));
     }
 
     /// A storage error does not enter the picker's retry/re-upload path or refill the same file.
