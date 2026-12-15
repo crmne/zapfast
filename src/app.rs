@@ -3389,36 +3389,53 @@ impl App {
         self.person_name(id, None)
     }
 
-    /// Resolves the chat-list title.
-    pub fn chat_title(&self, chat: &Chat) -> String {
-        if chat.is_group()
-            && (chat.name.trim().is_empty() || (chat.name == "Group" && !chat.group_subject_known))
-        {
-            let participants = self.participant_names(chat);
-            return if participants.is_empty() {
-                crate::i18n::gettext(self.locale, "Group").into_owned()
-            } else {
-                participants
-            };
-        }
-        if self.me.as_deref() == Some(chat.id.as_str()) {
-            return self.self_title();
-        }
+    /// The chat's title without formatting a phone number for a chat with no
+    /// name. Search and off-screen result rows use this: formatting every
+    /// unsaved number for every chat on each frame made the window stall.
+    pub(crate) fn chat_title_without_phone(&self, chat: &Chat) -> Option<String> {
         if chat.is_group() {
+            if chat.name.trim().is_empty() || (chat.name == "Group" && !chat.group_subject_known) {
+                let participants = self.participant_names(chat);
+                return Some(if participants.is_empty() {
+                    crate::i18n::gettext(self.locale, "Group").into_owned()
+                } else {
+                    participants
+                });
+            }
             if self.is_community_announcements(chat)
                 && chat.name.trim().eq_ignore_ascii_case("Announcements")
                 && let Some(community) = self.community_of_chat(chat)
                 && !community.name.trim().is_empty()
             {
-                return format!(
+                return Some(format!(
                     "{} · {}",
                     community.name,
                     crate::i18n::gettext(self.locale, "Announcements")
-                );
+                ));
             }
-            return chat.name.clone();
+            return Some(chat.name.clone());
         }
-        self.person_name_of(&chat.id, None, Some(chat))
+        if self.me.as_deref() == Some(chat.id.as_str()) {
+            return Some(self.self_title());
+        }
+        if let Some(name) = self.person_name_without_phone(&chat.id, None, Some(chat)) {
+            return Some(name);
+        }
+        match crate::model::phone_of(&chat.id) {
+            Some(_) => None,
+            None if crate::model::is_bot(&chat.id) => {
+                Some(crate::i18n::gettext(self.locale, "AI assistant").into_owned())
+            }
+            None => Some(crate::i18n::gettext(self.locale, "Unknown").into_owned()),
+        }
+    }
+
+    /// Resolves the chat-list title.
+    pub fn chat_title(&self, chat: &Chat) -> String {
+        if let Some(title) = self.chat_title_without_phone(chat) {
+            return title;
+        }
+        crate::util::phone(chat.phone().unwrap_or_default())
     }
 
     /// The title of the chat `id`, as the chat list writes it, for places that
@@ -3479,6 +3496,27 @@ impl App {
     /// lookup by id: the chat list asks for every chat's title on every frame
     /// while it searches, and that lookup walks the whole list.
     fn person_name_of(&self, id: &str, hint: Option<&str>, chat: Option<&Chat>) -> String {
+        if let Some(name) = self.person_name_without_phone(id, hint, chat) {
+            return name;
+        }
+        match crate::model::phone_of(id) {
+            Some(digits) => crate::util::phone(digits),
+            // A bot whose profile has not named it yet (#1243).
+            None if crate::model::is_bot(id) => {
+                crate::i18n::gettext(self.locale, "AI assistant").into_owned()
+            }
+            None => crate::i18n::gettext(self.locale, "Unknown").into_owned(),
+        }
+    }
+
+    /// The saved, profile or stored chat name, or `None` when the title would
+    /// fall back to formatting the phone number.
+    fn person_name_without_phone(
+        &self,
+        id: &str,
+        hint: Option<&str>,
+        chat: Option<&Chat>,
+    ) -> Option<String> {
         let contact = self.contacts.get(id);
         let present = |name: Option<&str>| name.filter(|name| !name.is_empty()).map(str::to_owned);
         let saved = present(contact.and_then(|contact| contact.full_name.as_deref()));
@@ -3486,7 +3524,7 @@ impl App {
             .or_else(|| present(hint));
         // Saved names first, as WhatsApp does; a profile name wears a tilde.
         if let Some(name) = saved.or_else(|| called.map(|name| format!("~{name}"))) {
-            return name;
+            return Some(name);
         }
         // A name of digits alone is no name. When the id carries the number,
         // neither is one as `util::phone` grouped it when the chat was filed,
@@ -3497,20 +3535,9 @@ impl App {
             Some(_) => crate::model::is_number_only(name),
             None => name.chars().all(|c| c.is_ascii_digit()),
         };
-        if let Some(chat) = chat.or_else(|| self.chat(id))
-            && !chat.name.is_empty()
-            && !number_only(&chat.name)
-        {
-            return chat.name.clone();
-        }
-        match phone {
-            Some(digits) => crate::util::phone(digits),
-            // A bot whose profile has not named it yet (#1243).
-            None if crate::model::is_bot(id) => {
-                crate::i18n::gettext(self.locale, "AI assistant").into_owned()
-            }
-            None => crate::i18n::gettext(self.locale, "Unknown").into_owned(),
-        }
+        chat.or_else(|| self.chat(id))
+            .filter(|chat| !chat.name.is_empty() && !number_only(&chat.name))
+            .map(|chat| chat.name.clone())
     }
 
     /// Resolves message mentions for markup.
@@ -3803,7 +3830,9 @@ impl App {
                 // not a query to match.
                 (self.locked_folder && !self.chat_lock_authenticated())
                     || needle.is_empty()
-                    || self.name_matches(&self.chat_title(chat), &needle)
+                    || self
+                        .chat_title_without_phone(chat)
+                        .is_some_and(|title| self.name_matches(&title, &needle))
                     || chat.phone().is_some_and(|phone| phone.contains(&needle))
                     || chat
                         .last
@@ -10667,11 +10696,14 @@ impl App {
                 }
             }
             Action::Search(text) => {
+                let closing = text.trim().is_empty();
                 self.search = text;
                 self.search_selected = None;
-                // The names and previews compared for the last text are not
-                // worth remembering for the next one.
-                self.search_keys.borrow_mut().clear();
+                // A text's folded form stays valid across keystrokes; clear it
+                // when the search closes.
+                if closing {
+                    self.search_keys.borrow_mut().clear();
+                }
                 let query = self.search.trim().to_owned();
                 // Editing the search away from the secret code hides the
                 // locked folder again, like leaving the phone's home screen.
@@ -27329,6 +27361,36 @@ mod tests {
             Some(std::path::Path::new("photo.jpg"))
         );
         assert!(media_requests(&mut commands).is_empty(), "no query for it");
+    }
+
+    #[test]
+    fn search_finds_an_unnamed_number_by_digits_without_formatting_its_title() {
+        let mut app = app();
+        app.chats.push(Chat::new(
+            "5511999999999@s.whatsapp.net".into(),
+            String::new(),
+        ));
+        assert!(app.chat_title_without_phone(&app.chats[0]).is_none());
+        assert_eq!(app.chat_title(&app.chats[0]), "+55 11 99999-9999");
+        app.search = "55119999".into();
+        assert_eq!(app.visible_chats().len(), 1);
+        app.search = "ana".into();
+        assert!(app.visible_chats().is_empty());
+    }
+
+    #[test]
+    fn search_reuses_folded_names_while_typing_until_it_closes() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = App::headless(AppDirs::under(directory.path()), Settings::default()).0;
+        let ctx = egui::Context::default();
+        app.apply(Action::Search("a".into()), &ctx);
+        assert!(app.name_matches("Ângela", "a"));
+        assert_eq!(app.search_keys.borrow().len(), 1);
+        app.apply(Action::Search("an".into()), &ctx);
+        assert!(app.name_matches("Ângela", "an"));
+        assert_eq!(app.search_keys.borrow().len(), 1);
+        app.apply(Action::Search(String::new()), &ctx);
+        assert!(app.search_keys.borrow().is_empty());
     }
 
     #[test]
