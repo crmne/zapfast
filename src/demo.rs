@@ -9494,70 +9494,74 @@ mod tests {
 
     #[test]
     fn keyboard_menu_on_a_short_window_keeps_its_bottom_rows_on_screen() {
-        let height = 560.0;
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
-        ctx.enable_accesskit();
-        render_sized(&mut app, &ctx, egui::vec2(1180.0, height));
-        let mut vcard = String::new();
-        for i in 1..=10 {
-            vcard.push_str(&format!(
-                "BEGIN:VCARD\nFN:Contact {i}\nTEL:+155501010{i:02}\nEND:VCARD\n"
-            ));
-        }
-        focus_fixture_message_sized(
-            &mut app,
-            &ctx,
-            Content::Contact {
-                display_name: "Several contacts".into(),
-                vcard,
-            },
-            height,
-        );
-        press_key_sized(
-            &mut app,
-            &ctx,
-            egui::Key::F10,
-            egui::Modifiers::SHIFT,
-            height,
-        );
-        // The section bound learns the rows below it on one pass and
-        // applies their height from the next.
-        render_sized(&mut app, &ctx, egui::vec2(1180.0, height));
-        render_sized(&mut app, &ctx, egui::vec2(1180.0, height));
-        let scale = ctx.pixels_per_point() as f64;
-        let tree = tree_after_sized(&mut app, &ctx, None, height);
-        let on_screen = |label: &str| {
-            tree.nodes.iter().any(|(_, node)| {
-                node.label() == Some(label)
-                    && node
-                        .bounds()
-                        .is_some_and(|bounds| bounds.y1 / scale <= height as f64 + 0.5)
-            })
-        };
-        for label in ["Delete for me", "Copy message ID"] {
-            assert!(
-                on_screen(label),
-                "{label} is off the bottom of a {height}pt window"
-            );
-        }
-        // And Tab still reaches the last row without a pointer.
-        let mut reached = false;
-        for _ in 0..40 {
-            let tree = tree_after_sized(&mut app, &ctx, Some(egui::Key::Tab), height);
-            if tree
-                .nodes
-                .iter()
-                .find(|(id, _)| *id == tree.focus)
-                .and_then(|(_, node)| node.label())
-                == Some("Copy message ID")
-            {
-                reached = true;
-                break;
+        // 560pt leaves a mid-size budget for the contact section; 460pt
+        // leaves one (about 40pt) below the scroll area's default
+        // 64-point minimum, which must not override the budget either.
+        for height in [560.0, 460.0] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            ctx.enable_accesskit();
+            render_sized(&mut app, &ctx, egui::vec2(1180.0, height));
+            let mut vcard = String::new();
+            for i in 1..=10 {
+                vcard.push_str(&format!(
+                    "BEGIN:VCARD\nFN:Contact {i}\nTEL:+155501010{i:02}\nEND:VCARD\n"
+                ));
             }
+            focus_fixture_message_sized(
+                &mut app,
+                &ctx,
+                Content::Contact {
+                    display_name: "Several contacts".into(),
+                    vcard,
+                },
+                height,
+            );
+            press_key_sized(
+                &mut app,
+                &ctx,
+                egui::Key::F10,
+                egui::Modifiers::SHIFT,
+                height,
+            );
+            // The section bound learns the rows below it on one pass and
+            // applies their height from the next.
+            render_sized(&mut app, &ctx, egui::vec2(1180.0, height));
+            render_sized(&mut app, &ctx, egui::vec2(1180.0, height));
+            let scale = ctx.pixels_per_point() as f64;
+            let tree = tree_after_sized(&mut app, &ctx, None, height);
+            let on_screen = |label: &str| {
+                tree.nodes.iter().any(|(_, node)| {
+                    node.label() == Some(label)
+                        && node
+                            .bounds()
+                            .is_some_and(|bounds| bounds.y1 / scale <= height as f64 + 0.5)
+                })
+            };
+            for label in ["Delete for me", "Copy message ID"] {
+                assert!(
+                    on_screen(label),
+                    "{label} is off the bottom of a {height}pt window"
+                );
+            }
+            // And Tab still reaches the last row without a pointer.
+            let mut reached = false;
+            for _ in 0..40 {
+                let tree = tree_after_sized(&mut app, &ctx, Some(egui::Key::Tab), height);
+                if tree
+                    .nodes
+                    .iter()
+                    .find(|(id, _)| *id == tree.focus)
+                    .and_then(|(_, node)| node.label())
+                    == Some("Copy message ID")
+                {
+                    reached = true;
+                    break;
+                }
+            }
+            assert!(reached, "Tab never reached Copy message ID at {height}pt");
         }
-        assert!(reached, "Tab never reached Copy message ID");
     }
 
     /// Shift+F10 lands on a row of the menu whatever the message holds: a

@@ -8328,18 +8328,24 @@ fn context_menu(
         // here would push them off the bottom. Their height comes from
         // the last pass (a generous allowance on the first), the rows
         // above are measured from the popup's top as they are drawn.
-        // The reserved height includes both frame margins: the rows
-        // above are measured from inside the top one.
+        // The rows above are measured from the top of the screen, not
+        // the popup's: the popup sits below its bubble, and that offset
+        // spends window height too. The reserved height below includes
+        // the frame's bottom margin.
         let frame = widgets::menu_frame(&palette).inner_margin;
         let below = ui
             .ctx()
             .data(|data| data.get_temp::<f32>(menu_below_height_id(ui.layer_id().id)))
             .unwrap_or(320.0)
-            + (frame.top + frame.bottom) as f32;
-        let above = ui.cursor().top() - ui.min_rect().top();
+            + frame.bottom as f32;
+        let above = ui.cursor().top() - ui.ctx().content_rect().top();
         let max_height = inner_entries_max_height(ui.ctx().content_rect().height(), above, below);
         egui::ScrollArea::vertical()
             .max_height(max_height)
+            // A budget under the scroll area's default 64-point minimum
+            // would still render 64 points tall and push the rows below
+            // off a short window.
+            .min_scrolled_height(0.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 for entry in entries {
