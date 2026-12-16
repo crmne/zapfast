@@ -1,3 +1,10 @@
+> **whatsappRust** — an independent fork of ZapFast, maintained by
+> [chandan0000001](https://github.com/chandan0000001/whatsappRust).
+> Based on ZapFast by Carmine Paolino (@crmne), MIT licensed; see
+> `docs/IDENTITY.md` for the identity/isolation audit and `UPSTREAM.md`
+> for how upstream changes are tracked. The text below is the original
+> ZapFast README, retained for upstream compatibility.
+
 <p align="center">
   <img src="docs/assets/images/logo.svg" alt="ZapFast logo" width="88" height="88">
 </p>
