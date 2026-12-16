@@ -289,6 +289,9 @@ Settings opens.
   intercepts TLS may ask you to approve one when WhatsApp or a Signal sticker
   import cannot be verified. Approving it lets that authority authenticate
   HTTPS traffic for ZapFast, so approve only one you recognize and trust.
+  Signal sticker imports use Signal's pinned authority and approved exceptions.
+  ZapFast won't offer a public root from its bundled WebPKI list for Signal
+  or use it for Signal even if you approved it earlier.
   You can also review or remove authorities on the login screen before pairing.
   When you approve an authority, connected accounts finish any queued forwards
   before reconnecting with the updated trust list. Removing an authority

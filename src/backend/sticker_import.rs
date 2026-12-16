@@ -5,6 +5,9 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use anyhow::Context;
+use rustls::pki_types::{CertificateDer, pem::PemObject};
+
 /// The most one archive entry may hold once inflated. WhatsApp's own
 /// stickers stay under 500 KB; a .wastickers picture may still be a PNG to
 /// convert.
@@ -245,12 +248,21 @@ impl From<String> for SignalImportError {
     }
 }
 
-fn signal_probe_roots() -> anyhow::Result<Vec<rustls::pki_types::CertificateDer<'static>>> {
-    use rustls::pki_types::pem::PemObject;
-
-    let certificate = rustls::pki_types::CertificateDer::from_pem_slice(SIGNAL_CA.as_bytes())?;
-
-    Ok(vec![certificate])
+fn signal_roots(
+    trust: Option<&crate::enterprise_ca::EnterpriseCaTrust>,
+) -> anyhow::Result<Vec<CertificateDer<'static>>> {
+    let mut roots = vec![
+        CertificateDer::from_pem_slice(SIGNAL_CA.as_bytes())
+            .context("Could not read the Signal certificate")?,
+    ];
+    if let Some(trust) = trust {
+        for root in trust.native_roots()? {
+            if crate::enterprise_ca::is_non_webpki_root(&root.der)? {
+                roots.push(CertificateDer::from(root.der));
+            }
+        }
+    }
+    Ok(roots)
 }
 
 pub(super) async fn signal_enterprise_ca_candidate(
@@ -263,21 +275,19 @@ pub(super) async fn signal_enterprise_ca_candidate(
 > {
     const HOST: &str = "cdn.signal.org";
 
-    let mut probe_roots = signal_probe_roots()?;
-    probe_roots.extend(
-        trust
-            .native_roots()?
-            .into_iter()
-            .map(|root| rustls::pki_types::CertificateDer::from(root.der)),
-    );
-
-    let Some(chain) =
-        crate::enterprise_ca::probe_server_chain_with_roots(HOST, 443, probe_roots, false).await?
+    let Some(chain) = crate::enterprise_ca::probe_server_chain_with_roots(
+        HOST,
+        443,
+        signal_roots(Some(trust))?,
+        false,
+    )
+    .await?
     else {
         return Ok(None);
     };
 
-    let Some(root) = crate::enterprise_ca::find_validated_root_candidate(HOST, &chain)? else {
+    let Some(root) = crate::enterprise_ca::find_validated_non_webpki_root_candidate(HOST, &chain)
+    else {
         return Ok(None);
     };
 
@@ -286,20 +296,16 @@ pub(super) async fn signal_enterprise_ca_candidate(
     Ok(Some((root, certificate)))
 }
 
-/// HTTP client that trusts Signal's sticker CDN authority and user-approved certificate authorities.
+/// HTTP client that trusts Signal's sticker CDN authority and approved private roots.
 fn signal_client(
     trust: Option<&crate::enterprise_ca::EnterpriseCaTrust>,
 ) -> Result<reqwest::blocking::Client, String> {
-    let signal_ca = reqwest::Certificate::from_pem(SIGNAL_CA.as_bytes())
-        .map_err(|error| format!("Could not read the Signal certificate: {error}"))?;
-    let mut certificates = vec![signal_ca];
-    if let Some(trust) = trust {
-        for root in trust.native_roots().map_err(|error| error.to_string())? {
-            certificates.push(
-                reqwest::Certificate::from_der(&root.der).map_err(|error| error.to_string())?,
-            );
-        }
-    }
+    let certificates = signal_roots(trust)
+        .map_err(|error| error.to_string())?
+        .iter()
+        .map(|root| reqwest::Certificate::from_der(root.as_ref()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
 
     crate::proxy::https_ready();
     let builder = reqwest::blocking::Client::builder()
@@ -693,6 +699,25 @@ pub(super) fn unique_pack_dir(root: &Path, title: &str) -> Result<PathBuf, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signal_roots_keep_the_pin_and_approved_private_ca() {
+        use crate::enterprise_ca::{EnterpriseCaTrust, NativeRoot};
+        use sha2::{Digest, Sha256};
+
+        let private_ca = CertificateDer::from_pem_slice(include_bytes!(
+            "../../tests/fixtures/enterprise-ca/ca.pem"
+        ))
+        .unwrap();
+        let mut trust = EnterpriseCaTrust::default();
+        let pin = CertificateDer::from_pem_slice(SIGNAL_CA.as_bytes()).unwrap();
+        assert_eq!(signal_roots(Some(&trust)).unwrap(), vec![pin.clone()]);
+        assert!(trust.approve(&NativeRoot {
+            der: private_ca.as_ref().to_vec(),
+            sha256: Sha256::digest(private_ca.as_ref()).into(),
+        }));
+        assert_eq!(signal_roots(Some(&trust)).unwrap(), vec![pin, private_ca]);
+    }
 
     #[test]
     fn a_signal_link_gives_up_its_id_and_key() {

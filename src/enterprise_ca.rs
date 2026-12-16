@@ -7,7 +7,7 @@ use base64::Engine;
 use anyhow::Context;
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::pki_types::{CertificateDer, ServerName, TrustAnchor, UnixTime};
 use rustls::{DigitallySignedStruct, Error, SignatureScheme};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -29,16 +29,14 @@ impl NativeRoot {
     }
 }
 
-fn load_native_roots() -> Vec<NativeRoot> {
-    rustls_native_certs::load_native_certs()
-        .certs
-        .into_iter()
+fn native_roots() -> impl Iterator<Item = NativeRoot> {
+    std::iter::once_with(rustls_native_certs::load_native_certs)
+        .flat_map(|result| result.certs)
         .map(|cert| {
             let der = cert.as_ref().to_vec();
             let sha256 = Sha256::digest(&der).into();
             NativeRoot { der, sha256 }
         })
-        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -286,6 +284,50 @@ pub fn find_validated_root_candidate(
     host: &str,
     chain: &PresentedChain,
 ) -> anyhow::Result<Option<NativeRoot>> {
+    Ok(find_validated_root_candidate_matching(
+        host,
+        chain,
+        |_| true,
+        native_roots(),
+    ))
+}
+
+pub(crate) fn find_validated_non_webpki_root_candidate(
+    host: &str,
+    chain: &PresentedChain,
+) -> Option<NativeRoot> {
+    find_validated_root_candidate_matching(
+        host,
+        chain,
+        |root| is_non_webpki_root(&root.der).unwrap_or(false),
+        native_roots(),
+    )
+}
+
+pub(crate) fn is_non_webpki_root(der: &[u8]) -> anyhow::Result<bool> {
+    is_root_outside(der, webpki_roots::TLS_SERVER_ROOTS)
+}
+
+fn is_root_outside(der: &[u8], anchors: &[TrustAnchor<'_>]) -> anyhow::Result<bool> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(CertificateDer::from(der))
+        .context("could not parse enterprise CA as a trust anchor")?;
+
+    // Compare trust anchor keys so a different certificate wrapping the
+    // same public CA key is excluded too.
+    let key = &roots.roots[0].subject_public_key_info;
+    Ok(!anchors
+        .iter()
+        .any(|anchor| key == &anchor.subject_public_key_info))
+}
+
+fn find_validated_root_candidate_matching(
+    host: &str,
+    chain: &PresentedChain,
+    allowed: impl Fn(&NativeRoot) -> bool,
+    native_roots: impl Iterator<Item = NativeRoot>,
+) -> Option<NativeRoot> {
     let presented = chain
         .intermediates
         .iter()
@@ -308,25 +350,14 @@ pub fn find_validated_root_candidate(
             Some(NativeRoot { der, sha256 })
         });
 
-    if let Some(root) = presented
-        .into_iter()
-        .find(|root| candidate_validates_presented_chain(host, chain, root).is_ok())
-    {
-        return Ok(Some(root));
-    }
+    let native = native_roots.filter(|root| {
+        x509_parser::parse_x509_certificate(&root.der)
+            .is_ok_and(|(remaining, cert)| remaining.is_empty() && cert.is_ca())
+    });
 
-    for root in load_native_roots() {
-        let Ok((remaining, cert)) = x509_parser::parse_x509_certificate(&root.der) else {
-            continue;
-        };
-        if remaining.is_empty()
-            && cert.is_ca()
-            && candidate_validates_presented_chain(host, chain, &root).is_ok()
-        {
-            return Ok(Some(root));
-        }
-    }
-    Ok(None)
+    presented.chain(native).find(|root| {
+        allowed(root) && candidate_validates_presented_chain(host, chain, root).is_ok()
+    })
 }
 
 pub fn candidate_validates_presented_chain(
@@ -951,6 +982,46 @@ mod approval_tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn candidate_filter_applies_to_presented_and_native_roots() {
+        let (ca, leaf, _) = fixture();
+        let mut excluded = rustls::RootCertStore::empty();
+        excluded.add(ca.clone()).unwrap();
+        let root = NativeRoot {
+            sha256: Sha256::digest(ca.as_ref()).into(),
+            der: ca.as_ref().to_vec(),
+        };
+        for presented in [false, true] {
+            let chain = PresentedChain {
+                end_entity: leaf.as_ref().to_vec(),
+                intermediates: if presented {
+                    vec![root.der.clone()]
+                } else {
+                    vec![]
+                },
+            };
+            let native_roots = || (!presented).then(|| root.clone()).into_iter();
+            assert_eq!(
+                find_validated_root_candidate_matching(
+                    "web.whatsapp.com",
+                    &chain,
+                    |candidate| is_non_webpki_root(&candidate.der).unwrap(),
+                    native_roots(),
+                ),
+                Some(root.clone()),
+            );
+            assert_eq!(
+                find_validated_root_candidate_matching(
+                    "web.whatsapp.com",
+                    &chain,
+                    |candidate| is_root_outside(&candidate.der, &excluded.roots).unwrap(),
+                    native_roots(),
+                ),
+                None,
+            );
+        }
     }
 
     fn save_then_fail(trust: &EnterpriseCaTrust, path: &Path) -> std::io::Result<()> {
