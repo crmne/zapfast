@@ -84,6 +84,9 @@ opens the full emoji picker. Hover over a reaction to see who added it; in
 released builds, clicking it adds that reaction or removes your own. When
 someone reacts to one of your messages, the chat moves to the top of the list.
 
+A sticker or round video message sent as a reply stays free of a bubble, as
+WhatsApp draws it: the quote sits on a small card of its own just above it.
+
 **Development builds** show a compact badge with the three most-used reaction
 emojis and the total count. Hover for a quick list, or click the badge to see
 every person grouped by emoji, each with their emoji at the right when people
@@ -551,6 +554,11 @@ again to return to the photo. In the viewer, the play button in the header
 plays the clip over the photo with sound, and the photo button beside it goes
 back. Clips over 64 MiB are not downloaded.
 
+An audio sticker has a speaker in its corner. Click it to download the
+sticker's sound to the local cache and play it; click again to stop it.
+Opening the sticker large plays its sound too. The sound plays at normal
+speed, sends no played receipt, and does not start the next voice message.
+
 ## Polls
 
 Choose **Create poll** from the plus menu beside the message field to ask a
@@ -590,6 +598,7 @@ button to send the recording, or Escape or
 the delete button to discard it. ZapFast raises the volume of quiet recordings.
 Starting a reply before recording includes the quoted message.
 When someone else records a voice message, a microphone replaces the typing dots.
+Their next message ends the dots right away, even when WhatsApp's own "stopped typing" update is lost, including while history is still syncing; a message that arrives late leaves a newer typing state alone.
 A voice message or audio file whose download fails says why in its player and
 retries when clicked, and the message keeps its width.
 
@@ -614,8 +623,12 @@ you open the locked chats with their code.
 
 During a call the window shows the length of the call, counted from the moment
 the two sides are connected, and the controls along the bottom: mute, the
-microphone and speaker pickers, and hang up. Mute tells the other side, as on
-the phone. The arrow in the top corner puts the call screen aside: the call
+camera, the speaker, and hang up. Mute tells the other side, as on the phone.
+The speaker button silences what this computer plays of the call and turns it
+back on; unlike mute, the other side is not told, and the next call starts with
+sound. The small arrow on the mute, camera and speaker buttons opens a menu of
+your microphones, cameras or speakers, with the one in use checked; in a voice
+call, the camera picked there is the one turning video on opens. The arrow in the top corner puts the call screen aside: the call
 keeps running in a strip at the bottom of the window with **Return to the
 call** and a hang-up button, and you can read and write in any chat meanwhile.
 Escape does the same, and leaves full screen first. Only hanging up ends a
@@ -624,7 +637,8 @@ decline leaves the screen at once; one the other side ends, declines, or
 misses, or one that could not connect, says so for a second and a half.
 
 In a video call the other side's picture fills the window and yours sits in the
-top corner. The camera button turns your camera off and on; in a voice call it
+top corner, as a mirror shows you; the other side sees you unmirrored. The
+camera button turns your camera off and on; in a voice call it
 asks the other side to switch to video, and when they ask, the call screen says
 so and the same button answers. A computer without a camera, or with one another
 program is using, still takes part in a video call: you see the other side, and
@@ -639,12 +653,15 @@ the other side can rebuild a lost packet instead of freezing until the next
 full picture; it comes out of the same budget, so the call uses no more of your
 connection.
 
-Calls open the system's default microphone and speaker, and the first camera.
-The pickers move a call to another device while it runs without changing your
-system's defaults; a device that goes away falls back to the default, and the
-call screen says so. Cameras come through Video4Linux on Linux, AVFoundation on
-macOS (which asks once for permission), and Media Foundation on Windows. The
-Flatpak is allowed its devices for this, since Flatpak has no narrower
+Calls open the microphone, speaker and camera picked in **Settings > Audio and
+video**, or the system's default microphone and speaker and the first camera
+when nothing is picked there. A call that rings here is answered on the devices
+picked when it began to ring, and turning video on in a voice call opens the
+picked camera. The arrows' menus move a call to another device while it runs,
+without changing Settings or your system's defaults; a device that goes away
+falls back to the default, and the call screen says so. Cameras come through
+Video4Linux on Linux, AVFoundation on macOS (which asks once for permission),
+and Media Foundation on Windows. The Flatpak is allowed its devices for this, since Flatpak has no narrower
 permission for cameras. On Linux, YU12 (I420) cameras, including Iriun Webcam,
 are read natively without an external converter. Start Iriun on the computer
 and connect the phone before selecting its camera in a call.
@@ -720,12 +737,14 @@ the left and right arrow keys. A post you see on screen is marked seen here,
 and the read receipt goes to the poster when read receipts are on for the
 number and its privacy setting allows them, as for chat messages. A status you
 posted from any of your devices appears under **My status**. A post's picture
-or video downloads in the background; one that could not be downloaded offers
-**Try again** while the post is live. A video plays as its post shows; click
-it to pause or carry on. Links in a post or its caption open when clicked, as
-in a chat. Posts older than 24 hours disappear on their own, even while the
-page stays open. When this computer links, the phone sends the posts still
-live then; posts made while ZapFast is closed arrive when it next connects.
+downloads in the background. A video downloads once you open its post and
+then plays there, with the controls a video in a chat has (pause, seek, sound
+and speed); once it ends, click it to play it again. A picture or video that
+could not be downloaded offers **Try again** while the post is live. Links in
+a post or its caption open when clicked, as in a chat. Posts older than 24
+hours disappear on their own, even while the page stays open. When this
+computer links, the phone sends the posts still live then; posts made while
+ZapFast is closed arrive when it next connects.
 
 The **New status** button in the list's header opens the composer. Write text
 and pick one of the background colours, or add a picture or an MP4 video with
@@ -952,6 +971,10 @@ pencil beside its name and click its photo to change it. Clicking a
 `chat.whatsapp.com` invite link shows the group and joins it without leaving
 ZapFast.
 
+A group's details list its first ten members; when it has more, **View all**
+opens a page with every member and a search by name or number. Click a
+member to see their details.
+
 The details of a group you run (as one of its admins) also let you manage it,
 as WhatsApp's own apps do:
 
@@ -991,11 +1014,13 @@ returns to the chat. A locked
 chat's media is listed only while the locked folder is open.
 
 A person's details also list the groups you are both in, under a heading
-such as **3 groups in common**: click one to open it. Groups you left and
-locked chats are not listed.
+such as **3 groups in common**: click one to open it. The first five show
+at first, and **View all** shows the rest. Groups you left and locked chats
+are not listed.
 
 **Development builds** also show a group's description in the panel. You can
-select and copy its text, and a long description scrolls. To change the
+select and copy its text, and a long description shows its first six lines
+and **Read more** for the rest. To change the
 description, use your phone.
 
 ## Links

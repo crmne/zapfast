@@ -172,6 +172,14 @@ pub const INFO_TOAST_LIFETIME: Duration = Duration::from_millis(3200);
 const MAX_ERROR_TOASTS: usize = 3;
 /// Typing-state timeout when no stop event arrives.
 const TYPING_TIMEOUT: Duration = Duration::from_secs(12);
+/// How fresh a message must be for its whole second to be trusted as newer
+/// than a typing state received before it, in seconds of arrival delay.
+/// The message's second is the server's and the delay is read on our clock,
+/// which can run a few seconds fast: a tighter bound would then leave the
+/// dots of a message that just arrived up until `TYPING_TIMEOUT`. A message
+/// held back longer (delivered from the offline queue) still keeps a typing
+/// state that may be newer.
+const PROMPT: f64 = 10.0;
 /// How long the chat list's search waits after the last keystroke before it
 /// scans the archive, which takes seconds on a long history.
 const SEARCH_DELAY: Duration = Duration::from_millis(250);
@@ -213,6 +221,11 @@ pub struct Conversation {
     /// transcript can keep it where the reader was looking when the page
     /// lands rather than jumping up to the new rows above it.
     pub(crate) keep_place: Option<String>,
+    /// Whether the reader moved the transcript themselves (wheel, trackpad,
+    /// scroll bar, keys, a drag at its edge) since it last stuck to the end.
+    /// Only then is reaching its top their ask for older messages: the unread
+    /// divider also leaves the view near the top of a short chat (#1375).
+    pub(crate) reader_moved: bool,
 }
 
 /// A keyboard scroll the message list eases through, one instant step per
@@ -382,6 +395,20 @@ pub(crate) enum InfoFocus {
     Back,
     /// The media row, after Back returned to the overview.
     MediaRow,
+    /// The members' View all row, after Back left the Members page.
+    MembersRow,
+    /// The first group in common the overview did not show, after View all
+    /// showed the rest.
+    CommonGroup(usize),
+}
+
+/// The info overview's sections shown in full rather than in part.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct InfoExpanded {
+    /// The group description, past its first lines.
+    pub description: bool,
+    /// The groups in common, past the first few.
+    pub common_groups: bool,
 }
 
 /// The "unread messages" divider of the open chat. It stays until another
@@ -593,6 +620,12 @@ pub struct App {
     /// The shown group's members in display order, sorted once per change
     /// rather than every frame.
     pub(crate) info_members: Option<(ChatId, Vec<(String, String)>)>,
+    /// What the Members page's search holds. It starts empty each time the
+    /// page opens.
+    pub(crate) info_member_search: String,
+    /// The overview's sections opened in full for the chat shown, until the
+    /// panel shows another chat or closes.
+    pub(crate) info_expanded: InfoExpanded,
     /// The shown group's invite link, asked for when its row is drawn and
     /// dropped with the panel: it is a secret, never kept longer.
     pub info_invite: Option<(ChatId, crate::group_admin::LinkState)>,
@@ -660,6 +693,9 @@ pub struct App {
     /// Demo/test: keep the open chat's header menu open.
     #[cfg(any(test, feature = "demo"))]
     pub open_header_menu: Option<ChatId>,
+    /// Demo/test: keep the call screen's microphone or camera menu open.
+    #[cfg(any(test, feature = "demo"))]
+    pub open_call_device_menu: Option<crate::calls::DeviceKind>,
     /// Demo/test: keep this group member's menu open in the info panel.
     #[cfg(any(test, feature = "demo"))]
     pub open_member_menu: Option<ChatId>,
@@ -685,6 +721,10 @@ pub struct App {
     pub video: crate::video::Player,
     /// Chat of the loaded video; leaving it stops the video.
     video_chat: Option<ChatId>,
+    /// The status post whose video the Updates viewer last started, while
+    /// the viewer stays on it: leaving the post stops its video, and a post
+    /// starts on its own only once per visit, not again when it ends.
+    pub(crate) video_status: Option<String>,
     /// Video to play once its download finishes.
     video_wanted: Option<(ChatId, String)>,
     /// The replied message the keys asked to go to while it was not loaded:
@@ -911,8 +951,9 @@ pub struct App {
     call_surface_until: Option<Instant>,
     /// The microphones and speakers the call screen offers.
     pub call_devices: crate::calls::DeviceList,
-    /// Whether the call screen shows its device pickers.
-    pub call_devices_open: bool,
+    /// Whether one of the call screen's device menus is open, as the last
+    /// frame drew it.
+    pub call_device_menu_open: bool,
     /// Whether the full call screen is put aside so a chat can be read while
     /// the call runs. The call itself is untouched; a bar offers the way back.
     pub call_surface_hidden: bool,
@@ -1540,6 +1581,7 @@ impl App {
                 crate::util::twelve_hour_clock();
             })
             .ok();
+        app.apply_device_preferences();
         let folder = app.settings.download_folder.clone();
         for account in &app.accounts {
             account
@@ -1685,6 +1727,8 @@ impl App {
             info_media_request: 0,
             info_media_failed: false,
             info_members: None,
+            info_member_search: String::new(),
+            info_expanded: InfoExpanded::default(),
             info_invite: None,
             info_focus: None,
             chat_search: String::new(),
@@ -1728,6 +1772,8 @@ impl App {
             #[cfg(any(test, feature = "demo"))]
             open_header_menu: None,
             #[cfg(any(test, feature = "demo"))]
+            open_call_device_menu: None,
+            #[cfg(any(test, feature = "demo"))]
             open_member_menu: None,
             #[cfg(any(test, feature = "demo"))]
             open_timer_menu: None,
@@ -1741,6 +1787,7 @@ impl App {
             player: Player::new(waker.clone()),
             video: crate::video::Player::new(waker.clone()),
             video_chat: None,
+            video_status: None,
             video_wanted: None,
             pending_follow: None,
             voice_chat: None,
@@ -1840,7 +1887,7 @@ impl App {
             call_account: None,
             call_surface_until: None,
             call_devices: crate::calls::DeviceList::default(),
-            call_devices_open: false,
+            call_device_menu_open: false,
             call_surface_hidden: false,
             call_fullscreen: false,
             call_notified: None,
@@ -2105,6 +2152,7 @@ impl App {
             self.close_locked_folder();
         }
         self.sticker_shelf = StickerShelf::default();
+        self.sticker_view = None;
         self.sticker_emojis.clear();
         self.sticker_pack_created = None;
         self.account_menu = false;
@@ -2142,6 +2190,7 @@ impl App {
         self.player.stop();
         self.video.stop();
         self.video_chat = None;
+        self.video_status = None;
         self.video_wanted = None;
         self.motion_playing = None;
         self.voice_chat = None;
@@ -2210,6 +2259,9 @@ impl App {
         account.backend.send(Command::SetDownloadFolder(
             self.settings.download_folder.clone(),
         ));
+        account
+            .backend
+            .send(Command::SetPreferredDevices(self.settings.devices.clone()));
         account.backend.send(Command::SetKeepChatsArchived(
             self.settings.keep_chats_archived,
         ));
@@ -2909,7 +2961,11 @@ impl App {
         crate::theme::install(ctx);
         // Zoom stays in the settings, so egui must not change it behind the
         // app's back: the shortcuts below go through `Action::ZoomBy`.
-        ctx.options_mut(|options| options.zoom_with_keyboard = false);
+        ctx.options_mut(|options| {
+            options.zoom_with_keyboard = false;
+            // Only our quit handler distinguishes Ctrl+Q from Ctrl+Alt+Q.
+            options.quit_shortcuts.clear();
+        });
         // A keystroke that wraps the draft is applied in one pass, and the
         // bottom panel holding the composer only takes the new height in
         // the next: three passes keep it from showing a frame out of place.
@@ -3105,6 +3161,15 @@ impl App {
         let run = self.shown_run()?;
         let index = self.status_index.min(run.len() - 1);
         run.get(index).map(|status| status.id.clone())
+    }
+
+    /// Whether the Updates viewer is on the post `id`, in front of the
+    /// composer. Unlike [`Self::status_viewer_seen`], a window that lost
+    /// focus still shows it.
+    fn showing_status(&self, id: &str) -> bool {
+        self.page == Page::Updates
+            && !self.status_composing
+            && self.shown_status_id().as_deref() == Some(id)
     }
 
     /// Whether the person sees the Updates viewer now: the account is on
@@ -4063,6 +4128,91 @@ impl App {
         })
     }
 
+    /// Ends a sender's typing state when their message arrives: only theirs
+    /// in a group, every state in a direct chat, where only the contact can
+    /// be typing and their id may arrive in another form (a privacy id) than
+    /// the message's. The chat's suffix says which, so a group the list has
+    /// not loaded yet still counts as one.
+    ///
+    /// A message older than a typing state (a delayed delivery, already read
+    /// on the phone) does not end it: the contact may have started typing
+    /// again since. The state keeps the instant it arrived, so it is put on
+    /// the message's clock before the two are compared.
+    fn end_typing(&mut self, chat: &str, sender: &str, sent_at: i64) {
+        use crate::model::ChatKind;
+        let group = ChatKind::from_id(chat) == ChatKind::Group;
+        let now = Instant::now();
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |wall| wall.as_secs_f64());
+        let Some(typers) = self.typing.get_mut(chat) else {
+            return;
+        };
+        let ends = |since: Instant| {
+            Self::message_ends_typing(
+                now.saturating_duration_since(since).as_secs_f64(),
+                wall,
+                sent_at,
+            )
+        };
+        if group {
+            typers.retain(|(who, _, since)| who != sender || !ends(*since));
+        } else {
+            typers.retain(|(_, _, since)| !ends(*since));
+        }
+    }
+
+    /// Whether a message sent at `sent_at` can end a typing state that began
+    /// `ago` seconds before the message was handled, at wall-clock second
+    /// `wall`.
+    ///
+    /// The timestamp names a whole second, not a moment, so a state inside
+    /// that second is ambiguous: it may have arrived before or after the
+    /// message was sent. `ago` keeps the exact instant of the state,
+    /// subsecond included, instead of rebuilding it from truncated seconds.
+    /// The policy:
+    ///
+    /// - a state from before the message's second began (`ago > age`) is
+    ///   surely older and ends;
+    /// - a message handled within [`PROMPT`] seconds of its second is fresh,
+    ///   and a state that arrived before it is taken as older and ends;
+    /// - a late message keeps a state from its own second, since the contact
+    ///   may have started typing again after sending it.
+    fn message_ends_typing(ago: f64, wall: f64, sent_at: i64) -> bool {
+        let age = wall - sent_at as f64;
+        ago > age || age < PROMPT
+    }
+
+    /// Moves typing state saved under a privacy id to the phone number once
+    /// the mapping is learned, so the dots end with the next message instead
+    /// of waiting for `TYPING_TIMEOUT`.
+    fn rekey_typing(&mut self, from: &str, to: &str) {
+        if from == to {
+            return;
+        }
+        // A direct chat is keyed by the id too.
+        if let Some(typers) = self.typing.remove(from) {
+            self.typing.entry(to.to_owned()).or_default().extend(typers);
+        }
+        for typers in self.typing.values_mut() {
+            for (who, _, _) in typers.iter_mut() {
+                if who == from {
+                    *who = to.to_owned();
+                }
+            }
+            // Renaming can leave two entries of one sender: keep the newest.
+            let mut kept: Vec<(String, crate::model::ChatActivity, Instant)> = Vec::new();
+            for typer in typers.drain(..) {
+                match kept.iter_mut().find(|(who, _, _)| *who == typer.0) {
+                    Some(existing) if existing.2 < typer.2 => *existing = typer,
+                    Some(_) => {}
+                    None => kept.push(typer),
+                }
+            }
+            *typers = kept;
+        }
+    }
+
     /// Active typers and voice recorders in a chat, with their display names.
     pub fn typing_in(&self, chat: &str) -> Vec<(String, String, crate::model::ChatActivity)> {
         self.typing
@@ -4157,6 +4307,7 @@ impl App {
                 chats,
                 state,
             } => {
+                self.rekey_typing(&from, &to);
                 if !self.events_hidden
                     && let Some(Dialog::ConfirmBlock { chat, .. }) = &mut self.dialog
                     && chat == &from
@@ -4206,7 +4357,15 @@ impl App {
             Event::LinkPreview { url, preview } => self.link_preview_arrived(url, preview),
             Event::Call(update) => self.handle_call_update(*update),
             Event::PhoneOnlyCall(update) => self.handle_phone_only_call(*update),
-            Event::CallDevices(devices) => self.call_devices = *devices,
+            Event::CallDevices(devices) => {
+                // A picked device seen again under another name, or picked
+                // before names were saved, takes the name it has now.
+                if self.settings.devices.refresh_names(&devices) {
+                    self.mark_settings_dirty();
+                    self.apply_device_preferences();
+                }
+                self.call_devices = *devices;
+            }
             Event::CallVideo {
                 local,
                 remote,
@@ -4628,7 +4787,21 @@ impl App {
                         .collect();
                 }
             }
-            Event::Incoming { chat, message } => self.maybe_notify(&chat, &message),
+            Event::Incoming {
+                chat,
+                message,
+                notify,
+            } => {
+                // A message ends its sender's typing state. WhatsApp stops the
+                // indicator when one is sent, but that pause can be lost, and
+                // the dots would otherwise stay up until `TYPING_TIMEOUT`. A
+                // message already read on the phone is not unread, so it does
+                // not notify, but it still ends the dots.
+                self.end_typing(&chat, &message.sender, message.timestamp);
+                if notify {
+                    self.maybe_notify(&chat, &message);
+                }
+            }
             Event::Picked {
                 chat,
                 paths,
@@ -5059,22 +5232,35 @@ impl App {
                     && self.image_preview.as_ref().is_some_and(|preview| {
                         preview.chat() == chat && preview.message() == message
                     });
+                // A click on an audio sticker's speaker asked for its sound.
+                // A hidden account's copy of the same message is not that
+                // request, and the sound only plays in the chat it came from.
+                let requested = !self.events_hidden
+                    && self
+                        .motion_playing
+                        .as_ref()
+                        .is_some_and(|(c, m)| *c == chat && *m == message);
+                let sticker = self.is_sticker_sound(&chat, &message);
+                let sound =
+                    requested && sticker && self.open_chat.as_deref() == Some(chat.as_str());
                 if let Some(motion) = self.motion_mut(&chat, &message) {
                     match result {
                         Ok(path) => {
                             motion.path = Some(path.clone());
                             motion.state = MediaState::Idle;
-                            if previewed {
+                            // An inline motion photo keeps playing its clip.
+                            if requested && sticker {
+                                self.motion_playing = None;
+                            }
+                            if sound {
+                                self.actions.push(Action::PlayVoice { message, path });
+                            } else if previewed {
                                 self.actions.push(Action::ExpandVideo { message, path });
                             }
                         }
                         Err(error) => {
                             motion.state = MediaState::Failed(error);
-                            if self
-                                .motion_playing
-                                .as_ref()
-                                .is_some_and(|(c, m)| *c == chat && *m == message)
-                            {
+                            if requested {
                                 self.motion_playing = None;
                             }
                         }
@@ -5753,6 +5939,7 @@ impl App {
                 self.statuses_loaded = false;
                 self.status_viewer = None;
                 self.status_index = 0;
+                self.status_videos_asked.clear();
                 self.status_composing = false;
                 self.status_text.clear();
                 self.status_image = None;
@@ -6050,6 +6237,8 @@ impl App {
             // when this chat cannot be asked for yet.
             self.reset_info_media();
             self.info_members = None;
+            self.info_member_search.clear();
+            self.info_expanded = InfoExpanded::default();
             self.info_invite = None;
             self.revalidate_avatar(&chat, true, Instant::now());
             self.info = Some(InfoPanel {
@@ -6091,6 +6280,8 @@ impl App {
         self.info = None;
         self.reset_info_media();
         self.info_members = None;
+        self.info_member_search.clear();
+        self.info_expanded = InfoExpanded::default();
         self.info_invite = None;
         self.info_focus = None;
         self.contact_edit = None;
@@ -6526,6 +6717,7 @@ impl App {
     fn motion_mut(&mut self, chat: &str, id: &str) -> Option<&mut crate::model::Motion> {
         match &mut self.conversations.get_mut(chat)?.message_mut(id)?.content {
             Content::Image { motion, .. } => motion.as_mut(),
+            Content::Sticker { audio, .. } => audio.as_mut(),
             _ => None,
         }
     }
@@ -7760,6 +7952,22 @@ impl App {
         self.settings_dirty = true;
     }
 
+    /// Hands the devices picked in Settings to everything that opens one: the
+    /// sound threads (recording and the shared output) and every account's
+    /// calls. A recording or call already running keeps its own.
+    fn apply_device_preferences(&mut self) {
+        let devices = self.settings.devices.clone();
+        crate::audio::set_preferred(crate::audio::Preferred {
+            microphone: devices.microphone.clone(),
+            speaker: devices.speaker.clone(),
+        });
+        for account in &self.accounts {
+            account
+                .backend
+                .send(Command::SetPreferredDevices(devices.clone()));
+        }
+    }
+
     /// A lock cancels exports for every account, including those off screen.
     fn sync_chat_export_permission(&mut self) {
         let allowed = !self.app_lock.is_locked();
@@ -8128,6 +8336,11 @@ impl App {
                 if page == Page::Settings && self.page != Page::Settings && self.is_connected() {
                     self.backend.send(Command::FetchAccountPrivacy);
                 }
+                // Devices come and go: list them again whenever Settings
+                // opens, for its microphone, speaker and camera pickers.
+                if page == Page::Settings && self.page != Page::Settings {
+                    self.backend.send(Command::RefreshCallDevices);
+                }
                 // The cache grows with every download: measure it again
                 // whenever Settings opens.
                 if page == Page::Settings && self.page != Page::Settings {
@@ -8213,6 +8426,7 @@ impl App {
             | Action::HangupCall
             | Action::StartVideoCall(_)
             | Action::SetCallMuted(_)
+            | Action::SetCallSpeakerMuted(_)
             | Action::SetCallCamera(_)
             | Action::SetCallMicrophone(_)
             | Action::SetCallSpeaker(_)
@@ -8297,8 +8511,14 @@ impl App {
                     caption,
                 });
             }
-            Action::RetryStatusImage { id } => {
-                self.backend.send(Command::RetryStatusImage { id });
+            Action::RetryStatusMedia { id } => {
+                self.status_videos_asked.insert(id.clone());
+                self.backend.send(Command::FetchStatusMedia { id });
+            }
+            Action::FetchStatusVideo { id } => {
+                if self.status_videos_asked.insert(id.clone()) {
+                    self.backend.send(Command::FetchStatusMedia { id });
+                }
             }
             Action::LikeStatus { id, sender } => {
                 let before = self.status_liked.contains(&id);
@@ -8768,7 +8988,36 @@ impl App {
             }
             Action::PreviewSticker(path) => {
                 if path.is_file() {
-                    self.sticker_view = Some(crate::image_preview::StickerPreview::new(path));
+                    let sound = self.open_chat.as_ref().and_then(|chat| {
+                        let conversation = self.conversations.get(chat)?;
+                        conversation.messages.iter().rev().find_map(|row| {
+                            let audio = row.content.sticker_audio()?;
+                            (row.content.media()?.path.as_ref() == Some(&path))
+                                .then(|| (chat.clone(), row.id.clone(), audio.clone()))
+                        })
+                    });
+                    // Opening an audio sticker large plays its sound, as on
+                    // the phone, unless it already plays or is on its way.
+                    if let Some((chat, message, audio)) = &sound
+                        && self.motion_playing != Some((chat.clone(), message.clone()))
+                        && !matches!(
+                            self.player.status(message).state,
+                            crate::audio::State::Playing
+                        )
+                    {
+                        // The picture starts over with the sound.
+                        crate::animation::restart(ctx, &path);
+                        self.actions.push(crate::ui::conversation::sound_action(
+                            chat,
+                            message,
+                            audio,
+                            crate::audio::State::Idle,
+                        ));
+                    }
+                    let sound = sound.map(|(_, message, _)| message);
+                    let mut view = crate::image_preview::StickerPreview::new(path);
+                    view.sound = sound;
+                    self.sticker_view = Some(view);
                     self.dialog = None;
                     self.picker = None;
                     // As for the image preview: the composer must not take
@@ -9515,9 +9764,11 @@ impl App {
                 // over one a run is still fetching.
                 self.video.stop();
                 self.voice_wanted = None;
+                self.cancel_sticker_sound();
                 self.voice_chat = self.open_chat.clone();
                 self.voice_clip_chat = self.open_chat.clone();
-                self.sync_voice_speed();
+                self.player
+                    .set_speed(self.voice_speed_for(Some(message.as_str())));
                 if let Err(error) = self.player.seek(&message, &path, fraction) {
                     self.toast_error(error);
                 }
@@ -10556,12 +10807,17 @@ impl App {
                     // The keyboard follows the view: Back after the media row
                     // opened the media view, the row after Back closed it.
                     self.info_focus = match (info.view, view) {
-                        (InfoView::Overview, InfoView::Media(_) | InfoView::Permissions) => {
-                            Some(InfoFocus::Back)
-                        }
+                        (
+                            InfoView::Overview,
+                            InfoView::Media(_) | InfoView::Permissions | InfoView::Members,
+                        ) => Some(InfoFocus::Back),
                         (InfoView::Media(_), InfoView::Overview) => Some(InfoFocus::MediaRow),
+                        (InfoView::Members, InfoView::Overview) => Some(InfoFocus::MembersRow),
                         _ => None,
                     };
+                    if view == InfoView::Members && info.view != view {
+                        self.info_member_search.clear();
+                    }
                     info.view = view;
                 }
             }
@@ -10943,6 +11199,20 @@ impl App {
                 for account in &self.accounts {
                     account.backend.send(Command::SetProxy(value.clone()));
                 }
+            }
+            Action::SetPreferredDevice(kind, device) => {
+                if self.settings.devices.get(kind) == device.as_deref() {
+                    return;
+                }
+                // The name it is listed under now, saved so Settings can name
+                // it while it is unplugged.
+                let name = device
+                    .as_deref()
+                    .and_then(|id| self.call_devices.label(kind, id))
+                    .map(str::to_owned);
+                self.settings.devices.set(kind, device, name);
+                self.mark_settings_dirty();
+                self.apply_device_preferences();
             }
             Action::SetStartWithSystem(enabled) => {
                 let waker = self.waker.clone();
@@ -11891,7 +12161,19 @@ impl App {
     /// Shows the playing video's frames, stops it once its chat is left, and
     /// hands a video it cannot decode to the system player.
     fn tick_video(&mut self, ctx: &egui::Context) {
-        if self.video.message().is_some() && self.video_chat != self.open_chat {
+        // A status's video plays while the viewer shows its post; leaving the
+        // post, the viewer or the page stops it.
+        if let Some(id) = self.video_status.clone()
+            && !self.showing_status(&id)
+        {
+            self.video_status = None;
+            if self.video.message() == Some(id.as_str()) {
+                self.video.stop();
+            }
+        }
+        let status_video =
+            self.video_status.is_some() && self.video.message() == self.video_status.as_deref();
+        if self.video.message().is_some() && !status_video && self.video_chat != self.open_chat {
             self.video.stop();
         }
         // The viewer shows the open chat's media, and leaves with it. A
@@ -11904,9 +12186,11 @@ impl App {
             self.viewer_media_chat = None;
             self.viewer_media_state.clear();
         }
-        // Larger frames while the viewer shows the clip, the bubble's size
-        // otherwise. Only a clip on the viewer plays while it is open.
-        self.video.set_expanded(self.image_preview.is_some());
+        // Larger frames while the viewer or a status card shows the clip,
+        // the bubble's size otherwise. Only a clip on the viewer plays while
+        // it is open.
+        self.video
+            .set_expanded(self.image_preview.is_some() || status_video);
         if let Some(crate::video::Notice::Unsupported(path)) = self.video.poll(ctx) {
             self.toast(crate::i18n::gettext(
                 self.locale,
@@ -11919,6 +12203,22 @@ impl App {
     /// Plays or pauses a video in its message. A video message, the round
     /// kind, sends its played receipt like a voice message.
     fn play_video(&mut self, message: String, path: PathBuf) {
+        // A status's video plays in the Updates viewer, which no chat owns.
+        if self.showing_status(&message) {
+            self.player.stop();
+            self.voice_chat = None;
+            self.voice_wanted = None;
+            // A chat video still downloading would start once it lands and
+            // take the screen's one player from the status.
+            self.video_wanted = None;
+            // The card is about the viewer's size, not a bubble's: decode at
+            // that size from the start rather than again on the next frame.
+            self.video.set_expanded(true);
+            self.video.toggle(&message, &path);
+            self.video_status = Some(message);
+            self.video_chat = None;
+            return;
+        }
         let Some(chat) = self.open_chat.clone() else {
             return;
         };
@@ -11926,9 +12226,11 @@ impl App {
         self.player.stop();
         self.voice_chat = None;
         self.voice_wanted = None;
+        self.cancel_sticker_sound();
         let starting = self.video.message() != Some(message.as_str());
         self.video.toggle(&message, &path);
         self.video_chat = Some(chat.clone());
+        self.video_status = None;
         let note = self
             .conversations
             .get(&chat)
@@ -12028,16 +12330,73 @@ impl App {
 
     /// Plays or pauses audio and sends the first played receipt when needed.
     fn play_voice(&mut self, message: String, path: PathBuf) {
+        // Clips play from the open chat. One queued for a chat that closed
+        // since, locked for one, stays silent.
+        if !self
+            .open_chat
+            .as_ref()
+            .and_then(|chat| self.conversations.get(chat))
+            .is_some_and(|conversation| conversation.message(&message).is_some())
+        {
+            return;
+        }
         self.video.stop();
         self.voice_wanted = None;
+        self.cancel_sticker_sound();
         self.voice_chat = self.open_chat.clone();
         self.voice_clip_chat = self.open_chat.clone();
-        self.sync_voice_speed();
+        let speed = self.voice_speed_for(Some(&message));
+        self.player.set_speed(speed);
         if let Err(error) = self.player.toggle(&message, &path) {
             self.toast_error(error);
             return;
         }
-        self.tell_played(message);
+        if !self.voice_is_sticker(&message) {
+            self.tell_played(message);
+        }
+    }
+
+    /// Whether `message` in `chat` is an audio sticker with a sound.
+    fn is_sticker_sound(&self, chat: &str, message: &str) -> bool {
+        self.conversations
+            .get(chat)
+            .and_then(|conversation| conversation.message(message))
+            .is_some_and(|row| row.content.sticker_audio().is_some())
+    }
+
+    /// Drops a sticker sound still downloading, so it does not interrupt
+    /// a clip the reader chose after it.
+    fn cancel_sticker_sound(&mut self) {
+        if self
+            .motion_playing
+            .as_ref()
+            .is_some_and(|(chat, message)| self.is_sticker_sound(chat, message))
+        {
+            self.motion_playing = None;
+        }
+    }
+
+    /// Whether `message`, in the player's chat, is an audio sticker.
+    fn voice_is_sticker(&self, message: &str) -> bool {
+        self.voice_clip_chat
+            .as_ref()
+            .or(self.open_chat.as_ref())
+            .and_then(|chat| self.conversations.get(chat))
+            .and_then(|conversation| conversation.message(message))
+            .is_some_and(|row| matches!(row.content, Content::Sticker { .. }))
+    }
+
+    /// The speed for `message`: an audio sticker's sound plays as recorded,
+    /// voice messages follow their chat's speed.
+    fn voice_speed_for(&self, message: Option<&str>) -> f32 {
+        if message.is_some_and(|message| self.voice_is_sticker(message)) {
+            return 1.0;
+        }
+        let chat = self
+            .voice_clip_chat
+            .as_deref()
+            .or(self.open_chat.as_deref());
+        self.voice_speed_in(chat)
     }
 
     /// Gives `chat` its own voice message speed, or `None` to follow
@@ -12055,8 +12414,9 @@ impl App {
     /// Plays the clip in the player at the speed of its own chat, which may
     /// not be the one on screen.
     fn sync_voice_speed(&mut self) {
-        let chat = self.voice_clip_chat.clone().or(self.open_chat.clone());
-        self.player.set_speed(self.voice_speed_in(chat.as_deref()));
+        let current = self.player.current().map(str::to_owned);
+        self.player
+            .set_speed(self.voice_speed_for(current.as_deref()));
     }
 
     /// The clip in the player and its chat, while that chat is not the one
@@ -12123,6 +12483,10 @@ impl App {
         let Some(chat) = self.open_chat.clone() else {
             return;
         };
+        // A sticker's sound is not part of a run of voice messages.
+        if self.voice_is_sticker(finished) {
+            return;
+        }
         if self.voice_chat.as_ref() != Some(&chat) {
             return;
         }
@@ -14066,6 +14430,177 @@ mod tests {
         assert_eq!(app.typing_expiry(Instant::now()), None);
     }
 
+    /// A message ends its sender's typing state, so a lost pause does not
+    /// leave the dots up until `TYPING_TIMEOUT`.
+    #[test]
+    fn a_message_ends_its_senders_typing_state() {
+        let mut app = app();
+        let (backend, events) = Backend::detached();
+        app.backend = backend;
+        let chat = "1@s.whatsapp.net";
+        app.chats.push(Chat::new(chat.into(), "Ada".into()));
+        app.typing.insert(
+            chat.into(),
+            vec![(
+                chat.into(),
+                crate::model::ChatActivity::Typing,
+                Instant::now() - Duration::from_secs(60),
+            )],
+        );
+        // Already read on the phone, so it does not notify.
+        events
+            .send(Event::Incoming {
+                chat: chat.into(),
+                message: Box::new(message(chat, "m1", crate::util::now())),
+                notify: false,
+            })
+            .unwrap();
+        app.handle_events();
+        assert!(
+            app.typing_in(chat).is_empty(),
+            "the contact's message ended their typing state"
+        );
+    }
+
+    /// In a group, one member's message ends only that member's typing.
+    #[test]
+    fn a_group_message_ends_only_its_senders_typing_state() {
+        let mut app = app();
+        let (backend, events) = Backend::detached();
+        app.backend = backend;
+        let group = "123-456@g.us";
+        let (ada, grace) = ("1@s.whatsapp.net", "2@s.whatsapp.net");
+        app.chats.push(Chat::new(group.into(), "Club".into()));
+        let typer = |id: &str| {
+            (
+                id.to_owned(),
+                crate::model::ChatActivity::Typing,
+                Instant::now() - Duration::from_secs(60),
+            )
+        };
+        app.typing
+            .insert(group.into(), vec![typer(ada), typer(grace)]);
+        let mut sent = message(group, "m2", crate::util::now());
+        sent.sender = ada.into();
+        events
+            .send(Event::Incoming {
+                chat: group.into(),
+                message: Box::new(sent),
+                notify: true,
+            })
+            .unwrap();
+        app.handle_events();
+        let typers = app.typing_in(group);
+        assert_eq!(typers.len(), 1);
+        assert_eq!(typers[0].0, grace);
+    }
+
+    /// A group chatstate that arrived under an unknown privacy id is renamed
+    /// to the phone number when the next message teaches the mapping, so that
+    /// message still ends the dots instead of leaving them until the timeout.
+    #[test]
+    fn a_learned_mapping_renames_typing_before_the_message_ends_it() {
+        let mut app = app();
+        let group = "123-456@g.us";
+        let (lid, pn) = ("200000000000001@lid", "15550000000@s.whatsapp.net");
+        app.chats.push(Chat::new(group.into(), "Club".into()));
+        app.apply_backend_event(
+            Event::Typing {
+                chat: group.into(),
+                sender: lid.into(),
+                activity: Some(crate::model::ChatActivity::Typing),
+            },
+            true,
+        );
+        assert_eq!(app.typing_in(group)[0].0, lid);
+        // The worker learns the pair from the message's sender_alt and says so.
+        app.apply_backend_event(
+            Event::BlocklistMapped {
+                from: lid.into(),
+                to: pn.into(),
+                chats: app.chats.clone(),
+                state: app.blocklist.clone(),
+            },
+            true,
+        );
+        assert_eq!(app.typing_in(group)[0].0, pn);
+        // The chatstate just arrived; age it into an earlier second so the
+        // message is surely newer than the typing it ends, without sleeping.
+        for (_, _, since) in app.typing.get_mut(group).expect("typing saved") {
+            *since = Instant::now() - Duration::from_secs(60);
+        }
+        let mut sent = message(group, "m1", crate::util::now());
+        sent.sender = pn.into();
+        app.apply_backend_event(
+            Event::Incoming {
+                chat: group.into(),
+                message: Box::new(sent),
+                notify: true,
+            },
+            true,
+        );
+        assert!(app.typing_in(group).is_empty(), "the message ends the dots");
+    }
+
+    /// A message delivered late, already read on the phone, does not end a
+    /// typing state the contact started after sending it.
+    #[test]
+    fn a_delayed_message_keeps_a_newer_typing_state() {
+        let mut app = app();
+        let chat = "1@s.whatsapp.net";
+        app.chats.push(Chat::new(chat.into(), "Ada".into()));
+        app.typing.insert(
+            chat.into(),
+            vec![(
+                chat.into(),
+                crate::model::ChatActivity::Typing,
+                Instant::now() - Duration::from_secs(60),
+            )],
+        );
+        // Sent two minutes ago, before the typing started.
+        app.apply_backend_event(
+            Event::Incoming {
+                chat: chat.into(),
+                message: Box::new(message(chat, "m1", crate::util::now() - 120)),
+                notify: true,
+            },
+            true,
+        );
+        assert_eq!(
+            app.typing_in(chat).len(),
+            1,
+            "the delayed message leaves the newer typing state alone"
+        );
+        // A message sent now is what ends it.
+        app.apply_backend_event(
+            Event::Incoming {
+                chat: chat.into(),
+                message: Box::new(message(chat, "m2", crate::util::now())),
+                notify: true,
+            },
+            true,
+        );
+        assert!(app.typing_in(chat).is_empty());
+    }
+
+    /// A typing state in the message's own second is ended by a prompt
+    /// message, which arrived after it, and kept for a late one, which may
+    /// have been sent before the contact typed again.
+    #[test]
+    fn a_late_message_keeps_typing_from_its_own_second() {
+        // Typing at 100.2, message sent at 100.8, handled at 101.1: prompt,
+        // so the dots end even though both timestamps read 100.
+        assert!(App::message_ends_typing(0.9, 101.1, 100));
+        // The same message on a clock running five seconds fast still reads
+        // as prompt: the dots end.
+        assert!(App::message_ends_typing(0.9, 106.1, 100));
+        // The same state, but the message is thirty seconds old: it may have
+        // been sent before the typing, so the dots stay.
+        assert!(!App::message_ends_typing(0.6, 130.0, 100));
+        // A state from an earlier second is surely older, prompt or not.
+        assert!(App::message_ends_typing(31.0, 130.0, 100));
+    }
+
     #[test]
     fn gif_pages_append_retry_and_ignore_overtaken_searches() {
         let mut app = app();
@@ -14610,6 +15145,43 @@ mod tests {
             "a narrow window opens the tab on its history, not the last picked chat"
         );
         assert_eq!(app.page, Page::Calls);
+    }
+
+    #[test]
+    fn alt_q_does_not_close_the_window_at_the_end_of_the_frame() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        app.attach(&ctx);
+        let command = if cfg!(target_os = "macos") {
+            egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND
+        } else {
+            egui::Modifiers::CTRL | egui::Modifiers::COMMAND
+        };
+        for (modifiers, should_quit) in [(command | egui::Modifiers::ALT, false), (command, true)] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::ModifiersChanged(modifiers),
+                        egui::Event::Key {
+                            key: egui::Key::Q,
+                            physical_key: Some(egui::Key::Q),
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| app.frame_ui(ui),
+            );
+            let closed = output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .iter()
+                .any(|command| matches!(command, egui::ViewportCommand::Close));
+            output.textures_delta.clear();
+            assert_eq!(closed, should_quit);
+            assert_eq!(app.quit_requested, should_quit);
+        }
     }
 
     #[test]
@@ -19433,6 +20005,7 @@ mod tests {
         sticker.content = Content::Sticker {
             media: media(Some(paths[3].clone())),
             animated: false,
+            audio: None,
         };
         rows.push(sticker);
         let mut pending = message("chat", "pending", 7);
@@ -27818,6 +28391,182 @@ mod tests {
     }
 
     #[test]
+    fn an_audio_sticker_plays_its_sound_at_normal_speed() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let chat = "1@s.whatsapp.net";
+        app.chats.push(Chat::new(chat.into(), "Ada".into()));
+        app.apply(Action::SetVoiceSpeed(2.0), &ctx);
+        app.open_chat(chat.into());
+        let mut sticker = message(chat, "sticker", 1);
+        sticker.content = Content::Sticker {
+            media: crate::model::Media {
+                mime: "image/webp".into(),
+                size: 1,
+                width: None,
+                height: None,
+                album: None,
+                path: None,
+                state: MediaState::Idle,
+            },
+            animated: false,
+            audio: Some(Default::default()),
+        };
+        app.conversations.entry(chat.into()).or_default().messages =
+            vec![sticker, message(chat, "voice", 2)];
+        assert_eq!(app.voice_speed_for(Some("sticker")), 1.0);
+        assert_eq!(app.voice_speed_for(Some("voice")), 2.0);
+    }
+
+    fn audio_sticker(chat: &str, id: &str, sound: Option<&str>) -> Message {
+        let mut sticker = message(chat, id, 1);
+        sticker.content = Content::Sticker {
+            media: crate::model::Media {
+                mime: "image/webp".into(),
+                size: 1,
+                width: None,
+                height: None,
+                album: None,
+                path: Some("/sticker.webp".into()),
+                state: MediaState::Idle,
+            },
+            animated: true,
+            audio: Some(crate::model::Motion {
+                path: sound.map(PathBuf::from),
+                state: MediaState::Idle,
+            }),
+        };
+        sticker
+    }
+
+    /// Opens `chat` on an audio sticker whose sound the reader asked for and
+    /// is still downloading.
+    fn app_fetching_a_sticker_sound(chat: &str, ctx: &egui::Context) -> App {
+        let mut app = app();
+        app.chats.push(Chat::new(chat.into(), "Ada".into()));
+        app.open_chat(chat.into());
+        app.conversations.entry(chat.into()).or_default().messages = vec![
+            audio_sticker(chat, "sticker", None),
+            message(chat, "video", 2),
+        ];
+        app.apply(
+            Action::ToggleMotion {
+                chat: chat.into(),
+                message: "sticker".into(),
+            },
+            ctx,
+        );
+        app.actions.clear();
+        app
+    }
+
+    #[test]
+    fn a_video_played_after_a_sticker_sound_was_asked_for_keeps_playing() {
+        let ctx = egui::Context::default();
+        let chat = "1@s.whatsapp.net";
+        let mut app = app_fetching_a_sticker_sound(chat, &ctx);
+        app.apply(
+            Action::PlayVideo {
+                message: "video".into(),
+                path: "/video.mp4".into(),
+            },
+            &ctx,
+        );
+        app.apply_backend_event(
+            Event::Motion {
+                chat: chat.into(),
+                message: "sticker".into(),
+                result: Ok("/sound.ogg".into()),
+            },
+            true,
+        );
+        app.apply_actions(&ctx);
+        assert_eq!(
+            app.player.status("sticker").state,
+            crate::audio::State::Idle
+        );
+    }
+
+    #[test]
+    fn a_sticker_previewed_after_a_video_plays_its_sound_once_downloaded() {
+        let ctx = egui::Context::default();
+        let chat = "1@s.whatsapp.net";
+        let mut app = app_fetching_a_sticker_sound(chat, &ctx);
+        let directory = tempfile::tempdir().unwrap();
+        let picture = directory.path().join("sticker.webp");
+        std::fs::write(&picture, b"").unwrap();
+        if let Content::Sticker { media, audio, .. } =
+            &mut app.conversations.get_mut(chat).unwrap().messages[0].content
+        {
+            media.path = Some(picture.clone());
+            audio.as_mut().unwrap().state = MediaState::Downloading;
+        }
+        // The video drops the older request, and the large view asks again.
+        app.apply(
+            Action::PlayVideo {
+                message: "video".into(),
+                path: "/video.mp4".into(),
+            },
+            &ctx,
+        );
+        app.apply(Action::PreviewSticker(picture), &ctx);
+        app.apply_actions(&ctx);
+        app.apply_backend_event(
+            Event::Motion {
+                chat: chat.into(),
+                message: "sticker".into(),
+                result: Ok("/sound.ogg".into()),
+            },
+            true,
+        );
+        // Playing it needs a sound device, so the action stands in for it.
+        assert!(app.actions.iter().any(
+            |action| matches!(action, Action::PlayVoice { message, .. } if message == "sticker")
+        ));
+    }
+
+    #[test]
+    fn a_sticker_sound_stays_silent_once_its_chat_locks() {
+        let ctx = egui::Context::default();
+        let chat = "1@s.whatsapp.net";
+        let mut app = app_fetching_a_sticker_sound(chat, &ctx);
+        app.apply_backend_event(
+            Event::Motion {
+                chat: chat.into(),
+                message: "sticker".into(),
+                result: Ok("/sound.ogg".into()),
+            },
+            true,
+        );
+        let mut locked = Chat::new(chat.into(), "Ada".into());
+        locked.locked = true;
+        app.apply_backend_event(Event::ChatUpdated(Box::new(locked)), true);
+        assert_eq!(app.open_chat, None);
+        app.apply_actions(&ctx);
+        assert_eq!(
+            app.player.status("sticker").state,
+            crate::audio::State::Idle
+        );
+    }
+
+    #[test]
+    fn a_paused_sticker_sound_starts_over_with_its_picture() {
+        let chat = "1@s.whatsapp.net";
+        let sticker = audio_sticker(chat, "sticker", Some("/sound.ogg"));
+        let audio = sticker.content.sticker_audio().unwrap();
+        // Resuming would play the sound from where the voice bar paused it,
+        // while the picture starts over. Playing it needs a sound device, so
+        // the action stands in for it.
+        let action = crate::ui::conversation::sound_action(
+            chat,
+            "sticker",
+            audio,
+            crate::audio::State::Paused,
+        );
+        assert!(matches!(action, Action::SeekVoice { fraction, .. } if fraction == 0.0));
+    }
+
+    #[test]
     fn a_chat_with_its_own_speed_keeps_it_and_leaves_settings_alone() {
         let mut app = app();
         let ctx = egui::Context::default();
@@ -28727,6 +29476,111 @@ mod name_tests {
         // Once is enough.
         app.apply(shown(), &ctx);
         assert!(commands.try_recv().is_err());
+    }
+
+    /// A video status with its post on screen.
+    fn video_status(id: &str, path: Option<&str>) -> crate::model::StatusUpdate {
+        crate::model::StatusUpdate {
+            id: id.into(),
+            sender: "1@s.whatsapp.net".into(),
+            sender_name: Some("Ada".into()),
+            timestamp: crate::util::now() - 60,
+            from_me: false,
+            content: Content::Video {
+                caption: None,
+                media: crate::model::Media {
+                    mime: "video/mp4".into(),
+                    size: 10,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path: path.map(Into::into),
+                    state: Default::default(),
+                },
+                seconds: Some(3),
+                gif: false,
+                note: false,
+            },
+            background: None,
+            viewed: true,
+            download_failed: false,
+        }
+    }
+
+    /// A video status is asked for once when the viewer reaches it, however
+    /// many frames draw it, and Try again asks again.
+    #[test]
+    fn a_video_status_downloads_once_when_shown() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let fetch = || Action::FetchStatusVideo {
+            id: "status-1".into(),
+        };
+        app.apply(fetch(), &ctx);
+        app.apply(fetch(), &ctx);
+        assert!(matches!(
+            commands.try_recv().expect("asked"),
+            Command::FetchStatusMedia { id } if id == "status-1"
+        ));
+        assert!(commands.try_recv().is_err(), "asked once");
+        app.apply(
+            Action::RetryStatusMedia {
+                id: "status-1".into(),
+            },
+            &ctx,
+        );
+        assert!(matches!(
+            commands.try_recv().expect("asked again"),
+            Command::FetchStatusMedia { .. }
+        ));
+    }
+
+    /// A status's video plays in the Updates viewer even though no chat
+    /// owns it, and stops once the viewer leaves its post.
+    #[test]
+    fn a_status_video_plays_until_the_viewer_leaves_its_post() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let sample = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/video/sample.mp4"
+        );
+        app.page = Page::Updates;
+        // A chat open behind the page does not own the status's video.
+        app.open_chat = Some("2@s.whatsapp.net".into());
+        let mut later = video_status("status-2", Some(sample));
+        later.timestamp += 1;
+        app.statuses = vec![later, video_status("status-1", Some(sample))];
+        app.apply(Action::OpenStatusSender("1@s.whatsapp.net".into()), &ctx);
+        // A clip in that chat is still downloading to play.
+        app.video_wanted = Some(("2@s.whatsapp.net".into(), "chat-clip".into()));
+        let bubble = app.video.side();
+        app.apply(
+            Action::PlayVideo {
+                message: "status-1".into(),
+                path: sample.into(),
+            },
+            &ctx,
+        );
+        assert_eq!(app.video_status.as_deref(), Some("status-1"));
+        assert_eq!(
+            app.video_wanted, None,
+            "the chat clip no longer waits to take the player"
+        );
+        assert_eq!(app.video.message(), Some("status-1"));
+        app.tick_video(&ctx);
+        assert_eq!(app.video.message(), Some("status-1"), "the viewer keeps it");
+        assert!(
+            app.video.side() > bubble,
+            "a card's frames are the viewer's size, not a bubble's"
+        );
+
+        app.apply(Action::NextStatus, &ctx);
+        app.tick_video(&ctx);
+        assert_eq!(app.video.message(), None, "the next post stops it");
+        assert_eq!(app.video_status, None, "and may start its own");
     }
 
     #[test]

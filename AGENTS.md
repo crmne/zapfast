@@ -95,7 +95,13 @@ protocol. These notes are for coding agents and new contributors.
   chats' avatars fill it between the two (`chats::compact_list`); beside the
   list they would only repeat it. On macOS the traffic lights reach
   past it over the header beside it, which leaves `rail::lights_overhang`
-  free; a narrow window hides the rail with the list. The Calls tab keeps
+  free (their footprint already ends AppKit's gap after them, so headers do
+  not add their own margin again); beside the list, wherever the window's
+  buttons sit over the rail (the lights, or GNOME's drawn on the left), the
+  rail's top 60 points take the list's colour, one title bar with the
+  headers. The first plate sits as far under whatever is above it (that
+  bar, the lights' strip, the buttons' row, or the window's top) as from the
+  rail's side (`rail::buttons_row`); a narrow window hides the rail with the list. The Calls tab keeps
   the open chat beside its history (`App::chat_view`), and a picked call row
   opens its chat there. Our avatar opens the account switcher
   (`src/ui/accounts.rs`): only the accounts (picture, name or number, unread
@@ -140,6 +146,10 @@ protocol. These notes are for coding agents and new contributors.
   carries `motion`; the badge downloads the clip on a click
   (`Command::DownloadMotion`, cache only, same limit) and plays it muted through
   `animation::frame`; the image preview plays it through `Action::ExpandVideo`. Other wrapped children are not handled.
+  An audio sticker (`audioStickerMessage`) reuses the same plumbing:
+  `Content::Sticker` carries `audio`, `DownloadMotion` fetches the sticker's
+  `AudioMessage` from the raw message into the cache, and the sound plays
+  through the voice player at 1x, with no played receipt and no voice run.
 - Individual **Delete for me** uses `Command::DeleteLocal` to send through
   `chat_actions().delete_message_for_me`, removing the local copy only after
   WhatsApp accepts it. `DeleteMessageForMeUpdate` applies deletions from other
@@ -294,8 +304,22 @@ protocol. These notes are for coding agents and new contributors.
   A group's voice call cannot gain video. Call
   updates are withheld during privacy recovery like other private content,
   and a locked chat's call shows only "Locked chat" until its folder opens.
-  Calls open the system default devices; the call screen's pickers apply to
-  the running call only and are not saved. Video: `src/camera.rs` reads
+  Settings > Audio and video saves a microphone, speaker and camera by the
+  system's id, with the name each was listed under for showing one that is
+  unplugged (`settings::DevicePreferences`; matched by id only, names
+  refreshed from each device list; `None` is the system default, the first
+  camera for video). `audio::set_preferred` hands the sound pair
+  to voice recording and the shared output, which moves to a new speaker
+  only once nothing plays; `Command::SetPreferredDevices` hands all three to
+  every account's worker, which starts each call on them
+  (`preferred_call_devices`, checked with `calls::resolve_devices`, so an
+  unplugged one falls back and is named) and gives a ringing call them
+  (`Call::prefer_devices`); a voice call's camera is checked only when video
+  starts. The arrows on the call screen's mute, camera and speaker buttons
+  open one menu each (`ui::call::device_menu`) and move the running call
+  only, never Settings. The speaker button silences the call's playback here
+  (`AudioOutput::set_muted`, the peer is not told); it lives in that call's
+  `AudioOutput`, so the next call starts with sound. Video: `src/camera.rs` reads
   cameras through linuxvideo on Linux (pure Rust, no build-time bindings) and
   nokhwa on macOS and Windows, converts every layout to YUV 4:2:0, and the
   call's capture thread encodes it with openh264 (Constrained Baseline, 720p
@@ -335,8 +359,13 @@ protocol. These notes are for coding agents and new contributors.
   Calls page reads `archive::call_log` per account.
 - Status updates (the Updates page, `src/ui/updates.rs`; the worker's
   `backend/worker/statuses.rs`) are filed in the archive's `statuses` table
-  for their 24 hours, with each post's raw protobuf so its picture can be
-  downloaded again. Posting goes through `client.status()` to the audience
+  for their 24 hours, with each post's raw protobuf so its media can be
+  downloaded again. A picture downloads on arrival; a video only once the
+  viewer reaches its post (`Action::FetchStatusVideo`, asked once per post
+  through `status_videos_asked`), without the automatic size limit. It plays
+  in the card through the shared `video::Player`, owned by the post
+  (`App::video_status`) rather than a chat: `tick_video` stops it once the
+  viewer leaves that post, and it starts by itself once per visit. Posting goes through `client.status()` to the audience
   the phone's synced status privacy names, never a wider one: an unsynced
   audience, a restricted one that resolves to nobody, or a deny list naming
   a privacy id with no known number refuses the post. The viewer marks a

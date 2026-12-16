@@ -6,6 +6,10 @@ use zapfast::{app, backend, paths, settings, single_instance};
 
 use clap::Parser;
 
+// Its Windows-only part needs Win32; the event rewrite is tested everywhere.
+#[cfg(any(windows, test))]
+mod windows_input;
+
 /// A fast, native WhatsApp client.
 #[derive(Debug, Parser)]
 #[command(name = "zapfast", version, about)]
@@ -738,6 +742,20 @@ struct Shot {
 
 #[cfg(feature = "demo")]
 impl Shell {
+    fn demo_input(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if let Some(tour) = &mut self.tour {
+            tour.input(&mut self.app, ctx, input);
+        }
+        // Moves the pointer only while it is elsewhere: each move restarts
+        // egui's tooltip delay, so a fake pointer that kept moving in place
+        // would never show one.
+        if let Some(pos) = self.hover
+            && ctx.input(|input| input.pointer.latest_pos()) != Some(pos)
+        {
+            input.events.push(egui::Event::PointerMoved(pos));
+        }
+    }
+
     fn drive_shot(&mut self, ctx: &egui::Context) {
         let Some(shot) = self.shot.as_mut() else {
             return;
@@ -783,19 +801,12 @@ impl eframe::App for Shell {
         }
     }
 
-    #[cfg(feature = "demo")]
-    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-        if let Some(tour) = &mut self.tour {
-            tour.input(&mut self.app, ctx, input);
-        }
-        // Moves the pointer only while it is elsewhere: each move restarts
-        // egui's tooltip delay, so a fake pointer that kept moving in place
-        // would never show one.
-        if let Some(pos) = self.hover
-            && ctx.input(|input| input.pointer.latest_pos()) != Some(pos)
-        {
-            input.events.push(egui::Event::PointerMoved(pos));
-        }
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, _input: &mut egui::RawInput) {
+        #[cfg(windows)]
+        windows_input::restore_at(_input);
+
+        #[cfg(feature = "demo")]
+        self.demo_input(_ctx, _input);
     }
 
     /// Does not persist egui interaction state across windows. The zoom and

@@ -1861,7 +1861,7 @@ dependencies = [
 [[package]]
 name = "ecolor"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=f10a3930533697a5eabac28981bf559acd6e1f4a#f10a3930533697a5eabac28981bf559acd6e1f4a"
+source = "git+https://github.com/crmne/egui?rev=b6bb69b899a7dac61bda919a47aa95aa10def5c0#b6bb69b899a7dac61bda919a47aa95aa10def5c0"
 dependencies = [
  "bytemuck",
  "emath",
@@ -1871,7 +1871,7 @@ dependencies = [
 [[package]]
 name = "eframe"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=f10a3930533697a5eabac28981bf559acd6e1f4a#f10a3930533697a5eabac28981bf559acd6e1f4a"
+source = "git+https://github.com/crmne/egui?rev=b6bb69b899a7dac61bda919a47aa95aa10def5c0#b6bb69b899a7dac61bda919a47aa95aa10def5c0"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1908,7 +1908,7 @@ dependencies = [
 [[package]]
 name = "egui"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=f10a3930533697a5eabac28981bf559acd6e1f4a#f10a3930533697a5eabac28981bf559acd6e1f4a"
+source = "git+https://github.com/crmne/egui?rev=b6bb69b899a7dac61bda919a47aa95aa10def5c0#b6bb69b899a7dac61bda919a47aa95aa10def5c0"
 dependencies = [
  "accesskit",
  "ahash",
@@ -1929,7 +1929,7 @@ dependencies = [
 [[package]]
 name = "egui-wgpu"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=f10a3930533697a5eabac28981bf559acd6e1f4a#f10a3930533697a5eabac28981bf559acd6e1f4a"
+source = "git+https://github.com/crmne/egui?rev=b6bb69b899a7dac61bda919a47aa95aa10def5c0#b6bb69b899a7dac61bda919a47aa95aa10def5c0"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1948,7 +1948,7 @@ dependencies = [
 [[package]]
 name = "egui-winit"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=f10a3930533697a5eabac28981bf559acd6e1f4a#f10a3930533697a5eabac28981bf559acd6e1f4a"
+source = "git+https://github.com/crmne/egui?rev=b6bb69b899a7dac61bda919a47aa95aa10def5c0#b6bb69b899a7dac61bda919a47aa95aa10def5c0"
 dependencies = [
  "accesskit_winit",
  "arboard",
@@ -1973,7 +1973,7 @@ dependencies = [
 [[package]]
 name = "egui_extras"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=f10a3930533697a5eabac28981bf559acd6e1f4a#f10a3930533697a5eabac28981bf559acd6e1f4a"
+source = "git+https://github.com/crmne/egui?rev=b6bb69b899a7dac61bda919a47aa95aa10def5c0#b6bb69b899a7dac61bda919a47aa95aa10def5c0"
 dependencies = [
  "ahash",
  "egui",
@@ -1989,7 +1989,7 @@ dependencies = [
 [[package]]
 name = "egui_glow"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=f10a3930533697a5eabac28981bf559acd6e1f4a#f10a3930533697a5eabac28981bf559acd6e1f4a"
+source = "git+https://github.com/crmne/egui?rev=b6bb69b899a7dac61bda919a47aa95aa10def5c0#b6bb69b899a7dac61bda919a47aa95aa10def5c0"
 dependencies = [
  "bytemuck",
  "egui",
@@ -2019,7 +2019,7 @@ checksum = "252afb9ae5eaa683babdc6a068b3f5726eb19e05070c731f9b2a23a7c3e8ed34"
 [[package]]
 name = "emath"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=f10a3930533697a5eabac28981bf559acd6e1f4a#f10a3930533697a5eabac28981bf559acd6e1f4a"
+source = "git+https://github.com/crmne/egui?rev=b6bb69b899a7dac61bda919a47aa95aa10def5c0#b6bb69b899a7dac61bda919a47aa95aa10def5c0"
 dependencies = [
  "bytemuck",
  "serde",
@@ -2150,7 +2150,7 @@ dependencies = [
 [[package]]
 name = "epaint"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=f10a3930533697a5eabac28981bf559acd6e1f4a#f10a3930533697a5eabac28981bf559acd6e1f4a"
+source = "git+https://github.com/crmne/egui?rev=b6bb69b899a7dac61bda919a47aa95aa10def5c0#b6bb69b899a7dac61bda919a47aa95aa10def5c0"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -2177,7 +2177,7 @@ dependencies = [
 [[package]]
 name = "epaint_default_fonts"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=f10a3930533697a5eabac28981bf559acd6e1f4a#f10a3930533697a5eabac28981bf559acd6e1f4a"
+source = "git+https://github.com/crmne/egui?rev=b6bb69b899a7dac61bda919a47aa95aa10def5c0#b6bb69b899a7dac61bda919a47aa95aa10def5c0"
 
 [[package]]
 name = "equivalent"
@@ -2250,8 +2250,8 @@ checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
 name = "fastframe-audio"
-version = "0.19.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b700d18d07e6cc9b6ea40ecd"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "cpal",
  "libc",
@@ -2262,8 +2262,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-autostart"
-version = "0.19.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b700d18d07e6cc9b6ea40ecd"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "fastframe-file",
  "log",
@@ -2276,24 +2276,24 @@ dependencies = [
 
 [[package]]
 name = "fastframe-desktop"
-version = "0.19.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b700d18d07e6cc9b6ea40ecd"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "zbus",
 ]
 
 [[package]]
 name = "fastframe-dirs"
-version = "0.19.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b700d18d07e6cc9b6ea40ecd"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "directories",
 ]
 
 [[package]]
 name = "fastframe-dock"
-version = "0.19.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b700d18d07e6cc9b6ea40ecd"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "log",
  "objc2 0.6.5",
@@ -2306,8 +2306,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-emoji"
-version = "0.19.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b700d18d07e6cc9b6ea40ecd"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "egui",
  "fastframe-fonts",
@@ -2325,8 +2325,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-file"
-version = "0.19.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b700d18d07e6cc9b6ea40ecd"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "log",
  "windows-sys 0.61.2",
@@ -2334,8 +2334,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-fonts"
-version = "0.19.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b700d18d07e6cc9b6ea40ecd"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "directories",
  "egui",
@@ -2347,8 +2347,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-i18n"
-version = "0.19.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b700d18d07e6cc9b6ea40ecd"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "include-po",
  "polib",
@@ -2358,16 +2358,16 @@ dependencies = [
 
 [[package]]
 name = "fastframe-icons"
-version = "0.19.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b700d18d07e6cc9b6ea40ecd"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "egui",
 ]
 
 [[package]]
 name = "fastframe-instance"
-version = "0.19.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b700d18d07e6cc9b6ea40ecd"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "directories",
  "getrandom 0.4.3",
@@ -2376,8 +2376,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-log"
-version = "0.19.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b700d18d07e6cc9b6ea40ecd"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "env_logger",
  "jiff 0.2.38",
@@ -2386,8 +2386,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-notifications"
-version = "0.19.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b700d18d07e6cc9b6ea40ecd"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "block2 0.6.2",
  "directories",
@@ -2409,8 +2409,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-power"
-version = "0.19.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b700d18d07e6cc9b6ea40ecd"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "log",
  "objc2 0.6.5",
@@ -2421,8 +2421,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-scroll"
-version = "0.19.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b700d18d07e6cc9b6ea40ecd"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "egui",
  "windows-sys 0.61.2",
@@ -2430,8 +2430,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-shell"
-version = "0.19.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b700d18d07e6cc9b6ea40ecd"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "eframe",
  "egui",
@@ -2447,8 +2447,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-text"
-version = "0.19.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b700d18d07e6cc9b6ea40ecd"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "egui",
  "zbus",
@@ -2456,8 +2456,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-theme"
-version = "0.19.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b700d18d07e6cc9b6ea40ecd"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "directories",
  "egui",
@@ -2469,8 +2469,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-titlebar"
-version = "0.19.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b700d18d07e6cc9b6ea40ecd"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "block2 0.6.2",
  "directories",
@@ -2482,12 +2482,13 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "raw-window-handle",
+ "winit",
 ]
 
 [[package]]
 name = "fastframe-tray"
-version = "0.19.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b700d18d07e6cc9b6ea40ecd"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "ksni",
  "log",
@@ -2499,8 +2500,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-ui"
-version = "0.19.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b700d18d07e6cc9b6ea40ecd"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "egui",
  "egui_table",
@@ -2513,8 +2514,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-update"
-version = "0.19.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b700d18d07e6cc9b6ea40ecd"
+version = "0.20.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
 dependencies = [
  "anyhow",
  "fastframe-dirs",
@@ -9101,7 +9102,7 @@ dependencies = [
 
 [[package]]
 name = "zapfast"
-version = "0.22.0"
+version = "0.22.1"
 dependencies = [
  "aes 0.9.3",
  "anyhow",
