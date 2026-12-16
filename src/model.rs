@@ -2708,8 +2708,17 @@ pub enum ProvisionalStage {
 /// retried safely without duplicating archive sends.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProvisionalPayload {
-    Sticker { path: PathBuf },
-    Gif { gif: Gif },
+    Sticker {
+        path: PathBuf,
+    },
+    Gif {
+        gif: Gif,
+    },
+    LocalGif {
+        path: PathBuf,
+        caption: Option<String>,
+        mentions: Vec<String>,
+    },
 }
 
 /// UI-only optimistic outgoing send before backend persistence.
@@ -3525,6 +3534,13 @@ pub enum Action {
         extension: String,
     },
     SendGif(Gif),
+    /// Opens a file chooser for a local GIF without requiring a GIPHY key.
+    PickLocalGif,
+    /// Sends a local GIF file chosen from the picker or attachment paths.
+    SendLocalGif {
+        chat: ChatId,
+        path: PathBuf,
+    },
     /// Retries a failed provisional sticker or GIF send in place.
     RetryProvisional {
         chat: ChatId,

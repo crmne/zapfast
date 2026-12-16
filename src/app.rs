@@ -3368,6 +3368,22 @@ impl App {
     /// send it to, and it clears `last_chat` so a restart does not reopen it.
     fn forget_chat(&mut self, id: &str) {
         let account_id = self.account().id.clone();
+        let cancelled: Vec<(String, u64)> = self
+            .account()
+            .provisional_sends
+            .values()
+            .filter(|pending| {
+                pending.chat == id
+                    && !matches!(pending.stage, crate::model::ProvisionalStage::Failed(_))
+            })
+            .map(|pending| (pending.id.clone(), pending.attempt))
+            .collect();
+        for (pending_id, attempt) in cancelled {
+            self.backend.send(Command::CancelProvisional {
+                pending_id,
+                attempt,
+            });
+        }
         self.account_mut()
             .provisional_sends
             .retain(|_, pending| pending.chat != id);
@@ -5275,6 +5291,11 @@ impl App {
                     }
                 }
             }
+            Event::LocalGifPicked { chat, path } => {
+                if live && self.open_chat.as_deref() == Some(chat.as_str()) {
+                    self.actions.push(Action::SendLocalGif { chat, path });
+                }
+            }
             Event::InteractiveReplyState {
                 chat,
                 message,
@@ -6621,6 +6642,22 @@ impl App {
     /// pending edit would send `EditText` for a message that no longer exists.
     fn handle_chat_cleared(&mut self, id: &str, through: i64, live: bool) {
         let account_id = self.account().id.clone();
+        let cancelled: Vec<(String, u64)> = self
+            .account()
+            .provisional_sends
+            .values()
+            .filter(|pending| {
+                pending.chat == id
+                    && !matches!(pending.stage, crate::model::ProvisionalStage::Failed(_))
+            })
+            .map(|pending| (pending.id.clone(), pending.attempt))
+            .collect();
+        for (pending_id, attempt) in cancelled {
+            self.backend.send(Command::CancelProvisional {
+                pending_id,
+                attempt,
+            });
+        }
         self.account_mut()
             .provisional_sends
             .retain(|_, pending| pending.chat != id);
@@ -8318,6 +8355,96 @@ impl App {
         true
     }
 
+    pub(crate) fn queue_provisional_local_gif(
+        &mut self,
+        chat: ChatId,
+        path: PathBuf,
+        caption: Option<String>,
+        mentions: Vec<String>,
+        quoting: Option<crate::model::ReplyTarget>,
+    ) -> bool {
+        if !self.admit_provisional_send(&chat, false) {
+            return false;
+        }
+        let quoted = self.build_quoted_preview(&chat, quoting.as_ref());
+        let (pending_id, sender, timestamp, account_id) = self.next_provisional_row_header(&chat);
+        let attempt = 1;
+        let preview_path = crate::backend::local_gif::is_gif_path(&path).then(|| path.clone());
+        let row = Message {
+            id: pending_id.clone(),
+            chat: chat.clone(),
+            sender,
+            sender_name: None,
+            from_me: true,
+            timestamp,
+            history_order: None,
+            content: Content::Video {
+                caption: caption.clone(),
+                media: crate::model::Media {
+                    mime: "video/mp4".to_owned(),
+                    size: 0,
+                    width: Some(320),
+                    height: Some(240),
+                    album: None,
+                    path: preview_path,
+                    state: MediaState::Idle,
+                },
+                seconds: None,
+                gif: true,
+                note: false,
+            },
+            status: Delivery::Pending,
+            delivered_at: None,
+            read_at: None,
+            quoted,
+            reactions: Vec::new(),
+            edited: false,
+            mentions: mention_refs(&mentions),
+            forwarded: false,
+            thumbnail: None,
+        };
+        let account = self.account_mut();
+        account.provisional_sends.insert(
+            pending_id.clone(),
+            crate::model::ProvisionalSend {
+                id: pending_id.clone(),
+                attempt,
+                chat: chat.clone(),
+                payload: crate::model::ProvisionalPayload::LocalGif {
+                    path: path.clone(),
+                    caption: caption.clone(),
+                    mentions: mentions.clone(),
+                },
+                quoting: quoting.clone(),
+                poster: None,
+                stage: crate::model::ProvisionalStage::Preparing,
+            },
+        );
+        account
+            .conversations
+            .entry(chat.clone())
+            .or_default()
+            .messages
+            .push(row);
+        account.touch_conversation(&chat);
+        self.motion
+            .borrow_mut()
+            .queue_entrance(&account_id, &chat, &pending_id);
+        self.motion
+            .borrow_mut()
+            .queue_autoplay(&account_id, &chat, &pending_id);
+        self.backend.send(Command::SendLocalGif {
+            chat,
+            path,
+            caption,
+            mentions,
+            quoting,
+            pending_id: Some(pending_id),
+            attempt,
+        });
+        true
+    }
+
     /// Atomically replaces a UI-only provisional bubble (`pending_id`) with its
     /// archive-persisted row (`message`), deduplicating and preserving active
     /// animation state without replaying entrances or autoplay.
@@ -8393,7 +8520,8 @@ impl App {
                 crate::model::ProvisionalPayload::Sticker { .. } => {
                     crate::model::ProvisionalStage::Uploading
                 }
-                crate::model::ProvisionalPayload::Gif { .. } => {
+                crate::model::ProvisionalPayload::Gif { .. }
+                | crate::model::ProvisionalPayload::LocalGif { .. } => {
                     crate::model::ProvisionalStage::Preparing
                 }
             };
@@ -8428,15 +8556,36 @@ impl App {
                     attempt,
                 });
             }
+            crate::model::ProvisionalPayload::LocalGif {
+                path,
+                caption,
+                mentions,
+            } => {
+                self.backend.send(Command::SendLocalGif {
+                    chat: chat.clone(),
+                    path,
+                    caption,
+                    mentions,
+                    quoting,
+                    pending_id: Some(pending_id.to_owned()),
+                    attempt,
+                });
+            }
         }
     }
 
     fn dismiss_provisional(&mut self, ctx: &egui::Context, chat: &ChatId, pending_id: &str) {
         let account_id = self.account().id.clone();
-        if let Some(removed) = self.account_mut().provisional_sends.remove(pending_id)
-            && let Some(poster) = removed.poster
-        {
-            crate::image_cache::forget(ctx, &crate::util::image_uri(&poster));
+        if let Some(removed) = self.account_mut().provisional_sends.remove(pending_id) {
+            if !matches!(removed.stage, crate::model::ProvisionalStage::Failed(_)) {
+                self.backend.send(Command::CancelProvisional {
+                    pending_id: pending_id.to_owned(),
+                    attempt: removed.attempt,
+                });
+            }
+            if let Some(poster) = removed.poster {
+                crate::image_cache::forget(ctx, &crate::util::image_uri(&poster));
+            }
         }
         if let Some(conversation) = self.conversations.get_mut(chat) {
             conversation.messages.retain(|row| row.id != pending_id);
@@ -8684,6 +8833,22 @@ impl App {
             );
             return;
         }
+        // If sending a single local GIF directly (not as a document), admit into
+        // provisional capacity before clearing the staged strip or draft.
+        let solo_local_gif = !self.pending_view_once
+            && self.pending.len() == 1
+            && matches!(
+                &self.pending[0].item,
+                Pending::File(path) if crate::backend::local_gif::is_gif_path(path)
+            );
+        if solo_local_gif && !self.admit_provisional_send(&chat, false) {
+            let restore_mentions = self.composer.trim().is_empty() && self.editing.is_none();
+            self.restore_text(&chat, caption);
+            if restore_mentions {
+                self.composer_mentions = selected;
+            }
+            return;
+        }
         let view_once = self.pending_view_once;
         self.pending_view_once = false;
         self.drafts.remove(&chat);
@@ -8747,12 +8912,12 @@ impl App {
             let caption = caption.take();
             let mentions = std::mem::take(&mut mentions);
             let quoting = quoting.take();
-            self.backend.send(match send {
+            match send {
                 Send::Picture {
                     width,
                     height,
                     rgba,
-                } => Command::SendImage {
+                } => self.backend.send(Command::SendImage {
                     chat,
                     width,
                     height,
@@ -8761,17 +8926,28 @@ impl App {
                     caption,
                     mentions,
                     quoting,
-                },
-                Send::Files { documents, paths } => Command::SendFiles {
-                    chat,
-                    paths,
-                    documents,
-                    view_once,
-                    caption,
-                    mentions,
-                    quoting,
-                },
-            });
+                }),
+                Send::Files { documents, paths } => {
+                    if !documents
+                        && !view_once
+                        && paths.len() == 1
+                        && crate::backend::local_gif::is_gif_path(&paths[0])
+                    {
+                        let path = paths.into_iter().next().expect("1 path");
+                        self.queue_provisional_local_gif(chat, path, caption, mentions, quoting);
+                    } else {
+                        self.backend.send(Command::SendFiles {
+                            chat,
+                            paths,
+                            documents,
+                            view_once,
+                            caption,
+                            mentions,
+                            quoting,
+                        });
+                    }
+                }
+            }
         }
         // Everything staged has gone, so nothing is remembered about it.
         self.forget_unstaged_pictures();
@@ -10621,7 +10797,9 @@ impl App {
                             crop: origin.crop,
                             turns: origin.turns,
                         });
-                    } else if Pending::is_picture_file(&path) {
+                    } else if Pending::is_picture_file(&path)
+                        && !crate::backend::local_gif::is_gif_path(&path)
+                    {
                         // Its size has to be read before the cropper can open
                         // on it, and only this answer may open it.
                         self.picture_inspecting = Some(target);
@@ -11051,6 +11229,29 @@ impl App {
                 if let Some(chat) = self.open_chat.clone() {
                     let quoting = self.reply_to.take();
                     if self.queue_provisional_gif(ctx, chat, gif, quoting.clone()) {
+                        self.picker = None;
+                        self.follow_outgoing();
+                    } else {
+                        self.reply_to = quoting;
+                    }
+                    self.refocus_composer(ctx);
+                }
+            }
+            Action::PickLocalGif => {
+                if let Some(chat) = self.open_chat.clone() {
+                    self.backend.send(Command::PickLocalGif { chat });
+                }
+            }
+            Action::SendLocalGif { chat, path } => {
+                if self.open_chat.as_deref() == Some(chat.as_str()) {
+                    let quoting = self.reply_to.take();
+                    if self.queue_provisional_local_gif(
+                        chat,
+                        path,
+                        None,
+                        Vec::new(),
+                        quoting.clone(),
+                    ) {
                         self.picker = None;
                         self.follow_outgoing();
                     } else {
@@ -33719,5 +33920,251 @@ mod optimistic_motion_tests {
             active_motion_entries,
             elapsed_ms,
         );
+    }
+
+    #[test]
+    fn local_gif_picker_works_without_giphy_key_and_opens_file_dialog() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        app.settings.giphy_key.clear();
+        let chat: ChatId = "peer@s.whatsapp.net".into();
+        app.chats.push(Chat::new(chat.clone(), "Peer".into()));
+        app.open_chat = Some(chat.clone());
+        app.picker = Some(PickerTab::Gifs);
+        app.picker_anchor = Some(egui::Rect::from_min_size(
+            egui::pos2(500.0, 560.0),
+            egui::vec2(28.0, 28.0),
+        ));
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        let mut labels = Vec::new();
+        for t in [0.0, 0.2] {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(t),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(720.0, 620.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::ui::picker::show(&mut app, ui.ctx());
+                },
+            );
+            out.textures_delta.clear();
+            if let Some(u) = out.platform_output.accesskit_update {
+                labels.extend(
+                    u.nodes
+                        .iter()
+                        .filter_map(|(_, n)| n.label().map(str::to_owned)),
+                );
+            }
+        }
+        assert!(
+            labels.iter().any(|l| l == "Open local GIF"),
+            "Open local GIF must be rendered without a GIPHY key: {labels:?}"
+        );
+
+        app.apply(Action::PickLocalGif, &ctx);
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::PickLocalGif { chat: c }) if c == chat
+        ));
+    }
+
+    #[test]
+    fn local_gif_entry_points_picker_drag_drop_clipboard_and_document_fallback() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let chat: ChatId = "peer@s.whatsapp.net".into();
+        app.chats.push(Chat::new(chat.clone(), "Peer".into()));
+        app.open_chat = Some(chat.clone());
+
+        // 1) Picker local GIF event triggers immediate provisional bubble + Command::SendLocalGif.
+        let picked_path = PathBuf::from("/tmp/picked.gif");
+        app.apply_backend_event(
+            Event::LocalGifPicked {
+                chat: chat.clone(),
+                path: picked_path.clone(),
+            },
+            true,
+        );
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::SendLocalGif {
+                chat: c,
+                path,
+                pending_id: Some(_),
+                attempt: 1,
+                ..
+            }) if c == chat && path == picked_path
+        ));
+
+        // 2) Drag-and-drop & clipboard paste stage Pending::File -> solo local GIF uses SendLocalGif with caption.
+        let dropped_path = PathBuf::from("/tmp/dropped.gif");
+        app.apply(Action::SendFiles(vec![dropped_path.clone()]), &ctx);
+        assert!(matches!(&app.pending[0].item, Pending::File(p) if p == &dropped_path));
+        // Must never open static JPEG cropper for local GIFs.
+        let staged_id = app.pending[0].id;
+        app.apply(Action::EditPicture(staged_id), &ctx);
+        assert!(commands.try_recv().is_err());
+
+        let acc = app.account().id.clone();
+        app.send_pending(acc.clone(), chat.clone(), "Check this".into(), Vec::new());
+        let cmds: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            Command::SendLocalGif {
+                path,
+                caption: Some(cap),
+                pending_id: Some(_),
+                attempt: 1,
+                ..
+            } if *path == dropped_path && cap == "Check this"
+        )));
+
+        // 3) Clipboard file paste routes identically.
+        let pasted_path = PathBuf::from("/tmp/pasted.gif");
+        app.stage_clipboard(&ctx, ClipboardPaste::Files(vec![pasted_path.clone()]));
+        app.send_pending(acc.clone(), chat.clone(), String::new(), Vec::new());
+        let cmds: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            Command::SendLocalGif {
+                path,
+                caption: None,
+                pending_id: Some(_),
+                ..
+            } if *path == pasted_path
+        )));
+
+        // 4) "Send as document" preserves raw .gif via Command::SendFiles { documents: true }.
+        let doc_gif = PathBuf::from("/tmp/original.gif");
+        app.apply_backend_event(
+            Event::Picked {
+                chat: chat.clone(),
+                paths: vec![doc_gif.clone()],
+                documents: true,
+            },
+            true,
+        );
+        app.send_pending(acc, chat.clone(), String::new(), Vec::new());
+        let cmds: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            Command::SendFiles {
+                documents: true,
+                paths,
+                ..
+            } if paths.as_slice() == [doc_gif.as_path()]
+        )));
+    }
+
+    #[test]
+    fn local_gif_provisional_lifecycle_admission_retry_cancel_and_minimize() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let chat: ChatId = "peer@s.whatsapp.net".into();
+        app.chats.push(Chat::new(chat.clone(), "Peer".into()));
+        app.open_chat = Some(chat.clone());
+
+        let path = PathBuf::from("/tmp/anim.gif");
+        assert!(app.queue_provisional_local_gif(
+            chat.clone(),
+            path.clone(),
+            Some("hi".into()),
+            Vec::new(),
+            None,
+        ));
+        let (pending_id, first_attempt) = match commands.try_recv().unwrap() {
+            Command::SendLocalGif {
+                pending_id: Some(pid),
+                attempt,
+                ..
+            } => (pid, attempt),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(first_attempt, 1);
+
+        // Fail and retry: preserves caption & increments attempt.
+        app.apply_backend_event(
+            Event::ProvisionalFailed {
+                chat: chat.clone(),
+                pending_id: pending_id.clone(),
+                attempt: 1,
+                error: "GIF conversion error".into(),
+            },
+            true,
+        );
+        app.apply(
+            Action::RetryProvisional {
+                chat: chat.clone(),
+                pending_id: pending_id.clone(),
+            },
+            &ctx,
+        );
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::SendLocalGif {
+                pending_id: Some(pid),
+                attempt: 2,
+                caption: Some(cap),
+                ..
+            }) if pid == pending_id && cap == "hi"
+        ));
+
+        // Dismiss while Preparing sends CancelProvisional cleanly and removes bubble.
+        app.apply(
+            Action::DismissProvisional {
+                chat: chat.clone(),
+                pending_id: pending_id.clone(),
+            },
+            &ctx,
+        );
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::CancelProvisional {
+                pending_id: pid,
+                attempt: 2,
+            }) if pid == pending_id
+        ));
+        assert!(!app.is_provisional(&pending_id));
+
+        // Solo staged local GIF backpressure preserves staged draft when inflight budget is full.
+        for i in 0..crate::account::MAX_INFLIGHT_PROVISIONAL_SENDS {
+            assert!(app.queue_provisional_local_gif(
+                chat.clone(),
+                PathBuf::from(format!("/tmp/g-{i}.gif")),
+                None,
+                Vec::new(),
+                None,
+            ));
+        }
+        let _ = std::iter::from_fn(|| commands.try_recv().ok()).count();
+        app.stage(Pending::File(PathBuf::from("/tmp/blocked-by-cap.gif")));
+        let acc = app.account().id.clone();
+        app.send_pending(acc, chat.clone(), "keep draft".into(), Vec::new());
+        assert_eq!(app.pending.len(), 1);
+        assert_eq!(app.composer, "keep draft");
+        assert!(
+            !std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|c| matches!(c, Command::SendLocalGif { .. } | Command::SendFiles { .. }))
+        );
+
+        // Minimizing window suspends any queued animations immediately.
+        app.motion.borrow_mut().suspend_all();
+        assert_eq!(app.motion.borrow().active_entrance_count(), 0);
+        assert_eq!(app.motion.borrow().active_autoplay_count(), 0);
     }
 }

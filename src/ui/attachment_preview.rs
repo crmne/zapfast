@@ -36,11 +36,13 @@ fn file_name(item: &Pending) -> String {
     }
 }
 
-/// Only photos sent as photos may enter the cropper.
+/// Only static photos sent as photos may enter the cropper (GIFs animate inline).
 fn editable(item: &Pending) -> bool {
     match item {
         Pending::Picture { .. } => true,
-        Pending::File(path) => Pending::is_picture_file(path),
+        Pending::File(path) => {
+            Pending::is_picture_file(path) && !crate::backend::local_gif::is_gif_path(path)
+        }
         Pending::Document(_) => false,
     }
 }

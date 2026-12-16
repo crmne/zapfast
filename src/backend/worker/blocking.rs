@@ -208,6 +208,13 @@ impl Worker {
                 pending_id,
                 attempt,
                 ..
+            }
+            | Command::SendLocalGif {
+                chat,
+                quoting,
+                pending_id,
+                attempt,
+                ..
             } => {
                 provisional = pending_id.map(|id| (chat.clone(), id, attempt));
                 (chat, quoting, Unsent::Gif)

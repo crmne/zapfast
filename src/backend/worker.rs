@@ -1483,6 +1483,7 @@ pub async fn run(
         early: Default::default(),
         link_watch: Default::default(),
         forward_queue: None,
+        local_gif_cancellations: HashMap::new(),
     };
     worker.load_state();
     worker.backfill();
@@ -1959,6 +1960,8 @@ struct Worker {
     early: early_events::EarlyEvents,
     /// Notices a link that stays open after a sleep but carries nothing.
     link_watch: link_watch::LinkWatch,
+    /// Cancels in-flight local GIF conversions on dismiss, chat deletion, or shutdown.
+    local_gif_cancellations: HashMap<(String, u64), Arc<std::sync::atomic::AtomicBool>>,
     /// Serial background phone-history prefetch.
     prefetch: prefetch::State,
     chat_export: chat_export::State,
@@ -2147,6 +2150,14 @@ struct Worker {
     call_devices: crate::calls::DeviceList,
     /// The microphone, speaker and camera picked in Settings, which every call starts on.
     preferred_devices: crate::settings::DevicePreferences,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        for flag in self.local_gif_cancellations.values() {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
 }
 
 /// A queued forward: where it goes, the protobuf, and its disappearing timer.
@@ -8172,6 +8183,7 @@ impl Worker {
             | Command::SendImage { chat, .. }
             | Command::SendSticker { chat, .. }
             | Command::SendGif { chat, .. }
+            | Command::SendLocalGif { chat, .. }
             | Command::SendLocation { chat, .. }
             | Command::CreatePoll { chat, .. } => Some(chat),
             // A batch goes to every recipient or to none of them.
@@ -8693,7 +8705,12 @@ impl Worker {
                 turn,
                 pending_id,
                 attempt,
-            } => self.outbound(chat, *row, raw, turn, pending_id, attempt),
+            } => {
+                if let Some(pid) = &pending_id {
+                    self.local_gif_cancellations.remove(&(pid.clone(), attempt));
+                }
+                self.outbound(chat, *row, raw, turn, pending_id, attempt);
+            }
             Command::ProvisionalStage {
                 chat,
                 pending_id,
@@ -8710,12 +8727,24 @@ impl Worker {
                 pending_id,
                 attempt,
                 error,
-            } => self.emit(Event::ProvisionalFailed {
-                chat,
+            } => {
+                self.local_gif_cancellations
+                    .remove(&(pending_id.clone(), attempt));
+                self.emit(Event::ProvisionalFailed {
+                    chat,
+                    pending_id,
+                    attempt,
+                    error,
+                });
+            }
+            Command::CancelProvisional {
                 pending_id,
                 attempt,
-                error,
-            }),
+            } => {
+                if let Some(flag) = self.local_gif_cancellations.remove(&(pending_id, attempt)) {
+                    flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
             Command::SendSticker {
                 chat,
                 path,
@@ -9525,6 +9554,31 @@ impl Worker {
                 pending_id,
                 attempt,
             } => self.send_gif(chat, gif, quoting, pending_id, attempt),
+            Command::PickLocalGif { chat } => {
+                let commands = self.commands.clone();
+                let locale = self.locale;
+                tokio::task::spawn_blocking(move || {
+                    let result = Ok(rfd::FileDialog::new()
+                        .set_title(crate::i18n::gettext(locale, "Open local GIF"))
+                        .add_filter(crate::i18n::gettext(locale, "GIF animations"), &["gif"])
+                        .pick_file());
+                    let _ = commands.send(Command::LocalGifPicked { chat, result });
+                });
+            }
+            Command::LocalGifPicked { chat, result } => match result {
+                Ok(Some(path)) => self.emit(Event::LocalGifPicked { chat, path }),
+                Ok(None) => {}
+                Err(error) => self.emit(Event::Error(error)),
+            },
+            Command::SendLocalGif {
+                chat,
+                path,
+                caption,
+                mentions,
+                quoting,
+                pending_id,
+                attempt,
+            } => self.send_local_gif(chat, path, caption, mentions, quoting, pending_id, attempt),
             Command::SearchGifs {
                 query,
                 key,
@@ -13239,6 +13293,7 @@ impl Worker {
                             file_name.as_deref(),
                             false,
                             Some(&uploading),
+                            Some((&dir, locale)),
                         )
                         .await?
                     };
@@ -13357,6 +13412,7 @@ impl Worker {
                     None,
                     false,
                     Some(&uploading),
+                    None,
                 )
                 .await?;
                 if view_once {
@@ -13664,7 +13720,7 @@ impl Worker {
                     });
                 }
                 let mut prepared =
-                    prepare_media(&client, bytes, "video/mp4", None, true, None).await?;
+                    prepare_media(&client, bytes, "video/mp4", None, true, None, None).await?;
                 if let Content::Video { media, .. } = &mut prepared.content {
                     media.width = Some(gif.width);
                     media.height = Some(gif.height);
@@ -13690,6 +13746,112 @@ impl Worker {
                 Err(error) => {
                     let message = crate::i18n::gettext(locale, "Could not send the GIF: {error}")
                         .replace("{error}", &failure_text(locale, &error.to_string()));
+                    if let Some(pending_id) = pending_id {
+                        let _ = commands.send(Command::ProvisionalFailed {
+                            chat,
+                            pending_id,
+                            attempt,
+                            error: message,
+                        });
+                    } else {
+                        let _ = commands.send(Command::Sent {
+                            chat,
+                            id: String::new(),
+                            error: Some(message),
+                        });
+                    }
+                }
+            }
+        });
+    }
+
+    /// Converts and dispatches a local `.gif` file asynchronously into an
+    /// inline looping MP4 (`gif_playback: true`), participating in provisional
+    /// reconciliation, cancellation, and admission limits.
+    #[allow(clippy::too_many_arguments)]
+    fn send_local_gif(
+        &mut self,
+        chat: ChatId,
+        path: PathBuf,
+        caption: Option<String>,
+        mentions: Vec<String>,
+        quoting: Option<crate::model::ReplyTarget>,
+        pending_id: Option<String>,
+        attempt: u64,
+    ) {
+        let quote = match self.quote_target(&chat, quoting.as_ref()) {
+            Ok(quote) => quote,
+            Err(reason) => {
+                if let Some(pending_id) = pending_id {
+                    self.emit(Event::ProvisionalFailed {
+                        chat: chat.clone(),
+                        pending_id,
+                        attempt,
+                        error: refusal_error_text(self.locale, reason),
+                    });
+                } else {
+                    self.refuse(chat, quoting, Unsent::Gif, reason);
+                }
+                return;
+            }
+        };
+        let Some(client) = self.connected_client() else {
+            if let Some(pending_id) = pending_id {
+                self.emit(Event::ProvisionalFailed {
+                    chat: chat.clone(),
+                    pending_id,
+                    attempt,
+                    error: refusal_error_text(self.locale, Refusal::Offline),
+                });
+            } else {
+                self.refuse(chat, quoting, Unsent::Gif, Refusal::Offline);
+            }
+            return;
+        };
+        let commands = self.commands.clone();
+        let dir = self.dirs.media_cache_dir();
+        let me = self.me();
+        let locale = self.locale;
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        if let Some(pid) = &pending_id {
+            self.local_gif_cancellations
+                .insert((pid.clone(), attempt), Arc::clone(&cancel));
+        }
+
+        tokio::spawn(async move {
+            let outcome = async {
+                let converted = super::local_gif::convert_file_to_mp4(&path, &dir, cancel)
+                    .await
+                    .map_err(|error| local_gif_error_text(locale, &error))?;
+                if let Some(pid) = &pending_id {
+                    let _ = commands.send(Command::ProvisionalStage {
+                        chat: chat.clone(),
+                        pending_id: pid.clone(),
+                        attempt,
+                        stage: crate::model::ProvisionalStage::Uploading,
+                    });
+                }
+                let prepared = prepare_converted_gif(&client, converted, None).await?;
+                quoted_outbound(
+                    &client, &chat, &me, &dir, prepared, caption, mentions, quote,
+                )
+                .await
+            }
+            .await;
+            match outcome {
+                Ok((row, raw)) => {
+                    let _ = commands.send(Command::Outbound {
+                        chat,
+                        row: Box::new(row),
+                        raw,
+                        turn: None,
+                        pending_id,
+                        attempt,
+                    });
+                }
+                Err(error) => {
+                    let message = crate::i18n::gettext(locale, "Could not send the GIF: {error}")
+                        .replace("{error}", &failure_text(locale, &error));
                     if let Some(pending_id) = pending_id {
                         let _ = commands.send(Command::ProvisionalFailed {
                             chat,
@@ -15551,6 +15713,92 @@ fn whatsapp_video_mime(mime: &str) -> bool {
     mime == "video/mp4"
 }
 
+async fn prepare_converted_gif(
+    client: &Client,
+    converted: super::local_gif::ConvertedGif,
+    uploading: Option<&Uploading>,
+) -> Result<Prepared, String> {
+    let size = converted.mp4_bytes.len() as u64;
+    let mime_owned = "video/mp4".to_owned();
+    let thumbnail = converted.poster_jpeg;
+    let width = converted.width;
+    let height = converted.height;
+    let seconds = converted.duration_seconds;
+    let bytes = converted.mp4_bytes;
+    let upload = upload_media(client, bytes.clone(), MediaType::Video, uploading).await?;
+    let mut message = video_message(upload, {
+        let mut options = VideoOptions::default()
+            .with_mimetype(mime_owned.clone())
+            .with_gif_playback(true);
+        options.jpeg_thumbnail = thumbnail.clone();
+        options.duration_seconds = Some(seconds);
+        options
+    });
+    if let Some(video) = message.video_message.as_option_mut() {
+        video.width = Some(width);
+        video.height = Some(height);
+    }
+    Ok(Prepared {
+        message,
+        content: Content::Video {
+            caption: None,
+            media: media(Some(&mime_owned), Some(size), Some(width), Some(height)),
+            seconds: Some(seconds),
+            gif: true,
+            note: false,
+        },
+        thumbnail,
+        bytes,
+        mime: mime_owned,
+        file_name: None,
+    })
+}
+
+fn local_gif_error_text(
+    locale: crate::i18n::Locale,
+    error: &super::local_gif::LocalGifError,
+) -> String {
+    match error {
+        super::local_gif::LocalGifError::NotGif => {
+            crate::i18n::gettext(locale, "File is not a valid GIF image.").into_owned()
+        }
+        super::local_gif::LocalGifError::FileTooLarge => crate::i18n::gettext(
+            locale,
+            "GIF exceeds the 16 MiB inline limit; send it as a document instead.",
+        )
+        .into_owned(),
+        super::local_gif::LocalGifError::DimensionsTooLarge => crate::i18n::gettext(
+            locale,
+            "GIF dimensions are too large; send it as a document instead.",
+        )
+        .into_owned(),
+        super::local_gif::LocalGifError::TooManyFrames => crate::i18n::gettext(
+            locale,
+            "GIF has too many frames; send it as a document instead.",
+        )
+        .into_owned(),
+        super::local_gif::LocalGifError::DurationTooLong => crate::i18n::gettext(
+            locale,
+            "GIF is longer than 30 seconds; send it as a document instead.",
+        )
+        .into_owned(),
+        super::local_gif::LocalGifError::OutputTooLarge => crate::i18n::gettext(
+            locale,
+            "Converted GIF exceeds the 16 MiB upload limit; send it as a document instead.",
+        )
+        .into_owned(),
+        super::local_gif::LocalGifError::Cancelled => {
+            crate::i18n::gettext(locale, "GIF conversion was cancelled.").into_owned()
+        }
+        super::local_gif::LocalGifError::TimedOut => {
+            crate::i18n::gettext(locale, "GIF conversion timed out.").into_owned()
+        }
+        super::local_gif::LocalGifError::Io(detail)
+        | super::local_gif::LocalGifError::Decode(detail)
+        | super::local_gif::LocalGifError::Encode(detail) => detail.clone(),
+    }
+}
+
 /// Uploads a file and builds its message. Images are encoded as JPEG.
 async fn prepare_media(
     client: &Client,
@@ -15559,6 +15807,7 @@ async fn prepare_media(
     file_name: Option<&str>,
     gif: bool,
     uploading: Option<&Uploading>,
+    gif_context: Option<(&Path, crate::i18n::Locale)>,
 ) -> Result<Prepared, String> {
     let is_picture = matches!(
         mime,
@@ -15608,6 +15857,21 @@ async fn prepare_media(
     }
     let size = bytes.len() as u64;
     let mime_owned = mime.to_owned();
+    if !whatsapp_video_mime(mime) && (mime == "image/gif" || super::local_gif::is_gif_magic(&bytes))
+    {
+        let (temp_dir, locale) = gif_context
+            .map(|(dir, loc)| (dir.to_path_buf(), loc))
+            .unwrap_or_else(|| (std::env::temp_dir(), crate::i18n::Locale::default()));
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let deadline = Instant::now() + super::local_gif::CONVERSION_TIMEOUT;
+        let converted = tokio::task::spawn_blocking(move || {
+            super::local_gif::convert_bytes_to_mp4(&bytes, &temp_dir, &cancel, Some(deadline))
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| local_gif_error_text(locale, &error))?;
+        return prepare_converted_gif(client, converted, uploading).await;
+    }
     if whatsapp_video_mime(mime) {
         // The picture, size, and length phones show before downloading it.
         // Reading a second of frames takes a moment, so off the runtime.
@@ -23178,6 +23442,7 @@ mod receipt_tests {
             early: Default::default(),
             link_watch: Default::default(),
             forward_queue: None,
+            local_gif_cancellations: HashMap::new(),
         };
         worker.archive.set_meta("me_pn", ME).unwrap();
         (worker, events_rx, inbox, wa_events)
@@ -27790,6 +28055,91 @@ mod receipt_tests {
             reopened.message(PEER, "rolled-back-1").unwrap().is_none(),
             "uncommitted batch must roll back cleanly on reopen"
         );
+    }
+
+    #[test]
+    fn send_local_gif_offline_fails_without_archive_write_and_document_keeps_gif() {
+        let (mut worker, events, _, _) = worker();
+        let chat: ChatId = PEER.into();
+        let dir = tempfile::tempdir().unwrap();
+        let gif_path = dir.path().join("clip.gif");
+        std::fs::write(&gif_path, b"GIF89a\x10\x00\x10\x00\x00\x00\x00").unwrap();
+
+        worker.send_local_gif(
+            chat.clone(),
+            gif_path.clone(),
+            Some("caption".into()),
+            Vec::new(),
+            None,
+            Some("local-pending-gif-1".into()),
+            1,
+        );
+        let emitted: Vec<_> = events.try_iter().collect();
+        assert!(emitted.iter().any(|e| matches!(
+            e,
+            Event::ProvisionalFailed {
+                pending_id,
+                attempt: 1,
+                ..
+            } if pending_id == "local-pending-gif-1"
+        )));
+        assert!(worker.archive.messages(&chat, None, 50).unwrap().is_empty());
+
+        // Converted inline GIF sets VideoMessage { gif_playback: true, mimetype: "video/mp4" }
+        // whereas "Send as document" stays Content::Document { mime: "image/gif" }.
+        let mut gif_vid = wa::message::VideoMessage::default();
+        gif_vid.mimetype = Some("video/mp4".into());
+        gif_vid.gif_playback = Some(true);
+        gif_vid.width = Some(160);
+        gif_vid.height = Some(120);
+        gif_vid.seconds = Some(1);
+        let mut gif_proto = wa::Message::default();
+        gif_proto.video_message = MessageField::some(gif_vid);
+        assert!(matches!(
+            classify(&gif_proto),
+            Some(Content::Video {
+                gif: true,
+                note: false,
+                seconds: Some(1),
+                ..
+            })
+        ));
+
+        let mut doc = wa::message::DocumentMessage::default();
+        doc.mimetype = Some("image/gif".into());
+        doc.file_name = Some("clip.gif".into());
+        let mut doc_proto = wa::Message::default();
+        doc_proto.document_message = MessageField::some(doc);
+        assert!(matches!(
+            classify(&doc_proto),
+            Some(Content::Document { file_name, .. }) if file_name == "clip.gif"
+        ));
+    }
+
+    #[tokio::test]
+    async fn local_gif_cancellation_and_worker_drop_abort_in_flight_flags() {
+        let flag1 = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag2 = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        {
+            let (mut worker, _, _, _) = worker();
+            worker
+                .local_gif_cancellations
+                .insert(("local-pending-1".into(), 1), Arc::clone(&flag1));
+            worker
+                .local_gif_cancellations
+                .insert(("local-pending-2".into(), 1), Arc::clone(&flag2));
+
+            worker
+                .handle_command(Command::CancelProvisional {
+                    pending_id: "local-pending-1".into(),
+                    attempt: 1,
+                })
+                .await;
+            assert!(flag1.load(std::sync::atomic::Ordering::Relaxed));
+            assert!(!flag2.load(std::sync::atomic::Ordering::Relaxed));
+        }
+        // Dropping Worker sets remaining active conversion cancellation flags.
+        assert!(flag2.load(std::sync::atomic::Ordering::Relaxed));
     }
 
     /// A forced lookup waiting for the connection asks WhatsApp when the

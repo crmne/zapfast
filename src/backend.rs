@@ -15,6 +15,7 @@ use crate::model::{
 };
 use crate::paths::AccountDirs;
 
+pub(crate) mod local_gif;
 pub(crate) mod picture_edit;
 
 // Re-exported so the picker can detect pasted Signal pack links.
@@ -1028,6 +1029,30 @@ pub enum Command {
         /// Monotonic per-send attempt generation for stale-event filtering.
         attempt: u64,
     },
+    /// Opens a file dialog to choose a local `.gif` file.
+    PickLocalGif {
+        chat: ChatId,
+    },
+    /// Internal file dialog result for [`Command::PickLocalGif`].
+    LocalGifPicked {
+        chat: ChatId,
+        result: Result<Option<PathBuf>, String>,
+    },
+    /// Converts a local `.gif` to WhatsApp-compatible MP4 and sends it inline.
+    SendLocalGif {
+        chat: ChatId,
+        path: PathBuf,
+        caption: Option<String>,
+        mentions: Vec<String>,
+        quoting: Option<crate::model::ReplyTarget>,
+        pending_id: Option<String>,
+        attempt: u64,
+    },
+    /// Requests cancellation of an in-flight provisional preparation task.
+    CancelProvisional {
+        pending_id: String,
+        attempt: u64,
+    },
     /// Searches GIPHY or lists trending results for an empty query.
     SearchGifs {
         query: String,
@@ -1581,6 +1606,11 @@ pub enum Event {
     ChatCleared {
         chat: ChatId,
         through: i64,
+    },
+    /// Hands a picked local GIF path back to the UI for provisional queuing.
+    LocalGifPicked {
+        chat: ChatId,
+        path: PathBuf,
     },
     /// GIF search results or failure.
     Gifs {

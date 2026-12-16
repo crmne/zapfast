@@ -1156,11 +1156,38 @@ mod emoji_tests {
 // --- GIFs ---------------------------------------------------------------
 
 fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
+    let preparing_local = app.open_chat.as_ref().is_some_and(|open| {
+        app.account().provisional_sends.values().any(|pending| {
+            &pending.chat == open
+                && matches!(
+                    pending.payload,
+                    crate::model::ProvisionalPayload::LocalGif { .. }
+                )
+                && !matches!(pending.stage, crate::model::ProvisionalStage::Failed(_))
+        })
+    });
+    ui.horizontal(|ui| {
+        let open_label = gettext(app.locale, "Open local GIF");
+        if theme::soft_button(ui, palette, Some(Icon::Gif), &open_label, false).clicked() {
+            app.actions.push(Action::PickLocalGif);
+        }
+        if preparing_local {
+            ui.add_space(6.0);
+            theme::spinner(ui, 14.0, palette.accent);
+            theme::text(
+                ui,
+                gettext(app.locale, "Preparing GIF…"),
+                theme::regular(12.5),
+                palette.secondary,
+            );
+        }
+    });
+    ui.add_space(4.0);
     // Ask for a key when none is set or GIPHY rejects the configured one.
     let has_key = app.settings.effective_giphy_key().is_some();
     let bad_key = has_key && app.gif_error.as_ref().is_some_and(|error| error.bad_key);
     if !has_key || bad_key {
-        ui.add_space(8.0);
+        ui.add_space(4.0);
         if let Some(error) = app.gif_error.as_ref().filter(|_| bad_key) {
             theme::paragraph(ui, &error.message, theme::regular(13.0), palette.danger);
             ui.add_space(6.0);
@@ -1168,9 +1195,9 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         theme::paragraph(
             ui,
             if bad_key {
-                "This GIPHY API key was rejected. Create a free key at developers.giphy.com and paste it here. It is saved in your settings."
+                "This GIPHY API key was rejected. Create a free key at developers.giphy.com and paste it here. It is saved in your settings. Local GIF files can still be sent without a GIPHY key."
             } else {
-                "GIF search needs a GIPHY API key. Create a free key at developers.giphy.com and paste it here. It is saved in your settings."
+                "GIF search needs a GIPHY API key. Create a free key at developers.giphy.com and paste it here. It is saved in your settings. Local GIF files can still be sent without a GIPHY key."
             },
             theme::regular(13.0),
             palette.text,
