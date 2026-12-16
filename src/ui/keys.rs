@@ -70,6 +70,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let editing_text = ctx.text_edit_focused();
+    let vim = app.settings.vim_navigation;
     let find = find_action(app);
     let archive = archive_action(app);
     let next_account = next_account_action(app);
@@ -196,7 +197,6 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             }
         }
     });
-    drop_shortcut_text(ctx);
     // Escape cancels the topmost state. Menus handle Escape themselves.
     let menu_open = egui::Popup::is_any_open(ctx);
     let search_focused = ctx.memory(|memory| memory.has_focus(egui::Id::unique("chat-search")));
@@ -237,7 +237,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         && let Some(chat) = app.open_chat.clone()
         && ctx.memory(|memory| memory.has_focus(crate::ui::conversation::messages_list_id(&chat)))
         && let Some(step) =
-            crate::ui::list_nav::take_step(ctx, || app.message_page_rows(ctx, &chat))
+            crate::ui::list_nav::take_step(ctx, vim, || app.message_page_rows(ctx, &chat))
     {
         actions.push(Action::MessageCursor(step));
     }
@@ -274,17 +274,25 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         && !menu_open
     {
         ctx.input_mut(|input| {
-            if take_plain(input, Key::PageUp) {
+            if take_plain(input, Key::PageUp)
+                || (vim && jump_allowed && take_control(input, Key::U))
+            {
                 actions.push(Action::ScrollPage(Scroll::PageUp));
             }
-            if take_plain(input, Key::PageDown) {
+            if take_plain(input, Key::PageDown)
+                || (vim && jump_allowed && take_control(input, Key::D))
+            {
                 actions.push(Action::ScrollPage(Scroll::PageDown));
             }
             if jump_allowed {
-                if take_plain(input, Key::Home) {
+                if take_plain(input, Key::Home)
+                    || (vim && take_exact(input, Modifiers::ALT, Key::G))
+                {
                     actions.push(Action::ScrollPage(Scroll::Top));
                 }
-                if take_plain(input, Key::End) {
+                if take_plain(input, Key::End)
+                    || (vim && take_exact(input, Modifiers::ALT | Modifiers::SHIFT, Key::G))
+                {
                     actions.push(Action::ScrollPage(Scroll::Bottom));
                 }
             }
@@ -413,13 +421,14 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         let mut pressed = |modifiers: Modifiers, keys: &[Key]| {
             keys.iter().any(|key| input.consume_key(modifiers, *key))
         };
-        if pressed(Modifiers::ALT, &[Key::ArrowDown])
-            || pressed(brackets, &[Key::CloseBracket, Key::CloseCurlyBracket])
-        {
+        let next = pressed(Modifiers::ALT, &[Key::ArrowDown])
+            || pressed(brackets, &[Key::CloseBracket, Key::CloseCurlyBracket]);
+        let prev = !next
+            && (pressed(Modifiers::ALT, &[Key::ArrowUp])
+                || pressed(brackets, &[Key::OpenBracket, Key::OpenCurlyBracket]));
+        if next || (vim && take_exact(input, Modifiers::ALT | Modifiers::SHIFT, Key::J)) {
             1
-        } else if pressed(Modifiers::ALT, &[Key::ArrowUp])
-            || pressed(brackets, &[Key::OpenBracket, Key::OpenCurlyBracket])
-        {
+        } else if prev || (vim && take_exact(input, Modifiers::ALT | Modifiers::SHIFT, Key::K)) {
             -1
         } else {
             0
@@ -496,10 +505,16 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         && !app.show_update
         && app.recording.is_none()
         && !menu_open
-        && ctx.input_mut(|input| take_plain(input, Key::ArrowUp));
+        && ctx.input_mut(|input| {
+            take_plain(input, Key::ArrowUp) || (vim && take_exact(input, Modifiers::ALT, Key::K))
+        });
     if let Some(id) = edit_previous.then(|| app.previous_own_editable()).flatten() {
         actions.push(Action::Edit(id));
     }
+    if vim {
+        translate_vim_keys(ctx, editing_text);
+    }
+    drop_shortcut_text(ctx);
     app.actions.extend(actions);
 }
 
@@ -770,6 +785,30 @@ fn take_plain_once(input: &mut egui::InputState, key: Key) -> bool {
     taken.unwrap_or(false)
 }
 
+/// Removes this frame's first press of `key` with Control alone (Command on
+/// macOS and extra Alt/Shift are excluded), if any, and reports whether one
+/// was found.
+pub(crate) fn take_control(input: &mut egui::InputState, key: Key) -> bool {
+    let mut taken = false;
+    input.events.retain(|event| {
+        if taken {
+            return true;
+        }
+        let matches = matches!(
+            event,
+            egui::Event::Key {
+                key: found,
+                pressed: true,
+                modifiers,
+                ..
+            } if *found == key && ctrl_only(*modifiers)
+        );
+        taken |= matches;
+        !matches
+    });
+    taken
+}
+
 /// Removes this frame's first press of `key` with exactly `modifiers`, if
 /// any, and reports whether one was found.
 pub(crate) fn take_exact(input: &mut egui::InputState, modifiers: Modifiers, key: Key) -> bool {
@@ -831,7 +870,11 @@ fn preview_keys(app: &mut App, ctx: &egui::Context) {
                 ..
             } = event
             {
-                event_actions.extend(crate::image_preview::preview_action(*key, *modifiers));
+                event_actions.extend(crate::image_preview::preview_action(
+                    *key,
+                    *modifiers,
+                    app.settings.vim_navigation,
+                ));
             }
         }
         // A clip has no zoom, as its header has no zoom controls.
@@ -921,13 +964,11 @@ pub(crate) fn keyboard_or_reader(ctx: &egui::Context) -> bool {
     keyboard || screen_reader
 }
 
-/// Drops the text of a digit shortcut taken this frame: a digit with Alt,
-/// or with Control on macOS, such as Alt+2. Windows delivers Alt+2 as the
-/// key and as the text "2": with the key taken by its shortcut, the text
-/// would still reach a focused field and be typed there. Control with a
-/// digit types nothing.
+/// Drops the text of a digit or Alt shortcut taken this frame: a digit with
+/// Alt, or with Control on macOS, such as Alt+2, and any Alt+letter shortcut
+/// whose key was consumed or translated (such as Option+letter on macOS).
 fn drop_shortcut_text(ctx: &egui::Context) {
-    let held = |modifiers: &Modifiers| {
+    let digit_held = |modifiers: &Modifiers| {
         if cfg!(target_os = "macos") {
             modifiers.ctrl
         } else {
@@ -936,15 +977,26 @@ fn drop_shortcut_text(ctx: &egui::Context) {
     };
     ctx.input_mut(|input| {
         // Taken: in this frame's input, but no longer among its events.
-        let taken: Vec<&str> = input
-            .raw
-            .events
-            .iter()
-            .filter(|event| !input.events.contains(event))
-            .filter_map(|event| match event {
-                egui::Event::Key {
-                    key:
-                        key @ (Key::Num0
+        let mut taken_digits: Vec<&str> = Vec::new();
+        let mut taken_alt_text: Vec<String> = Vec::new();
+        for (index, event) in input.raw.events.iter().enumerate() {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            if input.events.contains(event) {
+                continue;
+            }
+            if digit_held(modifiers)
+                && !modifiers.shift
+                && matches!(
+                    key,
+                    Key::Num0
                         | Key::Num1
                         | Key::Num2
                         | Key::Num3
@@ -953,19 +1005,34 @@ fn drop_shortcut_text(ctx: &egui::Context) {
                         | Key::Num6
                         | Key::Num7
                         | Key::Num8
-                        | Key::Num9),
-                    pressed: true,
-                    modifiers,
-                    ..
-                } if held(modifiers) => Some(key.name()),
-                _ => None,
-            })
-            .collect();
-        for digit in taken {
+                        | Key::Num9
+                )
+            {
+                taken_digits.push(key.name());
+            }
+            if modifiers.alt
+                && !modifiers.ctrl
+                && !modifiers.command
+                && !modifiers.mac_cmd
+                && let Some(egui::Event::Text(text)) = input.raw.events.get(index + 1)
+            {
+                taken_alt_text.push(text.clone());
+            }
+        }
+        for digit in taken_digits {
             if let Some(index) = input
                 .events
                 .iter()
                 .position(|event| matches!(event, egui::Event::Text(text) if text == digit))
+            {
+                input.events.remove(index);
+            }
+        }
+        for text in taken_alt_text {
+            if let Some(index) = input
+                .events
+                .iter()
+                .position(|event| matches!(event, egui::Event::Text(found) if *found == text))
             {
                 input.events.remove(index);
             }
@@ -1067,10 +1134,14 @@ fn video_keys(app: &mut App, ctx: &egui::Context) {
         if input.consume_key(Modifiers::NONE, Key::S) {
             actions.push(Action::CycleVideoSpeed);
         }
-        if input.consume_key(Modifiers::NONE, Key::ArrowLeft) {
+        if input.consume_key(Modifiers::NONE, Key::ArrowLeft)
+            || (app.settings.vim_navigation && take_exact(input, Modifiers::ALT, Key::H))
+        {
             actions.extend(jump(-5.0));
         }
-        if input.consume_key(Modifiers::NONE, Key::ArrowRight) {
+        if input.consume_key(Modifiers::NONE, Key::ArrowRight)
+            || (app.settings.vim_navigation && take_exact(input, Modifiers::ALT, Key::L))
+        {
             actions.extend(jump(5.0));
         }
     });
@@ -1138,6 +1209,94 @@ fn next_account_action(app: &App) -> Option<Action> {
     Some(Action::SwitchAccount(app.accounts[next].id.clone()))
 }
 
+/// Control held without macOS Command, Alt, or Shift.
+pub(crate) fn ctrl_only(modifiers: Modifiers) -> bool {
+    modifiers.ctrl && !modifiers.mac_cmd && !modifiers.alt && !modifiers.shift
+}
+
+/// Control and Shift held without macOS Command or Alt.
+fn ctrl_shift_only(modifiers: Modifiers) -> bool {
+    modifiers.ctrl && modifiers.shift && !modifiers.mac_cmd && !modifiers.alt
+}
+
+/// Translates remaining vim navigation and editing shortcuts into standard
+/// egui arrow, jump, selection, and deletion events for search fields,
+/// pickers, menus, and text editors.
+fn translate_vim_keys(ctx: &egui::Context, editing_text: bool) {
+    ctx.input_mut(|input| {
+        for event in &mut input.events {
+            if let egui::Event::Key {
+                key,
+                physical_key,
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+                && let Some((mapped_key, mapped_modifiers)) =
+                    translate_vim_key(*key, *physical_key, *modifiers, editing_text)
+            {
+                *key = mapped_key;
+                *physical_key = None;
+                *modifiers = mapped_modifiers;
+            }
+        }
+    });
+}
+
+fn translate_vim_key(
+    key: Key,
+    physical_key: Option<Key>,
+    modifiers: Modifiers,
+    editing_text: bool,
+) -> Option<(Key, Modifiers)> {
+    if modifiers.matches_exact(Modifiers::ALT) {
+        match key {
+            Key::H => return Some((Key::ArrowLeft, Modifiers::NONE)),
+            Key::J => return Some((Key::ArrowDown, Modifiers::NONE)),
+            Key::K => return Some((Key::ArrowUp, Modifiers::NONE)),
+            Key::L => return Some((Key::ArrowRight, Modifiers::NONE)),
+            _ => {}
+        }
+    }
+    if !editing_text {
+        return None;
+    }
+    if modifiers.matches_exact(Modifiers::ALT) {
+        return match key {
+            Key::B => Some((Key::ArrowLeft, Modifiers::CTRL)),
+            Key::W | Key::E => Some((Key::ArrowRight, Modifiers::CTRL)),
+            Key::Num0 => Some((Key::Home, Modifiers::NONE)),
+            Key::G => Some((Key::Home, Modifiers::CTRL)),
+            Key::D => Some((Key::Delete, Modifiers::CTRL)),
+            Key::X => Some((Key::Delete, Modifiers::NONE)),
+            _ => None,
+        };
+    }
+    if modifiers.matches_exact(Modifiers::ALT | Modifiers::SHIFT) {
+        return match physical_key.unwrap_or(key) {
+            Key::H => Some((Key::ArrowLeft, Modifiers::SHIFT)),
+            Key::L => Some((Key::ArrowRight, Modifiers::SHIFT)),
+            Key::B => Some((Key::ArrowLeft, Modifiers::CTRL | Modifiers::SHIFT)),
+            Key::W | Key::E => Some((Key::ArrowRight, Modifiers::CTRL | Modifiers::SHIFT)),
+            Key::Num6 => Some((Key::Home, Modifiers::NONE)),
+            Key::Num4 => Some((Key::End, Modifiers::NONE)),
+            Key::G => Some((Key::End, Modifiers::CTRL)),
+            _ => None,
+        };
+    }
+    if ctrl_shift_only(modifiers) {
+        return match key {
+            Key::J => Some((Key::ArrowDown, Modifiers::SHIFT)),
+            Key::K => Some((Key::ArrowUp, Modifiers::SHIFT)),
+            _ => None,
+        };
+    }
+    if ctrl_only(modifiers) && key == Key::D {
+        return Some((Key::Delete, Modifiers::NONE));
+    }
+    None
+}
+
 /// Control held with no other modifier: on macOS, Command+Control is
 /// Command's, which `consume_key` would also match as Control.
 fn control_alone(modifiers: Modifiers) -> bool {
@@ -1175,6 +1334,53 @@ const DELETE_FOR_EVERYONE_KEYS: &str = if cfg!(target_os = "macos") {
 } else {
     "Shift+Delete"
 };
+
+const VIM_SCROLL_KEYS: &str = if cfg!(target_os = "macos") {
+    "Control+U / Control+D"
+} else {
+    "Ctrl+U / Ctrl+D"
+};
+
+const VIM_SELECT_LINE_KEYS: &str = if cfg!(target_os = "macos") {
+    "Control+Shift+K / J"
+} else {
+    "Ctrl+Shift+K / J"
+};
+
+const VIM_DELETE_LINE_KEYS: &str = if cfg!(target_os = "macos") {
+    "Control+H / Control+U"
+} else {
+    "Ctrl+H / Ctrl+U"
+};
+
+/// Shortcuts shown in the help dialog when Vim navigation is enabled.
+pub const VIM_SHORTCUTS: &[(&str, &str)] = &[
+    ("Alt+H / J / K / L", "Move cursor or selection (vim mode)"),
+    (
+        "Alt+Shift+K / Alt+Shift+J",
+        "Previous / next chat (vim mode)",
+    ),
+    (VIM_SCROLL_KEYS, "Scroll chat or list by a page (vim mode)"),
+    ("Alt+G / Alt+Shift+G", "Top / bottom (vim mode)"),
+    ("Alt+B / Alt+W / Alt+E", "Previous / next word (vim mode)"),
+    ("Alt+0 / Alt+^ / Alt+$", "Line start / end (vim mode)"),
+    (
+        "Alt+Shift+H / Alt+Shift+L",
+        "Select left / right (vim mode)",
+    ),
+    (VIM_SELECT_LINE_KEYS, "Select up / down (vim mode)"),
+    (VIM_DELETE_LINE_KEYS, "Delete back / line start (vim mode)"),
+    ("Alt+X / Alt+D", "Delete char / word forward (vim mode)"),
+];
+
+/// Shortcuts shown in the help dialog.
+pub fn visible_shortcuts(vim: bool) -> Vec<(&'static str, &'static str)> {
+    let mut rows = SHORTCUTS.to_vec();
+    if vim {
+        rows.extend_from_slice(VIM_SHORTCUTS);
+    }
+    rows
+}
 
 /// Shortcuts shown in the help dialog.
 pub const SHORTCUTS: &[(&str, &str)] = &[
@@ -1346,6 +1552,24 @@ pub fn does(locale: crate::i18n::Locale, what: &'static str) -> std::borrow::Cow
             gettext(locale, "Close the window (ZapFast remains in the tray)")
         }
         "Quit" => gettext(locale, "Quit"),
+        "Move cursor or selection (vim mode)" => {
+            gettext(locale, "Move cursor or selection (vim mode)")
+        }
+        "Previous / next chat (vim mode)" => gettext(locale, "Previous / next chat (vim mode)"),
+        "Scroll chat or list by a page (vim mode)" => {
+            gettext(locale, "Scroll chat or list by a page (vim mode)")
+        }
+        "Top / bottom (vim mode)" => gettext(locale, "Top / bottom (vim mode)"),
+        "Previous / next word (vim mode)" => gettext(locale, "Previous / next word (vim mode)"),
+        "Line start / end (vim mode)" => gettext(locale, "Line start / end (vim mode)"),
+        "Select left / right (vim mode)" => gettext(locale, "Select left / right (vim mode)"),
+        "Select up / down (vim mode)" => gettext(locale, "Select up / down (vim mode)"),
+        "Delete back / line start (vim mode)" => {
+            gettext(locale, "Delete back / line start (vim mode)")
+        }
+        "Delete char / word forward (vim mode)" => {
+            gettext(locale, "Delete char / word forward (vim mode)")
+        }
         other => other.into(),
     }
 }
@@ -1386,7 +1610,7 @@ mod tests {
             })
             .expect("the function that says them");
         let english = crate::i18n::Locale::default();
-        for (_, what) in SHORTCUTS {
+        for (_, what) in SHORTCUTS.iter().chain(VIM_SHORTCUTS.iter()) {
             assert!(
                 said.contains(&format!("\"{what}\"")),
                 "{what:?} is not said by its own literal"
@@ -3113,5 +3337,190 @@ mod tests {
             assert!(press(&mut app, &ctx, key, Modifiers::NONE));
             assert!(app.actions.is_empty());
         }
+    }
+
+    #[test]
+    fn vim_chat_switching_and_scrolling_require_the_setting() {
+        let (_root, mut app, ids) = app_with_chats(3);
+        app.open_chat = Some(ids[1].clone());
+        let ctx = egui::Context::default();
+        let ctrl = Modifiers {
+            ctrl: true,
+            command: !cfg!(target_os = "macos"),
+            ..Modifiers::NONE
+        };
+
+        // Disabled by default: Alt+Shift+J/K, Ctrl+U/D, Alt+G/Shift+G do nothing.
+        for (key, modifiers) in [
+            (Key::J, Modifiers::ALT | Modifiers::SHIFT),
+            (Key::K, Modifiers::ALT | Modifiers::SHIFT),
+            (Key::U, ctrl),
+            (Key::D, ctrl),
+            (Key::G, Modifiers::ALT),
+            (Key::G, Modifiers::ALT | Modifiers::SHIFT),
+        ] {
+            app.actions.clear();
+            assert!(press(&mut app, &ctx, key, modifiers));
+            assert!(app.actions.is_empty());
+        }
+
+        app.settings.vim_navigation = true;
+        app.actions.clear();
+        assert!(!press(
+            &mut app,
+            &ctx,
+            Key::J,
+            Modifiers::ALT | Modifiers::SHIFT
+        ));
+        assert!(app.actions.contains(&Action::OpenChat(ids[2].clone())));
+
+        app.actions.clear();
+        assert!(!press(
+            &mut app,
+            &ctx,
+            Key::K,
+            Modifiers::ALT | Modifiers::SHIFT
+        ));
+        assert!(app.actions.contains(&Action::OpenChat(ids[0].clone())));
+
+        for (key, modifiers, expected) in [
+            (Key::U, ctrl, Action::ScrollPage(Scroll::PageUp)),
+            (Key::D, ctrl, Action::ScrollPage(Scroll::PageDown)),
+            (Key::G, Modifiers::ALT, Action::ScrollPage(Scroll::Top)),
+            (
+                Key::G,
+                Modifiers::ALT | Modifiers::SHIFT,
+                Action::ScrollPage(Scroll::Bottom),
+            ),
+        ] {
+            app.actions.clear();
+            assert!(!press(&mut app, &ctx, key, modifiers));
+            assert_eq!(app.actions, [expected], "{key:?}");
+        }
+    }
+
+    #[test]
+    fn vim_editing_and_navigation_keys_translate_and_edit_text() {
+        let (_root, mut app, ids) = app_with_chats(1);
+        app.open_chat = Some(ids[0].clone());
+        app.settings.vim_navigation = true;
+
+        // Without text focus, directional keys translate while editing keys stay untouched.
+        assert_eq!(
+            translate_vim_key(Key::H, None, Modifiers::ALT, false),
+            Some((Key::ArrowLeft, Modifiers::NONE))
+        );
+        assert_eq!(translate_vim_key(Key::W, None, Modifiers::ALT, false), None);
+        assert_eq!(
+            translate_vim_key(Key::D, None, Modifiers::CTRL, false),
+            None
+        );
+
+        // With text focus, word jumps, line edges, selection, and deletion translate.
+        assert_eq!(
+            translate_vim_key(Key::B, None, Modifiers::ALT, true),
+            Some((Key::ArrowLeft, Modifiers::CTRL))
+        );
+        assert_eq!(
+            translate_vim_key(Key::W, None, Modifiers::ALT, true),
+            Some((Key::ArrowRight, Modifiers::CTRL))
+        );
+        assert_eq!(
+            translate_vim_key(
+                Key::Num4,
+                Some(Key::Num4),
+                Modifiers::ALT | Modifiers::SHIFT,
+                true
+            ),
+            Some((Key::End, Modifiers::NONE))
+        );
+        assert_eq!(
+            translate_vim_key(
+                Key::Num6,
+                Some(Key::Num6),
+                Modifiers::ALT | Modifiers::SHIFT,
+                true
+            ),
+            Some((Key::Home, Modifiers::NONE))
+        );
+        assert_eq!(
+            translate_vim_key(Key::D, None, Modifiers::ALT, true),
+            Some((Key::Delete, Modifiers::CTRL))
+        );
+        assert_eq!(
+            translate_vim_key(Key::X, None, Modifiers::ALT, true),
+            Some((Key::Delete, Modifiers::NONE))
+        );
+
+        // End-to-end inside a focused TextEdit: move, jump word, delete, and drop Alt text.
+        let ctx = egui::Context::default();
+        let field = egui::Id::unique("vim-test-editor");
+        let mut text = "hello world".to_owned();
+        ctx.memory_mut(|memory| memory.request_focus(field));
+        let run_field = |app: &mut App, text: &mut String, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    handle(app, ui.ctx());
+                    ui.add(egui::TextEdit::singleline(text).id(field));
+                },
+            );
+            output.textures_delta.clear();
+        };
+        // Focus and place cursor at end.
+        run_field(&mut app, &mut text, vec![]);
+        // Alt+0 moves to start of line (and paired Alt text "0" is dropped).
+        run_field(
+            &mut app,
+            &mut text,
+            vec![
+                egui::Event::Key {
+                    key: Key::Num0,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::ALT,
+                },
+                egui::Event::Text("0".into()),
+            ],
+        );
+        // Alt+D deletes first word ("hello"), leaving " world" (or "world").
+        run_field(
+            &mut app,
+            &mut text,
+            vec![
+                egui::Event::Key {
+                    key: Key::D,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::ALT,
+                },
+                egui::Event::Text("∂".into()),
+            ],
+        );
+        assert!(!text.contains('0') && !text.contains('∂'), "{text:?}");
+        assert!(
+            !text.contains("hello") && text.contains("world"),
+            "{text:?}"
+        );
+
+        // Alt+X deletes the first remaining character (' ' or 'w').
+        let before_len = text.len();
+        run_field(
+            &mut app,
+            &mut text,
+            vec![egui::Event::Key {
+                key: Key::X,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::ALT,
+            }],
+        );
+        assert_eq!(text.len(), before_len - 1);
     }
 }

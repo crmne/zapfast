@@ -847,7 +847,13 @@ without leaving the composer (Command instead of Ctrl on macOS), and
 `Ctrl+1` through `Ctrl+9` to open the chat at that position in the list. Within an open
 chat, `PgUp`/`PgDn` scroll by about a page, and `Home`/`End` (or `Ctrl+End`)
 jump to the top or the newest message when the input is empty. With text in
-the input, they move the text cursor as in any editor.
+the input, they move the text cursor as in any editor. Turn on **Vim
+navigation** in **Settings > Chats** to use `Alt+H/J/K/L` (Option on macOS) for
+directional navigation and editing, `Alt+Shift+K/J` to switch chats, `Ctrl+U/D`
+(`Control+U/D` on macOS) for page scrolling, `Alt+G` / `Alt+Shift+G` for top
+and bottom, and vim word, line-edge, selection, and deletion shortcuts
+(`Alt+W/B/E/0/^/$/X/D`, `Alt+Shift+H/L`, `Ctrl+Shift+K/J`, `Ctrl+H/U`) inside
+text fields.
 
 With a mouse that has them, the **Back** and **Forward** side buttons step
 through the places you have visited, as in a browser: between chats, and

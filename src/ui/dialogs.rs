@@ -1020,8 +1020,9 @@ fn shortcuts(app: &mut App, ui: &mut egui::Ui) {
         app,
         &crate::i18n::gettext(app.locale, "Keyboard shortcuts"),
     );
+    let shortcuts = super::keys::visible_shortcuts(app.settings.vim_navigation);
     // Reserve enough width for the longest shortcut before laying out the rows.
-    let keys_width = super::keys::SHORTCUTS
+    let keys_width = shortcuts
         .iter()
         .map(|(keys, _)| {
             ui.painter()
@@ -1040,7 +1041,7 @@ fn shortcuts(app: &mut App, ui: &mut egui::Ui) {
     let width = ui.available_width();
     let columns = if width >= SHORTCUTS_WIDE { 2 } else { 1 };
     let column = (width - SHORTCUTS_GUTTER * (columns - 1) as f32) / columns as f32;
-    let per_column = super::keys::SHORTCUTS.len().div_ceil(columns);
+    let per_column = shortcuts.len().div_ceil(columns);
     let height = (ui.ctx().content_rect().height() - 190.0).max(120.0);
     egui::ScrollArea::vertical()
         .id_salt("shortcuts")
@@ -1049,7 +1050,7 @@ fn shortcuts(app: &mut App, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = SHORTCUTS_GUTTER;
-                for rows in super::keys::SHORTCUTS.chunks(per_column) {
+                for rows in shortcuts.chunks(per_column) {
                     ui.allocate_ui_with_layout(
                         vec2(column, 0.0),
                         Layout::top_down(Align::Min),

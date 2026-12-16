@@ -181,23 +181,43 @@ pub fn was_outline_only(ctx: &egui::Context, id: egui::Id) -> bool {
 }
 
 /// The keys a focused list consumes: the arrows, Home, End, PgUp and PgDn
-/// without modifiers. Returns this frame's first one as a step, and cancels
-/// the focus move egui chose for an arrow at the start of the frame. `page`
-/// gives the rows a page key moves; it is asked only when PgUp or PgDn was
-/// taken, so the frames without one do not work it out.
-pub fn take_step(ctx: &egui::Context, page: impl FnOnce() -> usize) -> Option<Step> {
+/// without modifiers, and when `vim` is enabled, Alt+J/K, Alt+G/Shift+G, and
+/// Ctrl+U/D. Returns this frame's first one as a step, and cancels the focus
+/// move egui chose for an arrow at the start of the frame. `page` gives the
+/// rows a page key moves; it is asked only when PgUp or PgDn was taken, so
+/// the frames without one do not work it out.
+pub fn take_step(ctx: &egui::Context, vim: bool, page: impl FnOnce() -> usize) -> Option<Step> {
+    use egui::{Key, Modifiers};
     let mut found = None;
     ctx.input_mut(|input| {
         for (key, step) in [
-            (egui::Key::ArrowUp, Step::Previous),
-            (egui::Key::ArrowDown, Step::Next),
-            (egui::Key::Home, Step::First),
-            (egui::Key::End, Step::Last),
-            (egui::Key::PageUp, Step::PageUp(0)),
-            (egui::Key::PageDown, Step::PageDown(0)),
+            (Key::ArrowUp, Step::Previous),
+            (Key::ArrowDown, Step::Next),
+            (Key::Home, Step::First),
+            (Key::End, Step::Last),
+            (Key::PageUp, Step::PageUp(0)),
+            (Key::PageDown, Step::PageDown(0)),
         ] {
             if found.is_none() && crate::ui::keys::take_plain(input, key) {
                 found = Some(step);
+            }
+        }
+        if found.is_none() && vim {
+            for (modifiers, key, step) in [
+                (Modifiers::ALT, Key::K, Step::Previous),
+                (Modifiers::ALT, Key::J, Step::Next),
+                (Modifiers::ALT, Key::G, Step::First),
+                (Modifiers::ALT | Modifiers::SHIFT, Key::G, Step::Last),
+            ] {
+                if found.is_none() && crate::ui::keys::take_exact(input, modifiers, key) {
+                    found = Some(step);
+                }
+            }
+            if found.is_none() && crate::ui::keys::take_control(input, Key::U) {
+                found = Some(Step::PageUp(0));
+            }
+            if found.is_none() && crate::ui::keys::take_control(input, Key::D) {
+                found = Some(Step::PageDown(0));
             }
         }
     });
@@ -295,7 +315,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    step = take_step(ui.ctx(), || {
+                    step = take_step(ui.ctx(), false, || {
                         asked += 1;
                         7
                     });
@@ -309,6 +329,51 @@ mod tests {
         assert_eq!(press(egui::Key::PageDown), (Some(Step::PageDown(7)), 1));
         assert_eq!(press(egui::Key::PageUp), (Some(Step::PageUp(7)), 1));
         assert_eq!(press(egui::Key::A), (None, 0));
+    }
+
+    #[test]
+    fn vim_keys_step_the_list_only_when_enabled() {
+        let ctx = egui::Context::default();
+        let press = |vim, key, modifiers| {
+            let mut step = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    }],
+                    ..Default::default()
+                },
+                |ui| {
+                    step = take_step(ui.ctx(), vim, || 7);
+                },
+            );
+            output.textures_delta.clear();
+            step
+        };
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: !cfg!(target_os = "macos"),
+            ..egui::Modifiers::NONE
+        };
+        for (key, modifiers, expected) in [
+            (egui::Key::K, egui::Modifiers::ALT, Step::Previous),
+            (egui::Key::J, egui::Modifiers::ALT, Step::Next),
+            (egui::Key::G, egui::Modifiers::ALT, Step::First),
+            (
+                egui::Key::G,
+                egui::Modifiers::ALT | egui::Modifiers::SHIFT,
+                Step::Last,
+            ),
+            (egui::Key::U, ctrl, Step::PageUp(7)),
+            (egui::Key::D, ctrl, Step::PageDown(7)),
+        ] {
+            assert_eq!(press(false, key, modifiers), None, "{key:?} off");
+            assert_eq!(press(true, key, modifiers), Some(expected), "{key:?} on");
+        }
     }
 
     #[test]
