@@ -224,6 +224,11 @@ pub struct Conversation {
     /// advance this — paging newer from the resident tail would
     /// skip the gap forever.
     pub gap_after: Option<crate::backend::PageKey>,
+    /// First row drawn in the last conversation frame: the anchor
+    /// background trimming uses while no frame is being drawn, so
+    /// a minimized window bounds its open chat around the same
+    /// viewport the reader left.
+    pub(crate) viewport_top: Option<String>,
     /// Whether the initial page was requested.
     pub requested: bool,
     /// Whether a phone history request is active.
@@ -4947,45 +4952,112 @@ impl App {
                 }
                 let is_open = self.open_chat.as_deref() == Some(chat.as_str());
                 let retain_all = self.retain_all_conversations;
+                let settling = is_open && self.scroll_anchor.is_some();
+                let scroll_anchor = self.scroll_anchor.clone();
                 let (was_empty, messages_empty, bare) = {
                     let conversation = self.conversations.entry(chat.clone()).or_default();
-                    // If newer pages were evicted, remember the last
-                    // contiguous resident key before this merge: a
-                    // live arrival beyond the gap must not become
-                    // the pagination cursor.
-                    let gap_key = if conversation.has_newer && conversation.gap_after.is_none() {
-                        conversation
-                            .messages
-                            .last()
-                            .map(|last| (last.timestamp, last.id.clone()))
-                    } else {
-                        None
-                    };
                     let was_empty = conversation.messages.is_empty();
                     let messages_empty = messages.is_empty();
                     if older && !messages.is_empty() {
                         conversation.phone_delivered = true;
                     }
-                    conversation.merge(messages, older);
-                    if older {
-                        conversation.loading_older = false;
-                        conversation.complete = complete;
-                    } else if was_empty {
-                        conversation.complete = complete;
-                        // A fresh newest page: nothing newer is missing.
-                        conversation.has_newer = false;
-                        conversation.gap_after = None;
+                    // Live-tail separation: while the reader is away
+                    // from the newest end (or the window is hidden on
+                    // an old viewport) and the resident window is
+                    // already full, new arrivals stay in the archive
+                    // only — merging them would grow the resident set
+                    // without bound and could drop the pages being
+                    // read. The worker persists before emitting, so
+                    // nothing is lost: `has_newer`/`gap_after` page
+                    // them back in contiguously on scroll-down.
+                    // Own sends and edits of resident messages always
+                    // merge.
+                    let skip_live_tail = !older
+                        && !was_empty
+                        && !retain_all
+                        && conversation.over_resident_limits()
+                        && {
+                            let anchor_idx = conversation
+                                .viewport_top
+                                .as_deref()
+                                .or(scroll_anchor.as_deref())
+                                .and_then(|id| {
+                                    conversation
+                                        .messages
+                                        .iter()
+                                        .position(|message| message.id == id)
+                                });
+                            let at_newest = anchor_idx.is_none_or(|index| {
+                                index
+                                    >= conversation.messages.len().saturating_sub(PAGE)
+                            });
+                            !at_newest
+                                && messages.iter().all(|message| {
+                                    !message.from_me
+                                        && conversation.message(&message.id).is_none()
+                                })
+                        };
+                    if skip_live_tail {
+                        conversation.has_newer = true;
+                        if conversation.gap_after.is_none() {
+                            conversation.gap_after = conversation
+                                .messages
+                                .last()
+                                .map(|last| (last.timestamp, last.id.clone()));
+                        }
+                    } else {
+                        // If newer pages were evicted, remember the last
+                        // contiguous resident key before this merge: a
+                        // live arrival beyond the gap must not become
+                        // the pagination cursor.
+                        let gap_key = if conversation.has_newer
+                            && conversation.gap_after.is_none()
+                        {
+                            conversation
+                                .messages
+                                .last()
+                                .map(|last| (last.timestamp, last.id.clone()))
+                        } else {
+                            None
+                        };
+                        conversation.merge(messages, older);
+                        if older {
+                            conversation.loading_older = false;
+                            conversation.complete = complete;
+                        } else if was_empty {
+                            conversation.complete = complete;
+                            // A fresh newest page: nothing newer is missing.
+                            conversation.has_newer = false;
+                            conversation.gap_after = None;
+                        }
+                        if conversation.gap_after.is_none()
+                            && let Some(key) = gap_key
+                        {
+                            conversation.gap_after = Some(key);
+                        }
                     }
-                    if conversation.gap_after.is_none()
-                        && let Some(key) = gap_key
-                    {
-                        conversation.gap_after = Some(key);
-                    }
-                    if !is_open && !retain_all {
-                        // Not on screen: bound this chat now (newest end
-                        // anchored by default). The open chat is trimmed
-                        // by the conversation view, which knows the anchor.
-                        conversation.trim_to_window(None, &std::collections::HashSet::new());
+                    if !retain_all && !settling {
+                        // Bound now, not only when drawn: a hidden or
+                        // minimized window gets no frame to trim in,
+                        // and arrivals must not accumulate unbounded.
+                        // The anchor is the last drawn viewport top
+                        // for the open chat (its scroll position is
+                        // preserved either way: trimming only drops
+                        // the end opposite the anchor's end), and the
+                        // newest end for chats off screen. A jump
+                        // still settling defers to the view's trim.
+                        let anchor = if is_open {
+                            conversation
+                                .viewport_top
+                                .clone()
+                                .or_else(|| scroll_anchor.clone())
+                        } else {
+                            None
+                        };
+                        conversation.trim_to_window(
+                            anchor.as_deref(),
+                            &std::collections::HashSet::new(),
+                        );
                     }
                     // Request phone history when sync created a chat without messages.
                     let bare = !older && complete && conversation.messages.is_empty();
@@ -5039,6 +5111,7 @@ impl App {
             } => {
                 let is_open = self.open_chat.as_deref() == Some(chat.as_str());
                 let retain_all = self.retain_all_conversations;
+                let settling = is_open && self.scroll_anchor.is_some();
                 {
                     let conversation = self.conversations.entry(chat.clone()).or_default();
                     conversation.loading_newer = false;
@@ -5050,8 +5123,16 @@ impl App {
                     // Advance the gap cursor only to this page's end,
                     // never to a live arrival beyond it.
                     conversation.gap_after = if complete { None } else { page_last };
-                    if !is_open && !retain_all {
-                        conversation.trim_to_window(None, &std::collections::HashSet::new());
+                    if !retain_all && !settling {
+                        let anchor = if is_open {
+                            conversation.viewport_top.clone()
+                        } else {
+                            None
+                        };
+                        conversation.trim_to_window(
+                            anchor.as_deref(),
+                            &std::collections::HashSet::new(),
+                        );
                     }
                 }
                 self.account_mut().touch_conversation(&chat);
@@ -24056,6 +24137,181 @@ mod tests {
             &egui::Context::default(),
         );
         assert!(app.accounts[0].conversations[&chat].loading_newer);
+    }
+
+    /// Background accumulation (Phase 13 §2/§3): with the window
+    /// hidden (no frame ever draws), live arrivals into the open
+    /// chat must not grow the resident set without bound, must not
+    /// advance the newer-page cursor past the eviction gap, and
+    /// must never drop a pending send.
+    #[test]
+    fn hidden_open_chat_arrivals_stay_bounded_and_keep_the_gap_cursor() {
+        let mut app = production_app();
+        let (backend, mut commands, _events) = crate::backend::Backend::recording_with_events();
+        app.backend = backend;
+        let chat: crate::model::ChatId = "peer@s.whatsapp.net".into();
+        app.accounts[0].open_chat = Some(chat.clone());
+        {
+            let conversation = app.accounts[0].conversations.entry(chat.clone()).or_default();
+            conversation.merge(numbered_messages("peer@s.whatsapp.net", 0..1500), false);
+            conversation.viewport_top = Some("m00000".into());
+        }
+        // A pending own send sits at the newest end.
+        let mut pending = message("peer@s.whatsapp.net", "m01500", 1_700_001_500);
+        pending.from_me = true;
+        pending.status = crate::model::Delivery::Pending;
+        app.apply_backend_event(
+            crate::backend::Event::Messages {
+                chat: chat.clone(),
+                messages: vec![pending],
+                older: false,
+                complete: false,
+            },
+            true,
+        );
+        // 600 live arrivals while hidden (no frame is ever drawn).
+        for chunk in 0..10 {
+            let start = 2000 + chunk * 60;
+            app.apply_backend_event(
+                crate::backend::Event::Messages {
+                    chat: chat.clone(),
+                    messages: numbered_messages("peer@s.whatsapp.net", start..start + 60),
+                    older: false,
+                    complete: false,
+                },
+                true,
+            );
+            let resident = app.accounts[0].conversations[&chat].messages.len();
+            assert!(resident <= 1500 + 60, "bounded while hidden: {resident}");
+        }
+        let conversation = &app.accounts[0].conversations[&chat];
+        assert!(conversation.messages.iter().any(|m| m.id == "m01500"), "pending send kept");
+        assert!(conversation.has_newer, "gap flagged");
+        let gap = conversation.gap_after.clone().expect("gap cursor kept");
+        assert_ne!(gap.1, "m02599", "cursor must not leapfrog to the live tail");
+        // FetchNewer pages from the gap, not from a live arrival.
+        app.apply(
+            crate::model::Action::FetchNewer(chat.clone()),
+            &egui::Context::default(),
+        );
+        let sent: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+        assert!(
+            sent.iter().any(|command| matches!(
+                command,
+                crate::backend::Command::LoadNewer { after: Some(after), .. } if *after == gap
+            )),
+            "LoadNewer after == gap cursor {gap:?}: {sent:?}"
+        );
+    }
+
+    /// Mid-history browsing: live arrivals beyond the resident
+    /// window stay in the archive only (no merge, gap cursor at the
+    /// resident boundary), while own sends and edits of resident
+    /// messages still merge immediately.
+    #[test]
+    fn mid_history_live_tail_stays_in_the_archive_until_scrolled_to() {
+        let mut app = production_app();
+        let chat: crate::model::ChatId = "peer@s.whatsapp.net".into();
+        app.accounts[0].open_chat = Some(chat.clone());
+        {
+            let conversation = app.accounts[0].conversations.entry(chat.clone()).or_default();
+            conversation.merge(numbered_messages("peer@s.whatsapp.net", 0..1500), false);
+            conversation.viewport_top = Some("m00750".into());
+        }
+        // Incoming page: not merged (resident already over the cap,
+        // anchor mid-conversation), but flagged as a gap.
+        app.apply_backend_event(
+            crate::backend::Event::Messages {
+                chat: chat.clone(),
+                messages: numbered_messages("peer@s.whatsapp.net", 1500..1560),
+                older: false,
+                complete: false,
+            },
+            true,
+        );
+        let conversation = &app.accounts[0].conversations[&chat];
+        assert_eq!(conversation.messages.len(), 1500, "live tail not merged");
+        assert!(conversation.has_newer);
+        assert_eq!(
+            conversation.gap_after.as_ref().map(|key| key.1.as_str()),
+            Some("m01499")
+        );
+        // An edit to a resident message merges and updates in place.
+        let mut edit = message("peer@s.whatsapp.net", "m00750", 1_700_000_750);
+        edit.content = Content::text("edited body");
+        app.apply_backend_event(
+            crate::backend::Event::Messages {
+                chat: chat.clone(),
+                messages: vec![edit],
+                older: false,
+                complete: false,
+            },
+            true,
+        );
+        let conversation = &app.accounts[0].conversations[&chat];
+        assert!(matches!(
+            &conversation.message("m00750").unwrap().content,
+            Content::Text { text, .. } if text == "edited body"
+        ));
+        // An own send merges even while mid-history.
+        let mut own = message("peer@s.whatsapp.net", "m01500", 1_700_001_500);
+        own.from_me = true;
+        own.content = Content::text("mine");
+        app.apply_backend_event(
+            crate::backend::Event::Messages {
+                chat: chat.clone(),
+                messages: vec![own],
+                older: false,
+                complete: false,
+            },
+            true,
+        );
+        let conversation = &app.accounts[0].conversations[&chat];
+        assert!(conversation.message("m01500").is_some(), "own send merged");
+    }
+
+    /// Stress (ignored, measurement): 50,000 live arrivals into a
+    /// hidden open chat. Resident count and process memory must
+    /// stay bounded regardless of arrival volume.
+    #[test]
+    #[ignore = "memory measurement, run explicitly with --ignored --nocapture"]
+    fn stress_hidden_open_chat_arrivals() {
+        let mut app = production_app();
+        let chat: crate::model::ChatId = "peer@s.whatsapp.net".into();
+        app.accounts[0].open_chat = Some(chat.clone());
+        {
+            let conversation = app.accounts[0].conversations.entry(chat.clone()).or_default();
+            conversation.merge(numbered_messages("peer@s.whatsapp.net", 0..1500), false);
+            conversation.viewport_top = Some("m00000".into());
+        }
+        let (rss0, priv0) = proc_memory_kb();
+        let started = Instant::now();
+        for chunk in 0..833 {
+            let start = 1500 + chunk * 60;
+            app.apply_backend_event(
+                crate::backend::Event::Messages {
+                    chat: chat.clone(),
+                    messages: numbered_messages("peer@s.whatsapp.net", start..start + 60),
+                    older: false,
+                    complete: false,
+                },
+                true,
+            );
+        }
+        let (rss1, priv1) = proc_memory_kb();
+        let conversation = &app.accounts[0].conversations[&chat];
+        eprintln!(
+            "STRESS-HIDDEN resident={} elapsed={:?} rss_kb {} -> {} private_dirty_kb {} -> {} gap={:?}",
+            conversation.messages.len(),
+            started.elapsed(),
+            rss0,
+            rss1,
+            priv0,
+            priv1,
+            conversation.gap_after
+        );
+        assert!(conversation.messages.len() <= MAX_RESIDENT_MESSAGES + PAGE);
+        assert!(conversation.messages.first().unwrap().id == "m00000");
     }
 
     /// Retention probe (perf audit F2), tightened by the fix: before

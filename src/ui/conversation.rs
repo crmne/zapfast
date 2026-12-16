@@ -4632,6 +4632,9 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     }
     // Where the first row drew this frame, for the frame older history lands
     // in: the row the reader was looking at is the one to hold in place.
+    // Remember the top row just drawn: background trimming (no
+    // frame runs while minimized) anchors on it.
+    conversation.viewport_top = first_row_top.as_ref().map(|(id, _)| id.clone());
     ui.ctx().data_mut(|data| match first_row_top {
         Some((id, top)) => {
             data.insert_temp(first_top_id, (id, top));
@@ -4711,7 +4714,11 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         {
             protected.insert(jump.message.clone());
         }
-        conversation.trim_to_window(cursor_id.as_deref(), &protected);
+        let trim_anchor = conversation
+            .viewport_top
+            .clone()
+            .or_else(|| cursor_id.clone());
+        conversation.trim_to_window(trim_anchor.as_deref(), &protected);
     }
     // Stuck to the bottom of a window with evicted newer pages:
     // keep refilling toward the newest message.
