@@ -545,7 +545,12 @@ fn decode_into(
     // byte copy of it, the scaled buffer and the result at once —
     // a 6000x4000 photo peaked over 500 MB transiently in the
     // Phase 14 measurement, against ~150 MB when resized first.
-    if image.width() > texture_side || image.height() > texture_side {
+    // Alpha-carrying pictures keep the old route: `fitted` resamples
+    // premultiplied, so a transparent pixel's colour cannot bleed
+    // into its neighbours. Opaque pictures (JPEGs) skip that copy.
+    if !image.color().has_alpha()
+        && (image.width() > texture_side || image.height() > texture_side)
+    {
         let scale = f32::min(
             texture_side as f32 / image.width() as f32,
             texture_side as f32 / image.height() as f32,
