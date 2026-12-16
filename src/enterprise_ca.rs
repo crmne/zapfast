@@ -418,6 +418,20 @@ pub fn trust_revision() -> u64 {
     TRUST_REVISION.load(std::sync::atomic::Ordering::Acquire)
 }
 
+pub(crate) fn ensure_trust_revision(revision: u64) -> std::io::Result<()> {
+    // Serialize admission with the file replacement and revision increment.
+    // Once admitted, I/O may finish independently of later trust changes.
+    let _guard = TRUST_FILE_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if revision != trust_revision() {
+        return Err(std::io::Error::other(
+            "Enterprise CA trust settings changed",
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct TrustChange {
     pub changed: bool,
@@ -469,6 +483,13 @@ impl ApprovedEnterpriseCa {
 }
 
 impl EnterpriseCaTrust {
+    pub fn load_snapshot(path: &Path) -> anyhow::Result<(Self, u64)> {
+        let _guard = TRUST_FILE_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        Ok((Self::load(path)?, trust_revision()))
+    }
+
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let contents = match std::fs::read(path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -486,9 +507,12 @@ impl EnterpriseCaTrust {
             trust.version
         );
 
-        // Treat the whole file as invalid if even one stored certificate was modified or corrupted. NEVER SILENTLY TRUST PART OF IT
+        // Reject the complete trust file if even one certificate is invalid.
+        let mut roots = rustls::RootCertStore::empty();
         for approved in &trust.approved_roots {
-            approved.native_root()?;
+            roots
+                .add(CertificateDer::from(approved.native_root()?.der))
+                .context("invalid approved enterprise CA certificate")?;
         }
 
         Ok(trust)
@@ -767,10 +791,11 @@ fn whatsapp_http_response(
 #[derive(Clone, Debug)]
 pub struct ApprovedReqwestHttpClient {
     client: reqwest::blocking::Client,
+    trust_revision: u64,
 }
 
 impl ApprovedReqwestHttpClient {
-    pub async fn new(trust: &EnterpriseCaTrust) -> anyhow::Result<Self> {
+    pub async fn new(trust: &EnterpriseCaTrust, trust_revision: u64) -> anyhow::Result<Self> {
         let trust = trust.clone();
 
         let client = tokio::task::spawn_blocking(move || {
@@ -779,7 +804,10 @@ impl ApprovedReqwestHttpClient {
         .await
         .context("approved enterprise HTTP client builder task failed")??;
 
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            trust_revision,
+        })
     }
 }
 
@@ -790,6 +818,7 @@ impl whatsapp_rust::http::HttpClient for ApprovedReqwestHttpClient {
         request: whatsapp_rust::http::HttpRequest,
     ) -> Result<whatsapp_rust::http::HttpResponse, HttpError> {
         let client = self.client.clone();
+        let trust_revision = self.trust_revision;
 
         tokio::task::spawn_blocking(move || {
             let mut builder = match request.method.as_str() {
@@ -813,6 +842,7 @@ impl whatsapp_rust::http::HttpClient for ApprovedReqwestHttpClient {
                     .body(body);
             }
 
+            ensure_trust_revision(trust_revision)?;
             let response = builder.send().map_err(whatsapp_http_error)?;
             whatsapp_http_response(response.status(), response)
         })
@@ -838,6 +868,7 @@ impl whatsapp_rust::http::HttpClient for ApprovedReqwestHttpClient {
             builder = builder.header(key, value);
         }
 
+        ensure_trust_revision(self.trust_revision)?;
         let response = builder.send().map_err(whatsapp_http_error)?;
         let status = response.status().as_u16();
 
@@ -871,11 +902,9 @@ impl whatsapp_rust::http::HttpClient for ApprovedReqwestHttpClient {
 
         let body = reqwest::blocking::Body::sized(body, content_length);
 
-        let response = builder
-            .timeout(upload_timeout(content_length))
-            .body(body)
-            .send()
-            .map_err(whatsapp_http_error)?;
+        let builder = builder.timeout(upload_timeout(content_length)).body(body);
+        ensure_trust_revision(self.trust_revision)?;
+        let response = builder.send().map_err(whatsapp_http_error)?;
         whatsapp_http_response(response.status(), response)
     }
 }
@@ -943,21 +972,97 @@ mod approval_tests {
         assert_eq!(response.body.as_slice(), b"partial");
     }
 
-    #[tokio::test]
-    async fn whatsapp_http_errors_strip_the_request_url() {
+    #[test]
+    fn whatsapp_http_errors_strip_the_request_url() {
         use whatsapp_rust::http::{HttpClient, HttpRequest};
 
-        let client = ApprovedReqwestHttpClient::new(&EnterpriseCaTrust::default())
-            .await
+        let _test = REVISION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let client = runtime
+            .block_on(ApprovedReqwestHttpClient::new(
+                &EnterpriseCaTrust::default(),
+                trust_revision(),
+            ))
             .unwrap();
         let url = "ftp://example.invalid/?token=fixture";
-        let error = client.execute(HttpRequest::get(url)).await.unwrap_err();
+        let error = runtime
+            .block_on(client.execute(HttpRequest::get(url)))
+            .unwrap_err();
         let HttpError::Adapter(error) = error else {
             panic!("expected an HTTP adapter error");
         };
         let error = error.downcast_ref::<reqwest::Error>().unwrap();
         assert!(error.is_builder());
         assert!(error.url().is_none());
+    }
+
+    #[test]
+    fn approved_whatsapp_http_rejects_revoked_snapshots_even_after_reapproval() {
+        use whatsapp_rust::http::{HttpClient, HttpRequest};
+
+        let _test = REVISION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("trust.json");
+        let (ca, _, _) = fixture();
+        let root = NativeRoot {
+            sha256: Sha256::digest(ca.as_ref()).into(),
+            der: ca.as_ref().to_vec(),
+        };
+        approve_and_save(&path, &root).unwrap();
+        let (trust, revision) = EnterpriseCaTrust::load_snapshot(&path).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let client = runtime
+            .block_on(ApprovedReqwestHttpClient::new(&trust, revision))
+            .unwrap();
+
+        assert!(remove_and_save(&path, &root.fingerprint()).unwrap().changed);
+        assert!(approve_and_save(&path, &root).unwrap());
+        let (reapproved_trust, reapproved_revision) =
+            EnterpriseCaTrust::load_snapshot(&path).unwrap();
+        assert_eq!(reapproved_trust, trust);
+        assert_ne!(reapproved_revision, revision);
+        assert!(ensure_trust_revision(reapproved_revision).is_ok());
+
+        let url = "ftp://example.invalid/";
+        let errors = [
+            runtime
+                .block_on(client.execute(HttpRequest::get(url)))
+                .err(),
+            client.execute_streaming(HttpRequest::get(url)).err(),
+            client
+                .execute_upload(HttpRequest::post(url), Box::new(std::io::empty()), 0)
+                .err(),
+        ];
+        for error in errors {
+            assert_eq!(
+                error
+                    .expect("revoked HTTP client rejected the request")
+                    .to_string(),
+                "Enterprise CA trust settings changed"
+            );
+        }
+    }
+
+    #[test]
+    fn trust_snapshot_rejects_invalid_der_with_a_matching_fingerprint() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("trust.json");
+        let mut trust = EnterpriseCaTrust::default();
+        let der = vec![1, 2, 3];
+        trust.approve(&NativeRoot {
+            sha256: Sha256::digest(&der).into(),
+            der,
+        });
+        trust.save(&path).unwrap();
+        assert!(EnterpriseCaTrust::load_snapshot(&path).is_err());
     }
 
     #[test]

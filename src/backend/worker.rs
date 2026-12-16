@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{mpsc, oneshot};
@@ -89,6 +90,7 @@ struct CaObservedTransport {
     captured: crate::enterprise_ca::CapturedChain,
     events: mpsc::UnboundedSender<RuntimeEvent>,
     generation: u64,
+    approved_trust_revision: Option<u64>,
 }
 
 #[whatsapp_rust::async_trait]
@@ -100,6 +102,9 @@ impl whatsapp_rust::transport::TransportFactory for CaObservedTransport {
             .captured
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
+        if let Some(revision) = self.approved_trust_revision {
+            crate::enterprise_ca::ensure_trust_revision(revision)?;
+        }
         let result = self.inner.create_transport().await;
         let chain = self
             .captured
@@ -1412,6 +1417,7 @@ pub async fn run(
         ca_attempt: 0,
         ca_probe_started: false,
         ca_trust: Default::default(),
+        ca_trust_revision: 0,
         events,
         commands,
         waker,
@@ -1638,6 +1644,46 @@ pub async fn run(
     worker.stop_chat_export().await;
     worker.shutdown_call().await;
     worker.stop_bot().await;
+}
+
+// The trust file is shared by all accounts and the updater.
+static ENTERPRISE_CA_WARNING_SHOWN: AtomicBool = AtomicBool::new(false);
+
+fn network_enterprise_ca_trust(
+    path: &Path,
+    locale: crate::i18n::Locale,
+    warning_shown: &AtomicBool,
+    report_warning: impl FnOnce(Event),
+) -> (crate::enterprise_ca::EnterpriseCaTrust, u64) {
+    match crate::enterprise_ca::EnterpriseCaTrust::load_snapshot(path) {
+        Ok(snapshot) => snapshot,
+        Err(_) => {
+            if !warning_shown.swap(true, Ordering::Relaxed) {
+                report_warning(Event::Error(
+                    crate::i18n::gettext(
+                        locale,
+                        "Could not load enterprise-ca.json. ZapFast is using default certificates. Restore a valid copy or move the file, then restart ZapFast.",
+                    )
+                    .into_owned(),
+                ));
+            }
+            (Default::default(), crate::enterprise_ca::trust_revision())
+        }
+    }
+}
+
+fn network_updater(
+    path: &Path,
+    locale: crate::i18n::Locale,
+    events: &std::sync::mpsc::Sender<Event>,
+    waker: &Waker,
+) -> anyhow::Result<crate::updates::Updater> {
+    let (trust, _) =
+        network_enterprise_ca_trust(path, locale, &ENTERPRISE_CA_WARNING_SHOWN, |event| {
+            let _ = events.send(event);
+            waker.wake();
+        });
+    crate::updates::updater(Some(&trust))
 }
 
 impl Worker {
@@ -2090,6 +2136,8 @@ struct Worker {
     ca_attempt: u64,
     ca_probe_started: bool,
     ca_trust: crate::enterprise_ca::EnterpriseCaTrust,
+    // Removing and re-approving the same root still retires the original client.
+    ca_trust_revision: u64,
     events: std::sync::mpsc::Sender<Event>,
     commands: mpsc::UnboundedSender<Command>,
     waker: Waker,
@@ -3947,20 +3995,12 @@ impl Worker {
             }
         };
 
-        let enterprise_ca_trust =
-            match crate::enterprise_ca::EnterpriseCaTrust::load(&self.enterprise_ca_file) {
-                Ok(trust) => trust,
-                Err(error) => {
-                    self.set_status(LinkStatus::Failed(
-                        crate::i18n::gettext(
-                            self.locale,
-                            "Could not load enterprise CA trust settings: {error}",
-                        )
-                        .replace("{error}", &error.to_string()),
-                    ));
-                    return;
-                }
-            };
+        let (enterprise_ca_trust, trust_revision) = network_enterprise_ca_trust(
+            &self.enterprise_ca_file,
+            self.locale,
+            &ENTERPRISE_CA_WARNING_SHOWN,
+            |event| self.emit(event),
+        );
         self.ca_trust = enterprise_ca_trust.clone();
 
         if !enterprise_ca_trust.approved_roots.is_empty() {
@@ -4004,22 +4044,24 @@ impl Worker {
         let approved_http = if enterprise_ca_trust.approved_roots.is_empty() {
             None
         } else {
-            let http =
-                match crate::enterprise_ca::ApprovedReqwestHttpClient::new(&enterprise_ca_trust)
-                    .await
-                {
-                    Ok(http) => http,
-                    Err(error) => {
-                        self.set_status(LinkStatus::Failed(
-                            crate::i18n::gettext(
-                                self.locale,
-                                "Could not configure approved enterprise CA for HTTP TLS: {error}",
-                            )
-                            .replace("{error}", &error.to_string()),
-                        ));
-                        return;
-                    }
-                };
+            let http = match crate::enterprise_ca::ApprovedReqwestHttpClient::new(
+                &enterprise_ca_trust,
+                trust_revision,
+            )
+            .await
+            {
+                Ok(http) => http,
+                Err(error) => {
+                    self.set_status(LinkStatus::Failed(
+                        crate::i18n::gettext(
+                            self.locale,
+                            "Could not configure approved enterprise CA for HTTP TLS: {error}",
+                        )
+                        .replace("{error}", &error.to_string()),
+                    ));
+                    return;
+                }
+            };
 
             Some(http)
         };
@@ -4048,6 +4090,7 @@ impl Worker {
             captured,
             events: sender.clone(),
             generation: self.ca_generation,
+            approved_trust_revision: approved_http.as_ref().map(|_| trust_revision),
         });
         let builder = if let Some(http) = approved_http {
             builder.with_http_client(http)
@@ -4077,6 +4120,7 @@ impl Worker {
         match bot {
             Ok(bot) => {
                 let handle = bot.spawn();
+                self.ca_trust_revision = trust_revision;
                 self.client = Some(handle.client());
                 self.handle = Some(handle);
                 self.set_status(LinkStatus::Connecting);
@@ -9074,8 +9118,14 @@ impl Worker {
             }
             Command::RefreshEnterpriseCa | Command::RestartEnterpriseCa => {
                 if self.handle.is_some()
-                    && !crate::enterprise_ca::EnterpriseCaTrust::load(&self.enterprise_ca_file)
-                        .is_ok_and(|trust| trust == self.ca_trust)
+                    && !crate::enterprise_ca::EnterpriseCaTrust::load_snapshot(
+                        &self.enterprise_ca_file,
+                    )
+                    .is_ok_and(|(trust, revision)| {
+                        trust == self.ca_trust
+                            && (trust.approved_roots.is_empty()
+                                || revision == self.ca_trust_revision)
+                    })
                 {
                     self.stop_bot().await;
                     self.start_bot().await;
@@ -10011,10 +10061,10 @@ impl Worker {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
                 let enterprise_ca_file = self.enterprise_ca_file.clone();
+                let locale = self.locale;
 
                 tokio::task::spawn_blocking(move || {
-                    let result = crate::enterprise_ca::EnterpriseCaTrust::load(&enterprise_ca_file)
-                        .and_then(|trust| crate::updates::updater(Some(&trust)))
+                    let result = network_updater(&enterprise_ca_file, locale, &events, &waker)
                         .and_then(|updater| {
                             updater
                                 .with_source(source)
@@ -10048,10 +10098,10 @@ impl Worker {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
                 let enterprise_ca_file = self.enterprise_ca_file.clone();
+                let locale = self.locale;
 
                 tokio::task::spawn_blocking(move || {
-                    let result = crate::enterprise_ca::EnterpriseCaTrust::load(&enterprise_ca_file)
-                        .and_then(|trust| crate::updates::updater(Some(&trust)))
+                    let result = network_updater(&enterprise_ca_file, locale, &events, &waker)
                         .and_then(|updater| updater.check());
 
                     match result {
@@ -15497,8 +15547,10 @@ async fn download_avatar(
     enterprise_ca_file: PathBuf,
 ) -> Result<PathBuf, String> {
     let bytes = tokio::task::spawn_blocking(move || {
-        let trust = crate::enterprise_ca::EnterpriseCaTrust::load(&enterprise_ca_file)
-            .map_err(|error| error.to_string())?;
+        // Account startup reports invalid settings. Pictures can still use standard TLS.
+        let (trust, revision) =
+            crate::enterprise_ca::EnterpriseCaTrust::load_snapshot(&enterprise_ca_file)
+                .unwrap_or_default();
 
         if trust.approved_roots.is_empty() {
             return crate::proxy::agent()
@@ -15514,8 +15566,9 @@ async fn download_avatar(
         )
         .map_err(|error| error.to_string())?;
 
-        let response = client
-            .get(&url)
+        let request = client.get(&url);
+        crate::enterprise_ca::ensure_trust_revision(revision).map_err(|error| error.to_string())?;
+        let response = request
             .send()
             .and_then(reqwest::blocking::Response::error_for_status)
             .map_err(|error| error.to_string())?;
@@ -23579,6 +23632,7 @@ mod receipt_tests {
             ca_attempt: 0,
             ca_probe_started: false,
             ca_trust: Default::default(),
+            ca_trust_revision: 0,
             events,
             commands,
             waker: Waker::default(),
@@ -26950,6 +27004,62 @@ mod receipt_tests {
         worker.runtime_event(inbox.try_recv().unwrap()).await;
         assert!(worker.qr.is_none());
         assert!(matches!(worker.status, LinkStatus::Connected));
+    }
+
+    #[test]
+    fn network_enterprise_ca_trust_uses_defaults_for_invalid_files() {
+        use crate::enterprise_ca::{ApprovedEnterpriseCa, EnterpriseCaTrust, NativeRoot};
+        use crate::i18n::Locale;
+        use sha2::{Digest, Sha256};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("trust.json");
+        let warning_shown = AtomicBool::new(false);
+        let mut warnings = Vec::new();
+
+        let malformed_der = b"not a DER certificate".to_vec();
+        let root = NativeRoot {
+            sha256: Sha256::digest(&malformed_der).into(),
+            der: malformed_der,
+        };
+        let malformed_cert = EnterpriseCaTrust {
+            approved_roots: vec![ApprovedEnterpriseCa::from_native_root(&root)],
+            ..Default::default()
+        };
+
+        let (missing, _) =
+            network_enterprise_ca_trust(&path, Locale::English, &warning_shown, |event| {
+                warnings.push(event);
+            });
+        assert!(missing.approved_roots.is_empty());
+        assert!(warnings.is_empty());
+
+        for contents in [b"{invalid".to_vec(), malformed_cert.contents().unwrap()] {
+            std::fs::write(&path, &contents).unwrap();
+            assert!(EnterpriseCaTrust::load(&path).is_err());
+            let (trust, _) =
+                network_enterprise_ca_trust(&path, Locale::English, &warning_shown, |event| {
+                    warnings.push(event);
+                });
+            assert!(trust.approved_roots.is_empty());
+            assert_eq!(std::fs::read(&path).unwrap(), contents);
+        }
+
+        let unreadable = directory.path().join("unreadable.json");
+        std::fs::create_dir(&unreadable).unwrap();
+        let (trust, _) =
+            network_enterprise_ca_trust(&unreadable, Locale::English, &warning_shown, |event| {
+                warnings.push(event);
+            });
+        assert!(trust.approved_roots.is_empty());
+        assert!(unreadable.is_dir());
+
+        let [Event::Error(message)] = warnings.as_slice() else {
+            panic!("expected a single warning about the shared trust file");
+        };
+        assert!(message.contains("Restore a valid copy"));
+        let private_path = path.to_string_lossy();
+        assert!(!message.contains(private_path.as_ref()));
     }
 
     #[tokio::test]
