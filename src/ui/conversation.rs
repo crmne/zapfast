@@ -1626,30 +1626,27 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                             palette.secondary,
                         );
                     } else {
-                        ui.horizontal(|ui| {
-                            let width = 230.0;
-                            ui.add_space((ui.available_width() - width).max(0.0) / 2.0);
-                            // One sentence, so a language puts its words in its
-                            // own order; "admins" keeps the accent.
-                            let sentence = crate::i18n::gettext(
-                                app.locale,
-                                "Only {admins} can send messages",
-                            );
+                        // Keep the emphasis within the paragraph so bidi and
+                        // line wrapping see the whole translated sentence.
+                        let sentence =
+                            crate::i18n::gettext(app.locale, "Only {admins} can send messages");
+                        let normal =
+                            egui::TextFormat::simple(theme::regular(13.5), palette.secondary);
+                        let mut job = egui::text::LayoutJob::default();
+                        if let Some((before, after)) = sentence.split_once("{admins}") {
                             let admins = crate::i18n::gettext(app.locale, "admins");
-                            let (before, after) = sentence.split_once("{admins}").map_or(
-                                (sentence.as_ref(), ""),
-                                |(before, after)| (before, after),
-                            );
-                            for (part, font, color) in [
-                                (before.trim_end(), theme::regular(13.5), palette.secondary),
-                                (admins.as_ref(), theme::semibold(13.5), palette.accent),
-                                (after.trim_start(), theme::regular(13.5), palette.secondary),
-                            ] {
-                                if !part.is_empty() {
-                                    theme::text(ui, part, font, color);
-                                }
-                            }
-                        });
+                            let accent =
+                                egui::TextFormat::simple(theme::semibold(13.5), palette.accent);
+                            job.append(before, 0.0, normal.clone());
+                            job.append(&admins, 0.0, accent);
+                            job.append(after, 0.0, normal);
+                        } else {
+                            job.append(&sentence, 0.0, normal);
+                        }
+                        ui.add(
+                            crate::bidi::label_widget(ui, job, egui::TextWrapMode::Wrap)
+                                .selectable(false),
+                        );
                     }
                     ui.add_space(8.0);
                 });

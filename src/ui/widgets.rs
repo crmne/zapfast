@@ -1257,25 +1257,79 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> egui::Response {
 /// The author's website, linked from the credit line.
 pub const AUTHOR_URL: &str = "https://paolino.me";
 
+/// The author's name in the credit line.
+pub const AUTHOR: &str = "Carmine Paolino";
+
 /// "Built with love by Carmine Paolino", with the name linking to
 /// [`AUTHOR_URL`]. Returns whether the name was clicked.
+///
+/// The sentence is one paragraph, so bidi puts a right-to-left translation's
+/// words in their order around the name. The name's glyphs are the link.
 pub fn credit(ui: &mut Ui, palette: &Palette, locale: crate::i18n::Locale) -> bool {
     // Translators: {name} is replaced by the author's name, shown as a link.
     let sentence = crate::i18n::gettext(locale, "Built with love by {name}");
     let (before, after) = sentence.split_once("{name}").unwrap_or((&sentence, ""));
-    let mut clicked = false;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        theme::text(ui, "\u{2665}  ", theme::regular(13.0), palette.danger);
-        theme::text(ui, before, theme::regular(13.0), palette.secondary);
-        clicked = theme::link(ui, "Carmine Paolino", theme::medium(13.0), palette.link)
-            .bidi_hover_text(AUTHOR_URL)
-            .clicked();
-        if !after.is_empty() {
-            theme::text(ui, after, theme::regular(13.0), palette.secondary);
-        }
+    let plain = egui::TextFormat::simple(theme::regular(13.0), palette.secondary);
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        "\u{2665}  ",
+        0.0,
+        egui::TextFormat::simple(theme::regular(13.0), palette.danger),
+    );
+    job.append(before, 0.0, plain.clone());
+    let name = job.text.len()..job.text.len() + AUTHOR.len();
+    job.append(
+        AUTHOR,
+        0.0,
+        egui::TextFormat::simple(theme::medium(13.0), palette.link),
+    );
+    job.append(after, 0.0, plain);
+    let (pos, galley, mut response) = bidi::label_widget(ui, job, egui::TextWrapMode::Wrap)
+        .selectable(false)
+        .sense(Sense::click())
+        .layout_in_ui(ui);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), galley.text())
     });
-    clicked
+    // The name's run on each row it wraps onto, where the glyphs were drawn.
+    let name_rects: Vec<Rect> = galley
+        .rows
+        .iter()
+        .filter_map(|placed| {
+            placed
+                .row
+                .glyphs
+                .iter()
+                .filter(|glyph| name.contains(&(glyph.cluster as usize)))
+                .map(egui::epaint::text::Glyph::logical_rect)
+                .reduce(|a, b| a.union(b))
+                .map(|rect| rect.translate(pos.to_vec2() + placed.pos.to_vec2()))
+        })
+        .collect();
+    let on_name = |at: Option<egui::Pos2>| {
+        at.is_some_and(|at| name_rects.iter().any(|rect| rect.contains(at)))
+    };
+    let hovered = on_name(response.hover_pos());
+    if ui.is_rect_visible(response.rect) {
+        ui.painter().galley(pos, galley.clone(), palette.secondary);
+        if hovered {
+            for rect in &name_rects {
+                ui.painter().hline(
+                    rect.x_range(),
+                    rect.bottom() - 1.0,
+                    Stroke::new(1.0, palette.link),
+                );
+            }
+        }
+    }
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        response = response.bidi_hover_text(AUTHOR_URL);
+    }
+    // Enter on the focused line, or a screen reader's click, has no pointer to
+    // place: it opens the page, as the name alone did when it was a widget.
+    let by_pointer = response.clicked_by(egui::PointerButton::Primary);
+    response.clicked() && (!by_pointer || on_name(response.interact_pointer_pos()))
 }
 
 /// Labeled settings row.
