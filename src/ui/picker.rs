@@ -78,7 +78,51 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         reaction_picker(app, ctx);
         return;
     }
+    let now = ctx.input(|input| input.time);
+    let reduced = ctx.global_style().animation_time <= 0.0;
+    let active_animate = app.window_focused && !app.window_hidden && !app.app_lock.is_locked();
+    let (open_progress, closing) = app.motion.borrow_mut().sync_picker(
+        app.picker,
+        app.picker_anchor,
+        now,
+        active_animate,
+        reduced,
+    );
     let Some(tab) = app.picker else {
+        if let Some(closing) = closing {
+            let t = ((now - closing.started) / crate::interaction_motion::PICKER_TRANSITION_SECS)
+                .clamp(0.0, 1.0) as f32;
+            let eased = fastframe_ui::motion::Curve::EaseOut.at(t);
+            let alpha = (1.0 - eased).clamp(0.0, 1.0);
+            if alpha > 0.0 {
+                let palette = app.palette;
+                let screen = ctx.content_rect();
+                let x = closing
+                    .anchor
+                    .left()
+                    .clamp(screen.left() + 8.0, (screen.right() - WIDTH - 8.0).max(8.0));
+                let y =
+                    (closing.anchor.top() - HEIGHT - 10.0).max(screen.top() + 8.0) + 6.0 * eased;
+                egui::Area::new(area_id().with("closing"))
+                    .fixed_pos(pos2(x, y))
+                    .order(egui::Order::Foreground)
+                    .interactable(false)
+                    .show(ctx, |ui| {
+                        ui.multiply_opacity(alpha);
+                        Frame::new()
+                            .fill(palette.overlay)
+                            .stroke(Stroke::new(1.0, palette.outline))
+                            .corner_radius(CornerRadius::same(theme::RADIUS + 4))
+                            .inner_margin(Margin::same(10))
+                            .shadow(palette.float_shadow())
+                            .show(ui, |ui| {
+                                ui.set_width(WIDTH);
+                                ui.set_height(HEIGHT);
+                            });
+                    });
+                crate::motion::request_frame(ctx);
+            }
+        }
         return;
     };
     let palette = app.palette;
@@ -94,31 +138,48 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .fixed_pos(pos2(x, y))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            Frame::new()
-                .fill(palette.overlay)
-                .stroke(Stroke::new(1.0, palette.outline))
-                .corner_radius(CornerRadius::same(theme::RADIUS + 4))
-                .inner_margin(Margin::same(10))
-                .shadow(palette.float_shadow())
-                .show(ui, |ui| {
-                    ui.set_width(WIDTH);
-                    ui.set_height(HEIGHT);
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    let body_height = HEIGHT - 44.0;
-                    ui.allocate_ui_with_layout(
-                        vec2(WIDTH, body_height),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| match tab {
-                            PickerTab::Emoji => emoji_tab(app, ui, &palette),
-                            PickerTab::Gifs => gif_tab(app, ui, &palette),
-                            PickerTab::Stickers => sticker_tab(app, ui, &palette),
-                        },
-                    );
-                    // Keep the tabs at the bottom when content is short.
-                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                        tabs(app, ui, &palette, tab);
+            let mut draw_shell = |ui: &mut egui::Ui| {
+                Frame::new()
+                    .fill(palette.overlay)
+                    .stroke(Stroke::new(1.0, palette.outline))
+                    .corner_radius(CornerRadius::same(theme::RADIUS + 4))
+                    .inner_margin(Margin::same(10))
+                    .shadow(palette.float_shadow())
+                    .show(ui, |ui| {
+                        ui.set_width(WIDTH);
+                        ui.set_height(HEIGHT);
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        let body_height = HEIGHT - 44.0;
+                        ui.allocate_ui_with_layout(
+                            vec2(WIDTH, body_height),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| match tab {
+                                PickerTab::Emoji => emoji_tab(app, ui, &palette),
+                                PickerTab::Gifs => gif_tab(app, ui, &palette),
+                                PickerTab::Stickers => sticker_tab(app, ui, &palette),
+                            },
+                        );
+                        // Keep the tabs at the bottom when content is short.
+                        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                            tabs(app, ui, &palette, tab);
+                        });
                     });
-                });
+            };
+            if let Some(t) = open_progress {
+                let eased = fastframe_ui::motion::Curve::Enter.at(t);
+                let alpha = (0.15 + 0.85 * eased).clamp(0.0, 1.0);
+                let dy = 6.0 * (1.0 - eased);
+                crate::motion::request_frame(ui.ctx());
+                ui.with_visual_transform(
+                    egui::emath::TSTransform::from_translation(vec2(0.0, dy)),
+                    |ui| {
+                        ui.multiply_opacity(alpha);
+                        draw_shell(ui);
+                    },
+                );
+            } else {
+                draw_shell(ui);
+            }
         });
     // Close on outside clicks, except on the toggle button, a sticker menu, or
     // a dialog the picker opened.
@@ -1464,6 +1525,7 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         locale,
         animate: app.window_focused,
         local: &local,
+        motion: Some(&app.motion),
     };
     let mut choices = StickerChoices::default();
     let mut delete_pack = None;
@@ -1825,6 +1887,7 @@ struct GridContext<'a> {
     animate: bool,
     /// Local packs a sticker can be filed into.
     local: &'a [StickerPack],
+    motion: Option<&'a std::cell::RefCell<crate::interaction_motion::InteractionMotion>>,
 }
 
 /// Sticker tiles. Click sends; right-click saves, removes, or files the tile
@@ -1853,7 +1916,26 @@ fn sticker_grid(
                     ui.ctx()
                         .data_mut(|data| data.insert_temp(first_tile_id(), rect));
                 }
-                paint_tile(ui, palette, path, rect, response.hovered(), animate);
+                let pulse = grid.motion.and_then(|motion| {
+                    let now = ui.input(|i| i.time);
+                    let reduced = fastframe_ui::motion::reduced_motion(ui);
+                    motion.borrow_mut().sample_sticker_pulse(path, now, reduced)
+                });
+                let drawn_rect = if let Some(t) = pulse {
+                    crate::motion::request_frame(ui.ctx());
+                    let pulse_wave = 1.0 - (2.0 * (t - 0.5).abs());
+                    let inset = 3.0 * pulse_wave;
+                    ui.painter().rect_stroke(
+                        rect,
+                        8.0,
+                        Stroke::new(2.0, palette.accent.gamma_multiply(1.0 - 0.4 * t)),
+                        egui::StrokeKind::Inside,
+                    );
+                    rect.shrink(inset)
+                } else {
+                    rect
+                };
+                paint_tile(ui, palette, path, drawn_rect, response.hovered(), animate);
                 fastframe_ui::Menu::new().show_context(&response, |ui| {
                     // Lottie is receive-only; picker send/favorite/pack
                     // actions currently assume raw WebP bytes.

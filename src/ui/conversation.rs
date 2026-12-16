@@ -2853,6 +2853,67 @@ struct View<'a> {
     copy_rows: Option<&'a std::sync::Mutex<Vec<crate::transcript::Row>>>,
     /// How far this chat's downloading attachments have got, by message.
     download_progress: Option<&'a HashMap<String, u8>>,
+    account_id: &'a crate::model::AccountId,
+    provisional: Option<&'a HashMap<String, crate::model::ProvisionalSend>>,
+    motion: Option<&'a std::cell::RefCell<crate::interaction_motion::InteractionMotion>>,
+}
+
+impl<'a> View<'a> {
+    fn is_provisional(&self, id: &str) -> bool {
+        self.provisional.is_some_and(|map| map.contains_key(id))
+    }
+
+    fn provisional(&self, id: &str) -> Option<&crate::model::ProvisionalSend> {
+        self.provisional.and_then(|map| map.get(id))
+    }
+
+    fn sample_autoplay(&self, ui: &egui::Ui, id: &str, visible: bool, path: &Path) -> bool {
+        let Some(motion) = self.motion else {
+            return false;
+        };
+        let now = ui.input(|input| input.time);
+        let reduced = fastframe_ui::motion::reduced_motion(ui);
+        let state = crate::animation::loop_state(ui.ctx(), path);
+        motion.borrow_mut().sample_autoplay(
+            self.account_id,
+            &self.chat.id,
+            id,
+            crate::interaction_motion::SampleFrame {
+                now,
+                visible,
+                active_animate: self.animate,
+                reduced,
+            },
+            state,
+        )
+    }
+
+    fn note_media_pending(&self, id: &str) {
+        if let Some(motion) = self.motion {
+            motion
+                .borrow_mut()
+                .note_media_pending(self.account_id, &self.chat.id, id);
+        }
+    }
+
+    fn sample_media_reveal(&self, ui: &egui::Ui, id: &str, visible: bool) -> (f32, bool) {
+        let Some(motion) = self.motion else {
+            return (1.0, false);
+        };
+        let now = ui.input(|input| input.time);
+        let reduced = fastframe_ui::motion::reduced_motion(ui);
+        motion.borrow_mut().sample_media_reveal(
+            self.account_id,
+            &self.chat.id,
+            id,
+            crate::interaction_motion::SampleFrame {
+                now,
+                visible,
+                active_animate: self.animate,
+                reduced,
+            },
+        )
+    }
 }
 
 /// How far `message`'s attachment download has got, once the worker has said.
@@ -3349,7 +3410,13 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         copy_rows: (!app.selection.as_ref().is_some_and(|(id, _)| *id == chat.id))
             .then_some(app.copy_rows.as_ref()),
         download_progress: app.download_progress.get(&chat.id),
+        account_id: &app.account().id,
+        provisional: Some(&app.account().provisional_sends),
+        motion: Some(&app.motion),
     };
+    let account_id = app.account().id.clone();
+    let reduced_motion = fastframe_ui::motion::reduced_motion(ui);
+    let frame_dt = ui.input(|input| input.stable_dt.min(0.1));
     let mut actions = Vec::new();
     let mut anchored = false;
     // The first unread message is the count-th incoming one from the end.
@@ -3567,6 +3634,10 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     };
     if view.anchor.is_some() || view.reaction.is_some() || wheel_over_list || carried != 0.0 {
         key_scroll = None;
+        app.motion.borrow_mut().cancel_smooth_follow();
+    }
+    if pending_scroll.is_some() || key_scroll.is_some() {
+        app.motion.borrow_mut().cancel_smooth_follow();
     }
     let key_duration = ui.style().scroll_animation.duration.max;
     // A key scroll starts one frame back, so it moves on its first frame and
@@ -3936,10 +4007,42 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                 let band = selection.as_ref().map(|_| {
                                     (ui.painter().add(egui::Shape::Noop), ui.cursor().top())
                                 });
-                                let response = if selection.is_some() {
-                                    ui.horizontal_top(|ui| {
-                                        ui.add_space(SELECT_GUTTER);
-                                        ui.vertical(|ui| {
+                                let approx_visible = before + height >= viewport.top() - 80.0
+                                    && before <= viewport.bottom() + 80.0;
+                                let entrance = app.motion.borrow_mut().sample_entrance(
+                                    &account_id,
+                                    &chat.id,
+                                    &message.id,
+                                    crate::interaction_motion::SampleFrame {
+                                        now: time,
+                                        visible: approx_visible,
+                                        active_animate: view.animate,
+                                        reduced: reduced_motion,
+                                    },
+                                );
+                                let response = {
+                                    let mut draw_bubble = |ui: &mut egui::Ui| {
+                                        if selection.is_some() {
+                                            ui.horizontal_top(|ui| {
+                                                ui.add_space(SELECT_GUTTER);
+                                                ui.vertical(|ui| {
+                                                    bubble(
+                                                        ui,
+                                                        &view,
+                                                        message,
+                                                        album,
+                                                        RunPlace {
+                                                            show_sender,
+                                                            show_avatar,
+                                                            tailed,
+                                                        },
+                                                        &mut actions,
+                                                    )
+                                                })
+                                                .inner
+                                            })
+                                            .inner
+                                        } else {
                                             bubble(
                                                 ui,
                                                 &view,
@@ -3952,23 +4055,23 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                                 },
                                                 &mut actions,
                                             )
-                                        })
+                                        }
+                                    };
+                                    if let Some((alpha, dy)) = entrance {
+                                        crate::motion::request_frame(ui.ctx());
+                                        ui.with_visual_transform(
+                                            egui::emath::TSTransform::from_translation(vec2(
+                                                0.0, dy,
+                                            )),
+                                            |ui| {
+                                                ui.multiply_opacity(alpha);
+                                                draw_bubble(ui)
+                                            },
+                                        )
                                         .inner
-                                    })
-                                    .inner
-                                } else {
-                                    bubble(
-                                        ui,
-                                        &view,
-                                        message,
-                                        album,
-                                        RunPlace {
-                                            show_sender,
-                                            show_avatar,
-                                            tailed,
-                                        },
-                                        &mut actions,
-                                    )
+                                    } else {
+                                        draw_bubble(ui)
+                                    }
                                 };
                                 if keep_place.as_deref() == Some(message.id.as_str())
                                     && let Some(rect) = ui.ctx().data(|data| {
@@ -4450,16 +4553,65 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                     // focus; other triggers still defer to it, so an
                     // automatic pin does not pull the view away from what a
                     // keyboard-navigating reader is looking at.
+                    let smooth_follow_blocked = conversation.has_newer
+                        || conversation.keep_place.is_some()
+                        || app.scroll_anchor.is_some()
+                        || app.jump_highlight.is_some()
+                        || divider.as_ref().is_some_and(|(.., placed)| !*placed)
+                        || text_selection.is_some()
+                        || view.reaction.is_some()
+                        || first_show
+                        || !app.window_focused
+                        || reduced_motion
+                        || (keyboard_navigation.get() && !scroll_forced && !hold_bottom);
+                    if smooth_follow_blocked {
+                        app.motion.borrow_mut().cancel_smooth_follow();
+                    }
                     if scroll_to_bottom
                         && (scroll_forced || hold_bottom || !keyboard_navigation.get())
                         && view.reaction.is_none()
                     {
-                        ui.scroll_to_rect_animation(
-                            Rect::from_min_size(ui.cursor().min, Vec2::ZERO),
-                            None,
-                            egui::style::ScrollAnimation::none(),
-                        );
-                        pinned = true;
+                        if app
+                            .motion
+                            .borrow()
+                            .is_smooth_following(&account_id, &chat.id)
+                        {
+                            let dist = (ui.min_rect().bottom() - viewport.bottom()).max(0.0);
+                            if dist <= 0.5 {
+                                app.motion.borrow_mut().cancel_smooth_follow();
+                                ui.scroll_to_rect_animation(
+                                    Rect::from_min_size(ui.cursor().min, Vec2::ZERO),
+                                    None,
+                                    egui::style::ScrollAnimation::none(),
+                                );
+                                pinned = true;
+                            } else if let Some(fraction) =
+                                app.motion.borrow_mut().advance_smooth_follow(
+                                    &account_id,
+                                    &chat.id,
+                                    time,
+                                    frame_dt,
+                                    reduced_motion,
+                                )
+                            {
+                                ui.scroll_with_delta_animation(
+                                    vec2(0.0, -dist * fraction),
+                                    egui::style::ScrollAnimation::none(),
+                                );
+                                if fraction >= 1.0 {
+                                    pinned = true;
+                                } else {
+                                    crate::motion::request_frame(ui.ctx());
+                                }
+                            }
+                        } else {
+                            ui.scroll_to_rect_animation(
+                                Rect::from_min_size(ui.cursor().min, Vec2::ZERO),
+                                None,
+                                egui::style::ScrollAnimation::none(),
+                            );
+                            pinned = true;
+                        }
                     }
                 })
                 .response
@@ -4666,6 +4818,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     let reader_moved = conversation.reader_moved;
     if reader_scrolled {
         key_scroll = None;
+        app.motion.borrow_mut().cancel_smooth_follow();
     }
     if let Some(scroll) = key_scroll
         && scroll.done()
@@ -4719,6 +4872,14 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
             .clone()
             .or_else(|| cursor_id.clone());
         conversation.trim_to_window(trim_anchor.as_deref(), &protected);
+        let resident: HashSet<&str> = conversation
+            .messages
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect();
+        app.motion
+            .borrow_mut()
+            .prune_conversation(&account_id, &chat.id, &resident);
     }
     // Stuck to the bottom of a window with evicted newer pages:
     // keep refilling toward the newest message.
@@ -8044,6 +8205,9 @@ pub(crate) fn list_menu(
         starred: marks.starred.then_some(&stars),
         pins: app.pins.get(&message.chat),
         pin_notices: &[],
+        account_id: &app.account().id,
+        provisional: Some(&app.account().provisional_sends),
+        motion: Some(&app.motion),
     };
     context_menu(ui, &view, message, MenuOrigin::List, actions);
 }
@@ -11257,22 +11421,38 @@ fn picture(
                         path,
                         view.player.status(&message.id).state,
                     );
-                let moving = view.animate && (sounding || response.hovered());
+                let autoplay = view.sample_autoplay(ui, &message.id, true, path);
+                let moving = view.animate && (sounding || response.hovered() || autoplay);
                 match animation::frame(ui, path, rect, moving) {
                     animation::Frame::Ready(texture) => {
+                        let (reveal_alpha, revealing) =
+                            view.sample_media_reveal(ui, &message.id, true);
+                        if revealing {
+                            crate::motion::request_frame(ui.ctx());
+                        }
+                        let tint = if reveal_alpha < 1.0 {
+                            Color32::from_white_alpha((reveal_alpha * 255.0).round() as u8)
+                        } else {
+                            Color32::WHITE
+                        };
                         ui.painter().image(
                             texture.id(),
                             rect,
                             Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                            Color32::WHITE,
+                            tint,
                         );
                     }
                     frame => {
+                        if matches!(frame, animation::Frame::Pending) {
+                            view.note_media_pending(&message.id);
+                        }
                         ui.painter().rect_filled(rect, radius, palette.surface);
                         theme::paint_icon(ui, Icon::Sticker, rect, 32.0, palette.secondary);
                         // A file that is gone or does not decode would stay
-                        // this placeholder for good (#603).
-                        unreadable = matches!(frame, animation::Frame::Unavailable);
+                        // this placeholder for good (#603). Provisional sends
+                        // report disk/upload errors on their own channel.
+                        unreadable = matches!(frame, animation::Frame::Unavailable)
+                            && !view.is_provisional(&message.id);
                     }
                 }
             }
@@ -11321,10 +11501,20 @@ fn picture(
                         .data_mut(|data| data.insert_temp(pixels_id, texture.size));
                 }
                 let size = fit(texture.size);
+                let (reveal_alpha, revealing) = view.sample_media_reveal(ui, &message.id, true);
+                if revealing {
+                    crate::motion::request_frame(ui.ctx());
+                }
+                let tint = if reveal_alpha < 1.0 {
+                    Color32::from_white_alpha((reveal_alpha * 255.0).round() as u8)
+                } else {
+                    Color32::WHITE
+                };
                 let response = ui.add(
                     image
                         .fit_to_exact_size(size)
                         .corner_radius(if sticker.is_some() { 0.0 } else { radius })
+                        .tint(tint)
                         .sense(Sense::click()),
                 );
                 let rect = response.rect;
@@ -11351,6 +11541,7 @@ fn picture(
                 rect
             }
             Ok(egui::load::TexturePoll::Pending { .. }) => {
+                view.note_media_pending(&message.id);
                 // A picture released while away loads again at its old size.
                 let size = match drawn {
                     Some(pixels) => fit(pixels),
@@ -11382,7 +11573,9 @@ fn picture(
                 if ui.is_rect_visible(rect) {
                     ui.painter().rect_filled(rect, radius, palette.surface);
                 }
-                actions.push(unreadable_media(view, message, path));
+                if !view.is_provisional(&message.id) {
+                    actions.push(unreadable_media(view, message, path));
+                }
                 rect
             }
             Err(_) => {
@@ -11712,7 +11905,8 @@ fn video(
     // A video sent before ZapFast made thumbnails has none; its file is
     // here, so its first frame stands in. Without either, it is a file card.
     let thumbnail = message.thumbnail.as_deref();
-    if thumbnail.is_none() && media.path.is_none() {
+    let provisional_gif = gif && view.is_provisional(&message.id);
+    if thumbnail.is_none() && media.path.is_none() && !provisional_gif {
         let title = if gif {
             "GIF".to_owned()
         } else {
@@ -11746,27 +11940,67 @@ fn video(
         PICTURE_HEIGHT.min(limit * 1.3),
     );
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let visible = ui.is_rect_visible(rect);
     let playing = match (&media.path, gif) {
-        (Some(path), true) => Some(animation::frame(
-            ui,
-            path,
-            rect,
-            view.animate && response.hovered(),
-        )),
+        (Some(path), true) => {
+            let autoplay = view.sample_autoplay(ui, &message.id, visible, path);
+            Some(animation::frame(
+                ui,
+                path,
+                rect,
+                view.animate && (response.hovered() || autoplay),
+            ))
+        }
         _ => None,
     };
+    if matches!(playing, Some(animation::Frame::Pending)) {
+        view.note_media_pending(&message.id);
+    }
     if let Some(animation::Frame::Ready(texture)) = &playing {
-        if ui.is_rect_visible(rect) {
+        if visible {
+            let (reveal_alpha, revealing) = view.sample_media_reveal(ui, &message.id, true);
+            if revealing {
+                crate::motion::request_frame(ui.ctx());
+            }
+            let tint = if reveal_alpha < 1.0 {
+                Color32::from_white_alpha((reveal_alpha * 255.0).round() as u8)
+            } else {
+                Color32::WHITE
+            };
             ui.painter().image(
                 texture.id(),
                 rect,
                 Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                Color32::WHITE,
+                tint,
             );
+            if let Some(provisional) = view.provisional(&message.id)
+                && matches!(
+                    provisional.stage,
+                    crate::model::ProvisionalStage::Preparing
+                        | crate::model::ProvisionalStage::Uploading
+                        | crate::model::ProvisionalStage::Pending
+                )
+            {
+                let label = crate::i18n::gettext(view.locale, "Sending…");
+                let galley = ui.painter().layout_no_wrap(
+                    format!("GIF · {label}"),
+                    theme::medium(11.5),
+                    Color32::WHITE,
+                );
+                let chip = Rect::from_min_size(
+                    pos2(rect.left() + 8.0, rect.bottom() - galley.size().y - 14.0),
+                    galley.size() + vec2(12.0, 6.0),
+                );
+                ui.painter()
+                    .rect_filled(chip, chip.height() / 2.0, Color32::from_black_alpha(140));
+                ui.painter()
+                    .galley(chip.min + vec2(6.0, 3.0), galley, Color32::WHITE);
+            }
         }
-        if response
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
+        if !view.is_provisional(&message.id)
+            && response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
             && let Some(path) = &media.path
         {
             actions.push(Action::OpenFile(path.clone()));
@@ -11813,11 +12047,37 @@ fn video(
                         );
                     }
                 }
-                (None, None) => {}
+                (None, None) => {
+                    if let Some(provisional) = view.provisional(&message.id) {
+                        ui.painter().rect_filled(rect, 6.0, palette.surface);
+                        if let Some(poster) = &provisional.poster {
+                            widgets::file_image(ui, poster)
+                                .fit_to_exact_size(rect.size())
+                                .corner_radius(6.0)
+                                .paint_at(ui, rect);
+                        }
+                    }
+                }
             },
         }
         let state = status.as_ref().map(|status| status.state);
-        if state != Some(State::Playing) {
+        if let Some(provisional) = view.provisional(&message.id) {
+            ui.painter()
+                .rect_filled(rect, 6.0, Color32::from_black_alpha(40));
+            let disc = Rect::from_center_size(rect.center(), Vec2::splat(48.0));
+            ui.painter()
+                .circle_filled(disc.center(), 24.0, Color32::from_black_alpha(140));
+            match &provisional.stage {
+                crate::model::ProvisionalStage::Preparing
+                | crate::model::ProvisionalStage::Uploading
+                | crate::model::ProvisionalStage::Pending => {
+                    theme::paint_spinner(ui, disc, 24.0, Color32::WHITE);
+                }
+                crate::model::ProvisionalStage::Failed(_) => {
+                    theme::paint_icon(ui, Icon::CircleAlert, disc, 22.0, palette.danger);
+                }
+            }
+        } else if state != Some(State::Playing) {
             ui.painter()
                 .rect_filled(rect, 6.0, Color32::from_black_alpha(40));
             let disc = Rect::from_center_size(rect.center(), Vec2::splat(48.0));
@@ -11880,7 +12140,13 @@ fn video(
                 if let Some(seconds) = seconds {
                     label.push(crate::util::duration(seconds));
                 }
-                if media.path.is_none() {
+                if view.is_provisional(&message.id) {
+                    if let Some(provisional) = view.provisional(&message.id)
+                        && !matches!(provisional.stage, crate::model::ProvisionalStage::Failed(_))
+                    {
+                        label.push(crate::i18n::gettext(view.locale, "Sending…").into_owned());
+                    }
+                } else if media.path.is_none() {
                     label.push(crate::util::bytes(media.size));
                 }
                 if !label.is_empty() {
@@ -14810,6 +15076,9 @@ END:VCARD"
             starred: None,
             pins: None,
             pin_notices: &[],
+            account_id: &app.account().id,
+            provisional: None,
+            motion: None,
         };
         check(&view);
     }

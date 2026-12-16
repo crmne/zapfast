@@ -163,6 +163,33 @@ pub enum Frame {
     Unavailable,
 }
 
+/// Playback capability and loop duration for a cached animation file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopState {
+    Loading,
+    Static,
+    Animated(Duration),
+    Failed,
+}
+
+/// Inspects the cached decode state of `path` without triggering new decodes
+/// or duplicating buffers.
+pub fn loop_state(ctx: &egui::Context, path: &Path) -> LoopState {
+    let cache = cache_for(ctx, egui::Id::unique("default"));
+    let animations = cache.0.lock().unwrap_or_else(|p| p.into_inner());
+    match animations.entries.get(path) {
+        Some(Entry::Ready(playing)) if playing.complete => {
+            if playing.frames.len() > 1 {
+                LoopState::Animated(playing.total)
+            } else {
+                LoopState::Static
+            }
+        }
+        Some(Entry::Failed) => LoopState::Failed,
+        Some(Entry::Ready(_)) | Some(Entry::Decoding) | None => LoopState::Loading,
+    }
+}
+
 /// Returns the current frame, starting decoding when needed.
 ///
 /// A visible but paused animation returns its first frame without scheduling

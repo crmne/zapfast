@@ -35,6 +35,7 @@ pub mod identity;
 pub mod image_cache;
 pub mod image_preview;
 pub mod ime;
+pub mod interaction_motion;
 pub mod lottie;
 #[cfg(target_os = "macos")]
 pub mod macos;
