@@ -539,6 +539,21 @@ fn decode_into(
             );
         }
     }
+    // Fit to the texture side here, on the decoded buffer, before
+    // converting to RGBA `ColorImage` pixels: scaling after the
+    // conversion (in `fitted`) held the full-size RGBA buffer, a
+    // byte copy of it, the scaled buffer and the result at once —
+    // a 6000x4000 photo peaked over 500 MB transiently in the
+    // Phase 14 measurement, against ~150 MB when resized first.
+    if image.width() > texture_side || image.height() > texture_side {
+        let scale = f32::min(
+            texture_side as f32 / image.width() as f32,
+            texture_side as f32 / image.height() as f32,
+        );
+        let width = ((image.width() as f32 * scale).round() as u32).max(1);
+        let height = ((image.height() as f32 * scale).round() as u32).max(1);
+        image = image.resize_exact(width, height, image::imageops::FilterType::Triangle);
+    }
     let size = [image.width() as usize, image.height() as usize];
     // `into_rgba8` reuses an RGBA buffer instead of copying it.
     let buffer = image.into_rgba8();
@@ -962,6 +977,63 @@ mod tests {
         assert!(
             decode_bounded(&bomb, PHOTO, None, LARGE).is_err(),
             "the pixel bomb must be rejected under the photo bound too"
+        );
+    }
+
+    /// Measurement (ignored): decode a large JPEG through the
+    /// production path and report peak RSS + output size.
+    #[test]
+    #[ignore = "memory measurement, run explicitly with DECODE_JPG=... --ignored --nocapture"]
+    fn measure_decode_large_jpeg() {
+        let path = std::env::var("DECODE_JPG").expect("DECODE_JPG set");
+        let bytes = std::fs::read(&path).unwrap();
+        let rss = || -> i64 {
+            std::fs::read_to_string("/proc/self/smaps_rollup")
+                .ok()
+                .and_then(|s| {
+                    s.lines()
+                        .find(|line| line.starts_with("Rss:"))
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .and_then(|v| v.parse().ok())
+                })
+                .unwrap_or(0)
+        };
+        let before_dims = {
+            let reader = image::ImageReader::new(std::io::Cursor::new(&bytes[..]))
+                .with_guessed_format()
+                .unwrap();
+            reader.into_dimensions().unwrap()
+        };
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let peak = std::sync::Arc::new(std::sync::Mutex::new(0i64));
+        let sampler = {
+            let stop = stop.clone();
+            let peak = peak.clone();
+            std::thread::spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let now = rss();
+                    let mut peak = peak.lock().unwrap();
+                    if now > *peak {
+                        *peak = now;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            })
+        };
+        let before = rss();
+        let started = std::time::Instant::now();
+        let image = decode_bounded(&bytes, PHOTO, None, 4096).expect("decodes");
+        let elapsed = started.elapsed();
+        let during = rss();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = sampler.join();
+        eprintln!(
+            "DECODE-JPG source={}x{} out={}x{} elapsed={elapsed:?} rss_before={before} peak_sampled={} during={during}",
+            before_dims.0,
+            before_dims.1,
+            image.size()[0],
+            image.size()[1],
+            peak.lock().unwrap()
         );
     }
 

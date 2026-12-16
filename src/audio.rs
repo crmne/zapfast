@@ -614,12 +614,23 @@ fn clip_length(samples: usize) -> Duration {
 /// Decodes a file to mono 48 kHz samples. OGG/Opus uses `voice`; other
 /// supported formats use rodio.
 fn decode_file(path: &Path) -> Result<Vec<f32>, String> {
-    let bytes =
-        std::fs::read(path).map_err(|error| format!("Could not read the audio: {error}"))?;
-    if bytes.starts_with(b"OggS")
-        && let Ok(samples) = voice::decode(&bytes)
-    {
-        return Ok(samples);
+    // Sniff the OGG magic from the first bytes only: reading a long
+    // recording whole just to check its container held the entire
+    // compressed file in RAM for the whole decode.
+    let is_ogg = {
+        use std::io::Read;
+        let mut head = [0u8; 4];
+        std::fs::File::open(path)
+            .and_then(|mut file| file.read_exact(&mut head))
+            .is_ok()
+            && &head == b"OggS"
+    };
+    if is_ogg {
+        let bytes =
+            std::fs::read(path).map_err(|error| format!("Could not read the audio: {error}"))?;
+        if let Ok(samples) = voice::decode(&bytes) {
+            return Ok(samples);
+        }
     }
     let file =
         std::fs::File::open(path).map_err(|error| format!("Could not read the audio: {error}"))?;
@@ -627,26 +638,45 @@ fn decode_file(path: &Path) -> Result<Vec<f32>, String> {
     // index (moov) follows its audio, as many recorders write it, needs both.
     let decoder = rodio::Decoder::try_from(file)
         .map_err(|error| format!("Could not decode the audio: {error}"))?;
-    let channels = decoder.channels().get();
+    let channels = decoder.channels().get().max(1);
     let rate = decoder.sample_rate().get();
-    // As for OGG/Opus, the decoded length is bounded, not the file's. The
-    // budget is fixed, an hour of 48 kHz stereo, whatever rate and channels
-    // the file claims: a file at a higher rate or with more channels gets a
-    // shorter time, never more memory.
-    let limit = voice::RATE as usize * 2 * voice::LONGEST_CLIP_SECONDS as usize;
-    let interleaved: Vec<f32> = decoder.take(limit + 1).collect();
-    if interleaved.len() > limit || too_long(interleaved.len(), channels, rate) {
-        return Err("Could not decode the audio: it is too long to play".to_owned());
+    // Downmix out of the decoder instead of collecting the whole
+    // interleaved stream first: at 48 kHz stereo the old collect held
+    // the interleaved buffer, the mono copy and a resample copy at
+    // once (~4x the retained mono size at peak). The frame budget is
+    // enforced as samples arrive, so an over-long file is refused
+    // without ever allocating past it.
+    let mut mono: Vec<f32> = Vec::new();
+    let mut sum = 0.0f32;
+    let mut in_frame = 0u16;
+    for sample in decoder {
+        sum += sample;
+        in_frame += 1;
+        if in_frame == channels {
+            mono.push(sum / f32::from(channels));
+            sum = 0.0;
+            in_frame = 0;
+            if too_long(mono.len(), rate) {
+                return Err("Could not decode the audio: it is too long to play".to_owned());
+            }
+        }
     }
-    Ok(voice::mono_at_rate(&interleaved, channels, rate))
+    if in_frame > 0 {
+        mono.push(sum / f32::from(in_frame));
+    }
+    if rate == voice::RATE {
+        Ok(mono)
+    } else {
+        Ok(voice::mono_at_rate(&mono, 1, rate))
+    }
 }
 
-/// Whether `samples` interleaved over `channels` at `rate` last longer than
-/// `voice::LONGEST_CLIP_SECONDS`. The sample budget alone lets a low-rate
-/// file through, and resampling it to 48 kHz would multiply it.
-fn too_long(samples: usize, channels: u16, rate: u32) -> bool {
-    let frames = samples as u64 / u64::from(channels.max(1));
-    frames > u64::from(rate) * voice::LONGEST_CLIP_SECONDS
+/// Whether `frames` at `rate` last longer than
+/// `voice::LONGEST_CLIP_SECONDS`. Frame-based (not sample-based): a
+/// low-rate file inside the sample budget would still multiply out
+/// past an hour once resampled to 48 kHz mono.
+fn too_long(frames: usize, rate: u32) -> bool {
+    frames as u64 > u64::from(rate) * voice::LONGEST_CLIP_SECONDS
 }
 
 type Outcome = Arc<Mutex<Option<Result<Vec<f32>, String>>>>;
@@ -1041,15 +1071,65 @@ pub fn recording_path(dir: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
+    /// Measurement (ignored): decode a long stereo WAV and report
+    /// peak/retained RSS. Needs DECODE_WAV pointing at a generated
+    /// stereo WAV (e.g. 300 s silence, 48 kHz).
+    #[test]
+    #[ignore = "memory measurement, run explicitly with DECODE_WAV=... --ignored --nocapture"]
+    fn measure_decode_long_wav() {
+        let path = std::env::var("DECODE_WAV").expect("DECODE_WAV set");
+        let rss = || -> i64 {
+            std::fs::read_to_string("/proc/self/smaps_rollup")
+                .ok()
+                .and_then(|s| {
+                    s.lines()
+                        .find(|line| line.starts_with("Rss:"))
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .and_then(|v| v.parse().ok())
+                })
+                .unwrap_or(0)
+        };
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let peak = std::sync::Arc::new(std::sync::Mutex::new(0i64));
+        let sampler = {
+            let stop = stop.clone();
+            let peak = peak.clone();
+            std::thread::spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let now = rss();
+                    let mut peak = peak.lock().unwrap();
+                    if now > *peak {
+                        *peak = now;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            })
+        };
+        let before = rss();
+        let started = std::time::Instant::now();
+        let samples = decode_file(std::path::Path::new(&path)).expect("decodes");
+        let elapsed = started.elapsed();
+        let during = rss();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = sampler.join();
+        let peak = *peak.lock().unwrap();
+        let retained = samples.len();
+        drop(samples);
+        let after_drop = rss();
+        eprintln!(
+            "DECODE-WAV samples={retained} elapsed={elapsed:?} rss_before={before} peak_sampled={peak} during={during} after_drop={after_drop}"
+        );
+    }
+
     #[test]
     fn a_low_rate_file_is_bounded_by_its_time_not_its_samples() {
         let hour = voice::LONGEST_CLIP_SECONDS as usize;
-        assert!(!too_long(48_000 * 2 * hour, 2, 48_000));
-        assert!(too_long(48_000 * 2 * hour + 2, 2, 48_000));
-        // Within the sample budget, but four hours at 8 kHz once resampled.
-        assert!(too_long(48_000 * 2 * hour, 2, 8_000));
-        assert!(too_long(48_000, 1, 1));
-        assert!(!too_long(48_000, 1, 48_000));
+        assert!(!too_long(48_000 * hour, 48_000));
+        assert!(too_long(48_000 * hour + 1, 48_000));
+        // Four hours at 8 kHz: past the time budget at any rate.
+        assert!(too_long(8_000 * hour * 4, 8_000));
+        assert!(too_long(48_000, 1));
+        assert!(!too_long(48_000, 48_000));
     }
 
     /// A stepped recorder keeps recording, but its levels stop asking the
