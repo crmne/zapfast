@@ -15055,19 +15055,37 @@ async fn download_avatar(url: String, path: PathBuf) -> Result<(PathBuf, bool), 
     })
     .await
     .map_err(|error| error.to_string())??;
-    let changed = tokio::fs::read(&path)
-        .await
-        .ok()
-        .is_none_or(|old| old != bytes);
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent)
+    let changed = store_avatar(&path, &bytes).await?;
+    Ok((path, changed))
+}
+
+/// Stores a downloaded picture, reporting whether the file changed. Matching
+/// bytes leave the file untouched and only refresh its timestamp, so a newer
+/// picture written meanwhile is not overwritten and stays marked as changed.
+async fn store_avatar(path: &std::path::Path, bytes: &[u8]) -> Result<bool, String> {
+    let changed = tokio::fs::read(path).await.ok().as_deref() != Some(bytes);
+    if changed {
+        if let Some(parent) = path.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        tokio::fs::write(path, bytes)
             .await
             .map_err(|error| error.to_string())?;
-    }
-    tokio::fs::write(&path, &bytes)
+    } else {
+        let path = path.to_owned();
+        tokio::task::spawn_blocking(move || {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(std::time::SystemTime::now()))
+                .map_err(|error| error.to_string())
+        })
         .await
-        .map_err(|error| error.to_string())?;
-    Ok((path, changed))
+        .map_err(|error| error.to_string())??;
+    }
+    Ok(changed)
 }
 
 /// Crops a picture file to a centred square and encodes it at the size
@@ -27437,6 +27455,45 @@ mod receipt_tests {
             shown.contains(&Some(path)),
             "the cached picture is shown for the fallback"
         );
+    }
+
+    /// A downloaded picture is written only when its bytes changed; identical
+    /// bytes keep the file and refresh only its timestamp.
+    #[tokio::test]
+    async fn avatar_downloads_store_only_changed_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("avatar.jpg");
+        assert!(
+            store_avatar(&path, b"first").await.unwrap(),
+            "a missing file is new"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(60 * 60))
+            .unwrap();
+        assert!(
+            !store_avatar(&path, b"first").await.unwrap(),
+            "the same bytes are unchanged"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        assert!(
+            std::fs::metadata(&path)
+                .unwrap()
+                .modified()
+                .unwrap()
+                .elapsed()
+                .unwrap()
+                < Duration::from_secs(60),
+            "the timestamp is refreshed"
+        );
+        assert!(
+            store_avatar(&path, b"second").await.unwrap(),
+            "different bytes changed"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"second");
     }
 
     /// A picture past its freshness shows while it is looked up again, and
