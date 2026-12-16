@@ -8135,8 +8135,7 @@ fn context_menu(
     let frame = widgets::menu_frame(&palette).inner_margin;
     let menu_top = ui.cursor().top();
     let outer_max =
-        (ui.ctx().content_rect().height() - frame.top as f32 - frame.bottom as f32 - 16.0)
-            .max(0.0);
+        (ui.ctx().content_rect().height() - frame.top as f32 - frame.bottom as f32 - 16.0).max(0.0);
     egui::ScrollArea::vertical()
         .id_salt("context-menu-scroll")
         .max_height(outer_max)
@@ -9163,11 +9162,9 @@ fn vcard_tel_account(property: &str, value: &str) -> Option<String> {
     // names none.
     let value = value.trim();
     let number = match value.get(..4) {
-        Some(prefix) if prefix.eq_ignore_ascii_case("tel:") => value[4..]
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim(),
+        Some(prefix) if prefix.eq_ignore_ascii_case("tel:") => {
+            value[4..].split(';').next().unwrap_or("").trim()
+        }
         _ => value,
     };
     waid.or_else(|| number.starts_with('+').then(|| digits(number)))

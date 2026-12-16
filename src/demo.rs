@@ -9658,10 +9658,22 @@ mod tests {
                 }
             }
         }
-        assert!(reached_contact_number, "Tab never reached contact number at {height}pt");
-        assert!(reached_last_contact, "Tab never reached last contact at {height}pt");
-        assert!(reached_delete, "Tab never reached Delete for me at {height}pt");
-        assert!(reached_copy_id, "Tab never reached Copy message ID at {height}pt");
+        assert!(
+            reached_contact_number,
+            "Tab never reached contact number at {height}pt"
+        );
+        assert!(
+            reached_last_contact,
+            "Tab never reached last contact at {height}pt"
+        );
+        assert!(
+            reached_delete,
+            "Tab never reached Delete for me at {height}pt"
+        );
+        assert!(
+            reached_copy_id,
+            "Tab never reached Copy message ID at {height}pt"
+        );
     }
 
     /// Shift+F10 lands on a row of the menu whatever the message holds: a
