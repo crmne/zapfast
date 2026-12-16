@@ -4824,7 +4824,10 @@ pub(crate) mod tests {
         {
             let archive = Archive::open_encrypted_for_test(&path, &key).unwrap();
             assert!(
-                archive.message("1@s.whatsapp.net", "lost").unwrap().is_none(),
+                archive
+                    .message("1@s.whatsapp.net", "lost")
+                    .unwrap()
+                    .is_none(),
                 "uncommitted insert rolled back"
             );
             archive.begin_batch().unwrap();
@@ -4834,7 +4837,12 @@ pub(crate) mod tests {
             archive.end_batch().unwrap();
         }
         let archive = Archive::open_encrypted_for_test(&path, &key).unwrap();
-        assert!(archive.message("1@s.whatsapp.net", "kept").unwrap().is_some());
+        assert!(
+            archive
+                .message("1@s.whatsapp.net", "kept")
+                .unwrap()
+                .is_some()
+        );
     }
 
     /// A second writer holding an exclusive lock makes inserts on
@@ -4850,10 +4858,7 @@ pub(crate) mod tests {
             .insert_message(&message("1@s.whatsapp.net", "m1", 100, false), None)
             .unwrap();
         let other = Archive::open_encrypted_for_test(&path, &key).unwrap();
-        other
-            .connection
-            .execute_batch("BEGIN EXCLUSIVE;")
-            .unwrap();
+        other.connection.execute_batch("BEGIN EXCLUSIVE;").unwrap();
         let started = std::time::Instant::now();
         let result = archive.insert_message(&message("1@s.whatsapp.net", "m2", 200, false), None);
         let elapsed = started.elapsed();
@@ -4879,7 +4884,9 @@ pub(crate) mod tests {
         let connection = Connection::open_in_memory().expect("opens");
         let archive = Archive::prepare(connection).expect("opens");
         let first = message("1@s.whatsapp.net", "m1", 100, false);
-        archive.insert_message(&first, None).expect("writable insert");
+        archive
+            .insert_message(&first, None)
+            .expect("writable insert");
         archive
             .connection
             .execute_batch("PRAGMA query_only = ON;")
@@ -4897,11 +4904,10 @@ pub(crate) mod tests {
             .connection
             .execute_batch("PRAGMA query_only = OFF;")
             .expect("readonly off");
-        archive.insert_message(&second, None).expect("writable again");
-        assert!(archive
-            .message("1@s.whatsapp.net", "m2")
-            .unwrap()
-            .is_some());
+        archive
+            .insert_message(&second, None)
+            .expect("writable again");
+        assert!(archive.message("1@s.whatsapp.net", "m2").unwrap().is_some());
     }
 
     /// Newer-direction paging tiles with older-direction paging:
@@ -4919,7 +4925,9 @@ pub(crate) mod tests {
         let started = std::time::Instant::now();
         for chat in 0..2000 {
             let chat_id = format!("user{chat}@s.whatsapp.net");
-            archive.ensure_chat(&chat_id, &format!("User {chat}")).unwrap();
+            archive
+                .ensure_chat(&chat_id, &format!("User {chat}"))
+                .unwrap();
             for n in 0..25 {
                 let mut m = message(&chat_id, &format!("m{n:02}"), 1_700_000_000 + n * 60, false);
                 if n % 100 == 0 {

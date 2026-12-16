@@ -24280,8 +24280,7 @@ mod tests {
     #[test]
     fn combined_background_workload_stays_consistent_with_the_archive() {
         let mut app = production_app();
-        let (backend, _commands, _events) =
-            crate::backend::Backend::recording_with_events();
+        let (backend, _commands, _events) = crate::backend::Backend::recording_with_events();
         app.backend = backend;
         let dir = tempfile::tempdir().unwrap();
         let archive = crate::archive::Archive::open_encrypted_for_test(
@@ -24296,9 +24295,14 @@ mod tests {
             archive.insert_message(m, None).unwrap();
         }
         app.accounts[0].open_chat = Some(chat_a.clone());
-        app.accounts[0].drafts.insert(chat_a.clone(), "keep me".into());
+        app.accounts[0]
+            .drafts
+            .insert(chat_a.clone(), "keep me".into());
         {
-            let conversation = app.accounts[0].conversations.entry(chat_a.clone()).or_default();
+            let conversation = app.accounts[0]
+                .conversations
+                .entry(chat_a.clone())
+                .or_default();
             conversation.merge(a_all[800..].to_vec(), false);
             conversation.viewport_top = Some("m00800".into());
         }
@@ -24343,7 +24347,10 @@ mod tests {
                 "gap cursor stays at the contiguous boundary (the pending send)"
             );
             assert!(conversation.message("m02000").is_some(), "pending kept");
-            assert!(conversation.message("m02599").is_none(), "tail not resident");
+            assert!(
+                conversation.message("m02599").is_none(),
+                "tail not resident"
+            );
         }
         // Edit a resident message (archive first, then the update event).
         let mut edited = message("peerA@s.whatsapp.net", "m01000", 1_700_001_000);
@@ -24399,13 +24406,12 @@ mod tests {
         assert_eq!(b.messages.last().unwrap().id, "m04999");
         // Refill A from the gap: every archive id from the gap on
         // must arrive contiguously, with the pending send kept.
-        let gap = app.accounts[0].conversations[&chat_a].gap_after.clone().unwrap();
+        let gap = app.accounts[0].conversations[&chat_a]
+            .gap_after
+            .clone()
+            .unwrap();
         let refill = archive
-            .messages_after(
-                "peerA@s.whatsapp.net",
-                Some((gap.0, gap.1.as_str())),
-                5000,
-            )
+            .messages_after("peerA@s.whatsapp.net", Some((gap.0, gap.1.as_str())), 5000)
             .unwrap();
         assert_eq!(refill.first().unwrap().id, "m02001");
         app.apply_backend_event(
@@ -24418,7 +24424,10 @@ mod tests {
         );
         let conversation = &app.accounts[0].conversations[&chat_a];
         assert!(conversation.messages.len() <= MAX_RESIDENT_MESSAGES + PAGE);
-        assert!(conversation.message("m02000").is_some(), "pending survived refill+trim");
+        assert!(
+            conversation.message("m02000").is_some(),
+            "pending survived refill+trim"
+        );
         // Ground truth: every resident id exists in the archive, in order.
         let truth: Vec<String> = archive
             .messages("peerA@s.whatsapp.net", None, 100_000)
@@ -24426,16 +24435,19 @@ mod tests {
             .iter()
             .map(|m| m.id.clone())
             .collect();
-        let truth_set: std::collections::HashSet<&str> =
-            truth.iter().map(String::as_str).collect();
-        assert!(conversation
-            .messages
-            .iter()
-            .all(|m| truth_set.contains(m.id.as_str())));
-        assert!(conversation
-            .messages
-            .windows(2)
-            .all(|pair| (pair[0].timestamp, &pair[0].id) <= (pair[1].timestamp, &pair[1].id)));
+        let truth_set: std::collections::HashSet<&str> = truth.iter().map(String::as_str).collect();
+        assert!(
+            conversation
+                .messages
+                .iter()
+                .all(|m| truth_set.contains(m.id.as_str()))
+        );
+        assert!(
+            conversation
+                .messages
+                .windows(2)
+                .all(|pair| (pair[0].timestamp, &pair[0].id) <= (pair[1].timestamp, &pair[1].id))
+        );
         assert_eq!(
             app.accounts[0].drafts.get(&chat_a).map(String::as_str),
             Some("keep me")
