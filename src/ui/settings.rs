@@ -1924,81 +1924,10 @@ fn profile_field(
     response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))
 }
 
-/// The version, links to more about ZapFast, and who made it.
+/// The version, links and developer attribution. Drawn by
+/// [`crate::ui::about`]; nothing is fetched until a link is clicked.
 fn about(app: &mut App, ui: &mut egui::Ui) {
-    let palette = app.palette;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 14.0;
-        let (logo, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-        theme::mark(ui, logo.center(), 44.0);
-        ui.vertical(|ui| {
-            theme::text(
-                ui,
-                format!("ZapFast {}", env!("CARGO_PKG_VERSION")),
-                theme::semibold(16.0),
-                palette.text,
-            );
-            theme::paragraph(
-                ui,
-                crate::i18n::gettext(
-                    app.locale,
-                    "A native WhatsApp client built with Rust, egui, and whatsapp-rust.",
-                ),
-                theme::regular(13.0),
-                palette.secondary,
-            );
-        });
-    });
-    ui.add_space(12.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-        if let Some(update) = &app.update {
-            let label = crate::i18n::gettext(app.locale, "Update to {version}")
-                .replace("{version}", &update.version);
-            if theme::soft_button(ui, &palette, Some(Icon::Download), &label, false).clicked() {
-                app.actions.push(Action::ShowUpdate);
-            }
-        }
-        if theme::soft_button(
-            ui,
-            &palette,
-            Some(Icon::Keyboard),
-            &crate::i18n::gettext(app.locale, "Keyboard shortcuts"),
-            false,
-        )
-        .clicked()
-        {
-            app.actions.push(Action::ShowDialog(Dialog::Shortcuts));
-        }
-        if theme::soft_button(
-            ui,
-            &palette,
-            Some(Icon::Info),
-            &crate::i18n::gettext(app.locale, "About"),
-            false,
-        )
-        .clicked()
-        {
-            app.actions.push(Action::ShowDialog(Dialog::About));
-        }
-        if theme::soft_button(
-            ui,
-            &palette,
-            Some(Icon::ExternalLink),
-            &crate::i18n::gettext(app.locale, "Source code"),
-            false,
-        )
-        .clicked()
-        {
-            app.actions
-                .push(Action::OpenUrl(env!("CARGO_PKG_REPOSITORY").to_owned()));
-        }
-    });
-    ui.add_space(14.0);
-    if widgets::credit(ui, &palette, app.locale) {
-        app.actions
-            .push(Action::OpenUrl(widgets::AUTHOR_URL.to_owned()));
-    }
+    crate::ui::about::section(app, ui);
 }
 
 /// The Custom title bar switch. Turning it over replaces the window, so it

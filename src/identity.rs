@@ -35,6 +35,58 @@ pub const LOG_FILE_NAME: &str = "whatsappRust.log";
 /// and verification process. Manual package updates are unaffected.
 pub const UPDATES_ENABLED: bool = false;
 
+/// Developer and maintainer shown in About/Settings.
+pub const DEVELOPER_NAME: &str = "Chandan";
+/// Maintainer's GitHub handle.
+pub const GITHUB_HANDLE: &str = "chandan0000001";
+/// Maintainer's GitHub profile. Opened only when the user clicks a link.
+pub const GITHUB_PROFILE_URL: &str = "https://github.com/chandan0000001";
+/// This fork's repository web URL.
+pub const REPOSITORY_URL: &str = "https://github.com/chandan0000001/whatsappRust";
+/// Maintainer's Telegram handle.
+pub const TELEGRAM_HANDLE: &str = "@coder_chandan";
+/// Maintainer's Telegram URL. Opened only when the user clicks a link.
+pub const TELEGRAM_URL: &str = "https://t.me/coder_chandan";
+/// Original project this fork is based on.
+pub const ORIGINAL_DISPLAY_NAME: &str = "ZapFast";
+/// Original author, whose copyright is preserved.
+pub const ORIGINAL_AUTHOR: &str = "Carmine Paolino";
+/// Original author's GitHub handle.
+pub const ORIGINAL_HANDLE: &str = "@crmne";
+/// Original author's GitHub profile.
+pub const ORIGINAL_PROFILE_URL: &str = "https://github.com/crmne";
+/// Original project repository.
+pub const ORIGINAL_REPOSITORY_URL: &str = "https://github.com/crmne/zapfast";
+/// Licence name shown in About.
+pub const LICENSE_NAME: &str = "MIT";
+/// Third-party notices in this repository.
+pub const THIRD_PARTY_NOTICES_URL: &str =
+    "https://github.com/chandan0000001/whatsappRust/blob/main/THIRD-PARTY-NOTICES.md";
+/// Running application version, from the crate version at build time.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Integrated upstream revision at build time, embedded by `build.rs`
+/// from the `upstream` remote-tracking ref, falling back to the
+/// documented fork base (`UPSTREAM.md`) when git is unavailable.
+pub const UPSTREAM_REVISION: &str = match option_env!("WHATSAPPRUST_UPSTREAM_REVISION") {
+    Some(revision) => revision,
+    None => "1926cd8dfcf3c35707b6bdf7444ef3ffec6fb7a2",
+};
+/// Fork revision this binary was built from, embedded by `build.rs`.
+pub const BUILD_REVISION: &str = match option_env!("WHATSAPPRUST_BUILD_REVISION") {
+    Some(revision) => revision,
+    None => "unknown",
+};
+
+/// Short display form of a full revision (first seven characters), or the
+/// whole string when it is already short.
+pub fn short_revision(revision: &str) -> &str {
+    let mut chars = revision.char_indices();
+    match chars.nth(7) {
+        Some((at, _)) => &revision[..at],
+        None => revision,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -54,5 +106,26 @@ mod tests {
     #[test]
     fn updates_stay_disabled_until_a_verified_release_pipeline_exists() {
         const { assert!(!UPDATES_ENABLED) }
+    }
+
+    #[test]
+    fn attribution_links_are_https_and_complete() {
+        for url in [
+            GITHUB_PROFILE_URL,
+            REPOSITORY_URL,
+            TELEGRAM_URL,
+            ORIGINAL_PROFILE_URL,
+            ORIGINAL_REPOSITORY_URL,
+            THIRD_PARTY_NOTICES_URL,
+        ] {
+            assert!(url.starts_with("https://"), "{url}");
+        }
+        assert_eq!(DEVELOPER_NAME, "Chandan");
+        assert_eq!(TELEGRAM_HANDLE, "@coder_chandan");
+        assert_eq!(ORIGINAL_AUTHOR, "Carmine Paolino");
+        assert!(!VERSION.is_empty());
+        assert!(UPSTREAM_REVISION.len() >= 7);
+        assert_eq!(short_revision(UPSTREAM_REVISION).len(), 7);
+        assert_eq!(short_revision("abc"), "abc");
     }
 }

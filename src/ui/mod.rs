@@ -1,5 +1,6 @@
 //! Window layout: panels, overlays, keyboard shortcuts.
 
+pub mod about;
 pub mod accounts;
 mod attachment_preview;
 mod blocking;

@@ -1,4 +1,5 @@
 src/mentions.rs
+src/ui/about.rs
 src/macos.rs
 src/new_group.rs
 src/model.rs
