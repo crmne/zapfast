@@ -4801,6 +4801,70 @@ pub(crate) mod tests {
         );
     }
 
+    /// Termination inside a batch savepoint rolls the batch back:
+    /// a message inserted after `begin_batch` but dropped (crash /
+    /// kill) before `end_batch` is absent on reopen, while a
+    /// committed insert survives. This is the exact window the
+    /// worker's 500-event/250 ms batches live in; recovery of the
+    /// rolled-back messages then depends on the phone re-syncing
+    /// them (live behaviour, Phase 15 checklist).
+    #[test]
+    fn uncommitted_batch_rolls_back_and_committed_survives_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("archive.db");
+        let key = [11u8; 32];
+        {
+            let archive = Archive::open_encrypted_for_test(&path, &key).unwrap();
+            archive.begin_batch().unwrap();
+            archive
+                .insert_message(&message("1@s.whatsapp.net", "lost", 100, false), None)
+                .unwrap();
+            // No end_batch: dropping the connection is the crash.
+        }
+        {
+            let archive = Archive::open_encrypted_for_test(&path, &key).unwrap();
+            assert!(
+                archive.message("1@s.whatsapp.net", "lost").unwrap().is_none(),
+                "uncommitted insert rolled back"
+            );
+            archive.begin_batch().unwrap();
+            archive
+                .insert_message(&message("1@s.whatsapp.net", "kept", 200, false), None)
+                .unwrap();
+            archive.end_batch().unwrap();
+        }
+        let archive = Archive::open_encrypted_for_test(&path, &key).unwrap();
+        assert!(archive.message("1@s.whatsapp.net", "kept").unwrap().is_some());
+    }
+
+    /// A second writer holding an exclusive lock makes inserts on
+    /// this connection fail immediately (no busy timeout is set);
+    /// the worker logs that and emits nothing for the message.
+    #[test]
+    fn locked_archive_insert_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("archive.db");
+        let key = [13u8; 32];
+        let archive = Archive::open_encrypted_for_test(&path, &key).unwrap();
+        archive
+            .insert_message(&message("1@s.whatsapp.net", "m1", 100, false), None)
+            .unwrap();
+        let other = Archive::open_encrypted_for_test(&path, &key).unwrap();
+        other
+            .connection
+            .execute_batch("BEGIN EXCLUSIVE;")
+            .unwrap();
+        let started = std::time::Instant::now();
+        let result = archive.insert_message(&message("1@s.whatsapp.net", "m2", 200, false), None);
+        let elapsed = started.elapsed();
+        eprintln!("LOCKED-INSERT result={result:?} elapsed={elapsed:?}");
+        assert!(result.is_err(), "locked archive must refuse the write");
+        other.connection.execute_batch("ROLLBACK;").unwrap();
+        archive
+            .insert_message(&message("1@s.whatsapp.net", "m2", 200, false), None)
+            .expect("writable again after unlock");
+    }
+
     /// Newer-direction paging tiles with older-direction paging:
     /// paging down from a mid-history key and back up returns every
     /// message exactly once, in order, including same-timestamp
