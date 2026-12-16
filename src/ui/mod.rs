@@ -47,7 +47,7 @@ use crate::theme::{self, Icon};
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let ctx = &ctx;
-    track_keyboard_focus(ctx);
+    track_keyboard_focus(ctx, app.settings.vim_navigation);
     info::release_thumbnails(app, ctx);
     picker::release_gif_animations(app, ctx);
     // The message list sets it again when it is drawn with focus.
@@ -444,7 +444,7 @@ pub fn focus_ring_id() -> egui::Id {
 /// its current item (`list_nav::outline_only`), the keys that move the item
 /// count as keyboard navigation too: the reader may have reached the list by
 /// a shortcut or a screen reader rather than Tab.
-fn track_keyboard_focus(ctx: &egui::Context) {
+fn track_keyboard_focus(ctx: &egui::Context, vim: bool) {
     // Checked before the list registers again this frame, so last frame's
     // registration counts.
     let in_list = ctx
@@ -457,10 +457,11 @@ fn track_keyboard_focus(ctx: &egui::Context) {
                 egui::Event::Key {
                     key,
                     pressed: true,
+                    modifiers,
                     ..
                 } if *key == egui::Key::Tab
                     || (in_list
-                        && matches!(
+                        && (matches!(
                             key,
                             egui::Key::ArrowUp
                                 | egui::Key::ArrowDown
@@ -470,7 +471,7 @@ fn track_keyboard_focus(ctx: &egui::Context) {
                                 | egui::Key::End
                                 | egui::Key::PageUp
                                 | egui::Key::PageDown
-                        ))
+                        ) || (vim && is_vim_list_key(*key, *modifiers))))
             )
         });
         (navigated, input.pointer.any_pressed())
@@ -486,6 +487,17 @@ fn track_keyboard_focus(ctx: &egui::Context) {
     }
     ctx.data_mut(|data| data.insert_temp(theme::keyboard_focus_id(), keyboard));
     ctx.data_mut(|data| data.remove::<egui::Rect>(focus_ring_id()));
+}
+
+fn is_vim_list_key(key: egui::Key, modifiers: egui::Modifiers) -> bool {
+    (modifiers.matches_exact(egui::Modifiers::ALT)
+        && matches!(
+            key,
+            egui::Key::H | egui::Key::J | egui::Key::K | egui::Key::L | egui::Key::G
+        ))
+        || (modifiers.matches_exact(egui::Modifiers::ALT | egui::Modifiers::SHIFT)
+            && key == egui::Key::G)
+        || (keys::ctrl_only(modifiers) && matches!(key, egui::Key::U | egui::Key::D))
 }
 
 /// Outlines the focused widget after keyboard navigation. Custom widgets

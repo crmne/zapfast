@@ -70,6 +70,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let editing_text = ctx.text_edit_focused();
+    let vim = app.settings.vim_navigation;
     let find = find_action(app);
     let archive = archive_action(app);
     let next_account = next_account_action(app);
@@ -196,7 +197,6 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             }
         }
     });
-    drop_shortcut_text(ctx);
     // Escape cancels the topmost state. Menus handle Escape themselves.
     let menu_open = egui::Popup::is_any_open(ctx);
     let search_focused = ctx.memory(|memory| memory.has_focus(egui::Id::unique("chat-search")));
@@ -237,7 +237,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         && let Some(chat) = app.open_chat.clone()
         && ctx.memory(|memory| memory.has_focus(crate::ui::conversation::messages_list_id(&chat)))
         && let Some(step) =
-            crate::ui::list_nav::take_step(ctx, || app.message_page_rows(ctx, &chat))
+            crate::ui::list_nav::take_step(ctx, vim, || app.message_page_rows(ctx, &chat))
     {
         actions.push(Action::MessageCursor(step));
     }
@@ -274,17 +274,25 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         && !menu_open
     {
         ctx.input_mut(|input| {
-            if take_plain(input, Key::PageUp) {
+            if take_plain(input, Key::PageUp)
+                || (vim && jump_allowed && take_control(input, Key::U))
+            {
                 actions.push(Action::ScrollPage(Scroll::PageUp));
             }
-            if take_plain(input, Key::PageDown) {
+            if take_plain(input, Key::PageDown)
+                || (vim && jump_allowed && take_control(input, Key::D))
+            {
                 actions.push(Action::ScrollPage(Scroll::PageDown));
             }
             if jump_allowed {
-                if take_plain(input, Key::Home) {
+                if take_plain(input, Key::Home)
+                    || (vim && take_exact(input, Modifiers::ALT, Key::G))
+                {
                     actions.push(Action::ScrollPage(Scroll::Top));
                 }
-                if take_plain(input, Key::End) {
+                if take_plain(input, Key::End)
+                    || (vim && take_exact(input, Modifiers::ALT | Modifiers::SHIFT, Key::G))
+                {
                     actions.push(Action::ScrollPage(Scroll::Bottom));
                 }
             }
@@ -413,13 +421,14 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         let mut pressed = |modifiers: Modifiers, keys: &[Key]| {
             keys.iter().any(|key| input.consume_key(modifiers, *key))
         };
-        if pressed(Modifiers::ALT, &[Key::ArrowDown])
-            || pressed(brackets, &[Key::CloseBracket, Key::CloseCurlyBracket])
-        {
+        let next = pressed(Modifiers::ALT, &[Key::ArrowDown])
+            || pressed(brackets, &[Key::CloseBracket, Key::CloseCurlyBracket]);
+        let prev = !next
+            && (pressed(Modifiers::ALT, &[Key::ArrowUp])
+                || pressed(brackets, &[Key::OpenBracket, Key::OpenCurlyBracket]));
+        if next || (vim && take_exact(input, Modifiers::ALT | Modifiers::SHIFT, Key::J)) {
             1
-        } else if pressed(Modifiers::ALT, &[Key::ArrowUp])
-            || pressed(brackets, &[Key::OpenBracket, Key::OpenCurlyBracket])
-        {
+        } else if prev || (vim && take_exact(input, Modifiers::ALT | Modifiers::SHIFT, Key::K)) {
             -1
         } else {
             0
@@ -496,10 +505,13 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         && !app.show_update
         && app.recording.is_none()
         && !menu_open
-        && ctx.input_mut(|input| take_plain(input, Key::ArrowUp));
+        && ctx.input_mut(|input| {
+            take_plain(input, Key::ArrowUp) || (vim && take_exact(input, Modifiers::ALT, Key::K))
+        });
     if let Some(id) = edit_previous.then(|| app.previous_own_editable()).flatten() {
         actions.push(Action::Edit(id));
     }
+    drop_shortcut_text(ctx);
     app.actions.extend(actions);
 }
 
@@ -770,6 +782,30 @@ fn take_plain_once(input: &mut egui::InputState, key: Key) -> bool {
     taken.unwrap_or(false)
 }
 
+/// Removes this frame's first press of `key` with Control alone (Command on
+/// macOS and extra Alt/Shift are excluded), if any, and reports whether one
+/// was found.
+pub(crate) fn take_control(input: &mut egui::InputState, key: Key) -> bool {
+    let mut taken = false;
+    input.events.retain(|event| {
+        if taken {
+            return true;
+        }
+        let matches = matches!(
+            event,
+            egui::Event::Key {
+                key: found,
+                pressed: true,
+                modifiers,
+                ..
+            } if *found == key && ctrl_only(*modifiers)
+        );
+        taken |= matches;
+        !matches
+    });
+    taken
+}
+
 /// Removes this frame's first press of `key` with exactly `modifiers`, if
 /// any, and reports whether one was found.
 pub(crate) fn take_exact(input: &mut egui::InputState, modifiers: Modifiers, key: Key) -> bool {
@@ -831,7 +867,11 @@ fn preview_keys(app: &mut App, ctx: &egui::Context) {
                 ..
             } = event
             {
-                event_actions.extend(crate::image_preview::preview_action(*key, *modifiers));
+                event_actions.extend(crate::image_preview::preview_action(
+                    *key,
+                    *modifiers,
+                    app.settings.vim_navigation,
+                ));
             }
         }
         // A clip has no zoom, as its header has no zoom controls.
@@ -921,13 +961,11 @@ pub(crate) fn keyboard_or_reader(ctx: &egui::Context) -> bool {
     keyboard || screen_reader
 }
 
-/// Drops the text of a digit shortcut taken this frame: a digit with Alt,
-/// or with Control on macOS, such as Alt+2. Windows delivers Alt+2 as the
-/// key and as the text "2": with the key taken by its shortcut, the text
-/// would still reach a focused field and be typed there. Control with a
-/// digit types nothing.
+/// Drops the text of a digit or Alt shortcut taken this frame: a digit with
+/// Alt, or with Control on macOS, such as Alt+2, and any Alt+letter shortcut
+/// whose key was consumed or translated (such as Option+letter on macOS).
 fn drop_shortcut_text(ctx: &egui::Context) {
-    let held = |modifiers: &Modifiers| {
+    let digit_held = |modifiers: &Modifiers| {
         if cfg!(target_os = "macos") {
             modifiers.ctrl
         } else {
@@ -936,15 +974,25 @@ fn drop_shortcut_text(ctx: &egui::Context) {
     };
     ctx.input_mut(|input| {
         // Taken: in this frame's input, but no longer among its events.
-        let taken: Vec<&str> = input
-            .raw
-            .events
-            .iter()
-            .filter(|event| !input.events.contains(event))
-            .filter_map(|event| match event {
-                egui::Event::Key {
-                    key:
-                        key @ (Key::Num0
+        let mut taken_digits: Vec<&str> = Vec::new();
+        let mut taken_alt_text: Vec<String> = Vec::new();
+        for (index, event) in input.raw.events.iter().enumerate() {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            if input.events.contains(event) {
+                continue;
+            }
+            if digit_held(modifiers)
+                && matches!(
+                    key,
+                    Key::Num0
                         | Key::Num1
                         | Key::Num2
                         | Key::Num3
@@ -953,19 +1001,33 @@ fn drop_shortcut_text(ctx: &egui::Context) {
                         | Key::Num6
                         | Key::Num7
                         | Key::Num8
-                        | Key::Num9),
-                    pressed: true,
-                    modifiers,
-                    ..
-                } if held(modifiers) => Some(key.name()),
-                _ => None,
-            })
-            .collect();
-        for digit in taken {
+                        | Key::Num9
+                )
+            {
+                taken_digits.push(key.name());
+            } else if modifiers.alt
+                && !modifiers.ctrl
+                && !modifiers.command
+                && !modifiers.mac_cmd
+                && let Some(egui::Event::Text(text)) = input.raw.events.get(index + 1)
+            {
+                taken_alt_text.push(text.clone());
+            }
+        }
+        for digit in taken_digits {
             if let Some(index) = input
                 .events
                 .iter()
                 .position(|event| matches!(event, egui::Event::Text(text) if text == digit))
+            {
+                input.events.remove(index);
+            }
+        }
+        for text in taken_alt_text {
+            if let Some(index) = input
+                .events
+                .iter()
+                .position(|event| matches!(event, egui::Event::Text(found) if *found == text))
             {
                 input.events.remove(index);
             }
@@ -1067,10 +1129,14 @@ fn video_keys(app: &mut App, ctx: &egui::Context) {
         if input.consume_key(Modifiers::NONE, Key::S) {
             actions.push(Action::CycleVideoSpeed);
         }
-        if input.consume_key(Modifiers::NONE, Key::ArrowLeft) {
+        if input.consume_key(Modifiers::NONE, Key::ArrowLeft)
+            || (app.settings.vim_navigation && take_exact(input, Modifiers::ALT, Key::H))
+        {
             actions.extend(jump(-5.0));
         }
-        if input.consume_key(Modifiers::NONE, Key::ArrowRight) {
+        if input.consume_key(Modifiers::NONE, Key::ArrowRight)
+            || (app.settings.vim_navigation && take_exact(input, Modifiers::ALT, Key::L))
+        {
             actions.extend(jump(5.0));
         }
     });
@@ -1136,6 +1202,11 @@ fn next_account_action(app: &App) -> Option<Action> {
     }
     let next = (app.active + 1) % app.accounts.len();
     Some(Action::SwitchAccount(app.accounts[next].id.clone()))
+}
+
+/// Control held without macOS Command, Alt, or Shift.
+pub(crate) fn ctrl_only(modifiers: Modifiers) -> bool {
+    modifiers.ctrl && !modifiers.mac_cmd && !modifiers.alt && !modifiers.shift
 }
 
 /// Control held with no other modifier: on macOS, Command+Control is
@@ -3112,6 +3183,66 @@ mod tests {
             app.actions.clear();
             assert!(press(&mut app, &ctx, key, Modifiers::NONE));
             assert!(app.actions.is_empty());
+        }
+    }
+
+    #[test]
+    fn vim_chat_switching_and_scrolling_require_the_setting() {
+        let (_root, mut app, ids) = app_with_chats(3);
+        app.open_chat = Some(ids[1].clone());
+        let ctx = egui::Context::default();
+        let ctrl = Modifiers {
+            ctrl: true,
+            command: !cfg!(target_os = "macos"),
+            ..Modifiers::NONE
+        };
+
+        // Disabled by default: Alt+Shift+J/K, Ctrl+U/D, Alt+G/Shift+G do nothing.
+        for (key, modifiers) in [
+            (Key::J, Modifiers::ALT | Modifiers::SHIFT),
+            (Key::K, Modifiers::ALT | Modifiers::SHIFT),
+            (Key::U, ctrl),
+            (Key::D, ctrl),
+            (Key::G, Modifiers::ALT),
+            (Key::G, Modifiers::ALT | Modifiers::SHIFT),
+        ] {
+            app.actions.clear();
+            assert!(press(&mut app, &ctx, key, modifiers));
+            assert!(app.actions.is_empty());
+        }
+
+        app.settings.vim_navigation = true;
+        app.actions.clear();
+        assert!(!press(
+            &mut app,
+            &ctx,
+            Key::J,
+            Modifiers::ALT | Modifiers::SHIFT
+        ));
+        assert!(app.actions.contains(&Action::OpenChat(ids[2].clone())));
+
+        app.actions.clear();
+        assert!(!press(
+            &mut app,
+            &ctx,
+            Key::K,
+            Modifiers::ALT | Modifiers::SHIFT
+        ));
+        assert!(app.actions.contains(&Action::OpenChat(ids[0].clone())));
+
+        for (key, modifiers, expected) in [
+            (Key::U, ctrl, Action::ScrollPage(Scroll::PageUp)),
+            (Key::D, ctrl, Action::ScrollPage(Scroll::PageDown)),
+            (Key::G, Modifiers::ALT, Action::ScrollPage(Scroll::Top)),
+            (
+                Key::G,
+                Modifiers::ALT | Modifiers::SHIFT,
+                Action::ScrollPage(Scroll::Bottom),
+            ),
+        ] {
+            app.actions.clear();
+            assert!(!press(&mut app, &ctx, key, modifiers));
+            assert_eq!(app.actions, [expected], "{key:?}");
         }
     }
 }

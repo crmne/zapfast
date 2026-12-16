@@ -538,11 +538,19 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
     });
     // Arrow keys step through the run while no field holds the keyboard.
     if !ui.memory(|memory| memory.focused().is_some()) {
-        if ui.input(|input| input.key_pressed(Key::ArrowRight)) && index + 1 < group.statuses.len()
-        {
+        let vim = app.settings.vim_navigation;
+        let next = ui.input_mut(|input| {
+            super::keys::take_plain(input, Key::ArrowRight)
+                || (vim && super::keys::take_exact(input, egui::Modifiers::ALT, Key::L))
+        });
+        let previous = ui.input_mut(|input| {
+            super::keys::take_plain(input, Key::ArrowLeft)
+                || (vim && super::keys::take_exact(input, egui::Modifiers::ALT, Key::H))
+        });
+        if next && index + 1 < group.statuses.len() {
             actions.push(Action::NextStatus);
         }
-        if ui.input(|input| input.key_pressed(Key::ArrowLeft)) && index > 0 {
+        if previous && index > 0 {
             actions.push(Action::PreviousStatus);
         }
     }

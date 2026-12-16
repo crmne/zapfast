@@ -45,7 +45,7 @@ pub fn open_target(path: &Path, rendered: bool) -> OpenTarget {
 }
 
 /// Keyboard command the preview handles while it owns the window.
-pub fn preview_action(key: Key, modifiers: Modifiers) -> Option<crate::model::Action> {
+pub fn preview_action(key: Key, modifiers: Modifiers, vim: bool) -> Option<crate::model::Action> {
     let command = modifiers.command || modifiers.ctrl;
     match (command, key) {
         (true, Key::Plus) | (true, Key::Equals) => Some(crate::model::Action::ZoomImageIn),
@@ -60,6 +60,12 @@ pub fn preview_action(key: Key, modifiers: Modifiers) -> Option<crate::model::Ac
         // otherwise they step through the album.
         (false, Key::ArrowLeft) if !modifiers.any() => Some(crate::model::Action::ViewerStep(-1)),
         (false, Key::ArrowRight) if !modifiers.any() => Some(crate::model::Action::ViewerStep(1)),
+        (false, Key::H) if vim && modifiers.matches_exact(Modifiers::ALT) => {
+            Some(crate::model::Action::ViewerStep(-1))
+        }
+        (false, Key::L) if vim && modifiers.matches_exact(Modifiers::ALT) => {
+            Some(crate::model::Action::ViewerStep(1))
+        }
         _ => None,
     }
 }
@@ -529,15 +535,27 @@ mod tests {
     #[test]
     fn the_viewer_steps_with_the_arrow_keys() {
         assert_eq!(
-            preview_action(Key::ArrowRight, Modifiers::NONE),
+            preview_action(Key::ArrowRight, Modifiers::NONE, false),
             Some(crate::model::Action::ViewerStep(1))
         );
         assert_eq!(
-            preview_action(Key::ArrowLeft, Modifiers::NONE),
+            preview_action(Key::ArrowLeft, Modifiers::NONE, false),
             Some(crate::model::Action::ViewerStep(-1))
         );
-        assert_eq!(preview_action(Key::ArrowRight, Modifiers::SHIFT), None);
-        assert_eq!(preview_action(Key::Period, Modifiers::NONE), None);
+        assert_eq!(
+            preview_action(Key::ArrowRight, Modifiers::SHIFT, false),
+            None
+        );
+        assert_eq!(preview_action(Key::Period, Modifiers::NONE, false), None);
+        assert_eq!(preview_action(Key::L, Modifiers::ALT, false), None);
+        assert_eq!(
+            preview_action(Key::L, Modifiers::ALT, true),
+            Some(crate::model::Action::ViewerStep(1))
+        );
+        assert_eq!(
+            preview_action(Key::H, Modifiers::ALT, true),
+            Some(crate::model::Action::ViewerStep(-1))
+        );
         // The arrows reach the viewer rather than the modal's focus walk.
         assert!(consumes_key(&Event::Key {
             key: Key::ArrowLeft,
@@ -742,7 +760,7 @@ mod tests {
         use egui::{Key, Modifiers};
 
         assert_eq!(
-            preview_action(Key::Equals, Modifiers::COMMAND),
+            preview_action(Key::Equals, Modifiers::COMMAND, false),
             Some(crate::model::Action::ZoomImageIn)
         );
         assert_eq!(
@@ -753,18 +771,19 @@ mod tests {
                     shift: true,
                     ..Default::default()
                 },
+                false,
             ),
             Some(crate::model::Action::ZoomImageIn)
         );
         assert_eq!(
-            preview_action(Key::Minus, Modifiers::NONE),
+            preview_action(Key::Minus, Modifiers::NONE, false),
             Some(crate::model::Action::ZoomImageOut)
         );
         assert_eq!(
-            preview_action(Key::Num0, Modifiers::COMMAND),
+            preview_action(Key::Num0, Modifiers::COMMAND, false),
             Some(crate::model::Action::FitImage)
         );
-        assert_eq!(preview_action(Key::Escape, Modifiers::NONE), None);
+        assert_eq!(preview_action(Key::Escape, Modifiers::NONE, false), None);
     }
 
     #[test]
