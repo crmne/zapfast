@@ -54,7 +54,7 @@ pub fn show_in_folder(path: &Path) -> Result<(), RevealError> {
         .or_else(|error| {
             let folder = path.parent().ok_or(error)?;
             #[cfg(all(unix, not(target_os = "macos")))]
-            let result = open::that_detached_with_timeout(folder, linux::LAUNCH_GRACE);
+            let result = linux::open_with_timeout(folder);
             #[cfg(not(all(unix, not(target_os = "macos"))))]
             let result = open::that_detached(folder);
             result.map_err(|error| error.to_string())
@@ -108,19 +108,41 @@ fn first_success(attempts: &[Attempt<'_>]) -> Result<(), String> {
     Err(last)
 }
 
+/// Opens `path` in the desktop's default application without blocking the
+/// caller, restoring the host XDG environment when running inside an isolated
+/// test profile.
+pub fn open_detached(path: &Path) -> Result<(), String> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        linux::open_detached(path)
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        open::that_detached(path).map_err(|error| error.to_string())
+    }
+}
+
 #[cfg(all(unix, not(target_os = "macos")))]
 fn attempts(path: &Path) -> Vec<Attempt<'_>> {
     use std::process::Command;
     let mut attempts: Vec<Attempt<'_>> = vec![
         // GLib launches the default application itself, in a terminal when
         // its desktop entry asks for one, and exits non-zero when it cannot.
-        Box::new(move || linux::launch(Command::new("gio").arg("open").arg(path))),
+        Box::new(move || {
+            let mut command = Command::new("gio");
+            command.arg("open").arg(path);
+            linux::configure_external_command(&mut command);
+            linux::launch(&mut command)
+        }),
         // The file manager, with the file selected.
         Box::new(move || linux::show_items(path)),
     ];
     if let Some(folder) = path.parent() {
         attempts.push(Box::new(move || {
-            linux::launch(Command::new("xdg-open").arg(folder))
+            let mut command = Command::new("xdg-open");
+            command.arg(folder);
+            linux::configure_external_command(&mut command);
+            linux::launch(&mut command)
         }));
     }
     attempts
@@ -301,6 +323,7 @@ fn open_link(link: &str, token: Option<&str>) {
                     None => command.env_remove(name),
                 };
             }
+            linux::configure_external_command(&mut command);
             let command = std::cell::RefCell::new(command);
             Box::new(move || linux::launch(&mut command.borrow_mut()))
         })
@@ -320,6 +343,82 @@ mod linux {
     /// How long a launcher gets to fail. One still running by then is taken
     /// to have started the program: some launchers run it in the foreground.
     pub(super) const LAUNCH_GRACE: Duration = Duration::from_secs(3);
+
+    const HOST_XDG_VARS: [(&str, &str); 5] = [
+        ("WHATSAPPRUST_HOST_XDG_CONFIG_HOME", "XDG_CONFIG_HOME"),
+        ("WHATSAPPRUST_HOST_XDG_DATA_HOME", "XDG_DATA_HOME"),
+        ("WHATSAPPRUST_HOST_XDG_STATE_HOME", "XDG_STATE_HOME"),
+        ("WHATSAPPRUST_HOST_XDG_CACHE_HOME", "XDG_CACHE_HOME"),
+        ("WHATSAPPRUST_HOST_XDG_RUNTIME_DIR", "XDG_RUNTIME_DIR"),
+    ];
+
+    /// Restores the host desktop's XDG variables on an external application
+    /// command when running inside `scripts/run-test-profile.sh`, so launched
+    /// apps (Dolphin, browsers) inherit the user's desktop theme and profile
+    /// instead of the isolated test profile's empty directories.
+    pub(super) fn configure_external_command(command: &mut Command) {
+        configure_external_command_with(command, |key| std::env::var_os(key));
+    }
+
+    pub(super) fn configure_external_command_with(
+        command: &mut Command,
+        env: impl Fn(&str) -> Option<std::ffi::OsString>,
+    ) {
+        if env("WHATSAPPRUST_HOST_XDG_ACTIVE").as_deref() != Some(std::ffi::OsStr::new("1")) {
+            return;
+        }
+        command.env_remove("WHATSAPPRUST_HOST_XDG_ACTIVE");
+        for (host_key, xdg_key) in HOST_XDG_VARS {
+            command.env_remove(host_key);
+            match env(host_key) {
+                Some(value) if !value.is_empty() => {
+                    command.env(xdg_key, value);
+                }
+                _ => {
+                    command.env_remove(xdg_key);
+                }
+            }
+        }
+    }
+
+    /// Spawns the first working desktop launcher without blocking the caller.
+    pub(super) fn open_detached(path: &Path) -> Result<(), String> {
+        let mut last = String::from("no desktop launcher was found");
+        for mut command in open::commands(path) {
+            std::os::unix::process::CommandExt::process_group(&mut command, 0);
+            configure_external_command(&mut command);
+            let program = command.get_program().to_string_lossy().into_owned();
+            match command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                Ok(mut child) => {
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                    });
+                    return Ok(());
+                }
+                Err(error) => last = format!("{program}: {error}"),
+            }
+        }
+        Err(last)
+    }
+
+    /// Runs the desktop's folder launchers with [`LAUNCH_GRACE`] fallback.
+    pub(super) fn open_with_timeout(path: &Path) -> Result<(), String> {
+        let attempts: Vec<super::Attempt<'_>> = open::commands(path)
+            .into_iter()
+            .map(|mut command| -> super::Attempt<'_> {
+                std::os::unix::process::CommandExt::process_group(&mut command, 0);
+                configure_external_command(&mut command);
+                let command = std::cell::RefCell::new(command);
+                Box::new(move || launch(&mut command.borrow_mut()))
+            })
+            .collect();
+        super::first_success(&attempts)
+    }
 
     /// Starts a launcher and waits up to [`LAUNCH_GRACE`] for its verdict.
     pub(super) fn launch(command: &mut Command) -> Result<(), String> {
@@ -551,5 +650,39 @@ mod tests {
         let started = Instant::now();
         assert_eq!(launch(Command::new("sh").args(["-c", "sleep 30"])), Ok(()));
         assert!(started.elapsed() < LAUNCH_GRACE + Duration::from_secs(2));
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn external_commands_restore_host_xdg_only_when_test_profile_is_active() {
+        use std::collections::HashMap;
+        use std::ffi::{OsStr, OsString};
+        use std::process::Command;
+
+        let mut normal = Command::new("dolphin");
+        linux::configure_external_command_with(&mut normal, |_| None);
+        assert_eq!(normal.get_envs().count(), 0);
+
+        let vars = HashMap::from([
+            ("WHATSAPPRUST_HOST_XDG_ACTIVE", OsString::from("1")),
+            ("WHATSAPPRUST_HOST_XDG_CONFIG_HOME", OsString::from("")),
+            (
+                "WHATSAPPRUST_HOST_XDG_RUNTIME_DIR",
+                OsString::from("/run/user/1000"),
+            ),
+        ]);
+        let mut isolated = Command::new("dolphin");
+        linux::configure_external_command_with(&mut isolated, |key| vars.get(key).cloned());
+        let envs: HashMap<&OsStr, Option<&OsStr>> = isolated.get_envs().collect();
+        assert_eq!(envs.get(OsStr::new("XDG_CONFIG_HOME")), Some(&None));
+        assert_eq!(envs.get(OsStr::new("XDG_DATA_HOME")), Some(&None));
+        assert_eq!(
+            envs.get(OsStr::new("XDG_RUNTIME_DIR")),
+            Some(&Some(OsStr::new("/run/user/1000")))
+        );
+        assert_eq!(
+            envs.get(OsStr::new("WHATSAPPRUST_HOST_XDG_ACTIVE")),
+            Some(&None)
+        );
     }
 }

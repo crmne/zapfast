@@ -60,6 +60,16 @@ revision="$(git -C "$repo_root" rev-parse --short HEAD 2>/dev/null || echo unkno
 version="$("$binary" --version 2>/dev/null || echo unknown)"
 
 orig_runtime="${XDG_RUNTIME_DIR:-}"
+# Preserve the caller's desktop XDG environment so external apps (file manager,
+# browser) opened from the test instance still see the user's KDE/Qt/desktop
+# theme and profile while whatsappRust itself remains isolated below.
+export WHATSAPPRUST_HOST_XDG_ACTIVE=1
+export WHATSAPPRUST_HOST_XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-}"
+export WHATSAPPRUST_HOST_XDG_DATA_HOME="${XDG_DATA_HOME:-}"
+export WHATSAPPRUST_HOST_XDG_STATE_HOME="${XDG_STATE_HOME:-}"
+export WHATSAPPRUST_HOST_XDG_CACHE_HOME="${XDG_CACHE_HOME:-}"
+export WHATSAPPRUST_HOST_XDG_RUNTIME_DIR="$orig_runtime"
+
 export XDG_CONFIG_HOME="$profile/config"
 export XDG_DATA_HOME="$profile/data"
 export XDG_STATE_HOME="$profile/state"
