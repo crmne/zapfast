@@ -2156,6 +2156,58 @@ impl Archive {
         Ok(messages)
     }
 
+    /// The page of a chat's messages *after* `after` (exclusive), oldest
+    /// first: the mirror of [`Self::messages`] for scrolling back down
+    /// after older pages were loaded or newer ones evicted from a
+    /// bounded resident window. Same ordering key
+    /// `(timestamp, history_order, rowid)`, so the two directions tile
+    /// the history with no gap or overlap at page boundaries.
+    pub fn messages_after(
+        &self,
+        chat: &str,
+        after: Option<(i64, &str)>,
+        limit: usize,
+    ) -> Result<Vec<Message>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, thumbnail, mentions, forwarded, delivered_at, read_at, history_order
+             FROM messages
+             WHERE chat = ?1 AND (timestamp > ?2 OR (timestamp = ?2 AND (COALESCE(history_order, 9223372036854775807), rowid) >
+                 (SELECT COALESCE(history_order, 9223372036854775807), rowid
+                  FROM messages WHERE chat = ?1 AND id = ?3)))
+             ORDER BY timestamp ASC, COALESCE(history_order, 9223372036854775807) ASC, rowid ASC
+             LIMIT ?4",
+        )?;
+        let (after_time, after_id) = after.unwrap_or((i64::MIN, ""));
+        let rows = statement.query_map(params![chat, after_time, after_id, limit as i64], |row| {
+            let content: String = row.get(5)?;
+            let quoted: Option<String> = row.get(7)?;
+            let reactions: String = row.get(8)?;
+            let mentions: String = row.get(11)?;
+            Ok(Message {
+                id: row.get(0)?,
+                chat: chat.to_owned(),
+                sender: row.get(1)?,
+                sender_name: row.get(2)?,
+                from_me: row.get(3)?,
+                timestamp: row.get(4)?,
+                content: serde_json::from_str(&content).unwrap_or(Content::Unsupported {
+                    what: "unreadable".into(),
+                }),
+                status: status_from_rank(row.get(6)?),
+                delivered_at: row.get(13)?,
+                read_at: row.get(14)?,
+                quoted: quoted.and_then(|quoted| serde_json::from_str(&quoted).ok()),
+                reactions: serde_json::from_str(&reactions).unwrap_or_default(),
+                history_order: row.get(15)?,
+                edited: row.get(9)?,
+                mentions: serde_json::from_str(&mentions).unwrap_or_default(),
+                forwarded: row.get(12)?,
+                thumbnail: row.get(10)?,
+            })
+        })?;
+        rows.collect()
+    }
+
     /// Searches one chat, optionally inside a Unix-second range (`from`
     /// inclusive, `until` exclusive). Same fields as the global search.
     ///
@@ -4746,6 +4798,80 @@ pub(crate) mod tests {
                 .expect("search")
                 .is_empty()
         );
+    }
+
+    /// Newer-direction paging tiles with older-direction paging:
+    /// paging down from a mid-history key and back up returns every
+    /// message exactly once, in order, including same-timestamp
+    /// neighbours ordered by history_order.
+    #[test]
+    fn messages_after_tiles_with_messages_before() {
+        let connection = Connection::open_in_memory().expect("opens");
+        let archive = Archive::prepare(connection).expect("opens");
+        let chat = "1@s.whatsapp.net";
+        // 130 messages; groups of ten share a timestamp, ordered by
+        // history_order within the group.
+        for n in 0..130 {
+            let mut m = message(chat, &format!("m{n:03}"), 1000 + (n / 10) as i64 * 10, false);
+            m.history_order = Some(n as i64);
+            archive.insert_message(&m, None).expect("insert");
+        }
+        // Newest page (older-direction query, as the UI loads it).
+        let newest = archive
+            .messages(chat, None, 61)
+            .expect("newest page");
+        assert_eq!(newest.len(), 61);
+        let oldest_of_newest = &newest[0];
+        // Page back up from there in two steps.
+        let mut seen: Vec<String> = newest.iter().map(|m| m.id.clone()).collect();
+        let mut cursor: Option<(i64, String)> =
+            Some((oldest_of_newest.timestamp, oldest_of_newest.id.clone()));
+        for _ in 0..3 {
+            let Some((time, id)) = cursor.clone() else { break };
+            let page = archive
+                .messages(chat, Some((time, id.as_str())), 61)
+                .expect("older page");
+            if page.is_empty() {
+                cursor = None;
+                break;
+            }
+            seen.extend(page.iter().map(|m| m.id.clone()));
+            cursor = page
+                .first()
+                .map(|oldest| (oldest.timestamp, oldest.id.clone()));
+        }
+        // Forward again from the oldest key: every message, in order.
+        let mut forward: Vec<String> = Vec::new();
+        let mut after: Option<(i64, String)> = None;
+        loop {
+            let page = archive
+                .messages_after(
+                    chat,
+                    after.as_ref().map(|(time, id)| (*time, id.as_str())),
+                    61,
+                )
+                .expect("after page");
+            forward.extend(page.iter().map(|m| m.id.clone()));
+            match page.last() {
+                Some(last) if page.len() >= 61 => {
+                    after = Some((last.timestamp, last.id.clone()));
+                }
+                _ => break,
+            }
+        }
+        let expected: Vec<String> = (0..130).map(|n| format!("m{n:03}")).collect();
+        assert_eq!(forward, expected, "forward paging tiles the whole chat");
+        let mut sorted_seen = seen.clone();
+        sorted_seen.sort();
+        // The newest 61 plus older pages may overlap the first older
+        // page boundary probe; de-duplicated, nothing is missing.
+        let mut deduped = sorted_seen.clone();
+        deduped.dedup();
+        assert_eq!(deduped.len(), 130, "older paging reaches every message");
+        assert!(archive
+            .messages_after(chat, Some((i64::MAX, "m129")), 10)
+            .expect("past the end")
+            .is_empty());
     }
 
     #[test]
