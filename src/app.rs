@@ -23284,6 +23284,220 @@ mod tests {
         }
     }
 
+    /// Production-policy app: `with_accounts` leaves
+    /// `retain_all_conversations` false (only the demo/test
+    /// `App::headless` constructor sets it), so the real sweep in
+    /// `evict_excess_conversations` applies exactly as shipped.
+    fn production_app() -> App {
+        let root = std::env::temp_dir().join(format!("whatsapprust-stress-{}", std::process::id()));
+        let dirs = AppDirs::under(&root);
+        let (account, _events) = crate::account::Account::detached(
+            &dirs,
+            crate::model::AccountId::first(),
+            crate::settings::AccountSettings::default(),
+        )
+        .expect("test account folders");
+        let roster = crate::settings::AccountRoster {
+            active: account.id.0.clone(),
+            ..crate::settings::AccountRoster::default()
+        };
+        App::with_accounts(
+            dirs,
+            crate::settings::Settings::default(),
+            roster,
+            vec![account],
+            0,
+            crate::backend::Waker::default(),
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn proc_memory_kb() -> (i64, i64) {
+        let mut rss = 0i64;
+        let mut priv_dirty = 0i64;
+        if let Ok(smaps) = std::fs::read_to_string("/proc/self/smaps_rollup") {
+            for line in smaps.lines() {
+                let mut parts = line.split_whitespace();
+                match (
+                    parts.next(),
+                    parts.next().and_then(|v| v.parse::<i64>().ok()),
+                ) {
+                    (Some("Rss:"), Some(v)) => rss = v,
+                    (Some("Private_Dirty:"), Some(v)) => priv_dirty = v,
+                    _ => {}
+                }
+            }
+        }
+        (rss, priv_dirty)
+    }
+
+    /// After eviction, reopening a chat re-pages it (fresh
+    /// conversation, `requested` false so `ensure_loaded` asks the
+    /// archive again), and drafts — stored outside conversations —
+    /// survive other chats being evicted.
+    #[test]
+    fn an_evicted_chat_repages_and_keeps_its_draft() {
+        let mut app = production_app();
+        let body = "x".repeat(64);
+        let first: crate::model::ChatId = "peer0@s.whatsapp.net".into();
+        for chat in 0..12 {
+            let id = format!("peer{chat}@s.whatsapp.net");
+            let cid: crate::model::ChatId = id.clone();
+            let mut msgs: Vec<Message> = (0..4)
+                .map(|n| {
+                    let mut m = message(&id, &format!("m{n}"), 1_700_000_000 + n);
+                    m.content = Content::text(body.clone());
+                    m
+                })
+                .collect();
+            app.accounts[0].touch_conversation(&cid);
+            if chat == 0 {
+                app.accounts[0]
+                    .conversations
+                    .entry(cid.clone())
+                    .or_default()
+                    .merge(msgs.split_off(0), false);
+                app.accounts[0].drafts.insert(cid, "draft text".into());
+            } else {
+                app.accounts[0]
+                    .conversations
+                    .entry(cid)
+                    .or_default()
+                    .merge(msgs, false);
+            }
+        }
+        app.evict_excess_conversations();
+        assert!(
+            !app.accounts[0].conversations.contains_key(&first),
+            "oldest chat evicted"
+        );
+        assert_eq!(
+            app.accounts[0].drafts.get(&first).map(String::as_str),
+            Some("draft text"),
+            "drafts live outside conversations and survive"
+        );
+        // Reopen: a fresh conversation is created (requested=false,
+        // so the next ensure_loaded re-pages from the archive), and
+        // the re-paged messages merge in as the event path does.
+        let page: Vec<Message> = (0..4)
+            .map(|n| {
+                let mut m = message("peer0@s.whatsapp.net", &format!("m{n}"), 1_700_000_000 + n);
+                m.content = Content::text(body.clone());
+                m
+            })
+            .collect();
+        let reopened = app.accounts[0]
+            .conversations
+            .entry(first.clone())
+            .or_default();
+        assert!(
+            !reopened.requested,
+            "fresh conversation re-requests its page"
+        );
+        reopened.merge(page, false);
+        assert_eq!(reopened.messages.len(), 4);
+    }
+
+    /// Stress A (ignored, measurement): 100 conversations through
+    /// the production sweep. Run alone:
+    /// `cargo test --locked --lib stress_many_conversations -- --ignored --nocapture`
+    #[test]
+    #[ignore = "memory measurement, run explicitly with --ignored --nocapture"]
+    fn stress_many_conversations_production_sweep() {
+        let mut app = production_app();
+        let body = "x".repeat(200);
+        let (rss0, priv0) = proc_memory_kb();
+        for chat in 0..100 {
+            let id = format!("peer{chat}@s.whatsapp.net");
+            let cid: crate::model::ChatId = id.clone();
+            let messages: Vec<Message> = (0..200)
+                .map(|n| {
+                    let mut m = message(&id, &format!("m{n}"), 1_700_000_000 + n);
+                    m.content = Content::text(body.clone());
+                    m
+                })
+                .collect();
+            app.accounts[0].touch_conversation(&cid);
+            app.accounts[0]
+                .conversations
+                .entry(cid)
+                .or_default()
+                .merge(messages, false);
+        }
+        let (rss1, priv1) = proc_memory_kb();
+        let open: crate::model::ChatId = "peer99@s.whatsapp.net".into();
+        app.accounts[0].open_chat = Some(open);
+        app.evict_excess_conversations();
+        let (rss2, priv2) = proc_memory_kb();
+        let retained: usize = app.accounts[0]
+            .conversations
+            .values()
+            .map(|c| c.messages.len())
+            .sum();
+        eprintln!(
+            "STRESS-A before=({}, {}) after-insert-100=({}, {}) after-sweep=({}, {}) retained_messages={} conversations={}",
+            rss0,
+            priv0,
+            rss1,
+            priv1,
+            rss2,
+            priv2,
+            retained,
+            app.accounts[0].conversations.len()
+        );
+        assert_eq!(app.accounts[0].conversations.len(), 8);
+        assert_eq!(retained, 1600);
+    }
+
+    /// Stress B (ignored, measurement): one conversation paging in
+    /// 50,000 messages (pages of 60, older first as scrolling up
+    /// does). Documents intra-conversation retention: there is no
+    /// bound inside one conversation today.
+    #[test]
+    #[ignore = "memory measurement, run explicitly with --ignored --nocapture"]
+    fn stress_one_large_conversation() {
+        let mut app = production_app();
+        let body = "x".repeat(200);
+        let id = "peer0@s.whatsapp.net";
+        let cid: crate::model::ChatId = id.into();
+        let (rss0, priv0) = proc_memory_kb();
+        let started = Instant::now();
+        let total = 50_000usize;
+        let page = 60usize;
+        // Newest page first (older=false), then older pages prepended.
+        let mut end = total;
+        let mut first = true;
+        while end > 0 {
+            let start = end.saturating_sub(page);
+            let messages: Vec<Message> = (start..end)
+                .map(|n| {
+                    let mut m = message(id, &format!("m{n:06}"), 1_700_000_000 + n as i64);
+                    m.content = Content::text(body.clone());
+                    m
+                })
+                .collect();
+            app.accounts[0]
+                .conversations
+                .entry(cid.clone())
+                .or_default()
+                .merge(messages, !first);
+            first = false;
+            end = start;
+        }
+        let elapsed = started.elapsed();
+        let (rss1, priv1) = proc_memory_kb();
+        let conversation = &app.accounts[0].conversations[&cid];
+        eprintln!(
+            "STRESS-B messages={} elapsed={elapsed:?} rss_kb {} -> {} private_dirty_kb {} -> {}",
+            conversation.messages.len(),
+            rss0,
+            rss1,
+            priv0,
+            priv1
+        );
+        assert_eq!(conversation.messages.len(), total);
+    }
+
     /// Retention probe (perf audit F2), tightened by the fix: before
     /// the bound this held 50 conversations / 10,000 messages /
     /// 2,242,500 payload bytes; afterwards at most
