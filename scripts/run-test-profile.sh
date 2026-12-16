@@ -59,6 +59,7 @@ esac
 revision="$(git -C "$repo_root" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 version="$("$binary" --version 2>/dev/null || echo unknown)"
 
+orig_runtime="${XDG_RUNTIME_DIR:-}"
 export XDG_CONFIG_HOME="$profile/config"
 export XDG_DATA_HOME="$profile/data"
 export XDG_STATE_HOME="$profile/state"
@@ -87,6 +88,23 @@ fi
 # app is already running just surfaces that window. Nothing to do here.
 mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME"
 chmod 700 "$XDG_RUNTIME_DIR" || true
+# Wayland/PulseAudio sockets live in the real runtime dir by relative
+# name; without links the compositor connection fails outright
+# (WinitEventLoop NoCompositor). Link them in — the app's own
+# instance lock/socket stays private to this profile's runtime.
+if [ -n "$orig_runtime" ] && [ "$orig_runtime" != "$XDG_RUNTIME_DIR" ]; then
+  if [ -n "${WAYLAND_DISPLAY:-}" ] && [ "${WAYLAND_DISPLAY#/}" = "$WAYLAND_DISPLAY" ] \
+      && [ -e "$orig_runtime/$WAYLAND_DISPLAY" ]; then
+    ln -sf "$orig_runtime/$WAYLAND_DISPLAY" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+  fi
+  if [ -e "$orig_runtime/pulse/native" ]; then
+    mkdir -p "$XDG_RUNTIME_DIR/pulse"
+    ln -sf "$orig_runtime/pulse/native" "$XDG_RUNTIME_DIR/pulse/native"
+  fi
+  if [ -e "$orig_runtime/atspi" ]; then
+    ln -sfn "$orig_runtime/atspi" "$XDG_RUNTIME_DIR/atspi"
+  fi
+fi
 
 echo "launching… (Ctrl-C stops the test instance; profile data is kept)"
 "$binary" &
