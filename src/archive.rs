@@ -4844,6 +4844,42 @@ pub(crate) mod tests {
     /// paging down from a mid-history key and back up returns every
     /// message exactly once, in order, including same-timestamp
     /// neighbours ordered by history_order.
+    /// Measurement (ignored): global search and chat-list load over
+    /// a 50k-message / 2,000-chat in-memory archive (release mode
+    /// recommended). Prints timings; asserts nothing beyond shape.
+    #[test]
+    #[ignore = "measurement, run explicitly with --ignored --nocapture --release"]
+    fn measure_search_and_chats_at_scale() {
+        let connection = Connection::open_in_memory().expect("opens");
+        let archive = Archive::prepare(connection).expect("opens");
+        let started = std::time::Instant::now();
+        for chat in 0..2000 {
+            let chat_id = format!("user{chat}@s.whatsapp.net");
+            archive.ensure_chat(&chat_id, &format!("User {chat}")).unwrap();
+            for n in 0..25 {
+                let mut m = message(&chat_id, &format!("m{n:02}"), 1_700_000_000 + n * 60, false);
+                if n % 100 == 0 {
+                    m.content = Content::text("a needle in the archive");
+                }
+                archive.insert_message(&m, None).expect("insert");
+            }
+        }
+        let inserted = started.elapsed();
+        let started = std::time::Instant::now();
+        let hits = archive.search_messages("needle", 50).expect("search");
+        let searched = started.elapsed();
+        let started = std::time::Instant::now();
+        let chats = archive.chats().expect("chats");
+        let loaded = started.elapsed();
+        eprintln!(
+            "SEARCH-SCALE inserted_50k_in={inserted:?} search_needle={searched:?} hits={} chats={} chats_load={loaded:?}",
+            hits.len(),
+            chats.len()
+        );
+        assert_eq!(hits.len(), 50);
+        assert_eq!(chats.len(), 2000);
+    }
+
     #[test]
     fn messages_after_tiles_with_messages_before() {
         let connection = Connection::open_in_memory().expect("opens");
