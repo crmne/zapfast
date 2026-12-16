@@ -662,7 +662,7 @@ fn phone_fallback_matches(app: &App, phone: &str, needle: &str) -> bool {
     }
     if !needle
         .chars()
-        .all(|c| c.is_ascii_digit() || c.is_whitespace() || matches!(c, '+' | '-' | '(' | ')'))
+        .all(|c| c.is_ascii_digit() || c.is_whitespace() || c.is_ascii_punctuation())
     {
         return false;
     }
@@ -2420,6 +2420,7 @@ mod tests {
             },
         );
         assert_eq!(search(&app, "333 123"), [italian]);
+        assert_eq!(search(&app, "333.123"), [italian]);
     }
 
     /// Frame cost of the member picker's contact list over a busy account:
