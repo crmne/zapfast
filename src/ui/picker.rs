@@ -1095,11 +1095,12 @@ mod emoji_tests {
 // --- GIFs ---------------------------------------------------------------
 
 fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
-    // Ask for a key when none is set or GIPHY rejects it.
-    let bad_key = app.gif_error.as_ref().is_some_and(|error| error.bad_key);
-    if app.settings.effective_giphy_key().is_none() || bad_key {
+    // Ask for a key when none is set or GIPHY rejects the configured one.
+    let has_key = app.settings.effective_giphy_key().is_some();
+    let bad_key = has_key && app.gif_error.as_ref().is_some_and(|error| error.bad_key);
+    if !has_key || bad_key {
         ui.add_space(8.0);
-        if let Some(error) = app.gif_error.as_ref().filter(|error| error.bad_key) {
+        if let Some(error) = app.gif_error.as_ref().filter(|_| bad_key) {
             theme::paragraph(ui, &error.message, theme::regular(13.0), palette.danger);
             ui.add_space(6.0);
         }
