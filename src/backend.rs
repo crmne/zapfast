@@ -1145,6 +1145,8 @@ pub enum Command {
         id: String,
         full: bool,
         path: Option<PathBuf>,
+        /// Whether the file on disk changed.
+        changed: bool,
     },
     /// Internal retryable profile-picture failure.
     AvatarFailed {
@@ -1530,6 +1532,9 @@ pub enum Event {
         id: String,
         full: bool,
         path: Option<PathBuf>,
+        /// Whether the file on disk changed; a revalidation that keeps the
+        /// same bytes leaves the cached texture alone.
+        changed: bool,
     },
     MessageDeleted {
         chat: ChatId,
