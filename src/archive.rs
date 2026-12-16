@@ -2178,33 +2178,34 @@ impl Archive {
              LIMIT ?4",
         )?;
         let (after_time, after_id) = after.unwrap_or((i64::MIN, ""));
-        let rows = statement.query_map(params![chat, after_time, after_id, limit as i64], |row| {
-            let content: String = row.get(5)?;
-            let quoted: Option<String> = row.get(7)?;
-            let reactions: String = row.get(8)?;
-            let mentions: String = row.get(11)?;
-            Ok(Message {
-                id: row.get(0)?,
-                chat: chat.to_owned(),
-                sender: row.get(1)?,
-                sender_name: row.get(2)?,
-                from_me: row.get(3)?,
-                timestamp: row.get(4)?,
-                content: serde_json::from_str(&content).unwrap_or(Content::Unsupported {
-                    what: "unreadable".into(),
-                }),
-                status: status_from_rank(row.get(6)?),
-                delivered_at: row.get(13)?,
-                read_at: row.get(14)?,
-                quoted: quoted.and_then(|quoted| serde_json::from_str(&quoted).ok()),
-                reactions: serde_json::from_str(&reactions).unwrap_or_default(),
-                history_order: row.get(15)?,
-                edited: row.get(9)?,
-                mentions: serde_json::from_str(&mentions).unwrap_or_default(),
-                forwarded: row.get(12)?,
-                thumbnail: row.get(10)?,
-            })
-        })?;
+        let rows =
+            statement.query_map(params![chat, after_time, after_id, limit as i64], |row| {
+                let content: String = row.get(5)?;
+                let quoted: Option<String> = row.get(7)?;
+                let reactions: String = row.get(8)?;
+                let mentions: String = row.get(11)?;
+                Ok(Message {
+                    id: row.get(0)?,
+                    chat: chat.to_owned(),
+                    sender: row.get(1)?,
+                    sender_name: row.get(2)?,
+                    from_me: row.get(3)?,
+                    timestamp: row.get(4)?,
+                    content: serde_json::from_str(&content).unwrap_or(Content::Unsupported {
+                        what: "unreadable".into(),
+                    }),
+                    status: status_from_rank(row.get(6)?),
+                    delivered_at: row.get(13)?,
+                    read_at: row.get(14)?,
+                    quoted: quoted.and_then(|quoted| serde_json::from_str(&quoted).ok()),
+                    reactions: serde_json::from_str(&reactions).unwrap_or_default(),
+                    history_order: row.get(15)?,
+                    edited: row.get(9)?,
+                    mentions: serde_json::from_str(&mentions).unwrap_or_default(),
+                    forwarded: row.get(12)?,
+                    thumbnail: row.get(10)?,
+                })
+            })?;
         rows.collect()
     }
 
@@ -4812,14 +4813,17 @@ pub(crate) mod tests {
         // 130 messages; groups of ten share a timestamp, ordered by
         // history_order within the group.
         for n in 0..130 {
-            let mut m = message(chat, &format!("m{n:03}"), 1000 + (n / 10) as i64 * 10, false);
+            let mut m = message(
+                chat,
+                &format!("m{n:03}"),
+                1000 + (n / 10) as i64 * 10,
+                false,
+            );
             m.history_order = Some(n as i64);
             archive.insert_message(&m, None).expect("insert");
         }
         // Newest page (older-direction query, as the UI loads it).
-        let newest = archive
-            .messages(chat, None, 61)
-            .expect("newest page");
+        let newest = archive.messages(chat, None, 61).expect("newest page");
         assert_eq!(newest.len(), 61);
         let oldest_of_newest = &newest[0];
         // Page back up from there in two steps.
@@ -4827,12 +4831,13 @@ pub(crate) mod tests {
         let mut cursor: Option<(i64, String)> =
             Some((oldest_of_newest.timestamp, oldest_of_newest.id.clone()));
         for _ in 0..3 {
-            let Some((time, id)) = cursor.clone() else { break };
+            let Some((time, id)) = cursor.clone() else {
+                break;
+            };
             let page = archive
                 .messages(chat, Some((time, id.as_str())), 61)
                 .expect("older page");
             if page.is_empty() {
-                cursor = None;
                 break;
             }
             seen.extend(page.iter().map(|m| m.id.clone()));
@@ -4868,10 +4873,12 @@ pub(crate) mod tests {
         let mut deduped = sorted_seen.clone();
         deduped.dedup();
         assert_eq!(deduped.len(), 130, "older paging reaches every message");
-        assert!(archive
-            .messages_after(chat, Some((i64::MAX, "m129")), 10)
-            .expect("past the end")
-            .is_empty());
+        assert!(
+            archive
+                .messages_after(chat, Some((i64::MAX, "m129")), 10)
+                .expect("past the end")
+                .is_empty()
+        );
     }
 
     #[test]
