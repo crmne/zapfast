@@ -6791,15 +6791,16 @@ impl Worker {
     }
 
     /// Archives an uploaded outgoing message and atomically reconciles any
-    /// UI-only provisional bubble (`pending_id`) in a single event.
+    /// UI-only provisional bubble (`pending_id`) in a single event. Returns
+    /// `true` once the row is persisted; callers must not transmit if `false`.
     fn store_message_reconciling(
         &mut self,
         message: Message,
         raw: Option<Vec<u8>>,
         push_name: Option<&str>,
-        pending_id: Option<String>,
-    ) {
-        self.archive_message_with_reconciliation(message, raw, push_name, false, pending_id);
+        pending: Option<(String, u64)>,
+    ) -> bool {
+        self.archive_message_with_reconciliation(message, raw, push_name, false, pending)
     }
 
     /// The phone's "Keep chats archived" once it has said, else Settings'.
@@ -6838,20 +6839,21 @@ impl Worker {
         raw: Option<Vec<u8>>,
         push_name: Option<&str>,
         poll_baseline: bool,
-        pending_id: Option<String>,
-    ) {
+        pending: Option<(String, u64)>,
+    ) -> bool {
         if self.predates_removal(&message.chat, message.timestamp)
             || self.message_was_removed(&message.chat, &message.id)
         {
-            if let Some(pending_id) = pending_id {
+            if let Some((pending_id, attempt)) = pending {
                 self.emit(Event::ProvisionalFailed {
                     chat: message.chat,
                     pending_id,
+                    attempt,
                     error: crate::i18n::gettext(self.locale, "Could not save message.")
                         .into_owned(),
                 });
             }
-            return;
+            return false;
         }
         let chat = message.chat.clone();
         self.ensure_chat(&chat, if message.from_me { None } else { push_name });
@@ -6874,14 +6876,15 @@ impl Worker {
         }
         if let Err(error) = self.archive.insert_message(&message, raw.as_deref()) {
             log::warn!("could not store a message: {error}");
-            if let Some(pending_id) = pending_id {
+            if let Some((pending_id, attempt)) = pending {
                 self.emit(Event::ProvisionalFailed {
                     chat,
                     pending_id,
+                    attempt,
                     error: error.to_string(),
                 });
             }
-            return;
+            return false;
         }
         // Only a stored message can be moved to the server's time.
         if message.from_me && message.status == Delivery::Pending {
@@ -6953,10 +6956,11 @@ impl Worker {
         // still ends the dots.
         let notify = unread && !self.syncing;
         let incoming = (is_new && !stored.from_me).then(|| stored.clone());
-        if let Some(pending_id) = pending_id {
+        if let Some((pending_id, attempt)) = pending {
             self.emit(Event::ProvisionalReconciled {
                 chat: chat.clone(),
                 pending_id,
+                attempt,
                 message: Box::new(stored),
             });
         } else {
@@ -6981,6 +6985,7 @@ impl Worker {
                 notify,
             });
         }
+        true
     }
 
     /// Parses a protocol quote, preserving its source chat separately from the containing conversation.
@@ -8687,34 +8692,37 @@ impl Worker {
                 raw,
                 turn,
                 pending_id,
-            } => self.outbound(chat, *row, raw, turn, pending_id),
+                attempt,
+            } => self.outbound(chat, *row, raw, turn, pending_id, attempt),
             Command::ProvisionalStage {
                 chat,
                 pending_id,
+                attempt,
                 stage,
             } => self.emit(Event::ProvisionalStage {
                 chat,
                 pending_id,
+                attempt,
                 stage,
             }),
             Command::ProvisionalFailed {
                 chat,
                 pending_id,
+                attempt,
                 error,
-            } => {
-                self.emit(Event::ProvisionalFailed {
-                    chat,
-                    pending_id,
-                    error: error.clone(),
-                });
-                self.emit(Event::Error(error));
-            }
+            } => self.emit(Event::ProvisionalFailed {
+                chat,
+                pending_id,
+                attempt,
+                error,
+            }),
             Command::SendSticker {
                 chat,
                 path,
                 quoting,
                 pending_id,
-            } => self.send_sticker(chat, path, quoting, pending_id),
+                attempt,
+            } => self.send_sticker(chat, path, quoting, pending_id, attempt),
             Command::SaveSticker { path } => self.favorite_sticker(&path),
             Command::RemoveRecentSticker { path } => self.remove_recent_sticker(&path),
             Command::ForgetSticker { path } => self.unfavorite_sticker(&path),
@@ -9255,7 +9263,7 @@ impl Worker {
                 chat,
                 quoting,
             } => match (result, chat) {
-                (Ok(path), Some(chat)) => self.send_sticker(chat, path, quoting, None),
+                (Ok(path), Some(chat)) => self.send_sticker(chat, path, quoting, None, 0),
                 (Ok(path), None) => {
                     self.favorite_sticker(&path);
                     self.emit(Event::Info(
@@ -9515,7 +9523,8 @@ impl Worker {
                 gif,
                 quoting,
                 pending_id,
-            } => self.send_gif(chat, gif, quoting, pending_id),
+                attempt,
+            } => self.send_gif(chat, gif, quoting, pending_id, attempt),
             Command::SearchGifs {
                 query,
                 key,
@@ -13260,6 +13269,7 @@ impl Worker {
                             raw,
                             turn: Some(turn),
                             pending_id: None,
+                            attempt: 0,
                         });
                     }
                     // Cancelled on purpose: nothing to tell.
@@ -13375,6 +13385,7 @@ impl Worker {
                         raw,
                         turn: Some(turn),
                         pending_id: None,
+                        attempt: 0,
                     });
                 }
                 Err(_) if uploading.cancelled() => {}
@@ -13442,6 +13453,7 @@ impl Worker {
                         raw,
                         turn: None,
                         pending_id: None,
+                        attempt: 0,
                     });
                 }
                 Err(error) => {
@@ -13501,6 +13513,7 @@ impl Worker {
         path: PathBuf,
         quoting: Option<crate::model::ReplyTarget>,
         pending_id: Option<String>,
+        attempt: u64,
     ) {
         let quote = match self.quote_target(&chat, quoting.as_ref()) {
             Ok(quote) => quote,
@@ -13509,10 +13522,12 @@ impl Worker {
                     self.emit(Event::ProvisionalFailed {
                         chat: chat.clone(),
                         pending_id,
+                        attempt,
                         error: refusal_error_text(self.locale, reason),
                     });
+                } else {
+                    self.refuse(chat, quoting, Unsent::Sticker, reason);
                 }
-                self.refuse(chat, quoting, Unsent::Sticker, reason);
                 return;
             }
         };
@@ -13521,10 +13536,12 @@ impl Worker {
                 self.emit(Event::ProvisionalFailed {
                     chat: chat.clone(),
                     pending_id,
+                    attempt,
                     error: refusal_error_text(self.locale, Refusal::Offline),
                 });
+            } else {
+                self.refuse(chat, quoting, Unsent::Sticker, Refusal::Offline);
             }
-            self.refuse(chat, quoting, Unsent::Sticker, Refusal::Offline);
             return;
         };
         let commands = self.commands.clone();
@@ -13541,6 +13558,7 @@ impl Worker {
                     let _ = commands.send(Command::ProvisionalStage {
                         chat: chat.clone(),
                         pending_id: pid.clone(),
+                        attempt,
                         stage: crate::model::ProvisionalStage::Uploading,
                     });
                 }
@@ -13556,6 +13574,7 @@ impl Worker {
                         raw,
                         turn: None,
                         pending_id,
+                        attempt,
                     });
                 }
                 Err(error) => {
@@ -13566,6 +13585,7 @@ impl Worker {
                         let _ = commands.send(Command::ProvisionalFailed {
                             chat,
                             pending_id,
+                            attempt,
                             error: message,
                         });
                     } else {
@@ -13587,6 +13607,7 @@ impl Worker {
         gif: Gif,
         quoting: Option<crate::model::ReplyTarget>,
         pending_id: Option<String>,
+        attempt: u64,
     ) {
         let quote = match self.quote_target(&chat, quoting.as_ref()) {
             Ok(quote) => quote,
@@ -13595,10 +13616,12 @@ impl Worker {
                     self.emit(Event::ProvisionalFailed {
                         chat: chat.clone(),
                         pending_id,
+                        attempt,
                         error: refusal_error_text(self.locale, reason),
                     });
+                } else {
+                    self.refuse(chat, quoting, Unsent::Gif, reason);
                 }
-                self.refuse(chat, quoting, Unsent::Gif, reason);
                 return;
             }
         };
@@ -13607,10 +13630,12 @@ impl Worker {
                 self.emit(Event::ProvisionalFailed {
                     chat: chat.clone(),
                     pending_id,
+                    attempt,
                     error: refusal_error_text(self.locale, Refusal::Offline),
                 });
+            } else {
+                self.refuse(chat, quoting, Unsent::Gif, Refusal::Offline);
             }
-            self.refuse(chat, quoting, Unsent::Gif, Refusal::Offline);
             return;
         };
         let commands = self.commands.clone();
@@ -13634,6 +13659,7 @@ impl Worker {
                     let _ = commands.send(Command::ProvisionalStage {
                         chat: chat.clone(),
                         pending_id: pid.clone(),
+                        attempt,
                         stage: crate::model::ProvisionalStage::Uploading,
                     });
                 }
@@ -13658,6 +13684,7 @@ impl Worker {
                         raw,
                         turn: None,
                         pending_id,
+                        attempt,
                     });
                 }
                 Err(error) => {
@@ -13667,6 +13694,7 @@ impl Worker {
                         let _ = commands.send(Command::ProvisionalFailed {
                             chat,
                             pending_id,
+                            attempt,
                             error: message,
                         });
                     } else {
@@ -13689,6 +13717,7 @@ impl Worker {
         raw: Vec<u8>,
         turn: Option<SendTurn>,
         pending_id: Option<String>,
+        attempt: u64,
     ) {
         let done = match turn {
             // Staged before a sign-out: the account it was meant for is gone.
@@ -13711,13 +13740,15 @@ impl Worker {
                 self.emit(Event::ProvisionalFailed {
                     chat,
                     pending_id,
+                    attempt,
                     error: crate::i18n::gettext(self.locale, "Not connected to WhatsApp")
                         .into_owned(),
                 });
+            } else {
+                self.emit(Event::Error(
+                    crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                ));
             }
-            self.emit(Event::Error(
-                crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
-            ));
             return;
         };
         let Ok(mut message) = wa::Message::decode_from_slice(&raw) else {
@@ -13725,19 +13756,25 @@ impl Worker {
                 self.emit(Event::ProvisionalFailed {
                     chat,
                     pending_id,
+                    attempt,
                     error: crate::i18n::gettext(self.locale, "Could not encode the attachment")
                         .into_owned(),
                 });
+            } else {
+                self.emit(Event::Error(
+                    crate::i18n::gettext(self.locale, "Could not encode the attachment")
+                        .into_owned(),
+                ));
             }
-            self.emit(Event::Error(
-                crate::i18n::gettext(self.locale, "Could not encode the attachment").into_owned(),
-            ));
             return;
         };
         let expiration = self.apply_ephemeral(&chat, &mut message);
         let raw = attachment_archive_raw(&message);
         let id = row.id.clone();
-        self.store_message_reconciling(row, Some(raw), None, pending_id);
+        if !self.store_message_reconciling(row, Some(raw), None, pending_id.map(|id| (id, attempt)))
+        {
+            return;
+        }
         tokio::spawn(send_outgoing(
             client,
             self.commands.clone(),
@@ -20677,7 +20714,7 @@ mod tests {
                 Some("Original")
             );
             let id = row.id.clone();
-            worker.outbound(row.chat.clone(), row, raw.encode_to_vec(), None, None);
+            worker.outbound(row.chat.clone(), row, raw.encode_to_vec(), None, None, 0);
             let archived = wa::Message::decode_from_slice(
                 &worker
                     .archive
@@ -27498,6 +27535,7 @@ mod receipt_tests {
                     path: "/fixture/sticker.webp".into(),
                     quoting: quoting.clone(),
                     pending_id: None,
+                    attempt: 0,
                 },
                 Unsent::Sticker,
             ),
@@ -27515,6 +27553,7 @@ mod receipt_tests {
                     gif,
                     quoting,
                     pending_id: None,
+                    attempt: 0,
                 },
                 Unsent::Gif,
             ),
@@ -27553,6 +27592,7 @@ mod receipt_tests {
             PathBuf::from("/tmp/missing.webp"),
             None,
             Some("local-pending-1".into()),
+            1,
         );
         worker.send_gif(
             chat.clone(),
@@ -27567,6 +27607,7 @@ mod receipt_tests {
             },
             None,
             Some("local-pending-2".into()),
+            1,
         );
         let emitted: Vec<_> = events.try_iter().collect();
         assert!(emitted.iter().any(|e| matches!(
@@ -27580,6 +27621,174 @@ mod receipt_tests {
         assert!(
             worker.archive.messages(&chat, None, 50).unwrap().is_empty(),
             "failed/provisional sends must never be stored in the archive"
+        );
+    }
+
+    #[tokio::test]
+    async fn outbound_archive_failure_emits_provisional_failed_and_never_sends() {
+        let (mut worker, events, mut commands, _) = worker();
+        let directory = tempfile::tempdir().unwrap();
+        let store = whatsapp_rust::store::SqliteStore::open(
+            directory.path().join("session.db").to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+        let bot = Bot::builder().with_backend(store).build().await.unwrap();
+        worker.client = Some(bot.client());
+        worker.archive.ensure_chat(PEER, "Peer").unwrap();
+        worker.archive.set_query_only(true);
+
+        let chat: ChatId = PEER.into();
+        let mut row = own_message("stuck-outbound-1", 500);
+        row.status = Delivery::Pending;
+        let raw = wa::Message::text("sticker-raw").encode_to_vec();
+        worker.outbound(
+            chat.clone(),
+            row,
+            raw,
+            None,
+            Some("local-pending-7".into()),
+            2,
+        );
+        tokio::task::yield_now().await;
+
+        let emitted: Vec<_> = events.try_iter().collect();
+        assert!(
+            emitted.iter().any(|e| matches!(
+                e,
+                Event::ProvisionalFailed {
+                    chat: c,
+                    pending_id,
+                    attempt: 2,
+                    ..
+                } if c == &chat && pending_id == "local-pending-7"
+            )),
+            "failed archive insert must emit ProvisionalFailed(attempt=2): {emitted:?}"
+        );
+        assert!(
+            !emitted.iter().any(|e| matches!(
+                e,
+                Event::ProvisionalReconciled { .. } | Event::Messages { .. }
+            )),
+            "failed archive insert must never reconcile or publish message"
+        );
+        assert!(
+            worker.awaiting_ack.is_empty(),
+            "failed archive insert must never track awaiting_ack"
+        );
+        assert!(
+            commands.try_recv().is_err(),
+            "failed archive insert must never spawn send_outgoing"
+        );
+
+        worker.archive.set_query_only(false);
+        assert!(
+            worker.archive.messages(&chat, None, 50).unwrap().is_empty(),
+            "no partial row committed on archive refusal"
+        );
+    }
+
+    #[tokio::test]
+    async fn outbound_removal_barrier_blocks_send_without_transmission() {
+        let (mut worker, events, mut commands, _) = worker();
+        let directory = tempfile::tempdir().unwrap();
+        let store = whatsapp_rust::store::SqliteStore::open(
+            directory.path().join("session.db").to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+        let bot = Bot::builder().with_backend(store).build().await.unwrap();
+        worker.client = Some(bot.client());
+        worker.archive.ensure_chat(PEER, "Peer").unwrap();
+        worker
+            .archive
+            .confirm_message_removal("1", &[PEER.to_owned()], "bar-1")
+            .unwrap();
+
+        let chat: ChatId = PEER.into();
+        let mut row = own_message("bar-1", 500);
+        row.status = Delivery::Pending;
+        let raw = wa::Message::text("barrier").encode_to_vec();
+        worker.outbound(
+            chat.clone(),
+            row,
+            raw,
+            None,
+            Some("local-pending-8".into()),
+            1,
+        );
+        tokio::task::yield_now().await;
+
+        let emitted: Vec<_> = events.try_iter().collect();
+        assert!(emitted.iter().any(|e| matches!(
+            e,
+            Event::ProvisionalFailed {
+                pending_id,
+                attempt: 1,
+                ..
+            } if pending_id == "local-pending-8"
+        )));
+        assert!(worker.awaiting_ack.is_empty());
+        assert!(commands.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn archive_insert_followed_by_send_failure_updates_persisted_row_to_failed() {
+        let (mut worker, events, _, _) = worker();
+        worker.archive.ensure_chat(PEER, "Peer").unwrap();
+        let chat: ChatId = PEER.into();
+        let mut row = own_message("persisted-before-net-err", 600);
+        row.status = Delivery::Pending;
+        let raw = wa::Message::text("payload").encode_to_vec();
+
+        assert!(worker.store_message_reconciling(
+            row,
+            Some(raw),
+            None,
+            Some(("local-pending-9".into(), 1)),
+        ));
+        assert!(worker.awaiting_ack.contains_key("persisted-before-net-err"));
+        let first_events: Vec<_> = events.try_iter().collect();
+        assert!(first_events.iter().any(|e| matches!(
+            e,
+            Event::ProvisionalReconciled {
+                pending_id,
+                attempt: 1,
+                ..
+            } if pending_id == "local-pending-9"
+        )));
+
+        worker
+            .handle_command(Command::Sent {
+                chat: chat.clone(),
+                id: "persisted-before-net-err".into(),
+                error: Some("network lost during send".into()),
+            })
+            .await;
+
+        assert!(!worker.awaiting_ack.contains_key("persisted-before-net-err"));
+        let rows = worker.archive.messages(&chat, None, 50).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, Delivery::Failed);
+    }
+
+    #[test]
+    fn uncommitted_batch_rollback_drops_uncommitted_reconciled_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("archive.db");
+        let key = [13u8; 32];
+        {
+            let archive = Archive::open_encrypted_for_test(&path, &key).unwrap();
+            archive.ensure_chat(PEER, "Peer").unwrap();
+            archive.begin_batch().unwrap();
+            let row = own_message("rolled-back-1", 700);
+            archive.insert_message(&row, None).unwrap();
+            // Simulate crash/close without end_batch().
+        }
+        let reopened = Archive::open_encrypted_for_test(&path, &key).unwrap();
+        assert!(
+            reopened.message(PEER, "rolled-back-1").unwrap().is_none(),
+            "uncommitted batch must roll back cleanly on reopen"
         );
     }
 
@@ -30190,7 +30399,7 @@ mod send_order_tests {
         let mut next = next.unwrap();
         let row = crate::archive::tests::message(&chat, "attachment", 100, true);
         // The test worker has no client, so `outbound` gives up and drops `done`.
-        worker.outbound(chat, row, Vec::new(), Some(turn), None);
+        worker.outbound(chat, row, Vec::new(), Some(turn), None, 0);
         assert!(matches!(next.try_recv(), Err(TryRecvError::Closed)));
     }
 
@@ -30217,7 +30426,7 @@ mod send_order_tests {
             caption: None,
             media: attachment,
         };
-        worker.outbound(chat.clone(), row, Vec::new(), Some(turn), None);
+        worker.outbound(chat.clone(), row, Vec::new(), Some(turn), None, 0);
         assert!(matches!(next.try_recv(), Err(TryRecvError::Closed)));
         assert!(
             worker
@@ -30243,7 +30452,7 @@ mod send_order_tests {
         let (_, turn) = worker.send_turn(&chat);
         let gate = turn.gate.clone();
         let row = crate::archive::tests::message(&chat, "attachment", 100, true);
-        worker.outbound(chat, row, Vec::new(), Some(turn), None);
+        worker.outbound(chat, row, Vec::new(), Some(turn), None, 0);
         assert!(!gate.cancel());
         assert!(!gate.is_cancelled());
     }
@@ -30257,7 +30466,7 @@ mod send_order_tests {
         let mut next = next.unwrap();
         worker.privacy_generation = worker.privacy_generation.wrapping_add(1);
         let row = crate::archive::tests::message(&chat, "attachment", 100, true);
-        worker.outbound(chat.clone(), row, Vec::new(), Some(turn), None);
+        worker.outbound(chat.clone(), row, Vec::new(), Some(turn), None, 0);
         assert!(matches!(next.try_recv(), Err(TryRecvError::Closed)));
         // Dropped before the connection is looked at, so nothing is reported.
         assert!(

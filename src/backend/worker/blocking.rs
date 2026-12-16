@@ -191,9 +191,10 @@ impl Worker {
                 chat,
                 quoting,
                 pending_id,
+                attempt,
                 ..
             } => {
-                provisional = pending_id.map(|id| (chat.clone(), id));
+                provisional = pending_id.map(|id| (chat.clone(), id, attempt));
                 (chat, quoting, Unsent::Sticker)
             }
             Command::StickerMade {
@@ -205,9 +206,10 @@ impl Worker {
                 chat,
                 quoting,
                 pending_id,
+                attempt,
                 ..
             } => {
-                provisional = pending_id.map(|id| (chat.clone(), id));
+                provisional = pending_id.map(|id| (chat.clone(), id, attempt));
                 (chat, quoting, Unsent::Gif)
             }
             Command::VotePoll { chat, message, .. } => {
@@ -239,12 +241,14 @@ impl Worker {
                 return;
             }
         };
-        if let Some((chat, pending_id)) = provisional {
+        if let Some((chat, pending_id, attempt)) = provisional {
             self.emit(Event::ProvisionalFailed {
-                chat: chat.clone(),
+                chat,
                 pending_id,
+                attempt,
                 error: "Unblock this contact to send messages.".into(),
             });
+            return;
         }
         self.refuse(chat, quoting, unsent, Refusal::Blocked);
     }

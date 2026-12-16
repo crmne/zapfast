@@ -162,6 +162,7 @@ pub fn respond(app: &mut App) {
                 path,
                 quoting,
                 pending_id,
+                attempt: _,
             } => {
                 let mut media = super::super::media(
                     "image/webp",

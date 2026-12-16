@@ -1127,6 +1127,7 @@ impl Worker {
                         raw,
                         turn: None,
                         pending_id: None,
+                        attempt: 0,
                     });
                 }
                 Err(error) => {

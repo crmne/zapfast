@@ -653,6 +653,18 @@ impl Archive {
         Ok(Self::prepare(encryption::open(path, key)?)?)
     }
 
+    /// Fault-injection helper for tests verifying fail-closed archive errors.
+    #[cfg(test)]
+    pub(crate) fn set_query_only(&self, on: bool) {
+        self.connection
+            .execute_batch(if on {
+                "PRAGMA query_only = ON;"
+            } else {
+                "PRAGMA query_only = OFF;"
+            })
+            .expect("query_only pragma");
+    }
+
     /// An encrypted archive with a fixture key, for tests and benchmarks that
     /// must write what a real one writes.
     #[cfg(test)]

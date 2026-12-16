@@ -3367,6 +3367,11 @@ impl App {
     /// locked chat this discards the draft, because there is nothing left to
     /// send it to, and it clears `last_chat` so a restart does not reopen it.
     fn forget_chat(&mut self, id: &str) {
+        let account_id = self.account().id.clone();
+        self.account_mut()
+            .provisional_sends
+            .retain(|_, pending| pending.chat != id);
+        self.motion.borrow_mut().clear_chat(&account_id, &id.into());
         self.leave_chat(id);
         self.chats.retain(|chat| chat.id != id);
         self.conversations.remove(id);
@@ -5679,10 +5684,12 @@ impl App {
             Event::ProvisionalStage {
                 chat,
                 pending_id,
+                attempt,
                 stage,
             } => {
                 if let Some(pending) = self.account_mut().provisional_sends.get_mut(&pending_id)
                     && pending.chat == chat
+                    && pending.attempt == attempt
                 {
                     pending.stage = stage;
                 }
@@ -5690,25 +5697,37 @@ impl App {
             Event::ProvisionalFailed {
                 chat,
                 pending_id,
+                attempt,
                 error,
             } => {
-                if let Some(pending) = self.account_mut().provisional_sends.get_mut(&pending_id)
+                let matched = if let Some(pending) =
+                    self.account_mut().provisional_sends.get_mut(&pending_id)
                     && pending.chat == chat
+                    && pending.attempt == attempt
                 {
-                    pending.stage = crate::model::ProvisionalStage::Failed(error);
-                }
-                if let Some(conversation) = self.conversations.get_mut(&chat)
-                    && let Some(row) = conversation.message_mut(&pending_id)
-                {
-                    row.status = Delivery::Failed;
+                    pending.stage = crate::model::ProvisionalStage::Failed(error.clone());
+                    true
+                } else {
+                    false
+                };
+                if matched {
+                    if let Some(conversation) = self.conversations.get_mut(&chat)
+                        && let Some(row) = conversation.message_mut(&pending_id)
+                    {
+                        row.status = Delivery::Failed;
+                    }
+                    if !self.events_hidden {
+                        self.toast_error(error);
+                    }
                 }
             }
             Event::ProvisionalReconciled {
                 chat: _,
                 pending_id,
+                attempt,
                 message,
             } => {
-                self.reconcile_provisional(&pending_id, *message);
+                self.reconcile_provisional_attempt(&pending_id, Some(attempt), *message);
             }
             Event::Motion {
                 chat,
@@ -8088,15 +8107,58 @@ impl App {
         (pending_id, me, now.max(last_ts), account_id)
     }
 
+    fn admit_provisional_send(&mut self, chat: &ChatId, retry: bool) -> bool {
+        let account = self.account();
+        if !retry {
+            if account.provisional_sends.len() >= crate::account::MAX_PROVISIONAL_SENDS {
+                self.toast_error(
+                    crate::i18n::gettext(
+                        self.locale,
+                        "Too many pending or failed stickers and GIFs. Remove failed items or wait before sending more.",
+                    )
+                    .into_owned(),
+                );
+                return false;
+            }
+            if !account.provisional_has_chat(chat)
+                && account.provisional_chat_count() >= crate::account::MAX_PROVISIONAL_CHATS
+            {
+                self.toast_error(
+                    crate::i18n::gettext(
+                        self.locale,
+                        "Too many chats already have pending stickers or GIFs. Wait or remove failed items first.",
+                    )
+                    .into_owned(),
+                );
+                return false;
+            }
+        }
+        if account.inflight_provisional_count() >= crate::account::MAX_INFLIGHT_PROVISIONAL_SENDS {
+            self.toast_error(
+                crate::i18n::gettext(
+                    self.locale,
+                    "Too many stickers or GIFs are sending right now. Wait a moment and try again.",
+                )
+                .into_owned(),
+            );
+            return false;
+        }
+        true
+    }
+
     fn queue_provisional_sticker(
         &mut self,
         ctx: &egui::Context,
         chat: ChatId,
         path: PathBuf,
         quoting: Option<crate::model::ReplyTarget>,
-    ) {
+    ) -> bool {
+        if !self.admit_provisional_send(&chat, false) {
+            return false;
+        }
         let quoted = self.build_quoted_preview(&chat, quoting.as_ref());
         let (pending_id, sender, timestamp, account_id) = self.next_provisional_row_header(&chat);
+        let attempt = 1;
         let row = Message {
             id: pending_id.clone(),
             chat: chat.clone(),
@@ -8133,6 +8195,7 @@ impl App {
             pending_id.clone(),
             crate::model::ProvisionalSend {
                 id: pending_id.clone(),
+                attempt,
                 chat: chat.clone(),
                 payload: crate::model::ProvisionalPayload::Sticker { path: path.clone() },
                 quoting: quoting.clone(),
@@ -8162,7 +8225,9 @@ impl App {
             path,
             quoting,
             pending_id: Some(pending_id),
+            attempt,
         });
+        true
     }
 
     fn queue_provisional_gif(
@@ -8171,9 +8236,13 @@ impl App {
         chat: ChatId,
         gif: Gif,
         quoting: Option<crate::model::ReplyTarget>,
-    ) {
+    ) -> bool {
+        if !self.admit_provisional_send(&chat, false) {
+            return false;
+        }
         let quoted = self.build_quoted_preview(&chat, quoting.as_ref());
         let (pending_id, sender, timestamp, account_id) = self.next_provisional_row_header(&chat);
+        let attempt = 1;
         let media_path = gif.animated.clone();
         let poster = if media_path.is_none() {
             gif.still.clone()
@@ -8218,6 +8287,7 @@ impl App {
             pending_id.clone(),
             crate::model::ProvisionalSend {
                 id: pending_id.clone(),
+                attempt,
                 chat: chat.clone(),
                 payload: crate::model::ProvisionalPayload::Gif { gif: gif.clone() },
                 quoting: quoting.clone(),
@@ -8243,16 +8313,41 @@ impl App {
             gif,
             quoting,
             pending_id: Some(pending_id),
+            attempt,
         });
+        true
     }
 
     /// Atomically replaces a UI-only provisional bubble (`pending_id`) with its
     /// archive-persisted row (`message`), deduplicating and preserving active
     /// animation state without replaying entrances or autoplay.
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn reconcile_provisional(&mut self, pending_id: &str, message: Message) {
+        self.reconcile_provisional_attempt(pending_id, None, message);
+    }
+
+    fn reconcile_provisional_attempt(
+        &mut self,
+        pending_id: &str,
+        attempt: Option<u64>,
+        message: Message,
+    ) {
         let chat = message.chat.clone();
         let auth_id = message.id.clone();
         let account_id = self.account().id.clone();
+        let matched = self
+            .account()
+            .provisional_sends
+            .get(pending_id)
+            .is_some_and(|pending| {
+                pending.chat == chat && attempt.is_none_or(|expected| pending.attempt == expected)
+            });
+        if !matched {
+            let conversation = self.conversations.entry(chat.clone()).or_default();
+            conversation.merge(vec![message], false);
+            self.account_mut().touch_conversation(&chat);
+            return;
+        }
         self.account_mut().provisional_sends.remove(pending_id);
         self.motion
             .borrow_mut()
@@ -8278,15 +8373,22 @@ impl App {
     }
 
     fn retry_provisional(&mut self, chat: &ChatId, pending_id: &str) {
-        let (payload, quoting) = {
+        let eligible = self
+            .account()
+            .provisional_sends
+            .get(pending_id)
+            .is_some_and(|pending| {
+                &pending.chat == chat
+                    && matches!(pending.stage, crate::model::ProvisionalStage::Failed(_))
+            });
+        if !eligible || !self.admit_provisional_send(chat, true) {
+            return;
+        }
+        let (payload, quoting, attempt) = {
             let Some(pending) = self.account_mut().provisional_sends.get_mut(pending_id) else {
                 return;
             };
-            if &pending.chat != chat
-                || !matches!(pending.stage, crate::model::ProvisionalStage::Failed(_))
-            {
-                return;
-            }
+            pending.attempt = pending.attempt.saturating_add(1);
             pending.stage = match &pending.payload {
                 crate::model::ProvisionalPayload::Sticker { .. } => {
                     crate::model::ProvisionalStage::Uploading
@@ -8295,7 +8397,11 @@ impl App {
                     crate::model::ProvisionalStage::Preparing
                 }
             };
-            (pending.payload.clone(), pending.quoting.clone())
+            (
+                pending.payload.clone(),
+                pending.quoting.clone(),
+                pending.attempt,
+            )
         };
         if let Some(conversation) = self.conversations.get_mut(chat)
             && let Some(row) = conversation.message_mut(pending_id)
@@ -8310,6 +8416,7 @@ impl App {
                     path,
                     quoting,
                     pending_id: Some(pending_id.to_owned()),
+                    attempt,
                 });
             }
             crate::model::ProvisionalPayload::Gif { gif } => {
@@ -8318,14 +8425,19 @@ impl App {
                     gif,
                     quoting,
                     pending_id: Some(pending_id.to_owned()),
+                    attempt,
                 });
             }
         }
     }
 
-    fn dismiss_provisional(&mut self, chat: &ChatId, pending_id: &str) {
+    fn dismiss_provisional(&mut self, ctx: &egui::Context, chat: &ChatId, pending_id: &str) {
         let account_id = self.account().id.clone();
-        self.account_mut().provisional_sends.remove(pending_id);
+        if let Some(removed) = self.account_mut().provisional_sends.remove(pending_id)
+            && let Some(poster) = removed.poster
+        {
+            crate::image_cache::forget(ctx, &crate::util::image_uri(&poster));
+        }
         if let Some(conversation) = self.conversations.get_mut(chat) {
             conversation.messages.retain(|row| row.id != pending_id);
             conversation.rows.remove(pending_id);
@@ -10893,8 +11005,11 @@ impl App {
             Action::SendSticker(path) => {
                 if let Some(chat) = self.open_chat.clone() {
                     let quoting = self.reply_to.take();
-                    self.queue_provisional_sticker(ctx, chat, path, quoting);
-                    self.follow_outgoing();
+                    if self.queue_provisional_sticker(ctx, chat, path, quoting.clone()) {
+                        self.follow_outgoing();
+                    } else {
+                        self.reply_to = quoting;
+                    }
                     self.refocus_composer(ctx);
                 }
             }
@@ -10935,9 +11050,12 @@ impl App {
             Action::SendGif(gif) => {
                 if let Some(chat) = self.open_chat.clone() {
                     let quoting = self.reply_to.take();
-                    self.queue_provisional_gif(ctx, chat, gif, quoting);
-                    self.picker = None;
-                    self.follow_outgoing();
+                    if self.queue_provisional_gif(ctx, chat, gif, quoting.clone()) {
+                        self.picker = None;
+                        self.follow_outgoing();
+                    } else {
+                        self.reply_to = quoting;
+                    }
                     self.refocus_composer(ctx);
                 }
             }
@@ -10945,7 +11063,7 @@ impl App {
                 self.retry_provisional(&chat, &pending_id);
             }
             Action::DismissProvisional { chat, pending_id } => {
-                self.dismiss_provisional(&chat, &pending_id);
+                self.dismiss_provisional(ctx, &chat, &pending_id);
             }
             Action::PasteImage {
                 width,
@@ -32367,6 +32485,7 @@ mod optimistic_motion_tests {
             Event::ProvisionalStage {
                 chat: chat.into(),
                 pending_id: pending_id.clone(),
+                attempt: 1,
                 stage: crate::model::ProvisionalStage::Uploading,
             },
             true,
@@ -32398,6 +32517,7 @@ mod optimistic_motion_tests {
             Event::ProvisionalReconciled {
                 chat: chat.into(),
                 pending_id: pending_id.clone(),
+                attempt: 1,
                 message: Box::new(auth.clone()),
             },
             true,
@@ -32467,6 +32587,7 @@ mod optimistic_motion_tests {
             Event::ProvisionalReconciled {
                 chat: chat.into(),
                 pending_id: pending_id.clone(),
+                attempt: 1,
                 message: Box::new(auth),
             },
             true,
@@ -32501,6 +32622,7 @@ mod optimistic_motion_tests {
             Event::ProvisionalFailed {
                 chat: chat.into(),
                 pending_id: pending_id.clone(),
+                attempt: 1,
                 error: "Network timeout".into(),
             },
             true,
@@ -32541,6 +32663,7 @@ mod optimistic_motion_tests {
             Event::ProvisionalFailed {
                 chat: chat.into(),
                 pending_id: pending_id.clone(),
+                attempt: 2,
                 error: "Still failing".into(),
             },
             true,
@@ -32592,6 +32715,7 @@ mod optimistic_motion_tests {
                 Event::ProvisionalReconciled {
                     chat: chat.into(),
                     pending_id: ids[idx].clone(),
+                    attempt: 1,
                     message: Box::new(row),
                 },
                 true,
@@ -32673,6 +32797,7 @@ mod optimistic_motion_tests {
             "local-pending-99".into(),
             crate::model::ProvisionalSend {
                 id: "local-pending-99".into(),
+                attempt: 1,
                 chat: origin.clone(),
                 payload: crate::model::ProvisionalPayload::Sticker {
                     path: PathBuf::from("x.webp"),
@@ -32696,6 +32821,7 @@ mod optimistic_motion_tests {
             Event::ProvisionalReconciled {
                 chat: origin.clone(),
                 pending_id: "local-pending-99".into(),
+                attempt: 1,
                 message: Box::new(auth2),
             },
             false,
@@ -32897,6 +33023,7 @@ mod optimistic_motion_tests {
             Event::ProvisionalReconciled {
                 chat: chat.clone(),
                 pending_id,
+                attempt: 1,
                 message: Box::new(settled_msg),
             },
             true,
@@ -33066,6 +33193,28 @@ mod optimistic_motion_tests {
             );
             let _ = run_frame(&mut app, 1.0 + i as f64 * 0.016);
             sticker_us.push(t0.elapsed().as_micros());
+            if let Some((pid, attempt)) =
+                std::iter::from_fn(|| commands.try_recv().ok()).find_map(|cmd| match cmd {
+                    Command::SendSticker {
+                        pending_id: Some(pid),
+                        attempt,
+                        ..
+                    } => Some((pid, attempt)),
+                    _ => None,
+                })
+            {
+                let mut auth = message(&chat, &format!("b-sticker-{i}"), 2000 + i as i64);
+                auth.from_me = true;
+                app.apply_backend_event(
+                    Event::ProvisionalReconciled {
+                        chat: chat.clone(),
+                        pending_id: pid,
+                        attempt,
+                        message: Box::new(auth),
+                    },
+                    true,
+                );
+            }
 
             let t1 = Instant::now();
             app.apply(
@@ -33082,6 +33231,28 @@ mod optimistic_motion_tests {
             );
             let _ = run_frame(&mut app, 1.008 + i as f64 * 0.016);
             gif_us.push(t1.elapsed().as_micros());
+            if let Some((pid, attempt)) =
+                std::iter::from_fn(|| commands.try_recv().ok()).find_map(|cmd| match cmd {
+                    Command::SendGif {
+                        pending_id: Some(pid),
+                        attempt,
+                        ..
+                    } => Some((pid, attempt)),
+                    _ => None,
+                })
+            {
+                let mut auth = message(&chat, &format!("b-gif-{i}"), 3000 + i as i64);
+                auth.from_me = true;
+                app.apply_backend_event(
+                    Event::ProvisionalReconciled {
+                        chat: chat.clone(),
+                        pending_id: pid,
+                        attempt,
+                        message: Box::new(auth),
+                    },
+                    true,
+                );
+            }
         }
         let _ = std::iter::from_fn(|| commands.try_recv().ok()).count();
 
@@ -33090,18 +33261,46 @@ mod optimistic_motion_tests {
                 Action::SendSticker(PathBuf::from(format!("cap-{j}.webp"))),
                 &ctx,
             );
+            if let Some((pid, attempt)) =
+                std::iter::from_fn(|| commands.try_recv().ok()).find_map(|cmd| match cmd {
+                    Command::SendSticker {
+                        pending_id: Some(pid),
+                        attempt,
+                        ..
+                    } => Some((pid, attempt)),
+                    _ => None,
+                })
+            {
+                let mut auth = message(&chat, &format!("cap-auth-{j}"), 4000 + j as i64);
+                auth.from_me = true;
+                app.apply_backend_event(
+                    Event::ProvisionalReconciled {
+                        chat: chat.clone(),
+                        pending_id: pid,
+                        attempt,
+                        message: Box::new(auth),
+                    },
+                    true,
+                );
+            }
         }
         let capped_entrances = app.motion.borrow().active_entrance_count();
         let capped_autoplay = app.motion.borrow().active_autoplay_count();
 
-        let pending_ids: Vec<String> = app.account().provisional_sends.keys().cloned().collect();
-        for (idx, pid) in pending_ids.into_iter().enumerate() {
+        let pending_ids: Vec<(String, u64)> = app
+            .account()
+            .provisional_sends
+            .values()
+            .map(|p| (p.id.clone(), p.attempt))
+            .collect();
+        for (idx, (pid, attempt)) in pending_ids.into_iter().enumerate() {
             let mut auth = message(&chat, &format!("bench-auth-{idx}"), 5000 + idx as i64);
             auth.from_me = true;
             app.apply_backend_event(
                 Event::ProvisionalReconciled {
                     chat: chat.clone(),
                     pending_id: pid,
+                    attempt,
                     message: Box::new(auth),
                 },
                 true,
@@ -33125,6 +33324,400 @@ mod optimistic_motion_tests {
             last_delay.as_millis().min(u128::from(u32::MAX)),
             capped_entrances,
             capped_autoplay,
+        );
+    }
+
+    #[test]
+    fn stale_provisional_events_and_dismiss_races_never_corrupt_or_retransmit() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let chat: ChatId = "peer@s.whatsapp.net".into();
+        app.chats.push(Chat::new(chat.clone(), "Peer".into()));
+        app.open_chat = Some(chat.clone());
+
+        app.apply(Action::SendSticker(PathBuf::from("retry-race.webp")), &ctx);
+        let (pending_id, first_attempt) = match commands.try_recv().unwrap() {
+            Command::SendSticker {
+                pending_id: Some(id),
+                attempt,
+                ..
+            } => (id, attempt),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(first_attempt, 1);
+
+        // Fail attempt 1, then trigger attempt 2 via RetryProvisional.
+        app.apply_backend_event(
+            Event::ProvisionalFailed {
+                chat: chat.clone(),
+                pending_id: pending_id.clone(),
+                attempt: 1,
+                error: "Attempt 1 timeout".into(),
+            },
+            true,
+        );
+        app.toasts.clear();
+        app.apply(
+            Action::RetryProvisional {
+                chat: chat.clone(),
+                pending_id: pending_id.clone(),
+            },
+            &ctx,
+        );
+        let second_attempt = match commands.try_recv().unwrap() {
+            Command::SendSticker { attempt, .. } => attempt,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(second_attempt, 2);
+
+        // Stale stage and stale failure from attempt 1 must be ignored (no Failed flip, no toast).
+        app.apply_backend_event(
+            Event::ProvisionalStage {
+                chat: chat.clone(),
+                pending_id: pending_id.clone(),
+                attempt: 1,
+                stage: crate::model::ProvisionalStage::Preparing,
+            },
+            true,
+        );
+        app.apply_backend_event(
+            Event::ProvisionalFailed {
+                chat: chat.clone(),
+                pending_id: pending_id.clone(),
+                attempt: 1,
+                error: "Stale attempt 1 failure".into(),
+            },
+            true,
+        );
+        assert_eq!(
+            app.provisional(&pending_id).unwrap().stage,
+            crate::model::ProvisionalStage::Uploading
+        );
+        assert_eq!(
+            app.conversations.get(&chat).unwrap().messages[0].status,
+            Delivery::Pending
+        );
+        assert!(app.toasts.is_empty(), "stale failure must never toast");
+
+        // Stale failure after attempt 2 fails and user dismisses must remain ignored.
+        app.apply_backend_event(
+            Event::ProvisionalFailed {
+                chat: chat.clone(),
+                pending_id: pending_id.clone(),
+                attempt: 2,
+                error: "Attempt 2 failure".into(),
+            },
+            true,
+        );
+        app.toasts.clear();
+        app.apply(
+            Action::DismissProvisional {
+                chat: chat.clone(),
+                pending_id: pending_id.clone(),
+            },
+            &ctx,
+        );
+        assert!(!app.is_provisional(&pending_id));
+        app.apply_backend_event(
+            Event::ProvisionalFailed {
+                chat: chat.clone(),
+                pending_id: pending_id.clone(),
+                attempt: 2,
+                error: "Late failure after dismiss".into(),
+            },
+            true,
+        );
+        assert!(app.toasts.is_empty());
+        assert!(commands.try_recv().is_err());
+
+        // If an earlier attempt somehow archived after dismissal, authoritative merge preserves truth without recreating pending.
+        let mut late_auth = message(&chat, "late-auth-1", 900);
+        late_auth.from_me = true;
+        app.apply_backend_event(
+            Event::ProvisionalReconciled {
+                chat: chat.clone(),
+                pending_id,
+                attempt: 2,
+                message: Box::new(late_auth),
+            },
+            true,
+        );
+        assert_eq!(app.conversations.get(&chat).unwrap().messages.len(), 1);
+        assert_eq!(
+            app.conversations.get(&chat).unwrap().messages[0].id,
+            "late-auth-1"
+        );
+        assert!(commands.try_recv().is_err());
+    }
+
+    #[test]
+    fn forget_chat_cleans_provisional_sends_and_motion_state() {
+        let mut app = app();
+        let (backend, _commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let chat: ChatId = "doomed@s.whatsapp.net".into();
+        app.chats.push(Chat::new(chat.clone(), "Doomed".into()));
+        app.open_chat = Some(chat.clone());
+        app.apply(Action::SendSticker(PathBuf::from("doomed.webp")), &ctx);
+        assert!(!app.account().provisional_sends.is_empty());
+        assert!(app.motion.borrow().active_entrance_count() >= 1);
+
+        app.apply_backend_event(Event::ChatRemoved { chat: chat.clone() }, true);
+        assert!(
+            app.account().provisional_sends.is_empty(),
+            "deleting a chat must drop its provisional sends"
+        );
+        assert_eq!(app.motion.borrow().active_entrance_count(), 0);
+        assert_eq!(app.motion.borrow().active_autoplay_count(), 0);
+    }
+
+    #[test]
+    fn provisional_send_backpressure_caps_accumulated_failures_and_preserves_lru() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        app.retain_all_conversations = false;
+        let ctx = egui::Context::default();
+
+        // 1) In-flight cap rejects >MAX_INFLIGHT_PROVISIONAL_SENDS concurrent uploads with clear feedback.
+        let single_chat: ChatId = "single@s.whatsapp.net".into();
+        app.chats
+            .push(Chat::new(single_chat.clone(), "Single".into()));
+        app.open_chat = Some(single_chat.clone());
+        for i in 0..crate::account::MAX_INFLIGHT_PROVISIONAL_SENDS {
+            app.apply(
+                Action::SendSticker(PathBuf::from(format!("inf-{i}.webp"))),
+                &ctx,
+            );
+        }
+        assert_eq!(
+            app.account().inflight_provisional_count(),
+            crate::account::MAX_INFLIGHT_PROVISIONAL_SENDS
+        );
+        app.toasts.clear();
+        app.apply(Action::SendSticker(PathBuf::from("overflow.webp")), &ctx);
+        assert_eq!(
+            app.account().inflight_provisional_count(),
+            crate::account::MAX_INFLIGHT_PROVISIONAL_SENDS
+        );
+        assert!(!app.toasts.is_empty(), "backpressure must inform user");
+        let _ = std::iter::from_fn(|| commands.try_recv().ok()).count();
+
+        // Fail them so we can accumulate up to MAX_PROVISIONAL_SENDS without ever discarding existing failures.
+        let fail_all = |app: &mut App, err: &str| {
+            let entries: Vec<(ChatId, String, u64)> = app
+                .account()
+                .provisional_sends
+                .values()
+                .filter(|p| !matches!(p.stage, crate::model::ProvisionalStage::Failed(_)))
+                .map(|p| (p.chat.clone(), p.id.clone(), p.attempt))
+                .collect();
+            for (chat, pending_id, attempt) in entries {
+                app.apply_backend_event(
+                    Event::ProvisionalFailed {
+                        chat,
+                        pending_id,
+                        attempt,
+                        error: err.into(),
+                    },
+                    true,
+                );
+            }
+        };
+        fail_all(&mut app, "boom");
+
+        // Attempt 100 failed sends in one chat: reaches MAX_PROVISIONAL_SENDS cleanly and never silently drops earlier failures.
+        for i in 0..100 {
+            app.apply(
+                Action::SendSticker(PathBuf::from(format!("fail-{i}.webp"))),
+                &ctx,
+            );
+            fail_all(&mut app, "boom");
+        }
+        assert_eq!(
+            app.account().provisional_sends.len(),
+            crate::account::MAX_PROVISIONAL_SENDS
+        );
+        let first_failed_id = app
+            .conversations
+            .get(&single_chat)
+            .unwrap()
+            .messages
+            .first()
+            .unwrap()
+            .id
+            .clone();
+        assert!(
+            app.is_provisional(&first_failed_id),
+            "existing failed bubbles must never be silently discarded"
+        );
+
+        // Retry stays blocked cleanly when inflight budget is full (after freeing inflight failed slots -> fill inflight=8).
+        let ids_to_clear: Vec<String> = app
+            .account()
+            .provisional_sends
+            .keys()
+            .filter(|id| *id != &first_failed_id)
+            .take(crate::account::MAX_INFLIGHT_PROVISIONAL_SENDS)
+            .cloned()
+            .collect();
+        for id in ids_to_clear {
+            app.apply(
+                Action::DismissProvisional {
+                    chat: single_chat.clone(),
+                    pending_id: id,
+                },
+                &ctx,
+            );
+        }
+        for i in 0..crate::account::MAX_INFLIGHT_PROVISIONAL_SENDS {
+            app.apply(
+                Action::SendSticker(PathBuf::from(format!("fill-{i}.webp"))),
+                &ctx,
+            );
+        }
+        let _ = std::iter::from_fn(|| commands.try_recv().ok()).count();
+        app.toasts.clear();
+        app.apply(
+            Action::RetryProvisional {
+                chat: single_chat.clone(),
+                pending_id: first_failed_id.clone(),
+            },
+            &ctx,
+        );
+        assert!(matches!(
+            app.provisional(&first_failed_id).unwrap().stage,
+            crate::model::ProvisionalStage::Failed(_)
+        ));
+        assert!(commands.try_recv().is_err());
+
+        // 2) Cross-chat failure spray (60 chats): MAX_PROVISIONAL_CHATS protects LRU eviction (<= MAX_RETAINED_CONVERSATIONS = 8).
+        let all_ids: Vec<(ChatId, String)> = app
+            .account()
+            .provisional_sends
+            .values()
+            .map(|p| (p.chat.clone(), p.id.clone()))
+            .collect();
+        for (chat, pending_id) in all_ids {
+            app.apply(Action::DismissProvisional { chat, pending_id }, &ctx);
+        }
+        for c in 0..60 {
+            let chat: ChatId = format!("spray-{c}@s.whatsapp.net");
+            app.chats
+                .push(Chat::new(chat.clone(), format!("Spray {c}")));
+            app.open_chat = Some(chat.clone());
+            app.conversations
+                .entry(chat.clone())
+                .or_default()
+                .messages
+                .push(message(&chat, &format!("hist-{c}"), 10 + c as i64));
+            app.apply(
+                Action::SendSticker(PathBuf::from(format!("sp-{c}.webp"))),
+                &ctx,
+            );
+            fail_all(&mut app, "offline");
+            app.evict_excess_conversations();
+        }
+        assert!(
+            app.account().provisional_chat_count() <= crate::account::MAX_PROVISIONAL_CHATS,
+            "provisional chats capped at {} (got {})",
+            crate::account::MAX_PROVISIONAL_CHATS,
+            app.account().provisional_chat_count()
+        );
+        assert!(
+            app.conversations.len() <= crate::account::MAX_RETAINED_CONVERSATIONS,
+            "conversation LRU limit ({}) must hold across 60 failed chats (got {})",
+            crate::account::MAX_RETAINED_CONVERSATIONS,
+            app.conversations.len()
+        );
+    }
+
+    #[test]
+    #[ignore = "Phase 20 stress and resource benchmark run explicitly"]
+    fn phase20_provisional_stress_and_eviction_benchmark() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _events) = App::headless(AppDirs::under(root.path()), Settings::default());
+        app.retain_all_conversations = false;
+        app.window_focused = false;
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+
+        let fail_all = |app: &mut App| {
+            let entries: Vec<(ChatId, String, u64)> = app
+                .account()
+                .provisional_sends
+                .values()
+                .filter(|p| !matches!(p.stage, crate::model::ProvisionalStage::Failed(_)))
+                .map(|p| (p.chat.clone(), p.id.clone(), p.attempt))
+                .collect();
+            for (chat, pending_id, attempt) in entries {
+                app.apply_backend_event(
+                    Event::ProvisionalFailed {
+                        chat,
+                        pending_id,
+                        attempt,
+                        error: "synthetic failure".into(),
+                    },
+                    true,
+                );
+            }
+        };
+
+        let t0 = Instant::now();
+        let hot_chat: ChatId = "hot-stress@s.whatsapp.net".into();
+        app.chats.push(Chat::new(hot_chat.clone(), "Hot".into()));
+        app.open_chat = Some(hot_chat.clone());
+        for i in 0..100 {
+            app.apply(
+                Action::SendSticker(PathBuf::from(format!("s-{i}.webp"))),
+                &ctx,
+            );
+            fail_all(&mut app);
+        }
+        let hot_provisional = app.account().provisional_sends.len();
+
+        // Clear and test 100-chat failure spray.
+        let clear_ids: Vec<(ChatId, String)> = app
+            .account()
+            .provisional_sends
+            .values()
+            .map(|p| (p.chat.clone(), p.id.clone()))
+            .collect();
+        for (chat, pending_id) in clear_ids {
+            app.apply(Action::DismissProvisional { chat, pending_id }, &ctx);
+        }
+        for c in 0..100 {
+            let chat: ChatId = format!("c-{c}@s.whatsapp.net");
+            app.chats.push(Chat::new(chat.clone(), format!("C {c}")));
+            app.open_chat = Some(chat.clone());
+            {
+                let conv = app.conversations.entry(chat.clone()).or_default();
+                for m in 0..100 {
+                    conv.messages
+                        .push(message(&chat, &format!("h-{m}"), 10 + m as i64));
+                }
+            }
+            app.apply(
+                Action::SendSticker(PathBuf::from(format!("sc-{c}.webp"))),
+                &ctx,
+            );
+            fail_all(&mut app);
+            app.evict_excess_conversations();
+        }
+        let elapsed_ms = t0.elapsed().as_millis();
+        let total_resident_msgs: usize = app.conversations.values().map(|c| c.messages.len()).sum();
+        let active_motion_entries = app.motion.borrow().active_entrance_count();
+        println!(
+            "BENCH_P20 hot_100_retained_provisional={} spray_100_conversations={} spray_100_protected_chats={} total_resident_msgs={} active_motion_when_minimized={} stress_elapsed_ms={}",
+            hot_provisional,
+            app.conversations.len(),
+            app.account().provisional_chat_count(),
+            total_resident_msgs,
+            active_motion_entries,
+            elapsed_ms,
         );
     }
 }

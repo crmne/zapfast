@@ -2716,6 +2716,7 @@ pub enum ProvisionalPayload {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProvisionalSend {
     pub id: String,
+    pub attempt: u64,
     pub chat: ChatId,
     pub payload: ProvisionalPayload,
     pub quoting: Option<ReplyTarget>,

@@ -664,6 +664,8 @@ pub enum Command {
         quoting: Option<crate::model::ReplyTarget>,
         /// UI-only local provisional message id, reconciled when archived.
         pending_id: Option<String>,
+        /// Monotonic per-send attempt generation for stale-event filtering.
+        attempt: u64,
     },
     /// Saves a sticker file.
     SaveSticker {
@@ -1023,6 +1025,8 @@ pub enum Command {
         quoting: Option<crate::model::ReplyTarget>,
         /// UI-only local provisional message id, reconciled when archived.
         pending_id: Option<String>,
+        /// Monotonic per-send attempt generation for stale-event filtering.
+        attempt: u64,
     },
     /// Searches GIPHY or lists trending results for an empty query.
     SearchGifs {
@@ -1214,17 +1218,20 @@ pub enum Command {
         /// one staged before it.
         turn: Option<SendTurn>,
         pending_id: Option<String>,
+        attempt: u64,
     },
     /// Internal progress transition for an optimistic provisional send.
     ProvisionalStage {
         chat: ChatId,
         pending_id: String,
+        attempt: u64,
         stage: crate::model::ProvisionalStage,
     },
     /// Internal failure for an optimistic provisional send before archiving.
     ProvisionalFailed {
         chat: ChatId,
         pending_id: String,
+        attempt: u64,
         error: String,
     },
     /// Phone numbers a group's metadata named, as (privacy id, number).
@@ -1654,18 +1661,21 @@ pub enum Event {
     ProvisionalStage {
         chat: ChatId,
         pending_id: String,
+        attempt: u64,
         stage: crate::model::ProvisionalStage,
     },
     /// Marks a provisional UI-only bubble as failed before archive persistence.
     ProvisionalFailed {
         chat: ChatId,
         pending_id: String,
+        attempt: u64,
         error: String,
     },
     /// Atomically replaces a provisional UI-only bubble with its archived row.
     ProvisionalReconciled {
         chat: ChatId,
         pending_id: String,
+        attempt: u64,
         message: Box<Message>,
     },
     /// A motion photo's clip finished downloading, or failed.

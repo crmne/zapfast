@@ -218,8 +218,39 @@ pub struct StatusDraft {
 /// next open (pages of 60, `crate::app::PAGE`). The open chat is never
 /// evicted.
 pub(crate) const MAX_RETAINED_CONVERSATIONS: usize = 8;
+/// Maximum unresolved in-flight (preparing/uploading/pending) provisional sends
+/// per account. Prevents unbounded concurrent background upload/download tasks.
+pub(crate) const MAX_INFLIGHT_PROVISIONAL_SENDS: usize = 8;
+/// Maximum unresolved (in-flight + failed) provisional UI bubbles per account
+/// so repeated failures stay bounded without silently discarding existing ones.
+pub(crate) const MAX_PROVISIONAL_SENDS: usize = 24;
+/// Maximum distinct chats holding unresolved provisional sends per account.
+/// Strictly below [`MAX_RETAINED_CONVERSATIONS`] so protected provisional chats
+/// can never defeat conversation LRU eviction.
+pub(crate) const MAX_PROVISIONAL_CHATS: usize = 4;
 
 impl Account {
+    pub(crate) fn inflight_provisional_count(&self) -> usize {
+        self.provisional_sends
+            .values()
+            .filter(|pending| !matches!(pending.stage, crate::model::ProvisionalStage::Failed(_)))
+            .count()
+    }
+
+    pub(crate) fn provisional_has_chat(&self, chat: &ChatId) -> bool {
+        self.provisional_sends
+            .values()
+            .any(|pending| &pending.chat == chat)
+    }
+
+    pub(crate) fn provisional_chat_count(&self) -> usize {
+        let chats: HashSet<&str> = self
+            .provisional_sends
+            .values()
+            .map(|pending| pending.chat.as_str())
+            .collect();
+        chats.len()
+    }
     /// The composer's status draft as it is now.
     pub fn status_draft(&self) -> StatusDraft {
         StatusDraft {
