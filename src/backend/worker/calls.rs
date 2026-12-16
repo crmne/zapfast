@@ -270,25 +270,25 @@ impl Worker {
             self.emit_call(placing.not_placed());
             return;
         };
-        // A call opens on the system's default devices; the call screen's pickers move it to
-        // others while it runs.
+        // A call opens on the devices picked in Settings, else the system's defaults; the call
+        // screen's pickers move it to others while it runs.
         let devices = self.emit_call_devices().await;
-        let camera = video
-            .then(|| calls::default_camera(&devices, None))
-            .flatten();
+        let resolved = self.preferred_call_devices(&devices, video);
+        let lost = resolved.lost_devices;
         let placed = Call::place(
             &client,
             generation,
             chat.to_string(),
             video,
-            None,
-            None,
-            camera,
+            resolved.microphone,
+            resolved.speaker,
+            resolved.camera,
             &cancel,
         )
         .await;
         match placed {
-            Ok((call, frames)) => {
+            Ok((mut call, frames)) => {
+                call.set_lost_devices(lost);
                 let mut runtime = CallRuntime::new(call, frames);
                 runtime.watch();
                 let update = runtime.call.update();
@@ -346,16 +346,14 @@ impl Worker {
             return;
         };
         let devices = self.emit_call_devices().await;
-        let camera = video
-            .then(|| calls::default_camera(&devices, None))
-            .flatten();
+        let resolved = self.preferred_call_devices(&devices, video);
         let (done, answers) = async_channel::bounded(1);
         let placed = Call::place_group(
             &client,
             generation,
             chat.to_string(),
             video,
-            camera,
+            resolved,
             &cancel,
             done,
         )
@@ -431,12 +429,10 @@ impl Worker {
             return;
         };
         let devices = self.emit_call_devices().await;
-        let camera = video
-            .then(|| calls::default_camera(&devices, None))
-            .flatten();
+        let resolved = self.preferred_call_devices(&devices, video);
         let (done, answers) = async_channel::bounded(1);
         let joined =
-            Call::join_link(&client, generation, token, video, camera, &cancel, done).await;
+            Call::join_link(&client, generation, token, video, resolved, &cancel, done).await;
         match joined {
             Ok((call, frames)) => {
                 let (tx, events) = async_channel::bounded(1);
@@ -489,8 +485,12 @@ impl Worker {
                 // checked against the machine so one that vanished falls back rather than opening a
                 // stream that can never deliver.
                 let (microphone, speaker, camera) = runtime.call.selections();
-                let resolved =
-                    calls::resolve_devices(&discover_devices().await, microphone, speaker, camera);
+                let mut resolved = answered_devices(
+                    &discover_devices().await,
+                    (microphone, speaker, camera),
+                    runtime.call.is_video(),
+                );
+                self.preferred_devices.name_lost(&mut resolved.lost_devices);
                 let answered = runtime
                     .call
                     .answer(
@@ -575,8 +575,20 @@ impl Worker {
             Some(runtime) => {
                 if on && !runtime.call.is_video() {
                     // A voice call: ask the peer for video, or answer the peer who asked, and start
-                    // draining the frames it brings, from the first camera the machine reports.
-                    let camera = calls::default_camera(&self.call_devices, None);
+                    // draining the frames it brings, from the camera picked on the call screen or
+                    // in Settings, else the first camera the machine reports.
+                    // The one picked on the call screen while it was a voice call comes first.
+                    let picked = runtime
+                        .call
+                        .selections()
+                        .2
+                        .or_else(|| self.preferred_devices.camera.clone());
+                    let mut lost = calls::lost_camera(&self.call_devices, picked.as_deref());
+                    self.preferred_devices.name_lost(lost.as_mut_slice());
+                    let camera = calls::default_camera(&self.call_devices, picked);
+                    if let Some(lost) = lost {
+                        runtime.call.note_lost_device(lost);
+                    }
                     match runtime.call.upgrade_to_video(camera).await {
                         Ok(frames) => {
                             if frames.is_some() {
@@ -601,11 +613,32 @@ impl Worker {
         }
     }
 
+    /// The devices a call starts on: those picked in Settings, checked against what the machine
+    /// has, so one that is unplugged falls back to the default and the call screen says so. A
+    /// voice call takes no camera.
+    fn preferred_call_devices(
+        &self,
+        devices: &calls::DeviceList,
+        video: bool,
+    ) -> calls::ResolvedDevices {
+        preferred_call_devices(devices, &self.preferred_devices, video)
+    }
+
     pub(super) fn set_call_microphone(&mut self, device: Option<String>) {
         let update = self
             .call
             .as_mut()
             .map(|runtime| runtime.call.set_microphone(device));
+        if let Some(update) = update {
+            self.emit_call(update);
+        }
+    }
+
+    pub(super) fn set_call_speaker_muted(&mut self, muted: bool) {
+        let update = self
+            .call
+            .as_mut()
+            .map(|runtime| runtime.call.set_speaker_muted(muted));
         if let Some(update) = update {
             self.emit_call(update);
         }
@@ -833,7 +866,8 @@ impl Worker {
             return;
         }
         let video = calls::offer_is_video(action);
-        let call = Call::ringing(chat, Box::new(incoming.clone()), video);
+        let mut call = Call::ringing(chat, Box::new(incoming.clone()), video);
+        call.prefer_devices(&self.preferred_devices);
         let update = call.update();
         self.call = Some(CallRuntime::new(call, None));
         self.emit_call_devices().await;
@@ -1465,6 +1499,45 @@ fn group_refusal_text(locale: crate::i18n::Locale, refusal: &calls::GroupRefusal
     }
 }
 
+/// The devices answering a ringing call opens, from its selections checked against the machine.
+/// A voice call opens no camera, so its camera stays as picked, unchecked: resolving it would
+/// replace a camera picked in Settings with the first one listed, which turning video on would
+/// then open, and an unplugged one would be named lost on a call that never uses it. Turning video
+/// on checks it then.
+fn answered_devices(
+    devices: &calls::DeviceList,
+    (microphone, speaker, camera): (Option<String>, Option<String>, Option<String>),
+    video: bool,
+) -> calls::ResolvedDevices {
+    if video {
+        return calls::resolve_devices(devices, microphone, speaker, camera);
+    }
+    let mut resolved = calls::resolve_devices(devices, microphone, speaker, None);
+    resolved.camera = camera;
+    resolved
+}
+
+/// The devices a call starts on, from those picked in Settings: checked against the machine's
+/// list so one that is unplugged falls back to the default and is named as lost. A voice call
+/// takes no camera; a video call with no camera picked takes the first one listed.
+fn preferred_call_devices(
+    devices: &calls::DeviceList,
+    preferred: &crate::settings::DevicePreferences,
+    video: bool,
+) -> calls::ResolvedDevices {
+    let mut resolved = calls::resolve_devices(
+        devices,
+        preferred.microphone.clone(),
+        preferred.speaker.clone(),
+        video.then(|| preferred.camera.clone()).flatten(),
+    );
+    if !video {
+        resolved.camera = None;
+    }
+    preferred.name_lost(&mut resolved.lost_devices);
+    resolved
+}
+
 /// Whether a chat can take a one-to-one call.
 ///
 /// The interface only draws the call buttons on a person's chat or a group's (which goes to
@@ -1491,6 +1564,163 @@ fn rings_in(chat: &str, group: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn machine() -> calls::DeviceList {
+        calls::DeviceList {
+            microphones: vec![calls::AudioDevice {
+                id: "usb-mic".into(),
+                label: "USB Microphone".into(),
+            }],
+            speakers: vec![calls::AudioDevice {
+                id: "headset".into(),
+                label: "Headset".into(),
+            }],
+            cameras: vec![
+                calls::CameraDevice {
+                    id: "0".into(),
+                    label: "Integrated Camera".into(),
+                },
+                calls::CameraDevice {
+                    id: "1".into(),
+                    label: "USB Webcam".into(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn a_call_starts_on_the_devices_picked_in_settings() {
+        let picked = crate::settings::DevicePreferences {
+            microphone: Some("usb-mic".into()),
+            speaker: Some("headset".into()),
+            camera: Some("1".into()),
+            ..Default::default()
+        };
+        let video = preferred_call_devices(&machine(), &picked, true);
+        assert_eq!(video.microphone.as_deref(), Some("usb-mic"));
+        assert_eq!(video.speaker.as_deref(), Some("headset"));
+        assert_eq!(video.camera.as_deref(), Some("1"));
+        assert!(video.lost_devices.is_empty());
+
+        let voice = preferred_call_devices(&machine(), &picked, false);
+        assert_eq!(voice.microphone.as_deref(), Some("usb-mic"));
+        assert_eq!(voice.camera, None, "a voice call opens no camera");
+    }
+
+    #[test]
+    fn nothing_picked_is_the_default_sound_and_the_first_camera() {
+        let none = crate::settings::DevicePreferences::default();
+        let resolved = preferred_call_devices(&machine(), &none, true);
+        assert_eq!(resolved.microphone, None);
+        assert_eq!(resolved.speaker, None);
+        assert_eq!(resolved.camera.as_deref(), Some("0"));
+    }
+
+    #[test]
+    fn an_unplugged_pick_falls_back_and_is_named() {
+        let picked = crate::settings::DevicePreferences {
+            microphone: Some("gone-mic".into()),
+            speaker: None,
+            camera: Some("gone-camera".into()),
+            ..Default::default()
+        };
+        let resolved = preferred_call_devices(&machine(), &picked, true);
+        assert_eq!(resolved.microphone, None);
+        assert_eq!(resolved.camera.as_deref(), Some("0"));
+        let kinds: Vec<_> = resolved.lost_devices.iter().map(|lost| lost.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![calls::DeviceKind::Microphone, calls::DeviceKind::Camera]
+        );
+    }
+
+    /// Turning a voice call into video with a camera that is gone names it, and a camera that is
+    /// still there names nothing.
+    #[test]
+    fn an_unplugged_camera_is_named_when_a_voice_call_gains_video() {
+        let lost = calls::lost_camera(&machine(), Some("gone-camera")).expect("named");
+        assert_eq!(lost.kind, calls::DeviceKind::Camera);
+        assert_eq!(calls::lost_camera(&machine(), Some("1")), None);
+        assert_eq!(calls::lost_camera(&machine(), None), None);
+        assert_eq!(
+            calls::lost_camera(&calls::DeviceList::default(), Some("gone-camera")),
+            None,
+            "an empty list knows nothing about what is plugged in"
+        );
+
+        let mut call = Call::test_snapshot("5511999999999@s.whatsapp.net");
+        call.set_lost_devices(vec![calls::LostDevice {
+            kind: calls::DeviceKind::Microphone,
+            name: "USB mic".into(),
+        }]);
+        call.note_lost_device(lost);
+        let kinds: Vec<_> = call
+            .update()
+            .lost_devices
+            .iter()
+            .map(|lost| lost.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![calls::DeviceKind::Microphone, calls::DeviceKind::Camera],
+            "the microphone's warning stays"
+        );
+    }
+
+    /// Answering a voice call keeps the camera picked in Settings for a later turn to video, even
+    /// one unplugged now, and names nothing lost; a video call checks it and falls back.
+    #[test]
+    fn answering_a_voice_call_leaves_its_camera_for_video_later() {
+        let picked = || {
+            (
+                Some("usb-mic".to_owned()),
+                None,
+                Some("gone-camera".to_owned()),
+            )
+        };
+        let voice = answered_devices(&machine(), picked(), false);
+        assert_eq!(voice.microphone.as_deref(), Some("usb-mic"));
+        assert_eq!(voice.camera.as_deref(), Some("gone-camera"));
+        assert!(voice.lost_devices.is_empty(), "{:?}", voice.lost_devices);
+
+        let settings_camera = answered_devices(&machine(), (None, None, Some("1".into())), false);
+        assert_eq!(settings_camera.camera.as_deref(), Some("1"));
+        assert_eq!(
+            answered_devices(&machine(), (None, None, None), false).camera,
+            None,
+            "nothing picked stays the first camera, read when video starts"
+        );
+
+        let video = answered_devices(&machine(), picked(), true);
+        assert_eq!(video.camera.as_deref(), Some("0"));
+        assert_eq!(
+            video
+                .lost_devices
+                .iter()
+                .map(|lost| lost.kind)
+                .collect::<Vec<_>>(),
+            vec![calls::DeviceKind::Camera]
+        );
+    }
+
+    #[test]
+    fn a_ringing_call_starts_on_the_picked_devices() {
+        let mut call = Call::test_snapshot("5511999999999@s.whatsapp.net");
+        call.prefer_devices(&crate::settings::DevicePreferences {
+            microphone: Some("usb-mic".into()),
+            speaker: Some("headset".into()),
+            camera: Some("1".into()),
+            ..Default::default()
+        });
+        let (microphone, speaker, camera) = call.selections();
+        assert_eq!(microphone.as_deref(), Some("usb-mic"));
+        assert_eq!(speaker.as_deref(), Some("headset"));
+        assert_eq!(
+            camera.as_deref(),
+            Some("1"),
+            "a voice call keeps the picked camera, which turning video on opens"
+        );
+    }
 
     /// A call that rang here and whose end never arrived must not keep the account busy: the next
     /// offer would be refused at once, and the caller would hear one ring and the call drop.
