@@ -3654,6 +3654,8 @@ pub enum Action {
     SetCustomTheme(String),
     SetWallpaperColor(crate::settings::WallpaperColor),
     SetWallpaperDoodles(bool),
+    /// Minutes unfocused before background image caches are trimmed.
+    SetBackgroundTrimMinutes(u32),
     /// Sets the conversation appearance: the account default (`chat:
     /// None`) or one chat's override. A default appearance stored for a
     /// chat removes its override.

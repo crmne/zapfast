@@ -164,6 +164,35 @@ pub fn sweep(ctx: &egui::Context) {
     }
 }
 
+/// Forgets every image not drawn in the current frame and returns how
+/// many were forgotten. The background trim calls this once a window
+/// has been unfocused (or hidden) for the configured idle period:
+/// a visible window keeps redrawing its images every frame, so only
+/// off-screen textures are released, and a minimized window releases
+/// all of them because nothing is drawn at all. Forgotten images are
+/// re-registered by their draw sites when the window returns.
+pub fn forget_idle(ctx: &egui::Context) -> usize {
+    let frame = ctx.cumulative_frame_nr();
+    let stale: Vec<String> = {
+        let registry = registry(ctx);
+        let mut entries = registry.0.lock().unwrap_or_else(|p| p.into_inner());
+        let stale: Vec<String> = entries
+            .iter()
+            .filter(|(_, entry)| entry.frame < frame)
+            .map(|(uri, _)| uri.clone())
+            .collect();
+        for uri in &stale {
+            entries.remove(uri);
+        }
+        stale
+    };
+    let count = stale.len();
+    for uri in stale {
+        ctx.forget_image(&uri);
+    }
+    count
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,6 +262,22 @@ mod tests {
     fn allocated(ctx: &egui::Context) -> usize {
         let manager = ctx.tex_manager();
         manager.read().num_allocated()
+    }
+
+    #[test]
+    fn forget_idle_releases_only_images_the_last_frame_did_not_draw() {
+        let ctx = context();
+        include(&ctx, &uri(1), b"old");
+        include(&ctx, &uri(2), b"also old");
+        frame(&ctx);
+        // The next frame draws only uri(2); the background trim must
+        // keep it and release uri(1).
+        include(&ctx, &uri(2), b"also old");
+        assert_eq!(forget_idle(&ctx), 1);
+        assert!(!registered(&ctx, &uri(1)), "idle image released");
+        assert!(registered(&ctx, &uri(2)), "just-drawn image kept");
+        // A second trim in the same frame has nothing left to release.
+        assert_eq!(forget_idle(&ctx), 0);
     }
 
     #[test]

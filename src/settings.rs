@@ -544,6 +544,12 @@ pub struct Settings {
     pub app_lock_hash: Option<String>,
     /// How long ZapFast may go unused before the app lock locks it.
     pub app_lock_after: AutoLock,
+    /// Minutes without window focus before off-screen image/animation
+    /// textures are released (0 = as soon as the window loses focus).
+    /// Only rebuildable caches are affected; chats, drafts and scroll
+    /// state are untouched.
+    #[serde(default = "default_background_trim_minutes")]
+    pub background_trim_minutes: u32,
     /// Last window width in logical pixels (points at zoom 1), remembered
     /// across restarts; see [`fastframe_shell::window::Geometry`]. `None`
     /// uses the default size.
@@ -678,6 +684,11 @@ impl DevicePreferences {
     }
 }
 
+/// Default background cache-trim delay, in minutes.
+pub fn default_background_trim_minutes() -> u32 {
+    5
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -727,6 +738,7 @@ impl Default for Settings {
             chat_lock_code_hash: None,
             chat_lock_hint_dismissed: false,
             app_lock_hash: None,
+            background_trim_minutes: default_background_trim_minutes(),
             app_lock_after: AutoLock::default(),
             window_width: None,
             window_height: None,

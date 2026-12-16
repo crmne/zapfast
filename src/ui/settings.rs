@@ -449,6 +449,24 @@ fn sections(app: &App) -> Vec<Section> {
             }
         },
     );
+    appearance.row(
+        translated(locale, "Trim background caches after"),
+        translated(
+            locale,
+            "Minutes without window focus before off-screen image textures are released. Chats and drafts are kept; pictures redraw when you return. 0 trims as soon as focus is lost.",
+        ),
+        move |ui, app| {
+            let mut minutes = app.settings.background_trim_minutes as f32;
+            let label = format!("{minutes:.0} min");
+            if ui
+                .add(egui::Slider::new(&mut minutes, 0.0..=30.0).text(label))
+                .changed()
+            {
+                app.actions
+                    .push(Action::SetBackgroundTrimMinutes(minutes.round() as u32));
+            }
+        },
+    );
     appearance.row(translated(locale, "Language"), "", language_picker);
     // macOS keeps its own traffic lights over ZapFast's headers.
     if cfg!(any(windows, target_os = "linux")) {

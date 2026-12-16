@@ -98,11 +98,47 @@ fn cache(ctx: &egui::Context) -> Cache {
     cache_for(ctx, egui::Id::unique("default"))
 }
 
+/// Scopes that have a cache, for [`release_all`]: registering on every
+/// [`cache_for`] keeps the set to the handful of scopes actually drawn.
+#[derive(Clone, Default)]
+struct Scopes(std::collections::HashSet<egui::Id>);
+
 fn cache_for(ctx: &egui::Context, scope: egui::Id) -> Cache {
     ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<Scopes>(egui::Id::unique("animation-scopes"))
+            .0
+            .insert(scope);
         data.get_temp_mut_or_default::<Cache>(egui::Id::unique(("animations", scope)))
             .clone()
     })
+}
+
+/// Drops every scope's resident animation frames and pending decodes.
+/// The background trim calls this after the window has been away for
+/// the configured idle period; frames decode again on demand when the
+/// window returns and draws them. Scopes re-register as they draw.
+pub fn release_all(ctx: &egui::Context) {
+    let scopes: Vec<egui::Id> = {
+        let mut scopes = ctx.data_mut(|data| {
+            std::mem::take(
+                &mut data
+                    .get_temp_mut_or_default::<Scopes>(egui::Id::unique("animation-scopes"))
+                    .0,
+            )
+        });
+        std::mem::take(&mut scopes).into_iter().collect()
+    };
+    for scope in scopes {
+        release(ctx, scope);
+    }
+    // `release` looks its cache up through `cache_for`, re-registering
+    // each scope; clearing again leaves the registry representing only
+    // scopes drawn since the trim.
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<Scopes>(egui::Id::unique("animation-scopes"))
+            .0
+            .clear();
+    });
 }
 
 #[cfg(test)]
@@ -1856,6 +1892,44 @@ mod tests {
         release(&ctx, scope);
         assert_eq!((resident(scope), resident(default)), (0, 1));
         assert!(inbox_for(&ctx, scope).0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn release_all_drops_every_scope() {
+        let ctx = egui::Context::default();
+        let scope = egui::Id::unique("release-all-scope");
+        let path = std::path::PathBuf::from("clip.webp");
+        inbox_for(&ctx, scope).0.lock().unwrap().push((
+            path.clone(),
+            Some(Decoded {
+                frames: vec![(
+                    ColorImage::new([1, 1], vec![egui::Color32::WHITE]),
+                    Duration::from_millis(50),
+                )],
+            }),
+            true,
+        ));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(200.0, 200.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(50.0, 50.0), egui::Sense::hover());
+                assert!(matches!(
+                    frame_with_cache(ui, &path, rect, true, scope),
+                    Frame::Ready(_)
+                ));
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(resident(&ctx, scope, None), 1);
+        release_all(&ctx);
+        assert_eq!(resident(&ctx, scope, None), 0, "trimmed scope is empty");
     }
 
     /// WhatsApp stickers can carry their EXIF metadata ahead of the animation.

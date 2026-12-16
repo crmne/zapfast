@@ -97,6 +97,11 @@ struct Cli {
     #[cfg(feature = "demo")]
     #[arg(long)]
     demo_chat_theme: Option<String>,
+    /// Background cache-trim delay in minutes for the demo (0 = trim as
+    /// soon as the demo window loses focus).
+    #[cfg(feature = "demo")]
+    #[arg(long)]
+    demo_trim_minutes: Option<u32>,
 
     /// Save the demo window as a PNG and exit. Implies `--demo`.
     #[cfg(feature = "demo")]
@@ -410,6 +415,9 @@ fn run() -> eframe::Result<()> {
     }
     #[cfg(feature = "demo")]
     if demo {
+        if let Some(minutes) = cli.demo_trim_minutes {
+            app.settings.background_trim_minutes = minutes;
+        }
         if let Some(theme) = cli.demo_chat_theme.as_deref().and_then(|name| {
             use whatsapprust::chat_theme::ChatThemeId;
             match name {

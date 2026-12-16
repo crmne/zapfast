@@ -1055,6 +1055,8 @@ pub struct App {
     has_focus: bool,
     /// When the window last lost the focus.
     focus_left: Option<Instant>,
+    /// Whether this background stint already trimmed the image caches.
+    background_trimmed: bool,
     /// Whether this session draws through Wayland, where a compositor ignores
     /// a programmatic focus or unminimize request and the window is closed and
     /// reopened instead.
@@ -1931,6 +1933,7 @@ impl App {
             tray_clicked: None,
             has_focus: false,
             focus_left: None,
+            background_trimmed: false,
             wayland: wayland_session(),
             reopen: false,
             control_commands: None,
@@ -2615,6 +2618,55 @@ impl App {
             self.focus_left = Some(now);
         }
         self.has_focus = focused;
+    }
+
+    /// Whether this background stint is due its one cache trim:
+    /// unfocused, left at a known time at least `period` ago, and not
+    /// already trimmed since the window was last focused.
+    fn background_trim_due(
+        focused: bool,
+        left: Option<Instant>,
+        now: Instant,
+        period: Duration,
+        already_trimmed: bool,
+    ) -> bool {
+        !focused && !already_trimmed && left.is_some_and(|left| now.duration_since(left) >= period)
+    }
+
+    /// Releases rebuildable image textures once the window has been
+    /// unfocused, minimized or hidden for the configured idle period
+    /// (`Settings::background_trim_minutes`, 0 = immediately): still
+    /// images the last drawn frame did not use, every resident
+    /// animation frame, and the custom wallpaper texture. Protocol,
+    /// archive, downloads and notifications are untouched — events
+    /// keep flowing through `background_frame`; only GPU/CPU image
+    /// caches that re-decode on next draw are dropped, once per
+    /// background stint, so rapidly minimizing and restoring does
+    /// not thrash allocations (restoring focus clears the flag and
+    /// the stint must again age past the period).
+    fn trim_background_caches(&mut self, ctx: &egui::Context, now: Instant) {
+        if self.has_focus {
+            self.background_trimmed = false;
+            return;
+        }
+        let period = Duration::from_secs(u64::from(self.settings.background_trim_minutes) * 60);
+        if !Self::background_trim_due(
+            self.has_focus,
+            self.focus_left,
+            now,
+            period,
+            self.background_trimmed,
+        ) {
+            return;
+        }
+        let images = crate::image_cache::forget_idle(ctx);
+        crate::animation::release_all(ctx);
+        crate::wallpaper::forget_image(ctx);
+        self.background_trimmed = true;
+        log::debug!(
+            "background cache trim: {images} idle images forgotten after {:?} unfocused",
+            self.focus_left.map(|left| now.duration_since(left))
+        );
     }
 
     /// Makes the tray item once "Keep running when the window closes" asks
@@ -10890,6 +10942,10 @@ impl App {
                 self.settings.show_wallpaper = show;
                 self.mark_settings_dirty();
             }
+            Action::SetBackgroundTrimMinutes(minutes) => {
+                self.settings.background_trim_minutes = minutes.min(120);
+                self.mark_settings_dirty();
+            }
             Action::SetChatAppearance { chat, appearance } => {
                 let account = self.account_mut();
                 let appearance = appearance.sanitized();
@@ -11790,6 +11846,7 @@ impl App {
         self.report_presence();
         self.handle_power();
         self.track_focus(ctx, Instant::now());
+        self.trim_background_caches(ctx, Instant::now());
         self.handle_tray();
         #[cfg(target_os = "macos")]
         self.actions.extend(crate::macos::drain(self.window_hidden));
@@ -30431,5 +30488,58 @@ mod app_lock_tests {
         assert!(!actions.contains(&Action::FocusComposer));
         let mut app = app_with(settings(None));
         assert!(!press(&mut app).contains(&Action::LockApp));
+    }
+}
+
+#[cfg(test)]
+mod background_trim_tests {
+    use super::*;
+
+    #[test]
+    fn trim_is_due_once_per_background_stint_after_the_period() {
+        let now = Instant::now();
+        let period = Duration::from_secs(300);
+        // Focused: never.
+        assert!(!App::background_trim_due(
+            true,
+            Some(now),
+            now,
+            period,
+            false
+        ));
+        // Never left (e.g. started hidden): never.
+        assert!(!App::background_trim_due(false, None, now, period, false));
+        // Left less than the period ago: not yet.
+        assert!(!App::background_trim_due(
+            false,
+            Some(now),
+            now,
+            period,
+            false
+        ));
+        // Left longer than the period: due once, then not again until
+        // focus returns and clears `already_trimmed`.
+        assert!(App::background_trim_due(
+            false,
+            Some(now - period),
+            now,
+            period,
+            false
+        ));
+        assert!(!App::background_trim_due(
+            false,
+            Some(now - period),
+            now,
+            period,
+            true
+        ));
+        // A zero period trims as soon as focus is lost.
+        assert!(App::background_trim_due(
+            false,
+            Some(now),
+            now,
+            Duration::ZERO,
+            false
+        ));
     }
 }
