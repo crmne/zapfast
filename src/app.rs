@@ -6105,7 +6105,7 @@ impl App {
                     .into_owned(),
                     crate::calls::CALL_LINKS_OFF => crate::i18n::gettext(
                         self.locale,
-                        "ZapFast can't join group calls yet: open the link on your phone.",
+                        "whatsappRust can't join group calls yet: open the link on your phone.",
                     )
                     .into_owned(),
                     "Connect to WhatsApp to change disappearing messages." => {
@@ -6178,7 +6178,7 @@ impl App {
                     ),
                     ArchiveFailure::Write => crate::i18n::gettext(
                         self.locale,
-                        "WhatsApp updated this chat, but ZapFast could not save the change",
+                        "WhatsApp updated this chat, but whatsappRust could not save the change",
                     ),
                 };
                 self.toast_error(message);
@@ -7033,7 +7033,7 @@ impl App {
             }
             Refusal::Offline => crate::i18n::gettext(
                 self.locale,
-                "Not sent: ZapFast is not connected to WhatsApp.",
+                "Not sent: whatsappRust is not connected to WhatsApp.",
             ),
             Refusal::QuoteUnavailable => crate::i18n::gettext(
                 self.locale,
@@ -9339,7 +9339,7 @@ impl App {
                     // the bubble offers the retry, as a failed download does.
                     log::warn!("a downloaded attachment could not be displayed");
                     media.state = MediaState::Failed(
-                        crate::i18n::gettext(locale, "ZapFast could not display this file")
+                        crate::i18n::gettext(locale, "whatsappRust could not display this file")
                             .into_owned(),
                     );
                 } else if !matches!(media.state, MediaState::Downloading) {
@@ -9533,9 +9533,7 @@ impl App {
                     preview.show_album_item(path, item.id.clone(), item.card);
                 }
             }
-            Action::OpenFile(path) => self.open_in_another_app(path, |path| {
-                open::that_detached(path).map_err(|error| error.to_string())
-            }),
+            Action::OpenFile(path) => self.open_in_another_app(path, crate::opener::open_detached),
             Action::OpenLog(path) => self.backend.send(Command::OpenLog(path)),
             Action::ExportChat {
                 chat,
@@ -9574,7 +9572,7 @@ impl App {
             }
             Action::OpenFolder(path) => {
                 if path.is_dir() {
-                    if let Err(error) = open::that_detached(&path) {
+                    if let Err(error) = crate::opener::open_detached(&path) {
                         self.toast_error(format!("Could not open the folder: {error}"));
                     }
                 } else {
@@ -9591,7 +9589,7 @@ impl App {
                     } else {
                         self.toast(crate::i18n::gettext(
                             self.locale,
-                            "ZapFast can't join group calls yet: open the link on your phone.",
+                            "whatsappRust can't join group calls yet: open the link on your phone.",
                         ));
                     }
                 } else if let Some(code) = crate::safety::group_invite_code(&url) {
@@ -9606,7 +9604,7 @@ impl App {
                 } else {
                     self.toast_error(crate::i18n::gettext(
                         self.locale,
-                        "This link type cannot be opened from ZapFast",
+                        "This link type cannot be opened from whatsappRust",
                     ));
                 }
             }
@@ -10277,7 +10275,10 @@ impl App {
                             && self.sticker_packs.is_empty();
                         self.backend.send(Command::RecentStickers);
                     }
-                    if tab == PickerTab::Gifs && self.gif_results.is_empty() {
+                    if tab == PickerTab::Gifs
+                        && self.gif_results.is_empty()
+                        && self.settings.effective_giphy_key().is_some()
+                    {
                         self.actions.push(Action::SearchGifs(String::new()));
                     }
                 }
@@ -10980,7 +10981,7 @@ impl App {
                     self.toast_error(
                         crate::i18n::gettext(
                             self.locale,
-                            "You have {limit} labels, the most ZapFast keeps.",
+                            "You have {limit} labels, the most whatsappRust keeps.",
                         )
                         .replace("{limit}", &crate::archive::LABEL_LIMIT.to_string()),
                     );
@@ -11383,7 +11384,7 @@ impl App {
                 let directory = self.dirs.config.join("themes");
                 std::thread::spawn(move || {
                     if std::fs::create_dir_all(&directory).is_ok() {
-                        let _ = open::that(directory);
+                        let _ = crate::opener::open_detached(&directory);
                     }
                 });
             }
@@ -12324,7 +12325,7 @@ impl App {
                 {
                     self.toast(crate::i18n::gettext(
                         self.locale,
-                        "Allow ZapFast in System Settings, under Login Items.",
+                        "Allow whatsappRust in System Settings, under Login Items.",
                     ));
                 }
             }

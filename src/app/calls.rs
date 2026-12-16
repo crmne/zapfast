@@ -514,7 +514,7 @@ impl App {
             // Behind the app lock the desktop learns that a call came, and
             // nothing about who is calling.
             (
-                "ZapFast".to_owned(),
+                "whatsappRust".to_owned(),
                 crate::i18n::gettext(self.locale, "Incoming call").into_owned(),
                 None,
             )
@@ -583,7 +583,7 @@ impl App {
         }
         let (title, body, picture) = if self.app_lock.is_locked() {
             (
-                "ZapFast".to_owned(),
+                "whatsappRust".to_owned(),
                 crate::i18n::gettext(self.locale, "Incoming call").into_owned(),
                 None,
             )
@@ -630,6 +630,7 @@ impl App {
             )
             .replace("{caller}", &caller)
             .replace("{group}", &self.chat_title_of(&update.chat))
+            .replace(crate::identity::ORIGINAL_DISPLAY_NAME, crate::identity::DISPLAY_NAME)
         } else {
             // A call among several people with no group behind it.
             crate::i18n::gettext(
@@ -637,6 +638,7 @@ impl App {
                 "{caller} is calling you and others. ZapFast can't join group calls yet: answer on your phone.",
             )
             .replace("{caller}", &caller)
+            .replace(crate::identity::ORIGINAL_DISPLAY_NAME, crate::identity::DISPLAY_NAME)
         }
     }
 
@@ -1046,8 +1048,7 @@ mod tests {
                 .any(|command| matches!(command, Command::DeclineCall)),
             "nothing is declined: {sent:?}"
         );
-        let said =
-            "Ada is calling Book club. ZapFast can't join group calls yet: answer on your phone.";
+        let said = "Ada is calling Book club. whatsappRust can't join group calls yet: answer on your phone.";
         assert_eq!(app.notifications.shown.len(), 1);
         assert_eq!(app.notifications.shown[0].title, "Book club");
         assert_eq!(app.notifications.shown[0].body, said);

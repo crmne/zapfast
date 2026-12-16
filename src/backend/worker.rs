@@ -253,13 +253,13 @@ fn archive_failure(locale: crate::i18n::Locale, error: &anyhow::Error) -> String
                     locale,
                     "Archive has no parent directory",
                 ),
-                "The OS keyring could not open ZapFast's archive key" => crate::i18n::gettext(
+                "The OS keyring could not open whatsappRust's archive key" => crate::i18n::gettext(
                     locale,
-                    "The OS keyring could not open ZapFast's archive key",
+                    "The OS keyring could not open whatsappRust's archive key",
                 ),
-                "Unlock your OS keyring and restart ZapFast" => crate::i18n::gettext(
+                "Unlock your OS keyring and restart whatsappRust" => crate::i18n::gettext(
                     locale,
-                    "Unlock your OS keyring and restart ZapFast",
+                    "Unlock your OS keyring and restart whatsappRust",
                 ),
                 "The archive key in the OS keyring is invalid" => crate::i18n::gettext(
                     locale,
@@ -1107,9 +1107,9 @@ fn registered_number(typed: &str, jid: &Jid, pn_jid: Option<&Jid>) -> String {
 fn device_name() -> String {
     let host = crate::util::hostname();
     if host.is_empty() {
-        "ZapFast".to_owned()
+        crate::identity::DISPLAY_NAME.to_owned()
     } else {
-        format!("ZapFast ({host})")
+        format!("{} ({host})", crate::identity::DISPLAY_NAME)
     }
 }
 
@@ -5005,7 +5005,7 @@ impl Worker {
                 self.set_status(LinkStatus::Failed(
                     crate::i18n::gettext(
                         self.locale,
-                        "WhatsApp rejected this version of ZapFast. Update the app",
+                        "WhatsApp rejected this version of whatsappRust. Update the app",
                     )
                     .into_owned(),
                 ));
@@ -8126,9 +8126,11 @@ impl Worker {
                 self.refuse_blocked(command);
                 return;
             }
-            let error =
-                crate::i18n::gettext(self.locale, "This conversation is read-only in ZapFast")
-                    .into_owned();
+            let error = crate::i18n::gettext(
+                self.locale,
+                "This conversation is read-only in whatsappRust",
+            )
+            .into_owned();
             if matches!(&command, Command::CreatePoll { .. }) {
                 self.emit(Event::PollCreated {
                     chat: chat.clone(),
@@ -9486,7 +9488,7 @@ impl Worker {
                         code,
                         result: Err(crate::i18n::gettext(
                             self.locale,
-                            "ZapFast is not connected to WhatsApp",
+                            "whatsappRust is not connected to WhatsApp",
                         )
                         .into_owned()),
                     });
@@ -9520,7 +9522,7 @@ impl Worker {
                         code,
                         result: Err(crate::i18n::gettext(
                             self.locale,
-                            "ZapFast is not connected to WhatsApp",
+                            "whatsappRust is not connected to WhatsApp",
                         )
                         .into_owned()),
                     });
@@ -9832,7 +9834,7 @@ impl Worker {
                         self.emit(Event::Error(
                             crate::i18n::gettext(
                                 self.locale,
-                                "The phone cleared this chat, but ZapFast could not clear it here",
+                                "The phone cleared this chat, but whatsappRust could not clear it here",
                             )
                             .into_owned(),
                         ));
@@ -11196,8 +11198,11 @@ impl Worker {
             self.emit_chat(&job.0);
             if !reported_read_only {
                 self.emit(Event::Error(
-                    crate::i18n::gettext(self.locale, "This conversation is read-only in ZapFast")
-                        .into_owned(),
+                    crate::i18n::gettext(
+                        self.locale,
+                        "This conversation is read-only in whatsappRust",
+                    )
+                    .into_owned(),
                 ));
                 reported_read_only = true;
             }
@@ -12903,7 +12908,7 @@ impl Worker {
                 }
             }
             Err(_) => {
-                self.emit(Event::Error(crate::i18n::gettext(self.locale, "WhatsApp accepted the deletion, but ZapFast could not remove its copy. Local cleanup is saved for restart or reconnect").into_owned()));
+                self.emit(Event::Error(crate::i18n::gettext(self.locale, "WhatsApp accepted the deletion, but whatsappRust could not remove its copy. Local cleanup is saved for restart or reconnect").into_owned()));
                 RemovalHere::Failed
             }
         }
@@ -15578,7 +15583,7 @@ fn search_gifs(
     if key.is_empty() {
         return Err(GifError {
             message: crate::i18n::gettext(locale, "GIF search needs a GIPHY API key.").into_owned(),
-            bad_key: true,
+            bad_key: false,
         });
     }
     let url = if query.trim().is_empty() {
@@ -19468,7 +19473,7 @@ mod tests {
         client
             .persistence_manager()
             .process_command(whatsapp_rust::store::commands::DeviceCommand::SetPushName(
-                "ZapFast".to_owned(),
+                crate::identity::DISPLAY_NAME.to_owned(),
             ))
             .await;
         worker.client = Some(client);
@@ -19901,17 +19906,17 @@ mod tests {
         );
         assert_eq!(sticker_failure(locale, "access denied"), "access denied");
         let error = anyhow::Error::new(std::io::Error::other("locked"))
-            .context("Unlock your OS keyring and restart ZapFast")
-            .context("The OS keyring could not open ZapFast's archive key");
+            .context("Unlock your OS keyring and restart whatsappRust")
+            .context("The OS keyring could not open whatsappRust's archive key");
         assert_eq!(
             archive_failure(locale, &error),
             [
                 crate::i18n::gettext(
                     locale,
-                    "The OS keyring could not open ZapFast's archive key",
+                    "The OS keyring could not open whatsappRust's archive key",
                 )
                 .into_owned(),
-                crate::i18n::gettext(locale, "Unlock your OS keyring and restart ZapFast")
+                crate::i18n::gettext(locale, "Unlock your OS keyring and restart whatsappRust")
                     .into_owned(),
                 "locked".to_owned(),
             ]
@@ -19978,7 +19983,7 @@ mod tests {
             "DROP", "ALTER", "BEGIN",
         ];
         // Only logged by the worker, so never shown.
-        const ONLY_LOGGED: [&str; 1] = ["Only packs made in ZapFast can change"];
+        const ONLY_LOGGED: [&str; 1] = ["Only packs made in whatsappRust can change"];
         const SAID: &str = include_str!("worker.rs");
         for source in [
             include_str!("../archive/encryption.rs"),
@@ -22651,7 +22656,7 @@ mod receipt_tests {
         assert_eq!(id, "allowed");
         assert_eq!(job.0, PEER);
         let errors = std::iter::from_fn(|| events.try_recv().ok())
-            .filter(|event| matches!(event, Event::Error(reason) if reason == "This conversation is read-only in ZapFast"))
+            .filter(|event| matches!(event, Event::Error(reason) if reason == "This conversation is read-only in whatsappRust"))
             .count();
         assert_eq!(errors, 1, "skipped jobs report one error per advance");
         assert_eq!(

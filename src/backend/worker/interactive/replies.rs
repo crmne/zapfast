@@ -251,7 +251,7 @@ impl Worker {
             Some((row, reply))
         })();
         let Some((source, mut message)) = prepared else {
-            self.emit(Event::Error(crate::i18n::gettext(self.locale, "This option is unavailable in ZapFast. Open the message in WhatsApp Web or on your phone.").into_owned()));
+            self.emit(Event::Error(crate::i18n::gettext(self.locale, "This option is unavailable in whatsappRust. Open the message in WhatsApp Web or on your phone.").into_owned()));
             return;
         };
         let expiration = self.apply_ephemeral(&chat, &mut message);

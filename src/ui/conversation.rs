@@ -291,7 +291,7 @@ fn empty(app: &mut App, ui: &mut egui::Ui) {
     ui.painter().text(
         center,
         Align2::CENTER_CENTER,
-        "ZapFast",
+        crate::identity::DISPLAY_NAME,
         theme::bold(24.0),
         palette.text,
     );
@@ -1597,7 +1597,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                             } else {
                                 crate::i18n::gettext(
                                     app.locale,
-                                    "Channels are read-only in ZapFast",
+                                    "Channels are read-only in whatsappRust",
                                 )
                             }
                             .as_ref(),
@@ -7419,7 +7419,7 @@ fn footer_over_picture(
         );
         let hint = crate::i18n::gettext(
             view.locale,
-            "This message could not be sent, and ZapFast will not retry it. Send it again yourself.",
+            "This message could not be sent, and whatsappRust will not retry it. Send it again yourself.",
         );
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, hint.as_ref()));
         response.on_hover_text(hint);
@@ -7612,7 +7612,7 @@ fn footer(
         );
         let hint = crate::i18n::gettext(
             view.locale,
-            "This message could not be sent, and ZapFast will not retry it. Send it again yourself.",
+            "This message could not be sent, and whatsappRust will not retry it. Send it again yourself.",
         );
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, hint.as_ref()));
         response.on_hover_text(hint);

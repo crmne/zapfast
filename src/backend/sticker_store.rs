@@ -149,7 +149,7 @@ pub fn create_local_pack(root: &Path, name: &str, now: i64) -> Result<PathBuf, S
 pub fn set_member(pack: &Path, sticker: &Path, member: bool) -> Result<(), String> {
     let mut manifest = read_manifest(pack)
         .filter(|manifest| manifest.local)
-        .ok_or("Only packs made in ZapFast can change")?;
+        .ok_or("Only packs made in whatsappRust can change")?;
     let bytes = std::fs::read(sticker).map_err(|error| error.to_string())?;
     let file = format!("{}.webp", content_hash(&bytes));
     let target = pack.join(&file);

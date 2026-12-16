@@ -230,7 +230,7 @@ impl Worker {
                         // finds no sentence inside a path-qualified one.
                         let inside = crate::i18n::gettext(
                             locale,
-                            "Choose a folder outside ZapFast's application data",
+                            "Choose a folder outside whatsappRust's application data",
                         );
                         anyhow::ensure!(!parent.starts_with(root), inside.into_owned());
                     }
@@ -307,7 +307,7 @@ mod tests {
         // the archive is read with: no words of the interface's. Each as the
         // archive writes it, escapes and all, which is how they are read.
         const WRITTEN: [&str; 9] = [
-            "ZapFast chat export: {}",
+            "whatsappRust chat export: {}",
             "Times are UTC. Only locally saved messages are included.",
             r"No history or attachments were downloaded for this export.\n",
             "Document: {file_name}{}",

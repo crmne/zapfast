@@ -7002,7 +7002,7 @@ mod tests {
             .filter_map(|(_, node)| node.label().or_else(|| node.value()))
             .collect();
         assert!(
-            !labels.contains(&"Locked chats are read-only in ZapFast"),
+            !labels.contains(&"Locked chats are read-only in whatsappRust"),
             "{labels:?}"
         );
         assert!(!labels.contains(&"admins"));
@@ -17372,6 +17372,48 @@ mod tests {
     }
 
     #[test]
+    fn opening_gif_tab_without_key_prompts_without_saying_rejected() {
+        let mut app = app();
+        app.backend.record_demo_commands();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        app.settings.giphy_key.clear();
+        app.gif_results.clear();
+        app.gif_error = None;
+        app.picker = Some(crate::model::PickerTab::Emoji);
+        app.picker_anchor = Some(egui::Rect::from_min_size(
+            egui::pos2(100.0, 500.0),
+            egui::vec2(32.0, 32.0),
+        ));
+        render(&mut app, &ctx);
+        let gif_tab = accessible_nodes(&mut app, &ctx, vec![])
+            .into_iter()
+            .find(|(label, _, _)| label == "GIF")
+            .expect("GIF tab button")
+            .2;
+        frame_sized(&mut app, &ctx, 780.0, vec![primary(gif_tab, true)]);
+        frame_sized(&mut app, &ctx, 780.0, vec![primary(gif_tab, false)]);
+        render(&mut app, &ctx);
+        assert!(
+            !app.backend
+                .take_demo_commands()
+                .iter()
+                .any(|command| matches!(command, crate::backend::Command::SearchGifs { .. })),
+            "do not send a SearchGifs request when no key is configured"
+        );
+        let nodes = accessible_nodes(&mut app, &ctx, vec![]);
+        let has_missing_prompt = nodes
+            .iter()
+            .any(|(label, _, _)| label.contains("GIF search needs a GIPHY API key."));
+        let has_rejected_prompt = nodes.iter().any(|(label, _, _)| label.contains("rejected"));
+        if crate::settings::BUILT_IN_GIPHY_KEY.is_none() {
+            assert!(has_missing_prompt, "{nodes:?}");
+            assert!(!has_rejected_prompt, "{nodes:?}");
+        }
+    }
+
+    #[test]
     fn composer_format_menu_preserves_selection_for_mouse_and_keyboard() {
         for keyboard in [false, true] {
             let mut app = app();
@@ -27335,6 +27377,75 @@ mod tests {
             })
             .expect("the mark was drawn at 44 pixels");
         assert_eq!(texture.resolution(), [44, 44]);
+    }
+
+    #[test]
+    fn about_dialog_aligns_labels_and_value_columns() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        app.dialog = Some(crate::model::Dialog::About);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 780.0));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let ctx = ui.ctx().clone();
+                app.background_frame(&ctx);
+                app.frame_ui(ui);
+            },
+        );
+        output.textures_delta.clear();
+        let tree = output.platform_output.accesskit_update.expect("accesskit");
+        let nodes: Vec<(String, f64)> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| {
+                let label = node.label().or_else(|| node.value())?.to_owned();
+                let bounds = node.bounds()?;
+                Some((label, bounds.x0))
+            })
+            .collect();
+        let left_of = |prefix: &str| {
+            nodes
+                .iter()
+                .find(|(label, _)| label.starts_with(prefix))
+                .map(|(_, x0)| *x0)
+                .unwrap_or_else(|| panic!("missing node {prefix:?} in {nodes:?}"))
+        };
+        let label_lefts = [
+            left_of("Developer"),
+            left_of("GitHub"),
+            left_of("Telegram"),
+            left_of("Original project"),
+            left_of("Version"),
+            left_of("Upstream"),
+        ];
+        for left in &label_lefts[1..] {
+            assert!(
+                (left - label_lefts[0]).abs() < 1.0,
+                "label lefts misaligned: {label_lefts:?}"
+            );
+        }
+        let value_lefts = [
+            left_of("Chandan"),
+            left_of("chandan0000001/whatsappRust"),
+            left_of("@coder_chandan"),
+            left_of("crmne/zapfast"),
+            left_of(crate::identity::VERSION),
+            left_of(crate::identity::short_revision(
+                crate::identity::UPSTREAM_REVISION,
+            )),
+        ];
+        for left in &value_lefts[1..] {
+            assert!(
+                (left - value_lefts[0]).abs() < 1.0,
+                "value columns misaligned: {value_lefts:?}"
+            );
+        }
     }
 
     /// The shortcuts dialog stays inside the window: two columns where the
