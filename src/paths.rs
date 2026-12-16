@@ -1,4 +1,4 @@
-//! Where ZapFast keeps its files.
+//! Where whatsappRust keeps its files. Based on ZapFast paths.
 //!
 //! Configuration, session state, and caches use separate standard platform
 //! directories. Clearing a cache does not remove device keys.
@@ -20,15 +20,15 @@ pub struct AppDirs {
 
 impl AppDirs {
     pub fn discover() -> Self {
-        match Self::of("zapfast") {
+        match Self::of(crate::identity::EXECUTABLE) {
             Some(dirs) => dirs,
             None => {
                 let fallback = std::env::current_dir().unwrap_or_default();
                 Self {
-                    config: fallback.join("zapfast-config"),
-                    state: fallback.join("zapfast-state"),
-                    cache: fallback.join("zapfast-cache"),
-                    runtime: fallback.join("zapfast-run"),
+                    config: fallback.join("whatsappRust-config"),
+                    state: fallback.join("whatsappRust-state"),
+                    cache: fallback.join("whatsappRust-cache"),
+                    runtime: fallback.join("whatsappRust-run"),
                 }
             }
         }
@@ -36,7 +36,7 @@ impl AppDirs {
 
     /// Standard platform directories for the app.
     fn of(name: &str) -> Option<Self> {
-        let project = ProjectDirs::from("me", "paolino", name)?;
+        let project = ProjectDirs::from("io", "github.chandan0000001", name)?;
         let state = project
             .state_dir()
             .map(|path| path.to_path_buf())
@@ -49,22 +49,15 @@ impl AppDirs {
         })
     }
 
-    /// Adopts earlier names, newest first, without replacing existing data.
-    /// Call only after acquiring the instance guard, and never for demo runs.
+    /// Deliberately adopts nothing: whatsappRust is an independent app and
+    /// must never take over a ZapFast (or FastsApp) installation's config,
+    /// session, archive or cache. Each app keeps its own data so both can
+    /// coexist. Retained as a no-op so startup keeps one call site.
     pub fn adopt_previous_names(&self) -> std::io::Result<()> {
-        for name in ["fastsapp", "fastwhatsapp"] {
-            if let Some(old) = Self::of(name) {
-                self.adopt(&old)?;
-            }
-            if let (Some(from), Some(to)) =
-                (eframe::storage_dir(name), eframe::storage_dir("zapfast"))
-            {
-                adopt_directory(&from, &to)?;
-            }
-        }
         Ok(())
     }
 
+    #[cfg(test)]
     fn adopt(&self, old: &Self) -> std::io::Result<()> {
         for (from, to) in [
             (&old.config, &self.config),
@@ -162,7 +155,7 @@ impl AppDirs {
         if !pending.is_empty() && dest.session_db().exists() {
             log::warn!(
                 "single-account files beside a linked account folder are left alone: an older \
-                 ZapFast may still be installed"
+                 whatsappRust may still be installed"
             );
             return Ok(());
         }
@@ -204,7 +197,7 @@ impl AppDirs {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
                 format!(
-                    "{} holds a single-account setup, but {} already exists. Nothing was moved; move one of them away and start ZapFast again",
+                    "{} holds a single-account setup, but {} already exists. Nothing was moved; move one of them away and start whatsappRust again",
                     self.state.display(),
                     blocked[0].display()
                 ),
@@ -242,7 +235,7 @@ impl AppDirs {
 
     /// Current-run log, replaced at startup.
     pub fn log_file(&self) -> PathBuf {
-        self.state.join("zapfast.log")
+        self.state.join(crate::identity::LOG_FILE_NAME)
     }
 
     /// Panic log written before process exit.

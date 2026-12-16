@@ -2,12 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>ZapFast</string>
-    <key>CFBundleDisplayName</key><string>ZapFast</string>
+    <key>CFBundleName</key><string>whatsappRust</string>
+    <key>CFBundleDisplayName</key><string>whatsappRust</string>
     <!-- Keep the installed app identity across the rename. -->
-    <key>CFBundleIdentifier</key><string>me.paolino.fastsapp</string>
-    <key>CFBundleExecutable</key><string>zapfast</string>
-    <key>CFBundleIconFile</key><string>zapfast</string>
+    <key>CFBundleIdentifier</key><string>io.github.chandan0000001.whatsappRust</string>
+    <key>CFBundleExecutable</key><string>whatsappRust</string>
+    <key>CFBundleIconFile</key><string>whatsappRust</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>__VERSION__</string>
     <key>CFBundleVersion</key><string>__VERSION__</string>
@@ -17,8 +17,8 @@
     <!-- Draw on whichever GPU drives the screen on dual-GPU Intel Macs; without it a
          forced switch to the integrated GPU leaves windows blank until a relaunch. -->
     <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
-    <key>NSMicrophoneUsageDescription</key><string>ZapFast uses the microphone for calls and for the voice messages you choose to send.</string>
-    <key>NSCameraUsageDescription</key><string>ZapFast uses the camera for the video calls you make and answer, and for the photos you take to send.</string>
+    <key>NSMicrophoneUsageDescription</key><string>whatsappRust uses the microphone for calls and for the voice messages you choose to send.</string>
+    <key>NSCameraUsageDescription</key><string>whatsappRust uses the camera for the video calls you make and answer, and for the photos you take to send.</string>
     <key>NSHumanReadableCopyright</key><string>© 2026 Carmine Paolino. Not affiliated with WhatsApp or Meta.</string>
 </dict>
 </plist>

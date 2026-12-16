@@ -17,13 +17,13 @@ use std::time::{Duration, Instant};
 /// Stable wire identity shared with FastsApp so upgrades surface a running
 /// older copy before migrating its session files. On the wire every request
 /// and reply starts with `fastsapp:`.
-const NAME: &str = "fastsapp";
-const PREFIX: &str = "fastsapp:";
+const NAME: &str = crate::identity::INSTANCE_NAME;
+const PREFIX: &str = crate::identity::INSTANCE_PREFIX;
 /// What ZapFast answers a request it takes: `fastsapp:ok` on the wire.
 const OK: &str = "ok";
 
 /// Fixed port of copies that predate the lock. They never take it.
-const LEGACY_PORT: u16 = 47_119;
+const LEGACY_PORT: u16 = 47_120; // whatsappRust-only; upstream ZapFast uses 47119
 /// Longest request accepted on the legacy port.
 const LEGACY_REQUEST_LIMIT: usize = 256;
 /// Time a client gets to send its whole request on the legacy port.
@@ -317,7 +317,7 @@ fn listen_legacy(commands: Queue, waker: crate::backend::Waker) -> Result<(), St
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, LEGACY_PORT))
         .map_err(|error| format!("port {LEGACY_PORT}: {error}"))?;
     std::thread::Builder::new()
-        .name("zapfast-legacy-instance".to_owned())
+        .name("whatsappRust-legacy-instance".to_owned())
         .spawn(move || serve_legacy(listener, &commands, &waker))
         .map(drop)
         .map_err(|error| error.to_string())
@@ -461,8 +461,8 @@ mod tests {
                     continue;
                 }
                 let line = line.trim_end().to_owned();
-                if line == "fastsapp:show" {
-                    let _ = (&stream).write_all(b"fastsapp:ok\n");
+                if line == "whatsapprust:show" {
+                    let _ = (&stream).write_all(b"whatsapprust:ok\n");
                 }
                 record.lock().unwrap().push(line);
             }
@@ -470,7 +470,7 @@ mod tests {
         let outcome = acquire(&dir, &crate::backend::Waker::default(), INVITE);
         assert!(matches!(outcome, Outcome::Outdated));
         let seen = seen.lock().unwrap();
-        assert_eq!(seen.last().map(String::as_str), Some("fastsapp:show"));
+        assert_eq!(seen.last().map(String::as_str), Some("whatsapprust:show"));
         assert!(seen.iter().any(|line| line == &format!("{PREFIX}{INVITE}")));
         drop(lock);
     }
@@ -612,15 +612,18 @@ mod tests {
         ));
 
         // A launch of an older version.
-        assert_eq!(raw_request(&dir, "fastsapp:show", None), "fastsapp:ok\n");
         assert_eq!(
-            raw_request(&dir, "fastsapp:frobnicate", None),
-            "fastsapp!declined\n",
+            raw_request(&dir, "whatsapprust:show", None),
+            "whatsapprust:ok\n"
+        );
+        assert_eq!(
+            raw_request(&dir, "whatsapprust:frobnicate", None),
+            "whatsapprust!declined\n",
             "which an older copy reads as no answer"
         );
         #[cfg(not(unix))]
         assert_eq!(
-            raw_request(&dir, "fastsapp:show", Some(&"0".repeat(64))),
+            raw_request(&dir, "whatsapprust:show", Some(&"0".repeat(64))),
             "",
             "a wrong token is refused"
         );

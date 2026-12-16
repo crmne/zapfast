@@ -1,47 +1,47 @@
 <!--
-  ZapFast as a per-user Windows Installer package (WiX Toolset 5).
+  whatsappRust as a per-user Windows Installer package (WiX Toolset 5).
 
-  - Installs zapfast.exe to %LOCALAPPDATA%\Programs\ZapFast, per user, so no
+  - Installs whatsappRust.exe to %LOCALAPPDATA%\Programs\whatsappRust, per user, so no
     UAC prompt. A Start menu shortcut opens it; a desktop shortcut is kept
     when one exists, as the Inno Setup installer offered it.
-  - zapfast-installer.txt tells ZapFast's updater that this copy came from an
+  - whatsapprust-installer.txt tells whatsappRust's updater that this copy came from an
     installer, so an update downloads and runs the next package with
-    INSTALLFOLDER set to the folder ZapFast runs from.
+    INSTALLFOLDER set to the folder whatsappRust runs from.
   - Takes over a copy installed by the Inno Setup installer: it installs into
     that folder, then removes Inno's uninstaller and its Settings > Apps
     entry. Chats, settings and the login live elsewhere and stay.
-  - Registers the whatsapp: link scheme for the user, as zapfast.desktop
+  - Registers the whatsapp: link scheme for the user, as whatsappRust.desktop
     declares it on Linux, unless another program already runs those links.
-  - Refuses to install or uninstall while ZapFast runs, so it never leaves
+  - Refuses to install or uninstall while whatsappRust runs, so it never leaves
     half a program behind.
 
   Build (see packaging/windows/msi.rb):
-    wix build zapfast.wxs -arch x64 -ext WixToolset.Util.wixext -d Version=1.2.3
-      -d SourceDir=... -pdbtype none -o zapfast.msi
+    wix build whatsappRust.wxs -arch x64 -ext WixToolset.Util.wixext -d Version=1.2.3
+      -d SourceDir=... -pdbtype none -o whatsappRust.msi
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
   xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <Package
-    Name="ZapFast"
+    Name="whatsappRust"
     Manufacturer="Carmine Paolino"
     Version="$(Version)"
-    UpgradeCode="{AC7FEAEC-54FA-4A71-95A5-532EE484B6A9}"
+    UpgradeCode="{80790444-EE64-476E-8B15-11A551054820}"
     Scope="perUser"
     Compressed="yes"
     Language="1033">
     <!-- Never change the UpgradeCode: it ties every version together. -->
-    <SummaryInformation Description="ZapFast" Manufacturer="Carmine Paolino" />
+    <SummaryInformation Description="whatsappRust" Manufacturer="Carmine Paolino" />
     <MajorUpgrade
       Schedule="afterInstallInitialize"
       AllowSameVersionUpgrades="yes"
       DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
-    <Icon Id="ZapFastIcon" SourceFile="$(sys.SOURCEFILEDIR)zapfast.ico" />
-    <Property Id="ARPPRODUCTICON" Value="ZapFastIcon" />
-    <Property Id="ARPURLINFOABOUT" Value="https://zapfast.rocks" />
-    <Property Id="ARPHELPLINK" Value="https://github.com/crmne/zapfast/issues" />
-    <Property Id="ARPURLUPDATEINFO" Value="https://github.com/crmne/zapfast/releases" />
+    <Icon Id="whatsappRustIcon" SourceFile="$(sys.SOURCEFILEDIR)whatsappRust.ico" />
+    <Property Id="ARPPRODUCTICON" Value="whatsappRustIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/chandan0000001/whatsappRust" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/chandan0000001/whatsappRust/issues" />
+    <Property Id="ARPURLUPDATEINFO" Value="https://github.com/chandan0000001/whatsappRust/releases" />
     <Property Id="ARPCOMMENTS" Value="© 2026 Carmine Paolino. MIT License. Not affiliated with WhatsApp or Meta." />
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="ARPNOREPAIR" Value="1" />
@@ -54,20 +54,20 @@
     <Property Id="REINSTALLMODE" Value="amus" />
 
     <!-- An earlier MSI install, wherever it went. -->
-    <Property Id="ZAPFASTFOLDER">
-      <RegistrySearch Id="PreviousFolder" Root="HKCU" Key="Software\ZapFast"
+    <Property Id="WHATSAPPRUSTFOLDER">
+      <RegistrySearch Id="PreviousFolder" Root="HKCU" Key="Software\whatsappRust"
         Name="InstallFolder" Type="directory" />
     </Property>
     <!-- A copy installed by the Inno Setup installer (its AppId). -->
     <Property Id="INNOFOLDER">
       <RegistrySearch Id="InnoAppPath" Root="HKCU"
-        Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\{F2512314-384A-4002-9933-AB840FD01639}_is1"
+        Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\{80790444-EE64-476E-8B15-11A551054820}_is1"
         Name="Inno Setup: App Path" Type="directory" />
     </Property>
     <!-- The desktop shortcut that installer may have made. -->
     <Property Id="DESKTOPSHORTCUT">
       <DirectorySearch Id="Desktop" Path="[DesktopFolder]" Depth="0">
-        <FileSearch Id="DesktopShortcut" Name="ZapFast.lnk" />
+        <FileSearch Id="DesktopShortcut" Name="whatsappRust.lnk" />
       </DirectorySearch>
     </Property>
     <!--
@@ -92,115 +92,115 @@
     </Property>
     <!-- The command the install this one replaces registered for whatsapp: links. -->
     <SetProperty Id="OURWHATSAPPHANDLER" After="AppSearch" Sequence="both"
-      Value="&quot;[ZAPFASTFOLDER]zapfast.exe&quot; &quot;%1&quot;" Condition="ZAPFASTFOLDER" />
+      Value="&quot;[WHATSAPPRUSTFOLDER]whatsappRust.exe&quot; &quot;%1&quot;" Condition="WHATSAPPRUSTFOLDER" />
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsFolder" Name="Programs">
-        <Directory Id="INSTALLFOLDER" Name="ZapFast" />
+        <Directory Id="INSTALLFOLDER" Name="whatsappRust" />
       </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder" />
     <StandardDirectory Id="DesktopFolder" />
     <!-- Into the copy being replaced; the updater passes INSTALLFOLDER too. -->
-    <SetDirectory Id="INSTALLFOLDER" Action="InstallIntoEarlierMsiFolder" Value="[ZAPFASTFOLDER]" Sequence="both"
-      Condition="ZAPFASTFOLDER AND NOT INNOFOLDER" />
+    <SetDirectory Id="INSTALLFOLDER" Action="InstallIntoEarlierMsiFolder" Value="[WHATSAPPRUSTFOLDER]" Sequence="both"
+      Condition="WHATSAPPRUSTFOLDER AND NOT INNOFOLDER" />
     <SetDirectory Id="INSTALLFOLDER" Action="InstallIntoInnoFolder" Value="[INNOFOLDER]" Sequence="both"
       Condition="INNOFOLDER" />
 
     <!-- Per-user components use an HKCU value as their key path. -->
     <ComponentGroup Id="Program" Directory="INSTALLFOLDER">
-      <Component Id="Program" Guid="{9068E83C-D2FA-4BF5-BD2B-996F56B1677C}">
-        <File Id="ZapFastExe" Name="zapfast.exe" Source="$(SourceDir)\zapfast.exe" KeyPath="no" />
+      <Component Id="Program" Guid="{80790444-EE64-476E-8B15-11A551054820}">
+        <File Id="whatsappRustExe" Name="whatsappRust.exe" Source="$(SourceDir)\whatsappRust.exe" KeyPath="no" />
         <!-- The updater's sign that this copy came from an installer. -->
-        <File Id="InstallerMarker" Name="zapfast-installer.txt"
-          Source="$(SourceDir)\zapfast-installer.txt" KeyPath="no" />
-        <RegistryValue Root="HKCU" Key="Software\ZapFast"
+        <File Id="InstallerMarker" Name="whatsapprust-installer.txt"
+          Source="$(SourceDir)\whatsapprust-installer.txt" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\whatsappRust"
           Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
         <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
       </Component>
-      <Component Id="Documents" Guid="{728DB1BA-A36D-4FDB-AEF6-A172F22FEECB}">
+      <Component Id="Documents" Guid="{80790444-EE64-476E-8B15-11A551054820}">
         <File Id="Readme" Name="README.md" Source="$(SourceDir)\README.md" KeyPath="no" />
         <File Id="License" Name="LICENSE" Source="$(SourceDir)\LICENSE" KeyPath="no" />
         <File Id="Notices" Name="THIRD-PARTY-NOTICES.md" Source="$(SourceDir)\THIRD-PARTY-NOTICES.md" KeyPath="no" />
-        <RegistryValue Root="HKCU" Key="Software\ZapFast"
+        <RegistryValue Root="HKCU" Key="Software\whatsappRust"
           Name="Documents" Type="integer" Value="1" KeyPath="yes" />
       </Component>
       <!--
-        whatsapp: links start zapfast.exe with the link, which opens that
+        whatsapp: links start whatsappRust.exe with the link, which opens that
         chat or group invite, or hands it to the copy already running.
         Registered when nothing else is, or renewed when it is exactly the
         command the replaced install registered; another program's, for the
         user or the machine, is left alone.
       -->
-      <Component Id="WhatsAppLinks" Guid="{F42D2645-37D0-47BC-B6E7-CB056BA40EF9}"
+      <Component Id="WhatsAppLinks" Guid="{80790444-EE64-476E-8B15-11A551054820}"
         Condition="(NOT USERWHATSAPPHANDLER AND NOT USERWHATSAPPVERB AND NOT MACHINEWHATSAPPHANDLER AND NOT MACHINEWHATSAPPVERB) OR (OURWHATSAPPHANDLER AND USERWHATSAPPHANDLER ~= OURWHATSAPPHANDLER AND NOT USERWHATSAPPVERB)">
         <RegistryValue Root="HKCU" Key="Software\Classes\whatsapp"
           Type="string" Value="URL:whatsapp" />
         <RegistryValue Root="HKCU" Key="Software\Classes\whatsapp"
           Name="URL Protocol" Type="string" Value="" />
         <RegistryValue Root="HKCU" Key="Software\Classes\whatsapp\DefaultIcon"
-          Type="string" Value="&quot;[#ZapFastExe]&quot;,0" />
+          Type="string" Value="&quot;[#whatsappRustExe]&quot;,0" />
         <RegistryValue Root="HKCU" Key="Software\Classes\whatsapp\shell\open\command"
-          Type="string" Value="&quot;[#ZapFastExe]&quot; &quot;%1&quot;" />
-        <RegistryValue Root="HKCU" Key="Software\ZapFast"
+          Type="string" Value="&quot;[#whatsappRustExe]&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\whatsappRust"
           Name="WhatsAppLinks" Type="integer" Value="1" KeyPath="yes" />
       </Component>
       <!--
         Taking over an Inno Setup install: its uninstaller and Settings > Apps
         entry go, and never run, because they would delete these files. The
         fastsapp.exe copy Inno kept for updaters up to 0.16.5 goes too: those
-        updaters only run the setup program, and ZapFast deletes the copy itself.
+        updaters only run the setup program, and whatsappRust deletes the copy itself.
       -->
-      <Component Id="InnoTakeover" Guid="{3C068BE2-C306-4ECD-BE60-510E137D8AB2}" Condition="INNOFOLDER">
+      <Component Id="InnoTakeover" Guid="{80790444-EE64-476E-8B15-11A551054820}" Condition="INNOFOLDER">
         <RemoveFile Id="InnoUninstaller" Name="unins000.*" On="install" />
         <RemoveFile Id="LegacyExe" Name="fastsapp.exe" On="install" />
         <RemoveRegistryKey Root="HKCU" Action="removeOnInstall"
-          Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\{F2512314-384A-4002-9933-AB840FD01639}_is1" />
-        <RegistryValue Root="HKCU" Key="Software\ZapFast"
+          Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\{80790444-EE64-476E-8B15-11A551054820}_is1" />
+        <RegistryValue Root="HKCU" Key="Software\whatsappRust"
           Name="TookOverInno" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </ComponentGroup>
 
     <ComponentGroup Id="Shortcuts">
-      <Component Id="StartMenuShortcut" Guid="{077A8562-A258-4D3E-9952-2C20FA0ED066}" Directory="ProgramMenuFolder">
-        <Shortcut Id="ZapFastShortcut" Name="ZapFast"
+      <Component Id="StartMenuShortcut" Guid="{80790444-EE64-476E-8B15-11A551054820}" Directory="ProgramMenuFolder">
+        <Shortcut Id="whatsappRustShortcut" Name="whatsappRust"
           Description="WhatsApp, native and fast"
-          Target="[#ZapFastExe]" WorkingDirectory="INSTALLFOLDER">
+          Target="[#whatsappRustExe]" WorkingDirectory="INSTALLFOLDER">
           <!-- Ties notifications and the taskbar to this shortcut. -->
-          <ShortcutProperty Key="System.AppUserModel.ID" Value="me.paolino.zapfast" />
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="io.github.chandan0000001.whatsappRust" />
         </Shortcut>
         <!-- The shortcuts from before the rename. -->
         <RemoveFile Id="LegacyStartMenuShortcut" Name="FastsApp.lnk" On="install" />
-        <RegistryValue Root="HKCU" Key="Software\ZapFast"
+        <RegistryValue Root="HKCU" Key="Software\whatsappRust"
           Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
       </Component>
-      <Component Id="DesktopShortcut" Guid="{2035F90C-2AC1-4A8B-8978-49E37F53C499}" Directory="DesktopFolder" Condition="DESKTOPSHORTCUT">
-        <Shortcut Id="DesktopZapFastShortcut" Name="ZapFast"
-          Target="[#ZapFastExe]" WorkingDirectory="INSTALLFOLDER">
-          <ShortcutProperty Key="System.AppUserModel.ID" Value="me.paolino.zapfast" />
+      <Component Id="DesktopShortcut" Guid="{80790444-EE64-476E-8B15-11A551054820}" Directory="DesktopFolder" Condition="DESKTOPSHORTCUT">
+        <Shortcut Id="DesktopwhatsappRustShortcut" Name="whatsappRust"
+          Target="[#whatsappRustExe]" WorkingDirectory="INSTALLFOLDER">
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="io.github.chandan0000001.whatsappRust" />
         </Shortcut>
         <RemoveFile Id="LegacyDesktopShortcut" Name="FastsApp.lnk" On="install" />
-        <RegistryValue Root="HKCU" Key="Software\ZapFast"
+        <RegistryValue Root="HKCU" Key="Software\whatsappRust"
           Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </ComponentGroup>
 
-    <Feature Id="Main" Title="ZapFast" AllowAbsent="no">
+    <Feature Id="Main" Title="whatsappRust" AllowAbsent="no">
       <ComponentGroupRef Id="Program" />
       <ComponentGroupRef Id="Shortcuts" />
     </Feature>
 
     <!--
-      Refuse to go on while ZapFast runs, before anything is removed. Only
+      Refuse to go on while whatsappRust runs, before anything is removed. Only
       detected, never closed: a portable copy has the same name. The updater's
-      own process is a separate helper and has quit ZapFast first.
+      own process is a separate helper and has quit whatsappRust first.
     -->
-    <util:CloseApplication Id="ZapFastRunning" Target="zapfast.exe"
+    <util:CloseApplication Id="whatsappRustRunning" Target="whatsappRust.exe"
       Property="ZAPFASTRUNNING" RebootPrompt="no" />
     <util:CloseApplication Id="LegacyRunning" Target="fastsapp.exe"
       Property="ZAPFASTRUNNING" RebootPrompt="no" />
     <CustomAction Id="RefuseWhileRunning"
-      Error="ZapFast is running. Quit ZapFast, then try again." />
+      Error="whatsappRust is running. Quit whatsappRust, then try again." />
     <InstallExecuteSequence>
       <Custom Action="RefuseWhileRunning" After="Wix4CloseApplications_$(sys.BUILDARCHSHORT)"
         Condition="ZAPFASTRUNNING" />

@@ -1,10 +1,10 @@
-# ZapFast built from its release source, for openSUSE OBS. Cargo fetches the
+# whatsappRust built from its release source, for openSUSE OBS. Cargo fetches the
 # locked dependencies while building, so the OBS package needs network access
 # during builds. On Fedora it makes the last build of the retired COPR
-# (paolino/zapfast), which moves its users to pkgs.plenty.is: see the bridge
+# (paolino/whatsappRust), which moves its users to pkgs.plenty.is: see the bridge
 # below and PACKAGING.md.
 
-Name:           zapfast
+Name:           whatsappRust
 Version:        @VERSION@
 %if 0%{?fedora}
 # Below the pkgs.plenty.is build of the same version (release 1), so dnf
@@ -15,8 +15,8 @@ Release:        1%{?dist}
 %endif
 Summary:        Fast native WhatsApp client
 License:        MIT
-URL:            https://zapfast.rocks
-Source0:        https://github.com/crmne/zapfast/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
+URL:            https://github.com/chandan0000001/whatsappRust
+Source0:        https://github.com/chandan0000001/whatsappRust/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
 
 # ring compiles its own C, and LTO objects in its archive leave the link
 # without ring_core_* symbols, as on Arch.
@@ -35,7 +35,7 @@ BuildRequires:  gcc-c++
 BuildRequires:  perl
 BuildRequires:  pkgconfig(alsa)
 BuildRequires:  pkgconfig(libpipewire-0.3)
-# ZapFast opens these libraries while running (OpenGL, the window system and
+# whatsappRust opens these libraries while running (OpenGL, the window system and
 # the keyboard), so rpmbuild cannot see them. They are required by library
 # name, which Fedora and openSUSE share, not by package name, which they do
 # not (libX11 and libX11-6). rpmbuild adds the linked ones (sound, the C++
@@ -63,7 +63,7 @@ Requires(post): sed
 %endif
 
 %description
-ZapFast is a native WhatsApp client for the desktop, written in Rust with
+whatsappRust is a native WhatsApp client for the desktop, written in Rust with
 egui: no browser engine, about 200 MB of memory when idle. It links as a
 companion device of your phone and keeps your chats in an encrypted local
 archive.
@@ -77,11 +77,11 @@ export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=%{_builddir}=/"
 cargo build --locked --release
 
 %install
-install -Dm755 target/release/zapfast %{buildroot}%{_bindir}/zapfast
-install -Dm644 packaging/applications/zapfast.desktop %{buildroot}%{_datadir}/applications/zapfast.desktop
-install -Dm644 packaging/icons/zapfast.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/zapfast.svg
-install -Dm644 contrib/omarchy/zapfast.json.tpl %{buildroot}%{_datadir}/zapfast/omarchy/zapfast.json.tpl
-install -Dm755 contrib/omarchy/zapfast-theme %{buildroot}%{_datadir}/zapfast/omarchy/zapfast-theme
+install -Dm755 target/release/whatsappRust %{buildroot}%{_bindir}/whatsappRust
+install -Dm644 packaging/applications/io.github.chandan0000001.whatsappRust.desktop %{buildroot}%{_datadir}/applications/io.github.chandan0000001.whatsappRust.desktop
+install -Dm644 packaging/icons/whatsappRust.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/whatsappRust.svg
+install -Dm644 contrib/omarchy/whatsappRust.json.tpl %{buildroot}%{_datadir}/whatsappRust/omarchy/whatsappRust.json.tpl
+install -Dm755 contrib/omarchy/whatsappRust-theme %{buildroot}%{_datadir}/whatsappRust/omarchy/whatsappRust-theme
 
 %if 0%{?fedora}
 # The COPR bridge: adds the pkgs.plenty.is repository and its key, unowned,
@@ -92,11 +92,11 @@ install -Dm755 contrib/omarchy/zapfast-theme %{buildroot}%{_datadir}/zapfast/oma
 %files
 %license LICENSE THIRD-PARTY-NOTICES.md
 %doc README.md
-%{_bindir}/zapfast
-%{_datadir}/applications/zapfast.desktop
-%{_datadir}/icons/hicolor/scalable/apps/zapfast.svg
-%{_datadir}/zapfast/
+%{_bindir}/whatsappRust
+%{_datadir}/applications/io.github.chandan0000001.whatsappRust.desktop
+%{_datadir}/icons/hicolor/scalable/apps/whatsappRust.svg
+%{_datadir}/whatsappRust/
 
 %changelog
 * @DATE@ Carmine Paolino <carmine@paolino.me> - @VERSION@-1
-- ZapFast @VERSION@: https://github.com/crmne/zapfast/releases/tag/v@VERSION@
+- whatsappRust @VERSION@: https://github.com/chandan0000001/whatsappRust/releases/tag/v@VERSION@

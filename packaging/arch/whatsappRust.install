@@ -1,18 +1,18 @@
 print_zapfast_post_install() {
   cat <<'EOF2'
-zapfast setup:
+whatsappRust setup:
 
   Launch it and, on the phone, open WhatsApp > Linked devices > Link a
   device, then point the camera at the code (or link with your phone
   number instead). The chats sync to a local archive on the first link.
 
-  Keep your desktop keyring unlocked so ZapFast can open its encrypted
+  Keep your desktop keyring unlocked so whatsappRust can open its encrypted
   archive. On Linux this needs a Secret Service provider (GNOME Keyring
   or KeePassXC with Secret Service enabled).
 
   Colour emoji have a bundled fallback; GIFs play in the app.
 
-Docs: https://zapfast.rocks
+Docs: https://github.com/chandan0000001/whatsappRust
 EOF2
 }
 

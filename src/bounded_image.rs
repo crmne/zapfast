@@ -376,7 +376,7 @@ impl Decoders {
             // Workers hold the pool weakly, so a test's pool ends with it.
             let decoders = Arc::downgrade(&decoders);
             std::thread::Builder::new()
-                .name(format!("zapfast::bounded_image::decoder-{index}"))
+                .name(format!("whatsapprust::bounded_image::decoder-{index}"))
                 .spawn(move || {
                     let mut scratch = Vec::new();
                     loop {
@@ -787,7 +787,7 @@ impl ImageLoader for FittedImageLoader {
                 self.work.start(
                     ctx,
                     uri,
-                    format!("zapfast::bounded_image::fit({uri:?})"),
+                    format!("whatsapprust::bounded_image::fit({uri:?})"),
                     move || Ok(fit(&image, side)),
                 );
                 return Ok(ImagePoll::Pending { size: None });

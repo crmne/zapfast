@@ -5090,7 +5090,7 @@ impl Worker {
                             .set_ephemeral(&chat, *expiration, timestamp)
                             .unwrap_or(false);
                         log::debug!(
-                            target: "zapfast::disappearing",
+                            target: "whatsapprust::disappearing",
                             "group timer update: duration={expiration}s timestamp={timestamp} accepted={accepted}"
                         );
                         if accepted {
@@ -6017,7 +6017,7 @@ impl Worker {
                         .set_ephemeral(&chat, expiration, timestamp)
                         .unwrap_or(false);
                     log::debug!(
-                        target: "zapfast::disappearing",
+                        target: "whatsapprust::disappearing",
                         "protocol timer update: duration={expiration}s timestamp={timestamp} fallback_timestamp={used_fallback} accepted={accepted}"
                     );
                     if accepted {
@@ -6034,7 +6034,7 @@ impl Worker {
                     }
                 } else {
                     log::debug!(
-                        target: "zapfast::disappearing",
+                        target: "whatsapprust::disappearing",
                         "protocol timer update missing expiration"
                     );
                 }

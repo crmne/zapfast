@@ -12,19 +12,19 @@
 #[cfg(target_os = "macos")]
 fn main() {
     use objc2_app_kit::NSApplication;
-    use zapfast::model::Page;
+    use whatsapprust::model::Page;
 
     let mtm = objc2::MainThreadMarker::new().expect("a harness-less test runs on the main thread");
     let root = tempfile::tempdir().expect("a temporary directory");
-    let dirs = zapfast::paths::AppDirs::under(root.path());
-    let settings = zapfast::settings::Settings::default();
+    let dirs = whatsapprust::paths::AppDirs::under(root.path());
+    let settings = whatsapprust::settings::Settings::default();
     // The backend waits for the first drawn frame before it starts, so it
     // never links or opens an archive here.
-    let mut app = zapfast::app::App::new(
-        &zapfast::backend::Waker::default(),
+    let mut app = whatsapprust::app::App::new(
+        &whatsapprust::backend::Waker::default(),
         dirs,
         settings,
-        zapfast::app::AppOptions { tray: true },
+        whatsapprust::app::AppOptions { tray: true },
     )
     .expect("a fresh app over an empty folder");
     let ctx = egui::Context::default();

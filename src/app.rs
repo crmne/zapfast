@@ -1034,7 +1034,7 @@ pub struct App {
     /// its command line tool.
     #[cfg(test)]
     test_raised: bool,
-    /// Whether the tray menu offers "Lock ZapFast": whether an app lock
+    /// Whether the tray menu offers "Lock whatsappRust": whether an app lock
     /// password was set when it last changed.
     tray_lockable: bool,
     /// The language the tray menu was last said in. When the interface's
@@ -1433,23 +1433,23 @@ fn tray_action(event: fastframe_tray::Event, window_hidden: bool) -> Option<Acti
 /// to lock it while an app lock password is set, and to quit. The title and
 /// the menu never name a chat, so they are safe while locked.
 ///
-/// "Lock ZapFast" is always in the menu, hidden without a password;
+/// "Lock whatsappRust" is always in the menu, hidden without a password;
 /// `App::sync_tray` shows or hides it as the password is set or removed, and
 /// says the menu in the interface's language.
 fn tray_config(lockable: bool, locale: crate::i18n::Locale) -> fastframe_tray::Config {
     use crate::i18n::gettext;
     use fastframe_tray::MenuItem;
     fastframe_tray::Config {
-        id: "zapfast",
-        title: "ZapFast".into(),
+        id: crate::identity::SLUG,
+        title: crate::identity::DISPLAY_NAME.into(),
         icon: crate::util::app_icon_rgba,
         template_icon: Some(crate::util::tray_template_rgba),
         // The icon changes with the unread count, which a host that has the
         // installed icon's name would draw instead.
         themed_icon: false,
         menu: vec![
-            MenuItem::action(TRAY_SHOW, gettext(locale, "Show or hide ZapFast")),
-            MenuItem::action(TRAY_LOCK, gettext(locale, "Lock ZapFast")).visible(lockable),
+            MenuItem::action(TRAY_SHOW, gettext(locale, "Show or hide whatsappRust")),
+            MenuItem::action(TRAY_LOCK, gettext(locale, "Lock whatsappRust")).visible(lockable),
             MenuItem::Separator,
             MenuItem::action(TRAY_QUIT, gettext(locale, "Quit")),
         ],
@@ -1546,7 +1546,7 @@ impl App {
         app.pauses_media = true;
         app.call_tones = crate::call_tones::Tones::new(true);
         app.badge = Some(crate::notify::Badge::new(fastframe_desktop::desktop_entry(
-            "zapfast",
+            crate::identity::APP_ID,
         )));
         app.custom_themes
             .enable_desktop_themes(crate::theme::DESKTOP_THEMES);
@@ -2569,7 +2569,7 @@ impl App {
         self.tray_colour_checked = None;
     }
 
-    /// Offers "Lock ZapFast" in the tray exactly while an app lock password
+    /// Offers "Lock whatsappRust" in the tray exactly while an app lock password
     /// is set, so setting or removing one changes the menu at once, says the
     /// menu again when the interface's language changes, and makes the item
     /// when the setting that wants it is turned on.
@@ -2596,9 +2596,9 @@ impl App {
         {
             tray.set_label(
                 TRAY_SHOW,
-                crate::i18n::gettext(locale, "Show or hide ZapFast"),
+                crate::i18n::gettext(locale, "Show or hide whatsappRust"),
             );
-            tray.set_label(TRAY_LOCK, crate::i18n::gettext(locale, "Lock ZapFast"));
+            tray.set_label(TRAY_LOCK, crate::i18n::gettext(locale, "Lock whatsappRust"));
             tray.set_label(TRAY_QUIT, crate::i18n::gettext(locale, "Quit"));
         }
         self.tray_locale = locale;
@@ -5593,7 +5593,7 @@ impl App {
                 };
                 if self.update.as_ref() != Some(&notice) {
                     self.toast(
-                        crate::i18n::gettext(self.locale, "ZapFast {} is available")
+                        crate::i18n::gettext(self.locale, "whatsappRust {} is available")
                             .replace("{}", &notice.version),
                     );
                 }
@@ -7813,7 +7813,8 @@ impl App {
         self.toasts.retain(|toast| {
             toast.kind == ToastKind::Error || toast.created.elapsed() < INFO_TOAST_LIFETIME
         });
-        if self.settings.check_for_updates
+        if crate::identity::UPDATES_ENABLED
+            && self.settings.check_for_updates
             && !self.backend.is_offline()
             && self
                 .last_update_check
@@ -21311,8 +21312,8 @@ mod tests {
             assert_eq!(
                 super::tray_config(lockable, crate::i18n::Locale::default()).menu,
                 [
-                    fastframe_tray::MenuItem::action(super::TRAY_SHOW, "Show or hide ZapFast"),
-                    fastframe_tray::MenuItem::action(super::TRAY_LOCK, "Lock ZapFast")
+                    fastframe_tray::MenuItem::action(super::TRAY_SHOW, "Show or hide whatsappRust"),
+                    fastframe_tray::MenuItem::action(super::TRAY_LOCK, "Lock whatsappRust")
                         .visible(lockable),
                     fastframe_tray::MenuItem::Separator,
                     fastframe_tray::MenuItem::action(super::TRAY_QUIT, "Quit"),
@@ -21332,11 +21333,11 @@ mod tests {
             [
                 fastframe_tray::MenuItem::action(
                     super::TRAY_SHOW,
-                    crate::i18n::gettext(Locale::Dutch, "Show or hide ZapFast")
+                    crate::i18n::gettext(Locale::Dutch, "Show or hide whatsappRust")
                 ),
                 fastframe_tray::MenuItem::action(
                     super::TRAY_LOCK,
-                    crate::i18n::gettext(Locale::Dutch, "Lock ZapFast")
+                    crate::i18n::gettext(Locale::Dutch, "Lock whatsappRust")
                 )
                 .visible(false),
                 fastframe_tray::MenuItem::Separator,
@@ -21353,7 +21354,7 @@ mod tests {
         assert_eq!(app.tray_locale, Locale::Dutch);
     }
 
-    /// The tray offers "Lock ZapFast" as soon as a password is set and stops
+    /// The tray offers "Lock whatsappRust" as soon as a password is set and stops
     /// as soon as it is removed, not at the next start.
     #[test]
     fn the_tray_offers_the_lock_while_a_password_is_set() {
@@ -21476,7 +21477,7 @@ mod tests {
         let ctx = egui::Context::default();
         app.update = Some(crate::updates::Release {
             version: "99.0.0".into(),
-            url: "https://github.com/crmne/zapfast/releases/latest".into(),
+            url: "https://github.com/chandan0000001/whatsappRust/releases/latest".into(),
             published_at: None,
         });
         app.update_support = Some(Err("Use your package manager".into()));
@@ -21487,6 +21488,7 @@ mod tests {
             executable: PathBuf::from("/fixture/zapfast"),
             kind: Kind::Portable,
         };
+        app.settings.check_for_updates = true;
         app.update_support = Some(Ok(installation.clone()));
         app.settings.download_updates_automatically = false;
         app.maybe_download_update();
@@ -30019,7 +30021,7 @@ mod app_lock_tests {
         app.lock_app();
         app.maybe_notify(CHAT, &message);
         let shown = app.notifications.shown.last().unwrap();
-        assert_eq!(shown.title, "ZapFast");
+        assert_eq!(shown.title, "whatsappRust");
         assert_eq!(shown.body, "New message");
         assert_eq!(shown.picture, None);
         assert_eq!(
@@ -30053,7 +30055,7 @@ mod app_lock_tests {
         app.settings.notification_content = false;
         app.maybe_notify(CHAT, &message);
         let shown = app.notifications.shown.last().unwrap().clone();
-        assert_eq!(shown.title, "ZapFast");
+        assert_eq!(shown.title, "whatsappRust");
         assert_eq!(shown.body, "New message");
         assert_eq!(shown.picture, None);
         assert_eq!(shown.sound, app.settings.message_sound);

@@ -1,15 +1,15 @@
-# ZapFast as a Flatpak, built from source: the manifest Flathub builds
+# whatsappRust as a Flatpak, built from source: the manifest Flathub builds
 # from. The copy in the Flathub repository names a tag and its commit in
 # the source below and carries cargo-sources.json next to it; flathub.sh
 # writes both. For a local build, this one takes the checkout as it is:
 #
 #   flatpak-builder --user --install --force-clean build-dir \
-#       packaging/flatpak/rocks.zapfast.ZapFast.yml
+#       packaging/flatpak/io.github.chandan0000001.whatsappRust.yml
 #
 # The release workflow does not build from source twice: it packages the
 # binary the Linux job already built, through the bundle manifest beside
 # this one, whose finish-args are the same as these.
-id: rocks.zapfast.ZapFast
+id: io.github.chandan0000001.whatsappRust
 runtime: org.freedesktop.Platform
 runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
@@ -18,7 +18,7 @@ sdk-extensions:
   # libclang, for the bindings fastframe-audio's PipeWire output generates
   # against the SDK's libpipewire headers.
   - org.freedesktop.Sdk.Extension.llvm22
-command: zapfast
+command: whatsappRust
 finish-args:
   # Wayland first, X11 when that is what there is.
   - --socket=wayland
@@ -42,26 +42,26 @@ finish-args:
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm22/bin
   env:
-    CARGO_HOME: /run/build/zapfast/cargo
+    CARGO_HOME: /run/build/whatsappRust/cargo
     LIBCLANG_PATH: /usr/lib/sdk/llvm22/lib
 modules:
-  - name: zapfast
+  - name: whatsappRust
     buildsystem: simple
     build-commands:
       - cargo --offline fetch --manifest-path Cargo.toml --verbose
       - cargo --offline build --release --locked
-      - install -Dm755 target/release/zapfast /app/bin/zapfast
-      - install -Dm644 packaging/applications/*.desktop /app/share/applications/rocks.zapfast.ZapFast.desktop
-      - sed -i 's/^Icon=.*$/Icon=rocks.zapfast.ZapFast/;s/^StartupWMClass=zapfast$/StartupWMClass=rocks.zapfast.ZapFast/' /app/share/applications/rocks.zapfast.ZapFast.desktop
-      - install -Dm644 packaging/icons/zapfast.svg /app/share/icons/hicolor/scalable/apps/rocks.zapfast.ZapFast.svg
-      - install -Dm644 packaging/flatpak/rocks.zapfast.ZapFast.metainfo.xml /app/share/metainfo/rocks.zapfast.ZapFast.metainfo.xml
-      - install -Dm644 LICENSE /app/share/licenses/zapfast/LICENSE
+      - install -Dm755 target/release/whatsappRust /app/bin/whatsappRust
+      - install -Dm644 packaging/applications/*.desktop /app/share/applications/io.github.chandan0000001.whatsappRust.desktop
+      - sed -i 's/^Icon=.*$/Icon=io.github.chandan0000001.whatsappRust/;s/^StartupWMClass=whatsappRust$/StartupWMClass=io.github.chandan0000001.whatsappRust/' /app/share/applications/io.github.chandan0000001.whatsappRust.desktop
+      - install -Dm644 packaging/icons/whatsappRust.svg /app/share/icons/hicolor/scalable/apps/io.github.chandan0000001.whatsappRust.svg
+      - install -Dm644 packaging/flatpak/io.github.chandan0000001.whatsappRust.metainfo.xml /app/share/metainfo/io.github.chandan0000001.whatsappRust.metainfo.xml
+      - install -Dm644 LICENSE /app/share/licenses/whatsappRust/LICENSE
     sources:
       - type: dir
         path: ../..
       # Supply the current app ID even when generating a manifest for an older tag.
       - type: file
-        path: rocks.zapfast.ZapFast.metainfo.xml
+        path: io.github.chandan0000001.whatsappRust.metainfo.xml
         dest: packaging/flatpak
       # Every crate the lockfile names, for the offline build; flathub.sh
       # writes it with flatpak-cargo-generator.

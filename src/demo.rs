@@ -3382,7 +3382,8 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 use crate::updates::{DownloadState, Installation, Kind, Prepared};
                 app.update = Some(crate::updates::Release {
                     version: "99.0.0".to_owned(),
-                    url: "https://github.com/crmne/zapfast/releases/latest".to_owned(),
+                    url: "https://github.com/chandan0000001/whatsappRust/releases/latest"
+                        .to_owned(),
                     published_at: None,
                 });
                 app.show_update = true;
@@ -27512,7 +27513,7 @@ mod tests {
 
     impl egui::load::ImageLoader for CountingImages {
         fn id(&self) -> &str {
-            "zapfast::demo::tests::CountingImages"
+            "whatsapprust::demo::tests::CountingImages"
         }
 
         fn load(

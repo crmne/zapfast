@@ -1,0 +1,38 @@
+# The release workflow's Flatpak: the binary the Linux job built, packaged
+# into the same sandbox as io.github.chandan0000001.whatsappRust.yml describes. The
+# job unpacks the release tarball into built/ beside this file first.
+id: io.github.chandan0000001.whatsappRust
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+command: whatsappRust
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=all
+  - --socket=pulseaudio
+  - --share=network
+  # Archive encryption key.
+  - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.kde.StatusNotifierWatcher
+  # Desktop notifications, which Fastframe sends straight to the server.
+  - --talk-name=org.freedesktop.Notifications
+  - --persist=.local/state
+modules:
+  - name: whatsappRust
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 whatsappRust /app/bin/whatsappRust
+      - install -Dm644 packaging/applications/*.desktop /app/share/applications/io.github.chandan0000001.whatsappRust.desktop
+      - sed -i 's/^Icon=.*$/Icon=io.github.chandan0000001.whatsappRust/;s/^StartupWMClass=whatsappRust$/StartupWMClass=io.github.chandan0000001.whatsappRust/' /app/share/applications/io.github.chandan0000001.whatsappRust.desktop
+      - install -Dm644 packaging/icons/whatsappRust.svg /app/share/icons/hicolor/scalable/apps/io.github.chandan0000001.whatsappRust.svg
+      - install -Dm644 packaging/flatpak/io.github.chandan0000001.whatsappRust.metainfo.xml /app/share/metainfo/io.github.chandan0000001.whatsappRust.metainfo.xml
+      - install -Dm644 LICENSE /app/share/licenses/whatsappRust/LICENSE
+    sources:
+      - type: dir
+        path: built
+      # Metainfo belongs to this packaging checkout, not the portable archive.
+      - type: file
+        path: io.github.chandan0000001.whatsappRust.metainfo.xml
+        dest: packaging/flatpak

@@ -1,4 +1,4 @@
-//! Starting ZapFast in the tray when the person logs in, through
+//! Starting whatsappRust in the tray when the person logs in, through
 //! fastframe-autostart.
 //!
 //! The platform's own login-item record is the only state: Settings reads it
@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use fastframe_autostart::{Autostart, Start, State};
 
 fn autostart() -> Autostart {
-    Autostart::new("zapfast", "ZapFast")
+    Autostart::new(crate::identity::APP_ID, crate::identity::DISPLAY_NAME)
 }
 
 /// What a finished read or change found.
@@ -104,7 +104,7 @@ pub fn switch(state: State) -> Option<bool> {
     }
 }
 
-/// ZapFast 0.19 and earlier wrote their own LaunchAgent. Registers the bundled
+/// whatsappRust's own earlier LaunchAgent (upstream ZapFast used me.paolino.zapfast.plist and is never touched). Registers the bundled
 /// agent in its place and deletes the old file, once; a copy that cannot
 /// register (one run outside its bundle) leaves the file as it is.
 #[cfg(target_os = "macos")]
@@ -112,7 +112,8 @@ fn move_launch_agent() {
     let Some(home) = std::env::var_os("HOME") else {
         return;
     };
-    let old = std::path::Path::new(&home).join("Library/LaunchAgents/me.paolino.zapfast.plist");
+    let old = std::path::Path::new(&home)
+        .join("Library/LaunchAgents/io.github.chandan0000001.whatsappRust.plist");
     if !old.is_file() {
         return;
     }
