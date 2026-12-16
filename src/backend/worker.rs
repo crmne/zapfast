@@ -8891,6 +8891,8 @@ impl Worker {
                     && self.ca_probe_started
                     && !self.status.is_connected()
                 {
+                    // A candidate may still await approval. Without one, let the next failure probe again.
+                    self.ca_probe_started = candidate.is_some();
                     // Another account may have approved this CA while the probe ran.
                     let Ok(trust) =
                         crate::enterprise_ca::EnterpriseCaTrust::load(&self.enterprise_ca_file)
@@ -13914,7 +13916,8 @@ impl Worker {
                 let url = gif.mp4.clone();
                 let bytes = tokio::task::spawn_blocking(move || {
                     let approved_http = giphy_http_client(&enterprise_ca_file)?;
-                    download_gif(&url, approved_http.as_ref()).map_err(|error| error.to_string())
+                    download_gif(&url, approved_http.as_ref(), None)
+                        .map_err(|error| error.to_string())
                 })
                 .await
                 .map_err(|error| error.to_string())??;
@@ -16033,6 +16036,8 @@ type GifResult = (Gif, Option<String>, Option<(String, &'static str)>);
 fn giphy_http_client(
     enterprise_ca_file: &Path,
 ) -> Result<Option<reqwest::blocking::Client>, String> {
+    use anyhow::Context;
+
     let trust = crate::enterprise_ca::EnterpriseCaTrust::load(enterprise_ca_file)
         .map_err(|error| error.to_string())?;
 
@@ -16040,7 +16045,16 @@ fn giphy_http_client(
         return Ok(None);
     }
 
-    crate::enterprise_ca::approved_reqwest_client(&trust, reqwest::redirect::Policy::default())
+    let builder = crate::enterprise_ca::approved_reqwest_client_builder(
+        &trust,
+        reqwest::redirect::Policy::default(),
+    )
+    .map_err(|error| error.to_string())?;
+    // Searches and thumbnails set their own timeout. Sending the MP4 has none.
+    builder
+        .timeout(None)
+        .build()
+        .context("could not build approved enterprise HTTP client")
         .map(Some)
         .map_err(|error| error.to_string())
 }
@@ -16260,18 +16274,21 @@ fn fetch_gif(
     path: &Path,
     approved_http: Option<&reqwest::blocking::Client>,
 ) -> Option<PathBuf> {
-    let bytes = download_gif(url, approved_http).ok()?;
+    let bytes = download_gif(url, approved_http, Some(GIF_TIMEOUT)).ok()?;
     store_gif(path, &bytes)
 }
 
 fn download_gif(
     url: &str,
     approved_http: Option<&reqwest::blocking::Client>,
+    timeout: Option<Duration>,
 ) -> anyhow::Result<Vec<u8>> {
     if let Some(client) = approved_http {
-        let response = client
-            .get(url)
-            .timeout(GIF_TIMEOUT)
+        let mut request = client.get(url);
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
+        let response = request
             .send()
             .and_then(reqwest::blocking::Response::error_for_status)
             .map_err(reqwest::Error::without_url)?;
@@ -16281,7 +16298,7 @@ fn download_gif(
     let mut response = crate::proxy::agent()
         .get(url)
         .config()
-        .timeout_global(Some(GIF_TIMEOUT))
+        .timeout_global(timeout)
         .build()
         .call()?;
     Ok(response.body_mut().read_to_vec()?)
@@ -23468,6 +23485,50 @@ mod receipt_tests {
                     .try_iter()
                     .any(|event| matches!(event, Event::EnterpriseCaApprovalRequired { .. }))
             );
+        });
+    }
+
+    #[test]
+    fn enterprise_ca_probe_without_candidate_allows_the_next_probe() {
+        let _test = crate::enterprise_ca::REVISION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (mut worker, events, _commands, _wa) = worker();
+            worker.status = LinkStatus::Failed("fixture".into());
+            worker.ca_generation = 5;
+            worker.ca_attempt = 2;
+            worker.ca_probe_started = true;
+            let trust_revision = crate::enterprise_ca::trust_revision();
+
+            let completed = |attempt| Command::WhatsAppCaProbed {
+                generation: 5,
+                attempt,
+                trust_revision,
+                candidate: None,
+            };
+            worker.handle_command(completed(1)).await;
+            assert!(worker.ca_probe_started);
+
+            worker.handle_command(completed(2)).await;
+            assert!(!worker.ca_probe_started);
+            assert!(events.try_recv().is_err());
+
+            worker
+                .runtime_event(RuntimeEvent::WhatsAppCaFailure {
+                    generation: 5,
+                    chain: crate::enterprise_ca::PresentedChain {
+                        end_entity: Vec::new(),
+                        intermediates: Vec::new(),
+                    },
+                })
+                .await;
+            assert!(worker.ca_probe_started);
+            assert_eq!(worker.ca_attempt, 3);
         });
     }
 

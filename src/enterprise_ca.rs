@@ -664,15 +664,20 @@ pub(crate) fn approved_reqwest_client(
     trust: &EnterpriseCaTrust,
     redirects: reqwest::redirect::Policy,
 ) -> anyhow::Result<reqwest::blocking::Client> {
-    let builder = reqwest::blocking::Client::builder()
+    approved_reqwest_client_builder(trust, redirects)?
+        .build()
+        .context("could not build approved enterprise HTTP client")
+}
+
+pub(crate) fn approved_reqwest_client_builder(
+    trust: &EnterpriseCaTrust,
+    redirects: reqwest::redirect::Policy,
+) -> anyhow::Result<reqwest::blocking::ClientBuilder> {
+    Ok(reqwest::blocking::Client::builder()
         .tls_backend_preconfigured(approved_https_config(trust)?)
         .redirect(redirects)
         .connect_timeout(std::time::Duration::from_secs(10))
-        .proxy(crate::proxy::approved_reqwest_proxy());
-
-    builder
-        .build()
-        .context("could not build approved enterprise HTTP client")
+        .proxy(crate::proxy::approved_reqwest_proxy()))
 }
 
 const APPROVED_HTTP_MAX_BODY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
