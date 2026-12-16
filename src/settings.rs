@@ -972,6 +972,18 @@ pub struct AccountSettings {
     /// The chip the Calls page last showed, as
     /// [`crate::model::CallFilter::key`] writes it; `None` shows every call.
     pub call_filter: Option<String>,
+    /// This account's default conversation appearance (see
+    /// [`crate::chat_theme`]). Separate from the global application
+    /// theme in [`Settings::theme`]; defaults to inheriting it.
+    #[serde(default)]
+    pub chat_appearance: crate::chat_theme::ChatAppearance,
+    /// Per-chat conversation appearance overrides, by canonical chat id.
+    /// A chat absent here uses `chat_appearance`.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::chat_theme::ChatOverrides::is_empty"
+    )]
+    pub chat_appearances: crate::chat_theme::ChatOverrides,
 }
 
 impl Default for AccountSettings {
@@ -988,6 +1000,8 @@ impl Default for AccountSettings {
             history_prefetch: false,
             list_filter: None,
             call_filter: None,
+            chat_appearance: crate::chat_theme::ChatAppearance::default(),
+            chat_appearances: crate::chat_theme::ChatOverrides::new(),
         }
     }
 }
@@ -1006,15 +1020,30 @@ impl AccountSettings {
             history_prefetch: false,
             list_filter: None,
             call_filter: None,
+            chat_appearance: crate::chat_theme::ChatAppearance::default(),
+            chat_appearances: crate::chat_theme::ChatOverrides::new(),
         }
     }
 
     pub fn load(path: &Path) -> Self {
         match std::fs::read_to_string(path) {
-            Ok(contents) => serde_json::from_str(&contents).unwrap_or_else(|error| {
-                log::warn!("account settings are unreadable, using the defaults: {error}");
-                Self::default()
-            }),
+            Ok(contents) => serde_json::from_str(&contents)
+                .map(|mut settings: Self| {
+                    // Chat appearances are clamped on the way in, so a
+                    // hand-edited file stays inside supported ranges.
+                    settings.chat_appearance =
+                        std::mem::take(&mut settings.chat_appearance).sanitized();
+                    for appearance in settings.chat_appearances.values_mut() {
+                        appearance.version = crate::chat_theme::CHAT_APPEARANCE_VERSION;
+                        let taken = std::mem::take(appearance);
+                        *appearance = taken.sanitized();
+                    }
+                    settings
+                })
+                .unwrap_or_else(|error| {
+                    log::warn!("account settings are unreadable, using the defaults: {error}");
+                    Self::default()
+                }),
             Err(_) => Self::default(),
         }
     }

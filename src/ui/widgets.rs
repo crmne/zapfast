@@ -1522,7 +1522,13 @@ const TAIL_HEIGHT: f32 = 11.0;
 
 /// The corners of a message bubble: the one its tail leaves is square.
 pub fn bubble_corners(tail: Option<Side>) -> CornerRadius {
-    let mut corners = CornerRadius::same(BUBBLE_RADIUS);
+    bubble_corners_with(tail, BUBBLE_RADIUS)
+}
+
+/// [`bubble_corners`] with a chat appearance's radius, clamped by the
+/// caller. The Messages style ignores it, drawing its own balloon.
+pub fn bubble_corners_with(tail: Option<Side>, radius: u8) -> CornerRadius {
+    let mut corners = CornerRadius::same(radius);
     match tail {
         Some(Side::Left) => corners.nw = 0,
         Some(Side::Right) => corners.ne = 0,
@@ -1546,6 +1552,28 @@ pub fn bubble_shape(
     pixels_per_point: f32,
     screen: egui::Rangef,
 ) -> egui::Shape {
+    bubble_shape_with_radius(
+        palette,
+        rect,
+        fill,
+        tail,
+        pixels_per_point,
+        screen,
+        BUBBLE_RADIUS,
+    )
+}
+
+/// [`bubble_shape`] with a chat appearance's bubble radius.
+#[allow(clippy::too_many_arguments)]
+pub fn bubble_shape_with_radius(
+    palette: &Palette,
+    rect: Rect,
+    fill: Color32,
+    tail: Option<Side>,
+    pixels_per_point: f32,
+    screen: egui::Rangef,
+    radius: u8,
+) -> egui::Shape {
     if palette.bubbles == theme::BubbleStyle::Messages {
         // Your own balloons run from the palette's colour at the top of the
         // view to a deeper one at its bottom, as ChatKit's dynamic gradient
@@ -1563,7 +1591,7 @@ pub fn bubble_shape(
         let outline = messages_balloon(rect, tail, MESSAGES_SCALE);
         return egui::Shape::mesh(fill_outline(&outline, color, 1.0 / pixels_per_point));
     }
-    let corners = bubble_corners(tail);
+    let corners = bubble_corners_with(tail, radius);
     let shadow = palette.bubble_shadow();
     let mut shapes = vec![egui::Shape::Rect(shadow.as_shape(rect, corners))];
     // The tail overlaps the bubble by a few points so no seam shows where

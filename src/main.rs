@@ -92,6 +92,11 @@ struct Cli {
     #[cfg(feature = "demo")]
     #[arg(long)]
     demo_page: Option<String>,
+    /// Conversation theme for the demo: `ember`, `obsidian`, `midnight`,
+    /// `nord`, `catppuccin`, `forest` or `paper`.
+    #[cfg(feature = "demo")]
+    #[arg(long)]
+    demo_chat_theme: Option<String>,
 
     /// Save the demo window as a PNG and exit. Implies `--demo`.
     #[cfg(feature = "demo")]
@@ -405,6 +410,21 @@ fn run() -> eframe::Result<()> {
     }
     #[cfg(feature = "demo")]
     if demo {
+        if let Some(theme) = cli.demo_chat_theme.as_deref().and_then(|name| {
+            use whatsapprust::chat_theme::ChatThemeId;
+            match name {
+                "ember" => Some(ChatThemeId::RustEmber),
+                "obsidian" => Some(ChatThemeId::Obsidian),
+                "midnight" => Some(ChatThemeId::Midnight),
+                "nord" => Some(ChatThemeId::Nord),
+                "catppuccin" => Some(ChatThemeId::Catppuccin),
+                "forest" => Some(ChatThemeId::Forest),
+                "paper" => Some(ChatThemeId::Paper),
+                _ => None,
+            }
+        }) {
+            app.account_mut().settings.chat_appearance.theme = theme;
+        }
         whatsapprust::demo::populate(&mut app);
         whatsapprust::demo::apply_flags(&mut app, cli.demo_page.as_deref());
         if cli.demo_tour {

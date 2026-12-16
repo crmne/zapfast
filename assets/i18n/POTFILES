@@ -1,5 +1,6 @@
 src/mentions.rs
 src/ui/about.rs
+src/ui/chat_appearance.rs
 src/macos.rs
 src/new_group.rs
 src/model.rs

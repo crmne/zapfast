@@ -3654,6 +3654,18 @@ pub enum Action {
     SetCustomTheme(String),
     SetWallpaperColor(crate::settings::WallpaperColor),
     SetWallpaperDoodles(bool),
+    /// Sets the conversation appearance: the account default (`chat:
+    /// None`) or one chat's override. A default appearance stored for a
+    /// chat removes its override.
+    SetChatAppearance {
+        chat: Option<String>,
+        appearance: crate::chat_theme::ChatAppearance,
+    },
+    /// Resets the conversation appearance to inheriting the global
+    /// application theme (one chat's override, or the account default).
+    ResetChatAppearance {
+        chat: Option<String>,
+    },
     /// Asks for an image to use as the chat wallpaper.
     PickWallpaperImage,
     /// Goes back to the wallpaper colour and deletes the copied image.

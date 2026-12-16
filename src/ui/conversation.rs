@@ -65,7 +65,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         ui.painter()
             .rect_filled(ui.available_rect_before_wrap(), 0.0, app.palette.surface);
     } else {
-        wallpaper::paint(ui, &app.wallpaper());
+        wallpaper::paint(ui, &app.wallpaper_for(Some(&chat.id)));
     }
     // On a vibrant window the messages scroll on under the header, as in
     // Messages: the header and any banner go on a layer above them.
@@ -2805,6 +2805,12 @@ pub(crate) fn reply_strip_id() -> egui::Id {
 /// App data needed while drawing a checked-out conversation.
 struct View<'a> {
     palette: Palette,
+    /// The chat appearance's message text scale (1.0 = normal).
+    font_scale: f32,
+    /// The chat appearance's bubble corner radius.
+    radius: u8,
+    /// The chat appearance's message density.
+    density: crate::chat_theme::ChatDensity,
     locale: crate::i18n::Locale,
     chat: &'a Chat,
     me: Option<&'a str>,
@@ -3162,7 +3168,10 @@ struct TextSelectionRows {
 /// The conversation's messages. `under` is how much of the list's top lies
 /// beneath the header, which a vibrant window lays over it.
 fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
-    let palette = app.palette;
+    // The conversation's own appearance, resolved over the global
+    // palette: a chat theme never recolors the rest of the window.
+    let resolved = app.chat_resolved(&chat.id);
+    let palette = resolved.palette;
     // Taken up front: `names_or` below borrows the rest of `app` for the
     // whole function, so a pending scroll must come out before that.
     let pending_scroll = app.scroll_page.take();
@@ -3282,6 +3291,9 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         || crate::a11y::messages_list_label(app.locale, &app.chat_title(chat), chat.is_group());
     let view = View {
         palette,
+        font_scale: resolved.font_scale,
+        radius: resolved.radius,
+        density: resolved.density,
         locale: app.locale,
         chat,
         me: app.me.as_deref(),
@@ -4901,7 +4913,7 @@ fn typing_bubble(ui: &mut egui::Ui, view: &View<'_>, typers: &[(String, String, 
         // A one-line message's size: its margins around a line of its text.
         let line = ui.fonts_mut(|fonts| fonts.row_height(&theme::regular(BODY_SIZE)));
         let rect = Frame::new()
-            .inner_margin(text_margin(&palette))
+            .inner_margin(text_margin(&palette, view.density))
             .show(ui, |ui| {
                 let recording = typers
                     .iter()
@@ -4932,13 +4944,14 @@ fn typing_bubble(ui: &mut egui::Ui, view: &View<'_>, typers: &[(String, String, 
             .data_mut(|data| data.insert_temp(typing_bubble_id(&view.chat.id), rect));
         ui.painter().set(
             backdrop,
-            widgets::bubble_shape(
+            widgets::bubble_shape_with_radius(
                 &palette,
                 rect,
                 palette.bubble_in,
                 Some(widgets::Side::Left),
                 ui.ctx().pixels_per_point(),
                 ui.clip_rect().y_range(),
+                view.radius,
             ),
         );
     });
@@ -5970,7 +5983,12 @@ fn same_run(message: &Message, next: &Message) -> bool {
 
 /// Room around a bubble's contents: none around a picture that stands
 /// without one, Messages' insets in its style, WhatsApp's otherwise.
-fn bubble_margin(palette: &Palette, message: &Message, over_picture: bool) -> Margin {
+fn bubble_margin(
+    palette: &Palette,
+    message: &Message,
+    over_picture: bool,
+    density: crate::chat_theme::ChatDensity,
+) -> Margin {
     if bare_picture(palette, message) {
         Margin::ZERO
     } else if over_picture && palette.bubbles != theme::BubbleStyle::Messages {
@@ -5981,7 +5999,7 @@ fn bubble_margin(palette: &Palette, message: &Message, over_picture: bool) -> Ma
             bottom: 6,
         }
     } else {
-        text_margin(palette)
+        text_margin(palette, density)
     }
 }
 
@@ -5999,19 +6017,26 @@ fn opens_with_box(message: &Message) -> bool {
 
 /// Room around a text bubble's words: Messages' insets in its style,
 /// WhatsApp's otherwise.
-fn text_margin(palette: &Palette) -> Margin {
+fn text_margin(palette: &Palette, density: crate::chat_theme::ChatDensity) -> Margin {
     if palette.bubbles == theme::BubbleStyle::Messages {
-        MESSAGES_BUBBLE_MARGIN
+        let delta = density.vertical_delta();
+        Margin {
+            left: MESSAGES_BUBBLE_MARGIN.left,
+            right: MESSAGES_BUBBLE_MARGIN.right,
+            top: (MESSAGES_BUBBLE_MARGIN.top + delta).max(1),
+            bottom: (MESSAGES_BUBBLE_MARGIN.bottom + delta).max(1),
+        }
     } else {
         // As much room below the text as above it. WhatsApp's point more on
         // top read as top-heavy: with equal room a capital sits in the middle
         // of the bubble in Segoe UI and half a point low in Inter, where 6
         // above and 5 below left it a point low (#947).
+        let delta = density.vertical_delta();
         Margin {
             left: 10,
             right: 10,
-            top: 5,
-            bottom: 5,
+            top: (5 + delta).max(1),
+            bottom: (5 + delta).max(1),
         }
     }
 }
@@ -6061,7 +6086,7 @@ fn bubble_frame(
     // the bubble closes under it as evenly as it opens above it.
     let over_picture = album.is_none() && time_over_picture(message);
     let mut tiles: Vec<(Rect, String)> = Vec::new();
-    let mut margin = bubble_margin(&palette, message, over_picture);
+    let mut margin = bubble_margin(&palette, message, over_picture, view.density);
     // A box at the very top (a quote, a link's card, a file) sits as far
     // from the bubble's top as from its side, so the two read as one even
     // frame; the bubble's text margin above a line of words would crowd it.
@@ -6221,7 +6246,7 @@ fn bubble_frame(
     if fill != Color32::TRANSPARENT && ui.is_rect_visible(inner.response.rect) {
         ui.painter().set(
             backdrop,
-            widgets::bubble_shape(
+            widgets::bubble_shape_with_radius(
                 &palette,
                 inner.response.rect,
                 fill,
@@ -6229,6 +6254,7 @@ fn bubble_frame(
                 ui.ctx().pixels_per_point(),
                 // The transcript's viewport: own balloons shade down it.
                 ui.clip_rect().y_range(),
+                view.radius,
             ),
         );
     }
@@ -6642,7 +6668,7 @@ fn natural_text_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f3
         _ => return None,
     };
     let style = markup::Style {
-        size: BODY_SIZE,
+        size: BODY_SIZE * view.font_scale,
         color: palette.text,
         secondary: palette.secondary,
         link: palette.link,
@@ -6753,13 +6779,14 @@ fn reply_card(
     if ui.is_rect_visible(rect) {
         ui.painter().set(
             backdrop,
-            widgets::bubble_shape(
+            widgets::bubble_shape_with_radius(
                 &palette,
                 rect,
                 fill,
                 None,
                 ui.ctx().pixels_per_point(),
                 ui.clip_rect().y_range(),
+                view.radius,
             ),
         );
     }
@@ -7906,6 +7933,9 @@ pub(crate) fn list_menu(
     let keyboard_navigation = std::cell::Cell::new(false);
     let view = View {
         palette: app.palette,
+        font_scale: 1.0,
+        radius: widgets::BUBBLE_RADIUS,
+        density: crate::chat_theme::ChatDensity::Comfortable,
         locale: app.locale,
         chat,
         me: app.me.as_deref(),
@@ -10552,7 +10582,7 @@ fn rich_body(
     let palette = view.palette;
     let mentions = mentions_of(view, message);
     let style = markup::Style {
-        size: BODY_SIZE,
+        size: BODY_SIZE * view.font_scale,
         color: palette.text,
         secondary: palette.secondary,
         link: palette.link,
@@ -13547,7 +13577,12 @@ END:VCARD"
     fn a_capital_is_centred_in_a_text_bubble() {
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
-        let margin = bubble_margin(&Palette::dark(), &message(Content::text("H")), false);
+        let margin = bubble_margin(
+            &Palette::dark(),
+            &message(Content::text("H")),
+            false,
+            crate::chat_theme::ChatDensity::Comfortable,
+        );
         let mut job = egui::text::LayoutJob::default();
         job.append(
             "H",
@@ -14666,6 +14701,9 @@ END:VCARD"
         let keyboard_navigation = std::cell::Cell::new(false);
         let view = View {
             palette: Palette::dark(),
+            font_scale: 1.0,
+            radius: widgets::BUBBLE_RADIUS,
+            density: crate::chat_theme::ChatDensity::Comfortable,
             locale: app.locale,
             chat: &chat,
             me: None,

@@ -2379,26 +2379,102 @@ impl App {
         }
     }
 
-    /// What the conversation shows behind its bubbles, for the chat and the
-    /// wallpaper preview alike.
+    /// The merged conversation appearance for `chat` (the account default
+    /// when `chat` is `None` or has no override).
+    pub fn chat_appearance_for(&self, chat: Option<&str>) -> crate::chat_theme::ChatAppearance {
+        let settings = &self.account().settings;
+        let over = chat.and_then(|id| settings.chat_appearances.get(id));
+        settings.chat_appearance.merged_with(over)
+    }
+
+    /// The conversation appearance resolved against the global palette:
+    /// built-in chat theme, custom colours, radius, font scale, density
+    /// and background. The global application palette itself is unchanged.
+    pub fn chat_resolved(&self, chat: &str) -> crate::chat_theme::Resolved {
+        crate::chat_theme::Resolved::resolve(
+            &self.palette,
+            &self.account().settings.chat_appearance,
+            self.account().settings.chat_appearances.get(chat),
+        )
+    }
+
+    /// What a conversation shows behind its bubbles, for the open chat
+    /// when there is one (used by the wallpaper preview, which mirrors
+    /// the current conversation).
     pub fn wallpaper(&self) -> crate::wallpaper::Look {
-        let mut color = self.settings.wallpaper_background(&self.palette);
-        if self.palette.vibrant() {
-            color = self.palette.vibrant_chat(color);
+        let current = self.current_chat().map(|chat| chat.id.clone());
+        self.wallpaper_for(current.as_deref())
+    }
+
+    /// The wallpaper look for one chat, honouring its appearance:
+    /// solid colours and patterns replace the doodles, a chosen image
+    /// goes through the shared cached decoder, and the theme background
+    /// keeps the previous behaviour exactly.
+    pub fn wallpaper_for(&self, chat: Option<&str>) -> crate::wallpaper::Look {
+        use crate::chat_theme::ChatBackground;
+        let resolved = match chat {
+            Some(id) => self.chat_resolved(id),
+            None => crate::chat_theme::Resolved::resolve(
+                &self.palette,
+                &self.account().settings.chat_appearance,
+                None,
+            ),
+        };
+        let palette = &resolved.palette;
+        let mut color = self.settings.wallpaper_background(palette);
+        if palette.vibrant() {
+            color = palette.vibrant_chat(color);
         }
-        crate::wallpaper::Look {
-            color,
-            // Messages draws its conversations on a plain background.
-            doodles: self.settings.show_wallpaper
-                && self.palette.bubbles != crate::theme::BubbleStyle::Messages,
-            image: self
-                .account()
-                .settings
-                .wallpaper_image
-                .is_some()
-                .then(|| self.wallpaper_image.ready())
-                .flatten(),
+        let account_image = self
+            .account()
+            .settings
+            .wallpaper_image
+            .is_some()
+            .then(|| self.wallpaper_image.ready())
+            .flatten();
+        match &resolved.background {
+            ChatBackground::Theme => crate::wallpaper::Look {
+                color,
+                // Messages draws its conversations on a plain background.
+                doodles: self.settings.show_wallpaper
+                    && palette.bubbles != crate::theme::BubbleStyle::Messages,
+                image: account_image,
+                pattern: None,
+            },
+            ChatBackground::Solid([r, g, b]) => crate::wallpaper::Look {
+                color: egui::Color32::from_rgb(*r, *g, *b),
+                doodles: false,
+                image: None,
+                pattern: None,
+            },
+            ChatBackground::Pattern(pattern) => crate::wallpaper::Look {
+                color,
+                doodles: false,
+                image: None,
+                pattern: Some(*pattern),
+            },
+            ChatBackground::Image(_) => crate::wallpaper::Look {
+                color,
+                doodles: false,
+                // Decoded by the shared loader, synced to this path in
+                // the background frame for the open chat.
+                image: self.wallpaper_image.ready(),
+                pattern: None,
+            },
         }
+    }
+
+    /// The image the wallpaper loader should decode next: the open
+    /// chat's appearance image when it asks for one, else the account's
+    /// chosen wallpaper image.
+    fn wanted_wallpaper_image(&self) -> Option<std::path::PathBuf> {
+        if let Some(chat) = self.current_chat()
+            && let crate::chat_theme::ChatBackground::Image(path) =
+                &self.chat_appearance_for(Some(&chat.id)).background
+        {
+            return Some(path.clone());
+        }
+        self.account().settings.wallpaper_image.clone()
     }
 
     /// Whether closing the window keeps ZapFast running, hidden.
@@ -10814,6 +10890,34 @@ impl App {
                 self.settings.show_wallpaper = show;
                 self.mark_settings_dirty();
             }
+            Action::SetChatAppearance { chat, appearance } => {
+                let account = self.account_mut();
+                let appearance = appearance.sanitized();
+                match &chat {
+                    Some(id) => {
+                        if appearance.is_default() {
+                            account.settings.chat_appearances.remove(id);
+                        } else {
+                            account
+                                .settings
+                                .chat_appearances
+                                .insert(id.clone(), appearance);
+                        }
+                    }
+                    None => account.settings.chat_appearance = appearance,
+                }
+                account.mark_settings_dirty();
+            }
+            Action::ResetChatAppearance { chat } => {
+                let account = self.account_mut();
+                match &chat {
+                    Some(id) => {
+                        account.settings.chat_appearances.remove(id);
+                    }
+                    None => account.settings.chat_appearance = Default::default(),
+                }
+                account.mark_settings_dirty();
+            }
             Action::PickWallpaperImage => self.backend.send(Command::PickWallpaperImage),
             Action::RemoveWallpaperImage => {
                 if self.account_mut().settings.wallpaper_image.take().is_some() {
@@ -11691,7 +11795,7 @@ impl App {
         self.actions.extend(crate::macos::drain(self.window_hidden));
         self.handle_control_commands();
         self.poll_custom_themes();
-        let wallpaper = self.account().settings.wallpaper_image.clone();
+        let wallpaper = self.wanted_wallpaper_image();
         self.wallpaper_image.sync(wallpaper.as_deref(), &self.waker);
         self.handle_notification_opens();
         // Before this frame's pages: a reader who moved on ends the wait.

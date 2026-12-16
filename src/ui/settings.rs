@@ -462,6 +462,17 @@ fn sections(app: &App) -> Vec<Section> {
         );
     }
 
+    let mut chat_appearance_section = Section::new(translated(locale, "Chat appearance"));
+    chat_appearance_section.block(
+        vec![
+            translated(locale, "Chat theme"),
+            translated(locale, "Bubble corners"),
+            translated(locale, "Message density"),
+            translated(locale, "Chat background"),
+        ],
+        |ui, app| crate::ui::chat_appearance::controls(app, ui),
+    );
+
     let mut chats = Section::new(translated(locale, "Chats"));
     chats.toggle(
         translated(locale, "Enter sends"),
@@ -963,6 +974,7 @@ fn sections(app: &App) -> Vec<Section> {
 
     vec![
         appearance,
+        chat_appearance_section,
         chats,
         notifications,
         devices,

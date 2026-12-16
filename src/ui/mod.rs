@@ -6,6 +6,7 @@ mod attachment_preview;
 mod blocking;
 pub mod call;
 pub mod calls;
+pub mod chat_appearance;
 mod chat_export;
 pub mod chats;
 pub mod communities;

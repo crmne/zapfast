@@ -28,6 +28,28 @@ struct ImageTexture {
     texture: TextureHandle,
 }
 
+/// A lightweight drawn pattern over the chat colour: plain shapes painted
+/// each frame, with no texture of their own and no per-frame allocation
+/// beyond the painter's shape list every paint already builds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Pattern {
+    /// A grid of small dots.
+    Dots,
+    /// Thin diagonal stripes.
+    #[default]
+    Diagonal,
+}
+
+impl Pattern {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dots => "Dots",
+            Self::Diagonal => "Diagonal",
+        }
+    }
+}
+
 /// What the conversation shows behind its bubbles.
 #[derive(Clone)]
 pub struct Look {
@@ -37,6 +59,20 @@ pub struct Look {
     pub doodles: bool,
     /// A decoded image of the reader's, which wins over colour and doodles.
     pub image: Option<(u64, Arc<ColorImage>)>,
+    /// A drawn pattern over the colour, when the chat appearance asks for
+    /// one instead of the doodles. Default-constructed looks have none.
+    pub pattern: Option<Pattern>,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            color: Color32::TRANSPARENT,
+            doodles: false,
+            image: None,
+            pattern: None,
+        }
+    }
 }
 
 /// Paint the wallpaper over the conversation panel.
@@ -59,6 +95,11 @@ pub fn paint_rect(ui: &egui::Ui, rect: Rect, look: &Look) {
             return;
         }
         None => forget_image(ui.ctx()),
+    }
+
+    if let Some(pattern) = look.pattern {
+        paint_pattern(&painter, rect, look.color, pattern);
+        return;
     }
 
     if !look.doodles {
@@ -91,6 +132,40 @@ pub fn paint_rect(ui: &egui::Ui, rect: Rect, look: &Look) {
             x += tile.x;
         }
         y += tile.y;
+    }
+}
+
+/// Paints a lightweight pattern over `rect` in the doodle ink of
+/// `background`: dots on a 36-point grid, or diagonal lines every 28
+/// points. Both stay inside the clip and allocate no texture.
+fn paint_pattern(painter: &egui::Painter, rect: Rect, background: Color32, pattern: Pattern) {
+    let ink = doodle_ink(background);
+    match pattern {
+        Pattern::Dots => {
+            let step = 36.0;
+            let mut y = rect.top() + step * 0.5;
+            while y < rect.bottom() {
+                let mut x = rect.left() + step * 0.5;
+                while x < rect.right() {
+                    painter.circle_filled(pos2(x, y), 1.6, ink);
+                    x += step;
+                }
+                y += step;
+            }
+        }
+        Pattern::Diagonal => {
+            let step = 28.0;
+            let stroke = egui::Stroke::new(1.0, ink);
+            let mut offset = -rect.height();
+            while offset < rect.width() {
+                let x = rect.left() + offset;
+                painter.line_segment(
+                    [pos2(x, rect.bottom()), pos2(x + rect.height(), rect.top())],
+                    stroke,
+                );
+                offset += step;
+            }
+        }
     }
 }
 
