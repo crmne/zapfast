@@ -468,6 +468,22 @@ fn sections(app: &App) -> Vec<Section> {
         keyed(translated(locale, "When off, Ctrl+Enter sends.")),
         |settings| &mut settings.enter_sends,
     );
+    let vim_hint = if cfg!(target_os = "macos") {
+        translated(
+            locale,
+            "Use Alt+H/J/K/L to navigate and edit, Alt+Shift+J/K to switch chats, and Control+U/D to scroll.",
+        )
+    } else {
+        translated(
+            locale,
+            "Use Alt+H/J/K/L to navigate and edit, Alt+Shift+J/K to switch chats, and Ctrl+U/D to scroll.",
+        )
+    };
+    chats.toggle(
+        translated(locale, "Vim navigation"),
+        keyed(vim_hint),
+        |settings| &mut settings.vim_navigation,
+    );
     chats.account_toggle(
         translated(locale, "Download files automatically"),
         translated(
