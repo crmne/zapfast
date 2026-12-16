@@ -2642,9 +2642,9 @@ impl App {
 
     /// Releases rebuildable image textures once the window has been
     /// unfocused, minimized or hidden for the configured idle period
-    /// (`Settings::background_trim_minutes`, 0 = immediately): still
-    /// images the last drawn frame did not use, every resident
-    /// animation frame, and the custom wallpaper texture. Protocol,
+    /// (`Settings::background_trim_minutes`, 0 = immediately): every
+    /// tracked still image, every resident animation frame, and the
+    /// custom wallpaper texture. Protocol,
     /// archive, downloads and notifications are untouched — events
     /// keep flowing through `background_frame`; only GPU/CPU image
     /// caches that re-decode on next draw are dropped, once per
@@ -2666,7 +2666,7 @@ impl App {
         ) {
             return;
         }
-        let images = crate::image_cache::forget_idle(ctx);
+        let images = crate::image_cache::forget_all(ctx);
         crate::animation::release_all(ctx);
         crate::wallpaper::forget_image(ctx);
         self.background_trimmed = true;

@@ -164,6 +164,29 @@ pub fn sweep(ctx: &egui::Context) {
     }
 }
 
+/// Forgets every tracked image, drawn in the current frame or not,
+/// and returns how many were forgotten. The background trim calls
+/// this: a minimized or hidden window draws nothing, and egui's
+/// frame counter does not advance while it is minimized, so the
+/// frame-based [`forget_idle`] would still see the last drawn frame
+/// as current and release nothing. Draw sites re-register on the
+/// next visible frame. A visible-but-unfocused window re-draws (and
+/// re-registers) its images on the following frame, once.
+pub fn forget_all(ctx: &egui::Context) -> usize {
+    let stale: Vec<String> = {
+        let registry = registry(ctx);
+        let mut entries = registry.0.lock().unwrap_or_else(|p| p.into_inner());
+        let stale: Vec<String> = entries.keys().cloned().collect();
+        entries.clear();
+        stale
+    };
+    let count = stale.len();
+    for uri in stale {
+        ctx.forget_image(&uri);
+    }
+    count
+}
+
 /// Forgets every image not drawn in the current frame and returns how
 /// many were forgotten. The background trim calls this once a window
 /// has been unfocused (or hidden) for the configured idle period:
@@ -278,6 +301,18 @@ mod tests {
         assert!(registered(&ctx, &uri(2)), "just-drawn image kept");
         // A second trim in the same frame has nothing left to release.
         assert_eq!(forget_idle(&ctx), 0);
+    }
+
+    #[test]
+    fn forget_all_releases_even_images_drawn_in_the_current_frame() {
+        // Minimized windows do not advance egui's frame counter, so
+        // the background trim cannot rely on frame age.
+        let ctx = context();
+        include(&ctx, &uri(3), b"photo");
+        assert!(registered(&ctx, &uri(3)));
+        assert_eq!(forget_all(&ctx), 1);
+        assert!(!registered(&ctx, &uri(3)));
+        assert_eq!(forget_all(&ctx), 0);
     }
 
     #[test]
