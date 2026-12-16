@@ -2,11 +2,13 @@
 //! inline animated GIF playback (`VideoMessage { gif_playback: true }`).
 //!
 //! Avoids loading an entire decoded GIF into memory: decodes one canvas frame
-//! at a time via `image::codecs::gif::GifDecoder`, composites alpha onto white,
-//! converts directly into one reusable planar YUV 4:2:0 buffer for OpenH264
-//! Constrained Baseline encoding, and streams AVCC samples into an MP4 temp
-//! file via `mp4::Mp4Writer`. Temp files live in RAII `tempfile::NamedTempFile`
-//! handles so early returns, errors, cancellations, and panics leave no leaks.
+//! at a time via `image::codecs::gif::GifDecoder`, combines white-background
+//! alpha compositing with bilinear downscaling directly into a single output-sized
+//! RGB buffer (avoiding any full-resolution intermediate RGB allocation), converts
+//! into one reusable planar YUV 4:2:0 buffer for OpenH264 Constrained Baseline
+//! encoding, and streams AVCC samples into an MP4 temp file via `mp4::Mp4Writer`.
+//! Concurrent conversions are admitted against a memory-weighted permit pool so
+//! normal GIFs convert in parallel while huge canvases serialize cleanly.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
@@ -37,14 +39,37 @@ pub(crate) const MAX_FRAMES: usize = 450;
 pub(crate) const MAX_DURATION: Duration = Duration::from_secs(30);
 /// Maximum produced MP4 payload size (16 MiB).
 pub(crate) const MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
-/// Bounds concurrent H.264 GIF conversions process-wide so bursts stay smooth.
+/// Memory-weighted admission budget (in MiB of estimated decoder working set)
+/// across concurrent local GIF conversions.
+///
+/// A typical <=640 px GIF estimates at 1–5 MiB and runs concurrently (subject to
+/// [`MAX_CONCURRENT_CONVERSIONS`] slots), whereas a worst-case 4096x4096 canvas
+/// (~192 MiB decoder working set) claims the full budget so only one large
+/// conversion decodes at a time.
+pub(crate) const MAX_CONCURRENT_WEIGHT_MIB: u32 = 128;
+/// Hard cap on simultaneously running GIF conversions regardless of small size.
 pub(crate) const MAX_CONCURRENT_CONVERSIONS: usize = 2;
 /// Per-conversion encoding timeout to prevent stalled malformed streams.
 pub(crate) const CONVERSION_TIMEOUT: Duration = Duration::from_secs(45);
 
 fn conversion_semaphore() -> &'static Semaphore {
     static SEM: OnceLock<Semaphore> = OnceLock::new();
-    SEM.get_or_init(|| Semaphore::new(MAX_CONCURRENT_CONVERSIONS))
+    SEM.get_or_init(|| Semaphore::new(MAX_CONCURRENT_WEIGHT_MIB as usize))
+}
+
+fn slot_semaphore() -> &'static Semaphore {
+    static SLOTS: OnceLock<Semaphore> = OnceLock::new();
+    SLOTS.get_or_init(|| Semaphore::new(MAX_CONCURRENT_CONVERSIONS))
+}
+
+/// Estimates decoder peak MiB (current + non-disposed + frame decode canvas = ~12 B/px),
+/// clamped to `1..=MAX_CONCURRENT_WEIGHT_MIB`.
+pub(crate) fn conversion_weight_mib(width: u32, height: u32) -> u32 {
+    let bytes = u64::from(width)
+        .saturating_mul(u64::from(height))
+        .saturating_mul(12);
+    let mib = bytes.div_ceil(1024 * 1024);
+    (mib as u32).clamp(1, MAX_CONCURRENT_WEIGHT_MIB)
 }
 
 /// Output produced by converting a local GIF into a WhatsApp-compatible MP4.
@@ -89,26 +114,48 @@ pub(crate) fn is_gif_path(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("gif"))
 }
 
-/// Validates and converts an on-disk GIF under the process concurrency limit.
+/// Validates and converts an on-disk GIF under memory-weighted admission control.
 pub(crate) async fn convert_file_to_mp4(
     path: &Path,
     temp_dir: &Path,
     cancel: std::sync::Arc<AtomicBool>,
 ) -> Result<ConvertedGif, LocalGifError> {
-    let permit = tokio::time::timeout(CONVERSION_TIMEOUT, conversion_semaphore().acquire())
+    if cancel.load(Ordering::Relaxed) {
+        return Err(LocalGifError::Cancelled);
+    }
+    // Peek dimensions cheaply before acquiring permits so invalid files fail fast and
+    // concurrency weight reflects the actual canvas size.
+    let meta = std::fs::metadata(path).map_err(|error| LocalGifError::Io(error.to_string()))?;
+    if meta.len() > MAX_INPUT_BYTES {
+        return Err(LocalGifError::FileTooLarge);
+    }
+    let (src_w, src_h) = {
+        let file = File::open(path).map_err(|error| LocalGifError::Io(error.to_string()))?;
+        let mut reader = BufReader::new(file);
+        validate_gif_header(&mut reader, meta.len())?
+    };
+    let weight = conversion_weight_mib(src_w, src_h);
+
+    let _slot_permit = tokio::time::timeout(CONVERSION_TIMEOUT, slot_semaphore().acquire())
         .await
         .map_err(|_| LocalGifError::TimedOut)?
         .map_err(|_| LocalGifError::Cancelled)?;
+    let _weight_permit = tokio::time::timeout(
+        CONVERSION_TIMEOUT,
+        conversion_semaphore().acquire_many(weight),
+    )
+    .await
+    .map_err(|_| LocalGifError::TimedOut)?
+    .map_err(|_| LocalGifError::Cancelled)?;
+
     let path = path.to_path_buf();
     let temp_dir = temp_dir.to_path_buf();
     let deadline = Instant::now() + CONVERSION_TIMEOUT;
-    let outcome = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         convert_file_blocking(&path, &temp_dir, &cancel, Some(deadline))
     })
     .await
-    .map_err(|error| LocalGifError::Encode(error.to_string()))?;
-    drop(permit);
-    outcome
+    .map_err(|error| LocalGifError::Encode(error.to_string()))?
 }
 
 fn convert_file_blocking(
@@ -206,6 +253,90 @@ pub(crate) fn target_dimensions(src_w: u32, src_h: u32) -> (u32, u32) {
     };
     let even = |val: u32| -> u32 { ((val.max(2) / 2) * 2).min(MAX_OUTPUT_SIDE) };
     (even(scaled_w), even(scaled_h))
+}
+
+#[derive(Clone, Copy)]
+struct SampleTap {
+    i0: usize,
+    i1: usize,
+    /// 8-bit fractional weight (`0..=256`) on `i1`.
+    w1: u32,
+}
+
+fn build_axis_taps(src_len: u32, dst_len: u32) -> Vec<SampleTap> {
+    let s = src_len as f64;
+    let d = dst_len as f64;
+    (0..dst_len)
+        .map(|dst| {
+            // Map output pixel center to source pixel coordinate cleanly (triangle/bilinear).
+            let pos = ((dst as f64 + 0.5) * (s / d) - 0.5).clamp(0.0, (s - 1.0).max(0.0));
+            let i0 = pos.floor() as usize;
+            let i1 = (i0 + 1).min(src_len.saturating_sub(1) as usize);
+            let frac = pos - (i0 as f64);
+            let w1 = (frac * 256.0).round().clamp(0.0, 256.0) as u32;
+            SampleTap { i0, i1, w1 }
+        })
+        .collect()
+}
+
+#[inline]
+fn composite_pixel_white(raw: &[u8], idx: usize) -> (u32, u32, u32) {
+    let r = u32::from(raw[idx]);
+    let g = u32::from(raw[idx + 1]);
+    let b = u32::from(raw[idx + 2]);
+    let a = u32::from(raw[idx + 3]);
+    if a == 255 {
+        (r, g, b)
+    } else if a == 0 {
+        (255, 255, 255)
+    } else {
+        let inv = 255 - a;
+        (
+            (r * a + 255 * inv + 127) / 255,
+            (g * a + 255 * inv + 127) / 255,
+            (b * a + 255 * inv + 127) / 255,
+        )
+    }
+}
+
+/// Combines white-background alpha compositing and bilinear downscaling from `rgba`
+/// directly into reusable `out_rgb`, allocating zero full-resolution RGB buffers.
+fn composite_and_resize_white_rgb(
+    rgba: &image::RgbaImage,
+    x_taps: &[SampleTap],
+    y_taps: &[SampleTap],
+    out_rgb: &mut [u8],
+) {
+    let raw = rgba.as_raw();
+    let src_stride = (rgba.width() as usize) * 4;
+    let out_row_bytes = x_taps.len() * 3;
+    for (dy, yt) in y_taps.iter().enumerate() {
+        let row0_off = yt.i0 * src_stride;
+        let row1_off = yt.i1 * src_stride;
+        let wy1 = yt.w1;
+        let wy0 = 256 - wy1;
+        let dst_row = &mut out_rgb[dy * out_row_bytes..(dy + 1) * out_row_bytes];
+        for (dx, xt) in x_taps.iter().enumerate() {
+            let wx1 = xt.w1;
+            let wx0 = 256 - wx1;
+            let (r00, g00, b00) = composite_pixel_white(raw, row0_off + xt.i0 * 4);
+            let (r01, g01, b01) = composite_pixel_white(raw, row0_off + xt.i1 * 4);
+            let (r10, g10, b10) = composite_pixel_white(raw, row1_off + xt.i0 * 4);
+            let (r11, g11, b11) = composite_pixel_white(raw, row1_off + xt.i1 * 4);
+
+            let top_r = r00 * wx0 + r01 * wx1;
+            let top_g = g00 * wx0 + g01 * wx1;
+            let top_b = b00 * wx0 + b01 * wx1;
+            let bot_r = r10 * wx0 + r11 * wx1;
+            let bot_g = g10 * wx0 + g11 * wx1;
+            let bot_b = b10 * wx0 + b11 * wx1;
+
+            let off = dx * 3;
+            dst_row[off] = ((top_r * wy0 + bot_r * wy1 + 32768) >> 16) as u8;
+            dst_row[off + 1] = ((top_g * wy0 + bot_g * wy1 + 32768) >> 16) as u8;
+            dst_row[off + 2] = ((top_b * wy0 + bot_b * wy1 + 32768) >> 16) as u8;
+        }
+    }
 }
 
 fn composite_white_rgb(rgba: &image::RgbaImage, out: &mut [u8]) {
@@ -378,10 +509,10 @@ pub(crate) fn convert_reader_to_mp4<R: BufRead + Seek>(
     let mut yuv = YUVBuffer::new(out_w as usize, out_h as usize);
 
     let needs_resize = src_w != out_w || src_h != out_h;
-    let mut src_rgb = if needs_resize {
-        vec![0u8; src_w as usize * src_h as usize * 3]
+    let (x_taps, y_taps) = if needs_resize {
+        (build_axis_taps(src_w, out_w), build_axis_taps(src_h, out_h))
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let mut out_rgb = vec![0u8; out_w as usize * out_h as usize * 3];
 
@@ -418,17 +549,7 @@ pub(crate) fn convert_reader_to_mp4<R: BufRead + Seek>(
             ));
         }
         if needs_resize {
-            composite_white_rgb(&rgba, &mut src_rgb);
-            let rgb_view = image::RgbImage::from_raw(src_w, src_h, std::mem::take(&mut src_rgb))
-                .ok_or_else(|| LocalGifError::Encode("failed to wrap source RGB".to_owned()))?;
-            let resized = image::imageops::resize(
-                &rgb_view,
-                out_w,
-                out_h,
-                image::imageops::FilterType::Triangle,
-            );
-            src_rgb = rgb_view.into_raw();
-            out_rgb.copy_from_slice(resized.as_raw());
+            composite_and_resize_white_rgb(&rgba, &x_taps, &y_taps, &mut out_rgb);
         } else {
             composite_white_rgb(&rgba, &mut out_rgb);
         }
@@ -824,7 +945,11 @@ mod tests {
             after_one.0
         );
 
-        // Two concurrent worst-case conversions (matching MAX_CONCURRENT_CONVERSIONS = 2).
+        // Two concurrent 4096x4096 file conversions routed through weighted admission (`convert_file_to_mp4`).
+        let gif_path1 = temp_dir.path().join("big-1.gif");
+        let gif_path2 = temp_dir.path().join("big-2.gif");
+        std::fs::write(&gif_path1, &gif).unwrap();
+        std::fs::write(&gif_path2, &gif).unwrap();
         let before_two = sample_smaps_kb();
         let peak_two = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(before_two.0));
         let stop_two = std::sync::Arc::new(AtomicBool::new(false));
@@ -839,18 +964,27 @@ mod tests {
                 }
             })
         };
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_time()
+            .build()
+            .unwrap();
         let t1 = Instant::now();
-        std::thread::scope(|scope| {
-            let dir1 = temp_dir.path();
-            let dir2 = temp_dir.path();
-            let g1 = &gif;
-            let g2 = &gif;
-            scope.spawn(move || {
-                convert_bytes_to_mp4(g1, dir1, &AtomicBool::new(false), None).expect("concurrent 1")
-            });
-            scope.spawn(move || {
-                convert_bytes_to_mp4(g2, dir2, &AtomicBool::new(false), None).expect("concurrent 2")
-            });
+        rt.block_on(async {
+            let (r1, r2) = tokio::join!(
+                convert_file_to_mp4(
+                    &gif_path1,
+                    temp_dir.path(),
+                    Arc::new(AtomicBool::new(false))
+                ),
+                convert_file_to_mp4(
+                    &gif_path2,
+                    temp_dir.path(),
+                    Arc::new(AtomicBool::new(false))
+                ),
+            );
+            r1.expect("concurrent 1");
+            r2.expect("concurrent 2");
         });
         stop_two.store(true, Ordering::Relaxed);
         let _ = sampler2.join();
@@ -863,5 +997,25 @@ mod tests {
             after_two.0,
             after_two.2
         );
+    }
+
+    #[test]
+    fn weighted_admission_and_fused_alpha_resize_behave_accurately() {
+        assert_eq!(conversion_weight_mib(64, 64), 1);
+        assert_eq!(conversion_weight_mib(640, 640), 5);
+        assert_eq!(conversion_weight_mib(4096, 4096), MAX_CONCURRENT_WEIGHT_MIB);
+
+        let mut src = RgbaImage::new(4, 4);
+        for pixel in src.pixels_mut() {
+            *pixel = Rgba([200, 0, 0, 128]);
+        }
+        let xt = build_axis_taps(4, 2);
+        let yt = build_axis_taps(4, 2);
+        let mut out = vec![0u8; 2 * 2 * 3];
+        composite_and_resize_white_rgb(&src, &xt, &yt, &mut out);
+        // Half-opaque red over white -> ~[228, 127, 127]
+        assert!((i32::from(out[0]) - 228).abs() <= 2, "got {:?}", &out[..3]);
+        assert!((i32::from(out[1]) - 127).abs() <= 2, "got {:?}", &out[..3]);
+        assert!((i32::from(out[2]) - 127).abs() <= 2, "got {:?}", &out[..3]);
     }
 }
