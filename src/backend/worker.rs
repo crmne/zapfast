@@ -1654,22 +1654,18 @@ fn network_enterprise_ca_trust(
     locale: crate::i18n::Locale,
     warning_shown: &AtomicBool,
     report_warning: impl FnOnce(Event),
-) -> (crate::enterprise_ca::EnterpriseCaTrust, u64) {
-    match crate::enterprise_ca::EnterpriseCaTrust::load_snapshot(path) {
-        Ok(snapshot) => snapshot,
-        Err(_) => {
-            if !warning_shown.swap(true, Ordering::Relaxed) {
-                report_warning(Event::Error(
-                    crate::i18n::gettext(
-                        locale,
-                        "Could not load enterprise-ca.json. ZapFast is using default certificates. Restore a valid copy or move the file, then restart ZapFast.",
-                    )
-                    .into_owned(),
-                ));
-            }
-            (Default::default(), crate::enterprise_ca::trust_revision())
-        }
+) -> crate::enterprise_ca::NetworkTrust {
+    let snapshot = crate::enterprise_ca::NetworkTrust::load(path);
+    if !snapshot.valid && !warning_shown.swap(true, Ordering::Relaxed) {
+        report_warning(Event::Error(
+            crate::i18n::gettext(
+                locale,
+                "Could not load enterprise-ca.json. ZapFast is using default certificates. Restore a valid copy or move the file, then restart ZapFast.",
+            )
+            .into_owned(),
+        ));
     }
+    snapshot
 }
 
 fn network_updater(
@@ -1678,12 +1674,12 @@ fn network_updater(
     events: &std::sync::mpsc::Sender<Event>,
     waker: &Waker,
 ) -> anyhow::Result<crate::updates::Updater> {
-    let (trust, _) =
+    let snapshot =
         network_enterprise_ca_trust(path, locale, &ENTERPRISE_CA_WARNING_SHOWN, |event| {
             let _ = events.send(event);
             waker.wake();
         });
-    crate::updates::updater(Some(&trust))
+    crate::updates::updater_with_trust(snapshot)
 }
 
 impl Worker {
@@ -3995,12 +3991,14 @@ impl Worker {
             }
         };
 
-        let (enterprise_ca_trust, trust_revision) = network_enterprise_ca_trust(
+        let snapshot = network_enterprise_ca_trust(
             &self.enterprise_ca_file,
             self.locale,
             &ENTERPRISE_CA_WARNING_SHOWN,
             |event| self.emit(event),
         );
+        let trust_revision = snapshot.revision;
+        let enterprise_ca_trust = snapshot.trust;
         self.ca_trust = enterprise_ca_trust.clone();
 
         if !enterprise_ca_trust.approved_roots.is_empty() {
@@ -9043,29 +9041,19 @@ impl Worker {
                 let packs = self.packs_dir();
                 let enterprise_ca_file = self.enterprise_ca_file.clone();
                 let enterprise_ca_file_for_probe = enterprise_ca_file.clone();
-                let trust_revision = crate::enterprise_ca::trust_revision();
 
                 tokio::spawn(async move {
                     let import_url = url.clone();
 
                     use super::sticker_import::SignalImportError;
                     let (result, probe_trust) = tokio::task::spawn_blocking(move || {
-                        let trust = match crate::enterprise_ca::EnterpriseCaTrust::load(
-                            &enterprise_ca_file,
-                        ) {
-                            Ok(trust) => trust,
-                            Err(error) => {
-                                return (Err(SignalImportError::Other(error.to_string())), None);
-                            }
-                        };
-                        let result = super::sticker_import::import_signal_pack(
-                            &import_url,
-                            &packs,
-                            Some(&trust),
-                        );
+                        let trust = crate::enterprise_ca::NetworkTrust::load(&enterprise_ca_file);
+                        let result =
+                            super::sticker_import::import_signal_pack(&import_url, &packs, &trust);
                         // Probe with the same roots that failed, even if another account just approved one.
-                        let probe =
-                            matches!(&result, Err(SignalImportError::Request(_))).then_some(trust);
+                        let probe = (trust.valid
+                            && matches!(&result, Err(SignalImportError::Request(_))))
+                        .then_some(trust);
                         (result, probe)
                     })
                     .await
@@ -9081,10 +9069,12 @@ impl Worker {
                     if let Some(trust) = probe_trust
                         && let Ok(Some((root, certificate))) =
                             super::sticker_import::signal_enterprise_ca_candidate(&trust).await
-                        && !trust.is_approved(&root)
-                        && let Ok(current) = crate::enterprise_ca::EnterpriseCaTrust::load(
-                            &enterprise_ca_file_for_probe,
-                        )
+                        && !trust.trust.is_approved(&root)
+                        && let Ok((current, trust_revision)) =
+                            crate::enterprise_ca::EnterpriseCaTrust::load_snapshot(
+                                &enterprise_ca_file_for_probe,
+                            )
+                        && trust_revision == trust.revision
                     {
                         if !current.is_approved(&root) {
                             let _ = events.send(Event::EnterpriseCaApprovalRequired {
@@ -9100,10 +9090,8 @@ impl Worker {
                             waker.wake();
                             return;
                         }
-                        if trust_revision == crate::enterprise_ca::trust_revision() {
-                            let _ = commands.send(Command::ImportStickerUrl { url, import_id });
-                            return;
-                        }
+                        let _ = commands.send(Command::ImportStickerUrl { url, import_id });
+                        return;
                     }
 
                     let result = result.map_err(|error| error.to_string());
@@ -9933,14 +9921,14 @@ impl Worker {
                 tokio::task::spawn_blocking(move || {
                     let _ = std::fs::create_dir_all(&dir);
 
-                    let approved_http = giphy_http_client(&enterprise_ca_file).ok().flatten();
-
                     let path = gif_path(&dir, &id, &extension);
 
                     let path = if path.exists() {
                         Some(path)
                     } else {
-                        fetch_gif(&url, &path, approved_http.as_ref())
+                        giphy_http_client(&enterprise_ca_file)
+                            .ok()
+                            .and_then(|http| fetch_gif(&url, &path, http.as_ref()))
                     };
 
                     let _ = commands.send(Command::GifAnimated { id, path });
@@ -10048,7 +10036,7 @@ impl Worker {
                 let waker = self.waker.clone();
 
                 tokio::task::spawn_blocking(move || {
-                    let result = crate::updates::updater(None)
+                    let result = crate::updates::updater()
                         .map_err(|error| format!("{error:#}"))
                         .and_then(|updater| {
                             updater.installation().map_err(|reason| reason.to_string())
@@ -10087,7 +10075,7 @@ impl Worker {
                 let waker = self.waker.clone();
 
                 tokio::task::spawn_blocking(move || {
-                    let result = crate::updates::updater(None)
+                    let result = crate::updates::updater()
                         .and_then(|updater| updater.handoff(*prepared, arguments))
                         .map_err(|error| format!("{error:#}"));
                     let _ = events.send(Event::UpdateInstalling(result));
@@ -11476,14 +11464,13 @@ impl Worker {
 
         self.preview_fetch = Some(tokio::spawn(async move {
             let trust = tokio::task::spawn_blocking(move || {
-                crate::enterprise_ca::EnterpriseCaTrust::load(&enterprise_ca_file)
+                crate::enterprise_ca::NetworkTrust::load(&enterprise_ca_file)
             })
             .await
-            .ok()
-            .and_then(Result::ok);
+            .ok();
 
             let preview = match trust {
-                Some(trust) => link_preview::fetch(url.clone(), Some(trust)).await,
+                Some(trust) => link_preview::fetch(url.clone(), trust).await,
                 None => None,
             };
 
@@ -15548,11 +15535,9 @@ async fn download_avatar(
 ) -> Result<PathBuf, String> {
     let bytes = tokio::task::spawn_blocking(move || {
         // Account startup reports invalid settings. Pictures can still use standard TLS.
-        let (trust, revision) =
-            crate::enterprise_ca::EnterpriseCaTrust::load_snapshot(&enterprise_ca_file)
-                .unwrap_or_default();
+        let snapshot = crate::enterprise_ca::NetworkTrust::load(&enterprise_ca_file);
 
-        if trust.approved_roots.is_empty() {
+        if snapshot.trust.approved_roots.is_empty() {
             return crate::proxy::agent()
                 .get(&url)
                 .call()
@@ -15561,13 +15546,13 @@ async fn download_avatar(
         }
 
         let client = crate::enterprise_ca::approved_reqwest_client(
-            &trust,
-            reqwest::redirect::Policy::default(),
+            &snapshot.trust,
+            snapshot.redirect_policy(),
         )
         .map_err(|error| error.to_string())?;
 
         let request = client.get(&url);
-        crate::enterprise_ca::ensure_trust_revision(revision).map_err(|error| error.to_string())?;
+        snapshot.check().map_err(|error| error.to_string())?;
         let response = request
             .send()
             .and_then(reqwest::blocking::Response::error_for_status)
@@ -16086,21 +16071,38 @@ fn percent_encode(text: &str) -> String {
 /// A search result with its still and animated renditions.
 type GifResult = (Gif, Option<String>, Option<(String, &'static str)>);
 
-fn giphy_http_client(
-    enterprise_ca_file: &Path,
-) -> Result<Option<reqwest::blocking::Client>, String> {
+struct ApprovedGiphyHttp {
+    client: reqwest::blocking::Client,
+    snapshot: crate::enterprise_ca::NetworkTrust,
+}
+
+impl ApprovedGiphyHttp {
+    fn get(
+        &self,
+        url: &str,
+        timeout: Option<Duration>,
+    ) -> anyhow::Result<reqwest::blocking::Response> {
+        let mut request = self.client.get(url);
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
+        self.snapshot.check()?;
+        request.send().map_err(|error| error.without_url().into())
+    }
+}
+
+fn giphy_http_client(enterprise_ca_file: &Path) -> Result<Option<ApprovedGiphyHttp>, String> {
     use anyhow::Context;
 
-    let trust = crate::enterprise_ca::EnterpriseCaTrust::load(enterprise_ca_file)
-        .map_err(|error| error.to_string())?;
+    let snapshot = crate::enterprise_ca::NetworkTrust::load(enterprise_ca_file);
 
-    if trust.approved_roots.is_empty() {
+    if snapshot.trust.approved_roots.is_empty() {
         return Ok(None);
     }
 
     let builder = crate::enterprise_ca::approved_reqwest_client_builder(
-        &trust,
-        reqwest::redirect::Policy::default(),
+        &snapshot.trust,
+        reqwest::redirect::Policy::none(),
     )
     .map_err(|error| error.to_string())?;
     // Searches and thumbnails set their own timeout. Sending the MP4 has none.
@@ -16108,9 +16110,10 @@ fn giphy_http_client(
         .timeout(None)
         .build()
         .context("could not build approved enterprise HTTP client")
-        .map(Some)
+        .map(|client| Some(ApprovedGiphyHttp { client, snapshot }))
         .map_err(|error| error.to_string())
 }
+
 /// Searches GIPHY and downloads result stills. Animated previews are fetched
 /// when their tiles first show. Empty queries list trending GIFs.
 fn search_gifs(
@@ -16157,10 +16160,7 @@ fn search_gifs(
 
     let body = if let Some(client) = approved_http.as_ref() {
         let response = client
-            .get(&url)
-            .timeout(GIF_TIMEOUT)
-            .send()
-            .map_err(reqwest::Error::without_url)
+            .get(&url, Some(GIF_TIMEOUT))
             .map_err(|error| failed(error.to_string()))?;
 
         let code = response.status().as_u16();
@@ -16181,14 +16181,16 @@ fn search_gifs(
         match crate::proxy::agent()
             .get(&url)
             .config()
+            .max_redirects(0)
             .timeout_global(Some(GIF_TIMEOUT))
             .build()
             .call()
         {
-            Ok(mut response) => response
+            Ok(mut response) if response.status().is_success() => response
                 .body_mut()
                 .read_to_string()
                 .map_err(|error| failed(error.to_string()))?,
+            Ok(response) => return Err(failed(format!("HTTP {}", response.status().as_u16()))),
             Err(ureq::Error::StatusCode(code @ (401 | 403))) => {
                 return Err(rejected(code));
             }
@@ -16282,13 +16284,13 @@ fn search_gifs(
             }
             let still = still.take();
             let still_slot = &mut gif.still;
-            let approved_http = approved_http.clone();
+            let approved_http = approved_http.as_ref();
 
             scope.spawn(move || {
                 if let Some(url) = still
                     && let Some(path) = still_path
                 {
-                    *still_slot = fetch_gif(&url, &path, approved_http.as_ref());
+                    *still_slot = fetch_gif(&url, &path, approved_http);
                 }
             });
         }
@@ -16322,38 +16324,64 @@ fn gif_rendition(images: &serde_json::Value) -> Option<(String, &'static str)> {
 }
 
 /// Downloads one GIF thumbnail, returning its path once written.
-fn fetch_gif(
-    url: &str,
-    path: &Path,
-    approved_http: Option<&reqwest::blocking::Client>,
-) -> Option<PathBuf> {
+fn fetch_gif(url: &str, path: &Path, approved_http: Option<&ApprovedGiphyHttp>) -> Option<PathBuf> {
     let bytes = download_gif(url, approved_http, Some(GIF_TIMEOUT)).ok()?;
     store_gif(path, &bytes)
 }
 
+/// The URL passed to either HTTP client is the one checked against the media hosts.
+fn giphy_media_url(value: &str) -> Option<reqwest::Url> {
+    let (_, rest) = value.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains(['@', '\\']) {
+        return None;
+    }
+    let url = reqwest::Url::parse(value).ok()?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return None;
+    }
+    let host = url.host_str()?;
+    let numbered_media_host = host
+        .strip_prefix("media")
+        .and_then(|name| name.strip_suffix(".giphy.com"))
+        .is_some_and(|number| {
+            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+        });
+    (matches!(host, "media.giphy.com" | "i.giphy.com") || numbered_media_host).then_some(url)
+}
+
 fn download_gif(
     url: &str,
-    approved_http: Option<&reqwest::blocking::Client>,
+    approved_http: Option<&ApprovedGiphyHttp>,
     timeout: Option<Duration>,
 ) -> anyhow::Result<Vec<u8>> {
+    let url = giphy_media_url(url).ok_or_else(|| anyhow::anyhow!("Invalid GIPHY media URL"))?;
     if let Some(client) = approved_http {
-        let mut request = client.get(url);
-        if let Some(timeout) = timeout {
-            request = request.timeout(timeout);
-        }
-        let response = request
-            .send()
-            .and_then(reqwest::blocking::Response::error_for_status)
-            .map_err(reqwest::Error::without_url)?;
+        let response = client.get(url.as_str(), timeout)?;
+        anyhow::ensure!(
+            response.status().is_success(),
+            "HTTP {}",
+            response.status().as_u16()
+        );
         return crate::enterprise_ca::read_small_http_body(response);
     }
 
     let mut response = crate::proxy::agent()
-        .get(url)
+        .get(url.as_str())
         .config()
+        .max_redirects(0)
         .timeout_global(timeout)
         .build()
         .call()?;
+    anyhow::ensure!(
+        response.status().is_success(),
+        "HTTP {}",
+        response.status().as_u16()
+    );
     Ok(response.body_mut().read_to_vec()?)
 }
 
@@ -17378,6 +17406,53 @@ mod tests {
             "fixed_width_small": {"webp": null, "mp4": "small.mp4"}
         });
         assert_eq!(gif_rendition(&mp4), Some(("small.mp4".into(), "mp4")));
+    }
+
+    #[test]
+    fn giphy_media_urls_require_https_and_a_media_host() {
+        for url in [
+            "https://media.giphy.com/giphy.gif",
+            "https://media0.giphy.com/giphy.mp4",
+            "https://media4.giphy.com/giphy.webp",
+            "https://i.giphy.com/giphy.gif",
+        ] {
+            assert!(giphy_media_url(url).is_some(), "{url}");
+        }
+        assert_eq!(
+            giphy_media_url("https://MEDIA1.GIPHY.COM:443/giphy.mp4")
+                .unwrap()
+                .as_str(),
+            "https://media1.giphy.com/giphy.mp4"
+        );
+
+        for url in [
+            "http://media.giphy.com/giphy.gif",
+            "https://media.giphy.com:8443/giphy.gif",
+            "https://user:password@media.giphy.com/giphy.gif",
+            "https://@media.giphy.com/giphy.gif",
+            "https://media.giphy.com@evil.invalid/giphy.gif",
+            "https://media.giphy.com.evil.invalid/giphy.gif",
+            "https://evilmedia.giphy.com/giphy.gif",
+            "https://media-test.giphy.com/giphy.gif",
+            "https://api.giphy.com/giphy.gif",
+            "https://127.0.0.1/giphy.gif",
+            "https://[::1]/giphy.gif",
+            "//media.giphy.com/giphy.gif",
+        ] {
+            assert!(giphy_media_url(url).is_none(), "{url}");
+        }
+    }
+
+    #[test]
+    fn gif_downloads_reject_an_unapproved_host_before_requesting_it() {
+        let url = "https://evil.invalid/giphy.mp4";
+        let error = download_gif(url, None, None).unwrap_err();
+        assert_eq!(error.to_string(), "Invalid GIPHY media URL");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("thumb.webp");
+        assert_eq!(fetch_gif(url, &path, None), None);
+        assert!(!path.exists());
     }
 
     /// A GIF thumbnail reaches its cache path only once it is fully written.
@@ -27027,31 +27102,32 @@ mod receipt_tests {
             ..Default::default()
         };
 
-        let (missing, _) =
+        let missing =
             network_enterprise_ca_trust(&path, Locale::English, &warning_shown, |event| {
                 warnings.push(event);
             });
-        assert!(missing.approved_roots.is_empty());
+        assert!(missing.valid && missing.trust.approved_roots.is_empty());
         assert!(warnings.is_empty());
 
         for contents in [b"{invalid".to_vec(), malformed_cert.contents().unwrap()] {
             std::fs::write(&path, &contents).unwrap();
             assert!(EnterpriseCaTrust::load(&path).is_err());
-            let (trust, _) =
+            let snapshot =
                 network_enterprise_ca_trust(&path, Locale::English, &warning_shown, |event| {
                     warnings.push(event);
                 });
-            assert!(trust.approved_roots.is_empty());
+            assert!(!snapshot.valid && snapshot.trust.approved_roots.is_empty());
+            assert!(snapshot.check().is_ok());
             assert_eq!(std::fs::read(&path).unwrap(), contents);
         }
 
         let unreadable = directory.path().join("unreadable.json");
         std::fs::create_dir(&unreadable).unwrap();
-        let (trust, _) =
+        let snapshot =
             network_enterprise_ca_trust(&unreadable, Locale::English, &warning_shown, |event| {
                 warnings.push(event);
             });
-        assert!(trust.approved_roots.is_empty());
+        assert!(!snapshot.valid && snapshot.trust.approved_roots.is_empty());
         assert!(unreadable.is_dir());
 
         let [Event::Error(message)] = warnings.as_slice() else {
@@ -27071,7 +27147,7 @@ mod receipt_tests {
         assert!(crate::enterprise_ca::EnterpriseCaTrust::load(&worker.enterprise_ca_file).is_err());
 
         let expected = tokio::task::spawn_blocking(|| {
-            crate::updates::updater(None)
+            crate::updates::updater()
                 .map_err(|error| format!("{error:#}"))
                 .and_then(|updater| updater.installation().map_err(|reason| reason.to_string()))
         })

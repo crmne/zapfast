@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use rustls::pki_types::{CertificateDer, pem::PemObject};
 
+use crate::enterprise_ca::{EnterpriseCaTrust, NetworkTrust};
+
 /// The most one archive entry may hold once inflated. WhatsApp's own
 /// stickers stay under 500 KB; a .wastickers picture may still be a PNG to
 /// convert.
@@ -248,25 +250,21 @@ impl From<String> for SignalImportError {
     }
 }
 
-fn signal_roots(
-    trust: Option<&crate::enterprise_ca::EnterpriseCaTrust>,
-) -> anyhow::Result<Vec<CertificateDer<'static>>> {
+fn signal_roots(trust: &EnterpriseCaTrust) -> anyhow::Result<Vec<CertificateDer<'static>>> {
     let mut roots = vec![
         CertificateDer::from_pem_slice(SIGNAL_CA.as_bytes())
             .context("Could not read the Signal certificate")?,
     ];
-    if let Some(trust) = trust {
-        for root in trust.native_roots()? {
-            if crate::enterprise_ca::is_non_webpki_root(&root.der)? {
-                roots.push(CertificateDer::from(root.der));
-            }
+    for root in trust.native_roots()? {
+        if crate::enterprise_ca::is_non_webpki_root(&root.der)? {
+            roots.push(CertificateDer::from(root.der));
         }
     }
     Ok(roots)
 }
 
 pub(super) async fn signal_enterprise_ca_candidate(
-    trust: &crate::enterprise_ca::EnterpriseCaTrust,
+    trust: &NetworkTrust,
 ) -> anyhow::Result<
     Option<(
         crate::enterprise_ca::NativeRoot,
@@ -275,13 +273,13 @@ pub(super) async fn signal_enterprise_ca_candidate(
 > {
     const HOST: &str = "cdn.signal.org";
 
-    let Some(chain) = crate::enterprise_ca::probe_server_chain_with_roots(
-        HOST,
-        443,
-        signal_roots(Some(trust))?,
-        false,
-    )
-    .await?
+    if !trust.valid {
+        return Ok(None);
+    }
+    let roots = signal_roots(&trust.trust)?;
+    crate::enterprise_ca::ensure_trust_revision(trust.revision)?;
+    let Some(chain) =
+        crate::enterprise_ca::probe_server_chain_with_roots(HOST, 443, roots, false).await?
     else {
         return Ok(None);
     };
@@ -297,10 +295,8 @@ pub(super) async fn signal_enterprise_ca_candidate(
 }
 
 /// HTTP client that trusts Signal's sticker CDN authority and approved private roots.
-fn signal_client(
-    trust: Option<&crate::enterprise_ca::EnterpriseCaTrust>,
-) -> Result<reqwest::blocking::Client, String> {
-    let certificates = signal_roots(trust)
+fn signal_client(trust: &NetworkTrust) -> Result<reqwest::blocking::Client, String> {
+    let certificates = signal_roots(&trust.trust)
         .map_err(|error| error.to_string())?
         .iter()
         .map(|root| reqwest::Certificate::from_der(root.as_ref()))
@@ -310,6 +306,7 @@ fn signal_client(
     crate::proxy::https_ready();
     let builder = reqwest::blocking::Client::builder()
         .tls_certs_only(certificates)
+        .redirect(trust.redirect_policy())
         .connect_timeout(std::time::Duration::from_secs(10))
         .proxy(crate::proxy::approved_reqwest_proxy());
 
@@ -320,10 +317,12 @@ fn signal_client(
 
 fn fetch_reqwest(
     client: &reqwest::blocking::Client,
+    trust: &NetworkTrust,
     url: &str,
 ) -> Result<Vec<u8>, SignalImportError> {
-    let response = client
-        .get(url)
+    let request = client.get(url);
+    trust.check().map_err(|error| error.to_string())?;
+    let response = request
         .send()
         .map_err(|error| SignalImportError::Request(format!("signal.art request failed: {error}")))?
         .error_for_status()
@@ -338,13 +337,14 @@ fn fetch_reqwest(
 pub(super) fn import_signal_pack(
     url: &str,
     packs: &Path,
-    trust: Option<&crate::enterprise_ca::EnterpriseCaTrust>,
+    trust: &NetworkTrust,
 ) -> Result<String, SignalImportError> {
     let (id, key) = parse_signal_url(url)?;
     let client = signal_client(trust)?;
     let manifest = decrypt_blob(
         &fetch_reqwest(
             &client,
+            trust,
             &format!("https://cdn.signal.org/stickers/{id}/manifest.proto"),
         )?,
         &key,
@@ -368,6 +368,7 @@ pub(super) fn import_signal_pack(
                 for (sticker, slot) in chunk.iter().zip(out) {
                     if let Ok(payload) = fetch_reqwest(
                         client,
+                        trust,
                         &format!("https://cdn.signal.org/stickers/{id}/full/{sticker}"),
                     ) && let Ok(bytes) = decrypt_blob(&payload, key)
                     {
@@ -377,6 +378,7 @@ pub(super) fn import_signal_pack(
             });
         }
     });
+    trust.check().map_err(|error| error.to_string())?;
     // Keep each sticker's emoji in the file, where search and WhatsApp read it.
     let files: Vec<Vec<u8>> = blobs
         .into_iter()
@@ -702,7 +704,7 @@ mod tests {
 
     #[test]
     fn signal_roots_keep_the_pin_and_approved_private_ca() {
-        use crate::enterprise_ca::{EnterpriseCaTrust, NativeRoot};
+        use crate::enterprise_ca::NativeRoot;
         use sha2::{Digest, Sha256};
 
         let private_ca = CertificateDer::from_pem_slice(include_bytes!(
@@ -711,12 +713,57 @@ mod tests {
         .unwrap();
         let mut trust = EnterpriseCaTrust::default();
         let pin = CertificateDer::from_pem_slice(SIGNAL_CA.as_bytes()).unwrap();
-        assert_eq!(signal_roots(Some(&trust)).unwrap(), vec![pin.clone()]);
+        assert_eq!(signal_roots(&trust).unwrap(), vec![pin.clone()]);
         assert!(trust.approve(&NativeRoot {
             der: private_ca.as_ref().to_vec(),
             sha256: Sha256::digest(private_ca.as_ref()).into(),
         }));
-        assert_eq!(signal_roots(Some(&trust)).unwrap(), vec![pin, private_ca]);
+        assert_eq!(signal_roots(&trust).unwrap(), vec![pin, private_ca]);
+    }
+
+    #[test]
+    fn signal_fetch_rejects_revoked_roots_from_the_import_snapshot() {
+        use crate::enterprise_ca::{
+            NativeRoot, REVISION_TEST_LOCK, approve_and_save, remove_and_save,
+        };
+        use sha2::{Digest, Sha256};
+
+        let _test = REVISION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("enterprise-ca.json");
+        let ca = CertificateDer::from_pem_slice(include_bytes!(
+            "../../tests/fixtures/enterprise-ca/ca.pem"
+        ))
+        .unwrap();
+        let root = NativeRoot {
+            der: ca.as_ref().to_vec(),
+            sha256: Sha256::digest(ca.as_ref()).into(),
+        };
+        assert!(approve_and_save(&path, &root).unwrap());
+        let trust = NetworkTrust::load(&path);
+        let client = signal_client(&trust).unwrap();
+        assert!(remove_and_save(&path, &root.fingerprint()).unwrap().changed);
+
+        let error = fetch_reqwest(&client, &trust, "ftp://example.invalid/").unwrap_err();
+        assert!(
+            matches!(error, SignalImportError::Other(message) if message == "Enterprise CA trust settings changed")
+        );
+    }
+
+    #[test]
+    fn invalid_enterprise_ca_file_keeps_signal_pin() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("enterprise-ca.json");
+        std::fs::write(&path, b"broken").unwrap();
+
+        let trust = NetworkTrust::load(&path);
+        assert!(!trust.valid);
+        assert!(trust.check().is_ok());
+        let pin = CertificateDer::from_pem_slice(SIGNAL_CA.as_bytes()).unwrap();
+        assert_eq!(signal_roots(&trust.trust).unwrap(), vec![pin]);
+        assert_eq!(std::fs::read(path).unwrap(), b"broken");
     }
 
     #[test]
@@ -987,7 +1034,7 @@ mod tests {
             "https://signal.art/addstickers/#pack_id=9acc9e8aba563d26a4994e69263e3b25&pack_key=5a6dff3948c28efb9b7aaf93ecc375c69fc316e78077ed26867a14d10a0f6a12"
                 .to_owned()
         });
-        let title = import_signal_pack(&url, &root, None).expect("imports");
+        let title = import_signal_pack(&url, &root, &NetworkTrust::default()).expect("imports");
         let mut files = 0;
         let mut moving = 0;
         for entry in std::fs::read_dir(root.join(&title))

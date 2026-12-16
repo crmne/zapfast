@@ -432,6 +432,47 @@ pub(crate) fn ensure_trust_revision(revision: u64) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Read-only network operations can use their normal trust when exceptions
+/// cannot be loaded. Approval and removal must still read the file strictly.
+#[derive(Clone, Default)]
+pub(crate) struct NetworkTrust {
+    pub trust: EnterpriseCaTrust,
+    pub revision: u64,
+    pub valid: bool,
+}
+
+impl NetworkTrust {
+    pub fn load(path: &Path) -> Self {
+        match EnterpriseCaTrust::load_snapshot(path) {
+            Ok((trust, revision)) => Self {
+                trust,
+                revision,
+                valid: true,
+            },
+            Err(_) => Self {
+                revision: trust_revision(),
+                ..Self::default()
+            },
+        }
+    }
+
+    /// Admit each new request separately, even within a long-running operation.
+    pub fn check(&self) -> std::io::Result<()> {
+        if self.trust.approved_roots.is_empty() {
+            return Ok(());
+        }
+        ensure_trust_revision(self.revision)
+    }
+
+    pub fn redirect_policy(&self) -> reqwest::redirect::Policy {
+        let snapshot = self.clone();
+        reqwest::redirect::Policy::custom(move |attempt| match snapshot.check() {
+            Ok(()) => reqwest::redirect::Policy::default().redirect(attempt),
+            Err(error) => attempt.error(error),
+        })
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct TrustChange {
     pub changed: bool,
@@ -1015,20 +1056,26 @@ mod approval_tests {
             der: ca.as_ref().to_vec(),
         };
         approve_and_save(&path, &root).unwrap();
-        let (trust, revision) = EnterpriseCaTrust::load_snapshot(&path).unwrap();
+        let snapshot = NetworkTrust::load(&path);
+        assert!(snapshot.valid);
+        assert!(snapshot.check().is_ok());
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
         let client = runtime
-            .block_on(ApprovedReqwestHttpClient::new(&trust, revision))
+            .block_on(ApprovedReqwestHttpClient::new(
+                &snapshot.trust,
+                snapshot.revision,
+            ))
             .unwrap();
 
         assert!(remove_and_save(&path, &root.fingerprint()).unwrap().changed);
         assert!(approve_and_save(&path, &root).unwrap());
         let (reapproved_trust, reapproved_revision) =
             EnterpriseCaTrust::load_snapshot(&path).unwrap();
-        assert_eq!(reapproved_trust, trust);
-        assert_ne!(reapproved_revision, revision);
+        assert_eq!(reapproved_trust, snapshot.trust);
+        assert_ne!(reapproved_revision, snapshot.revision);
+        assert!(snapshot.check().is_err());
         assert!(ensure_trust_revision(reapproved_revision).is_ok());
 
         let url = "ftp://example.invalid/";

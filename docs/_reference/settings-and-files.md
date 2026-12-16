@@ -295,14 +295,18 @@ Settings opens.
   You can also review or remove authorities on the login screen before pairing.
   When you approve an authority, connected accounts finish any queued forwards
   before reconnecting with the updated trust list. Removing an authority
-  immediately blocks new WhatsApp transfers and reconnects using the old
-  trust list. Accounts reconnect without waiting for queued forwards.
-  Transfers already in progress may finish.
-  If ZapFast can't read or validate `enterprise-ca.json`, WhatsApp and the
-  updater use their usual trusted certificates without any saved exceptions.
+  blocks new requests using the old trust list, including later downloads
+  in a sticker pack, link preview, GIF search or update. Transfers already
+  in progress may finish. Accounts reconnect without waiting for queued
+  forwards. If a download stops, retry it after reconnecting.
+  If ZapFast can't read or validate `enterprise-ca.json`, each service uses
+  its usual trusted certificates without any saved exceptions. Signal
+  sticker imports still require Signal's pinned authority.
   ZapFast leaves the file untouched. If you need those exceptions, restore a
   valid copy of the file and restart ZapFast.
-- **GIPHY API key**: for GIF search, unless the build includes one. Set
+- **GIPHY API key**: for GIF search, unless the build includes one. ZapFast
+  downloads GIFs and thumbnails only over HTTPS from GIPHY media hosts.
+  It does not follow redirects for GIPHY searches or downloads. Set
   `ZAPFAST_GIPHY_KEY` at compile time to include a default key. The earlier
   `FASTSAPP_GIPHY_KEY` remains a fallback for existing builds.
 
