@@ -17,7 +17,8 @@ use std::sync::Arc;
 
 #[cfg(test)]
 use egui::epaint::text::Glyph;
-use egui::epaint::text::{Galley, TextFormat};
+use egui::epaint::text::{Galley, LayoutJob, TextFormat};
+use egui::{Align2, Color32, FontId, Pos2, Rect, WidgetText};
 use icu_properties::{CodePointMapData, props::BidiClass};
 #[cfg(test)]
 use unicode_bidi::BidiInfo;
@@ -58,6 +59,315 @@ pub fn reorder_rtl_runs(galley: &mut Galley) {
     *galley = Arc::unwrap_or_clone(reordered);
 }
 
+/// egui's own text calls, with right-to-left runs put in visual order.
+///
+/// egui lays a line's shaped runs out in the order they come in the text, so
+/// an Arabic or Hebrew phrase drawn through [`egui::Painter::text`] reads its
+/// words backwards, though each word is spelled right. `clippy.toml` forbids
+/// those calls outside this module; these stand in for them. Text without a
+/// right-to-left letter comes back as egui laid it out.
+pub trait PainterExt {
+    /// [`egui::Painter::layout_no_wrap`] in visual order.
+    fn bidi_layout_no_wrap(&self, text: String, font_id: FontId, color: Color32) -> Arc<Galley>;
+    /// [`egui::Painter::layout`] in visual order.
+    fn bidi_layout(
+        &self,
+        text: String,
+        font_id: FontId,
+        color: Color32,
+        wrap_width: f32,
+    ) -> Arc<Galley>;
+    /// [`egui::Painter::layout_job`] in visual order.
+    fn bidi_layout_job(&self, job: LayoutJob) -> Arc<Galley>;
+    /// [`egui::Painter::text`] in visual order.
+    fn bidi_text(
+        &self,
+        pos: Pos2,
+        anchor: Align2,
+        text: impl ToString,
+        font_id: FontId,
+        color: Color32,
+    ) -> Rect;
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the reordering wrappers the rule points to"
+)]
+impl PainterExt for egui::Painter {
+    fn bidi_layout_no_wrap(&self, text: String, font_id: FontId, color: Color32) -> Arc<Galley> {
+        fastframe_ui::bidi::reorder(self.layout_no_wrap(text, font_id, color))
+    }
+
+    fn bidi_layout(
+        &self,
+        text: String,
+        font_id: FontId,
+        color: Color32,
+        wrap_width: f32,
+    ) -> Arc<Galley> {
+        fastframe_ui::bidi::reorder(self.layout(text, font_id, color, wrap_width))
+    }
+
+    fn bidi_layout_job(&self, job: LayoutJob) -> Arc<Galley> {
+        fastframe_ui::bidi::reorder(self.layout_job(job))
+    }
+
+    fn bidi_text(
+        &self,
+        pos: Pos2,
+        anchor: Align2,
+        text: impl ToString,
+        font_id: FontId,
+        color: Color32,
+    ) -> Rect {
+        // What egui's `Painter::text` does, with the galley reordered.
+        let galley = self.bidi_layout_no_wrap(text.to_string(), font_id, color);
+        let rect = anchor.anchor_size(pos, galley.size());
+        self.galley(rect.min, galley, color);
+        rect
+    }
+}
+
+/// `text` for a widget that takes atoms, such as a button, checkbox or combo
+/// box, put in visual order when it holds a right-to-left letter.
+///
+/// egui lays a text atom out once it knows the width left for it, and
+/// truncates or wraps it there. This atom does the same and then reorders the
+/// galley, so the widget still truncates or wraps the text as it would any
+/// other.
+pub fn atom(text: impl Into<WidgetText>) -> egui::Atom<'static> {
+    let text = text.into();
+    if !fastframe_ui::bidi::REORDERS || !fastframe_ui::bidi::has_rtl(text.text()) {
+        return text.into();
+    }
+    reordered_atom(text, None)
+}
+
+/// An atom that lays `text` out in `font`, or the widget's font, at the size
+/// the widget gives it, then puts it in visual order. Like the text atom egui
+/// picks to shrink, it takes the room the widget's other atoms leave.
+fn reordered_atom(text: WidgetText, font: Option<egui::FontSelection>) -> egui::Atom<'static> {
+    use egui::AtomExt as _;
+    egui::Atom::from(egui::AtomKind::closure(move |ui, args| {
+        let font = font.unwrap_or(args.fallback_font);
+        let galley = fastframe_ui::bidi::reorder(text.into_galley(
+            ui,
+            Some(args.wrap_mode),
+            args.available_size.x,
+            font,
+        ));
+        egui::IntoSizedResult {
+            intrinsic_size: galley.intrinsic_size(),
+            sized: egui::SizedAtomKind::Text(galley),
+        }
+    }))
+    .atom_shrink(true)
+    .atom_grow(true)
+}
+
+/// `text` for an [`egui::Label`] in `wrap` mode at the width left in `ui`, in
+/// visual order when it holds a right-to-left letter.
+///
+/// A label handed a galley places it as it is, so this sets the alignment and
+/// justification egui's label would take from `ui`'s layout: a centred column
+/// keeps a wrapped label's rows centred.
+fn label_text(ui: &egui::Ui, text: WidgetText, wrap: egui::TextWrapMode) -> WidgetText {
+    if !fastframe_ui::bidi::REORDERS || !fastframe_ui::bidi::has_rtl(text.text()) {
+        return text;
+    }
+    let mut job = Arc::unwrap_or_clone(text.into_layout_job(
+        ui.style(),
+        egui::FontSelection::Default,
+        ui.text_valign(),
+    ));
+    let width = ui.available_width();
+    match wrap {
+        egui::TextWrapMode::Extend => job.wrap.max_width = f32::INFINITY,
+        egui::TextWrapMode::Wrap => job.wrap.max_width = width,
+        egui::TextWrapMode::Truncate => {
+            job.wrap.max_width = width;
+            job.wrap.max_rows = 1;
+            job.wrap.break_anywhere = true;
+        }
+    }
+    job.halign = ui.layout().horizontal_placement();
+    job.justify = ui.layout().horizontal_justify();
+    WidgetText::Galley(fastframe_ui::bidi::reorder(
+        ui.fonts_mut(|fonts| fonts.layout_job(job)),
+    ))
+}
+
+/// [`egui::Ui::label`] in visual order.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the reordering wrapper the rule points to"
+)]
+pub fn label(ui: &mut egui::Ui, text: impl Into<WidgetText>) -> egui::Response {
+    let wrap = ui.wrap_mode();
+    let text = label_text(ui, text.into(), wrap);
+    ui.label(text)
+}
+
+/// An [`egui::Label`] of `text` laid out in `wrap` mode at the width left in
+/// `ui`, in visual order when it holds a right-to-left letter.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the reordering wrapper the rule points to"
+)]
+pub fn label_widget(
+    ui: &egui::Ui,
+    text: impl Into<WidgetText>,
+    wrap: egui::TextWrapMode,
+) -> egui::Label {
+    egui::Label::new(label_text(ui, text.into(), wrap)).wrap_mode(wrap)
+}
+
+/// A text field's hint, in visual order when it holds a right-to-left letter.
+pub trait TextEditExt {
+    /// [`egui::TextEdit::hint_text`] in `font`, in visual order.
+    ///
+    /// The field lays the hint out at its own width, truncating it on one
+    /// line or wrapping it in a multiline field, and this reorders what it
+    /// laid out. egui colours a hint itself; a hint laid out here keeps the
+    /// colour `text` sets, or else takes the theme's weak text colour.
+    #[must_use]
+    fn bidi_hint_text(
+        self,
+        ui: &egui::Ui,
+        text: impl Into<WidgetText>,
+        font: impl Into<egui::FontSelection>,
+    ) -> Self;
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the reordering wrapper the rule points to"
+)]
+impl TextEditExt for egui::TextEdit<'_> {
+    fn bidi_hint_text(
+        self,
+        ui: &egui::Ui,
+        text: impl Into<WidgetText>,
+        font: impl Into<egui::FontSelection>,
+    ) -> Self {
+        let text = text.into();
+        if !fastframe_ui::bidi::REORDERS || !fastframe_ui::bidi::has_rtl(text.text()) {
+            return self.hint_text(text);
+        }
+        let color = match &text {
+            WidgetText::RichText(rich) => rich.color_override(),
+            _ => None,
+        }
+        .unwrap_or_else(|| ui.visuals().weak_text_color());
+        self.hint_text(reordered_atom(text.color(color), Some(font.into())))
+    }
+}
+
+/// A tooltip's text, in visual order when it holds a right-to-left letter.
+pub trait ResponseExt {
+    /// [`egui::Response::on_hover_text`] in visual order.
+    fn bidi_hover_text(self, text: impl Into<WidgetText>) -> Self;
+    /// [`egui::Response::on_disabled_hover_text`] in visual order.
+    fn bidi_disabled_hover_text(self, text: impl Into<WidgetText>) -> Self;
+    /// Names a button, checkbox or menu item that shows `text` through
+    /// [`atom`] for screen readers. egui names these after their text atoms,
+    /// and the atom that reorders right-to-left text is not one.
+    fn bidi_name(self, text: &str) -> Self;
+    /// Gives a combo box that shows its selected `text` through [`atom`] that
+    /// value for screen readers.
+    fn bidi_selected(self, text: &str) -> Self;
+    /// Gives a text field that shows `text` through
+    /// [`TextEditExt::bidi_hint_text`] that hint for screen readers. egui
+    /// reads a hint from its text atoms before laying the field out.
+    fn bidi_hint(self, text: &str) -> Self;
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the reordering wrappers the rule points to"
+)]
+impl ResponseExt for egui::Response {
+    fn bidi_hover_text(self, text: impl Into<WidgetText>) -> Self {
+        let text = text.into();
+        if !fastframe_ui::bidi::REORDERS || !fastframe_ui::bidi::has_rtl(text.text()) {
+            return self.on_hover_text(text);
+        }
+        describe_for_accessibility(&self, text.text());
+        self.on_hover_ui(|ui| tooltip_label(ui, text))
+    }
+
+    fn bidi_disabled_hover_text(self, text: impl Into<WidgetText>) -> Self {
+        let text = text.into();
+        if !fastframe_ui::bidi::REORDERS || !fastframe_ui::bidi::has_rtl(text.text()) {
+            return self.on_disabled_hover_text(text);
+        }
+        self.on_disabled_hover_ui(|ui| tooltip_label(ui, text))
+    }
+
+    fn bidi_name(self, text: &str) -> Self {
+        set_accessible(&self, text, |node, text| node.set_label(text));
+        self
+    }
+
+    fn bidi_selected(self, text: &str) -> Self {
+        set_accessible(&self, text, |node, text| node.set_value(text));
+        self
+    }
+
+    fn bidi_hint(self, text: &str) -> Self {
+        set_accessible(&self, text, |node, text| node.set_placeholder(text));
+        self
+    }
+}
+
+/// Sets `text` on the widget's accessibility node where [`atom`] or
+/// [`TextEditExt::bidi_hint_text`] kept it from the widget: when it holds a
+/// right-to-left letter. Elsewhere the widget read it from its text atoms.
+fn set_accessible(
+    response: &egui::Response,
+    text: &str,
+    set: impl FnOnce(&mut egui::accesskit::Node, &str),
+) {
+    if !fastframe_ui::bidi::REORDERS
+        || !fastframe_ui::bidi::has_rtl(text)
+        || !response.ctx.has_accesskit_node(response.id)
+    {
+        return;
+    }
+    response
+        .ctx
+        .accesskit_node_builder(response.id, |node| set(node, text));
+}
+
+/// What egui's tooltip shows for hover text, reordered: a label at most the
+/// tooltip width wide. It runs only while the tooltip shows, so a tooltip no
+/// one is looking at is never laid out.
+fn tooltip_label(ui: &mut egui::Ui, text: WidgetText) {
+    // As egui does, so the tooltip's area does not shrink around the text.
+    ui.set_max_width(ui.spacing().tooltip_width);
+    label(ui, text);
+}
+
+/// The tooltip text as the widget's accessible description, and its name when
+/// it has none, as [`egui::Response::on_hover_text`] sets them.
+fn describe_for_accessibility(response: &egui::Response, text: &str) {
+    if !response.ctx.has_accesskit_node(response.id) {
+        return;
+    }
+    response.ctx.accesskit_node_builder(response.id, |node| {
+        if node.description().is_none() {
+            node.set_description(text);
+        }
+        if node.role() != egui::accesskit::Role::Label
+            && node.labelled_by().is_empty()
+            && node.label().is_none_or(str::is_empty)
+        {
+            node.set_label(text);
+        }
+    });
+}
+
 /// Whether `glyph` is the overflow mark egui put in place of cut text, not
 /// one the text itself holds.
 #[cfg(test)]
@@ -83,6 +393,20 @@ pub(crate) fn is_strong_rtl(c: char) -> bool {
         CodePointMapData::<BidiClass>::new().get(c),
         BidiClass::RightToLeft | BidiClass::ArabicLetter
     )
+}
+
+/// Whether the first character with a strong direction in `text` reads
+/// left to right, as in "@Ada, see you": the paragraph direction Unicode
+/// would give it.
+pub(crate) fn starts_left_to_right(text: &str) -> bool {
+    let classes = CodePointMapData::<BidiClass>::new();
+    text.chars()
+        .find_map(|c| match classes.get(c) {
+            BidiClass::LeftToRight => Some(true),
+            BidiClass::RightToLeft | BidiClass::ArabicLetter => Some(false),
+            _ => None,
+        })
+        .unwrap_or(false)
 }
 
 /// Characters with Unicode bidi class R or AL.
@@ -222,6 +546,10 @@ pub(crate) fn assert_right_aligned(galley: &Galley) {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the tests reorder egui's own galleys to check the reordering"
+)]
 mod tests {
     use super::*;
 
@@ -338,6 +666,208 @@ mod tests {
                 .expect("the button draws its label");
             assert_eq!(visual_chars(&galley), drawn_in_order(&galley, text));
         }
+    }
+
+    /// Draws `paint` once and returns the galley of the text shape that
+    /// spells `text`.
+    fn painted_galley(text: &str, paint: impl FnMut(&mut egui::Ui)) -> Arc<Galley> {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(480.0, 160.0))),
+                ..Default::default()
+            },
+            paint,
+        );
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(shape) if shape.galley.job.text == text => {
+                    Some(shape.galley.clone())
+                }
+                _ => None,
+            })
+            .expect("the text is drawn")
+    }
+
+    /// Phrases of several words, which read backwards when egui places the
+    /// words in the order they come in the text.
+    const PHRASES: [&str; 2] = ["غير المقروءة", "הודעות שלא נקראו"];
+
+    /// Text painted straight onto a painter goes through `PainterExt`.
+    #[test]
+    fn painted_phrases_read_right_to_left() {
+        for text in PHRASES {
+            let galley = painted_galley(text, |ui| {
+                ui.painter().bidi_text(
+                    Pos2::new(10.0, 10.0),
+                    Align2::LEFT_TOP,
+                    text,
+                    FontId::proportional(14.0),
+                    Color32::WHITE,
+                );
+            });
+            assert_eq!(visual_chars(&galley), drawn_in_order(&galley, text));
+        }
+    }
+
+    /// Labels, through `label` and `label_widget`, read in order.
+    #[test]
+    fn label_phrases_read_right_to_left() {
+        for text in PHRASES {
+            let galley = painted_galley(text, |ui| {
+                label(ui, text);
+            });
+            assert_eq!(visual_chars(&galley), drawn_in_order(&galley, text));
+            let galley = painted_galley(text, |ui| {
+                ui.add(label_widget(ui, text, egui::TextWrapMode::Truncate));
+            });
+            assert_eq!(visual_chars(&galley), drawn_in_order(&galley, text));
+        }
+    }
+
+    /// An empty field's hint reads in order, in the field's hint colour.
+    #[test]
+    fn a_hint_phrase_reads_right_to_left() {
+        for text in PHRASES {
+            let mut buffer = String::new();
+            let mut weak = Color32::TRANSPARENT;
+            let galley = painted_galley(text, |ui| {
+                weak = ui.visuals().weak_text_color();
+                ui.add(egui::TextEdit::singleline(&mut buffer).bidi_hint_text(
+                    ui,
+                    text,
+                    FontId::proportional(14.0),
+                ));
+            });
+            assert_eq!(visual_chars(&galley), drawn_in_order(&galley, text));
+            assert_eq!(galley.job.sections[0].format.color, weak);
+        }
+    }
+
+    /// A long phrase: several rows' worth in a narrow field.
+    const LONG: &str = "غير المقروءة غير المقروءة غير المقروءة غير المقروءة";
+
+    /// A hint keeps a colour its text sets, and stays inside a narrow field:
+    /// cut to one row in a single-line field, wrapped in a multiline one.
+    #[test]
+    fn a_hint_keeps_its_colour_and_the_field_width() {
+        let red = Color32::from_rgb(200, 30, 30);
+        let mut buffer = String::new();
+        let galley = painted_galley(LONG, |ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut buffer)
+                    .desired_width(80.0)
+                    .bidi_hint_text(
+                        ui,
+                        egui::RichText::new(LONG).color(red),
+                        FontId::proportional(14.0),
+                    ),
+            );
+        });
+        assert_eq!(galley.job.sections[0].format.color, red);
+        assert_eq!(galley.rows.len(), 1);
+        assert!(galley.size().x <= 80.0, "{}", galley.size().x);
+        let mut buffer = String::new();
+        let galley = painted_galley(LONG, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(&mut buffer)
+                    .desired_width(80.0)
+                    .bidi_hint_text(ui, LONG, FontId::proportional(14.0)),
+            );
+        });
+        assert!(galley.rows.len() > 1, "the hint wraps");
+        assert!(galley.size().x <= 80.0, "{}", galley.size().x);
+    }
+
+    /// Text in a widget's atoms reads in order, and the widget still truncates it.
+    #[test]
+    fn a_button_phrase_reads_right_to_left_and_truncates() {
+        for text in PHRASES {
+            let galley = painted_galley(text, |ui| {
+                ui.add(egui::Button::new(atom(text)));
+            });
+            assert_eq!(visual_chars(&galley), drawn_in_order(&galley, text));
+        }
+        let galley = painted_galley(LONG, |ui| {
+            ui.set_max_width(80.0);
+            ui.add(egui::Button::new(atom(LONG)).truncate());
+        });
+        assert_eq!(galley.rows.len(), 1);
+        assert!(galley.size().x <= 80.0, "{}", galley.size().x);
+    }
+
+    /// A label in a centred column keeps its rows centred, as egui's would.
+    #[test]
+    fn a_wrapped_label_in_a_centred_column_stays_centred() {
+        let galley = painted_galley(LONG, |ui| {
+            ui.set_max_width(120.0);
+            ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                ui.add(label_widget(ui, LONG, egui::TextWrapMode::Wrap));
+            });
+        });
+        assert!(galley.rows.len() > 1, "the label wraps");
+        assert_eq!(galley.job.halign, egui::Align::Center);
+    }
+
+    /// A screen reader still gets the text a widget shows reordered: a
+    /// button's name, a combo box's selected value, and a field's hint.
+    #[test]
+    fn reordered_text_still_reaches_a_screen_reader() {
+        use egui::accesskit::Node;
+        for text in PHRASES {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut draft = String::new();
+            let mut ids = Vec::new();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ids.push(ui.button(atom(text)).bidi_name(text).id);
+                let picker = egui::ComboBox::from_id_salt("picker")
+                    .selected_text(atom(text))
+                    .show_ui(ui, |_| {});
+                ids.push(picker.response.bidi_selected(text).id);
+                let field = ui.add(egui::TextEdit::singleline(&mut draft).bidi_hint_text(
+                    ui,
+                    text,
+                    egui::FontSelection::Default,
+                ));
+                ids.push(field.bidi_hint(text).id);
+            });
+            output.textures_delta.clear();
+            let tree = output
+                .platform_output
+                .accesskit_update
+                .expect("the tree of one frame");
+            let node = |id: egui::Id| -> &Node {
+                &tree
+                    .nodes
+                    .iter()
+                    .find(|(node, _)| *node == id.accesskit_id())
+                    .expect("the widget's node")
+                    .1
+            };
+            assert_eq!(node(ids[0]).label(), Some(text));
+            assert_eq!(node(ids[1]).value(), Some(text));
+            assert_eq!(node(ids[2]).placeholder(), Some(text));
+        }
+    }
+
+    /// A tooltip's text reads in order and wraps at the tooltip width.
+    #[test]
+    fn a_tooltip_phrase_reads_right_to_left() {
+        for text in PHRASES {
+            let galley = painted_galley(text, |ui| tooltip_label(ui, text.into()));
+            assert_eq!(galley.text(), text);
+            assert_eq!(visual_chars(&galley), drawn_in_order(&galley, text));
+        }
+        let long = LONG.repeat(4);
+        let galley = painted_galley(&long, |ui| tooltip_label(ui, long.as_str().into()));
+        let width = egui::Style::default().spacing.tooltip_width;
+        assert!(galley.rows.len() > 1, "the tooltip wraps");
+        assert!(galley.size().x <= width, "{}", galley.size().x);
     }
 
     #[test]

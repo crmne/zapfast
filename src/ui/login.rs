@@ -4,6 +4,7 @@ use egui::{Align, CornerRadius, Frame, Layout, Margin, Stroke, Vec2};
 
 use crate::app::App;
 use crate::backend::LinkStatus;
+use crate::bidi::PainterExt as _;
 use crate::model::{Action, Dialog};
 use crate::qr::Qr;
 use crate::theme::{self, Icon};
@@ -120,14 +121,13 @@ fn body(app: &mut App, ui: &mut egui::Ui) {
         LinkStatus::Failed(message) => {
             let key_lost = archive_key_lost(&message);
             theme::icon(ui, Icon::CircleAlert, 28.0, palette.danger);
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(message)
-                        .font(theme::regular(13.5))
-                        .color(palette.danger),
-                )
-                .wrap(),
-            );
+            ui.add(crate::bidi::label_widget(
+                ui,
+                egui::RichText::new(message)
+                    .font(theme::regular(13.5))
+                    .color(palette.danger),
+                egui::TextWrapMode::Wrap,
+            ));
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 if theme::pill_button(
@@ -194,7 +194,7 @@ pub(super) fn busy(ui: &mut egui::Ui, color: egui::Color32, label: &str) {
         let width = 24.0
             + 8.0
             + ui.painter()
-                .layout_no_wrap(label.to_owned(), theme::medium(14.0), color)
+                .bidi_layout_no_wrap(label.to_owned(), theme::medium(14.0), color)
                 .size()
                 .x;
         ui.add_space((ui.available_width() - width).max(0.0) / 2.0);

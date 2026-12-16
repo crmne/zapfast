@@ -144,9 +144,14 @@ name or description, in the interface language or in English.
 - **Language**: the interface language, or **Auto** to follow the system.
   Brazilian Portuguese, European Portuguese, German, Spanish, Italian, French,
   Russian, Simplified Chinese, Traditional Chinese, Turkish, Indonesian,
-  Javanese, Sundanese, Dutch, and Polish are available; otherwise English. Auto picks Brazilian Portuguese
+  Javanese, Sundanese, Dutch, Polish, and Arabic are available; otherwise
+  English. Auto picks Brazilian Portuguese
   for a Brazilian system and European Portuguese for any other Portuguese one.
-  Message contents, names, and logs are never translated.
+  Message contents, names, and logs are never translated. In Arabic the
+  interface is mirrored to read from the right: the chat list sits on the
+  right, rows start with their picture on the right, and back arrows point
+  right. Your messages sit on the left. The window's own buttons stay in
+  their corner.
 - **Custom title bar** (Windows and Linux, off by default): ZapFast draws
   its own title bar instead of the desktop's. The window buttons sit in the
   top corner of whichever pane is there (the open chat's header, the info

@@ -5,11 +5,12 @@
 
 use std::ops::Range;
 
-use egui::{Align, Align2, Frame, Key, Layout, Margin, Modifiers, Rect, Sense, Stroke, Vec2};
+use egui::{Align, Align2, Frame, Key, Margin, Modifiers, Rect, Sense, Stroke, Vec2};
 use egui::{pos2, vec2};
 use jiff::civil::Date;
 
 use crate::app::App;
+use crate::bidi::PainterExt as _;
 use crate::model::{Action, ChatKind, Message};
 use crate::theme::{self, Icon, Palette};
 use crate::util;
@@ -112,16 +113,24 @@ pub(super) fn docked(
     // is the reader's, so it comes back when the window widens again.
     ui.ctx()
         .data_mut(|data| data.remove::<egui::PanelState>(id));
-    let response = egui::Panel::right(id)
-        .resizable(true)
-        .default_size(wanted)
-        .size_range(min..=max)
-        .show_separator_line(false)
-        .frame(Frame::new().fill(palette.panel).inner_margin(Margin::ZERO))
-        .show(ui, |ui| contents(app, ui));
+    let response = if app.locale.rtl() {
+        egui::Panel::left(id)
+    } else {
+        egui::Panel::right(id)
+    }
+    .resizable(true)
+    .default_size(wanted)
+    .size_range(min..=max)
+    .show_separator_line(false)
+    .frame(Frame::new().fill(palette.panel).inner_margin(Margin::ZERO))
+    .show(ui, |ui| contents(app, ui));
     let rect = response.response.rect;
     ui.painter().vline(
-        rect.left(),
+        if app.locale.rtl() {
+            rect.right()
+        } else {
+            rect.left()
+        },
         rect.y_range(),
         Stroke::new(1.0, palette.outline),
     );
@@ -142,7 +151,14 @@ pub(super) fn overlay(
 ) {
     let palette = app.palette;
     let width = width.max(MIN_WIDTH).min(region.width());
-    let rect = Rect::from_min_max(pos2(region.right() - width, region.top()), region.max);
+    // Over the end of the conversation: its left when the interface is
+    // mirrored.
+    let rtl = app.locale.rtl();
+    let rect = if rtl {
+        Rect::from_min_max(region.min, pos2(region.left() + width, region.bottom()))
+    } else {
+        Rect::from_min_max(pos2(region.right() - width, region.top()), region.max)
+    };
     // Above the conversation's header too, which a vibrant window draws on
     // a layer of its own over the messages, so the header keeps its glass.
     egui::Area::new(egui::Id::unique(id))
@@ -154,7 +170,7 @@ pub(super) fn overlay(
             Frame::new()
                 .fill(palette.panel)
                 .shadow(egui::epaint::Shadow {
-                    offset: [-4, 0],
+                    offset: [if rtl { 4 } else { -4 }, 0],
                     blur: 16,
                     spread: 0,
                     color: palette.shadow,
@@ -165,7 +181,7 @@ pub(super) fn overlay(
                     contents(app, ui);
                 });
             ui.painter().vline(
-                rect.left(),
+                if rtl { rect.right() } else { rect.left() },
                 rect.y_range(),
                 Stroke::new(1.0, palette.outline),
             );
@@ -214,9 +230,10 @@ fn search(app: &mut App, ui: &mut egui::Ui, overlay: bool) {
         .show(ui, |ui| {
             let room = caption_header(ui, vec2(14.0, 8.0));
             // The title's row is the chat header's, so the two titles line up.
-            ui.horizontal(|ui| {
+            let rtl = super::mirror::rtl(ui.ctx());
+            super::mirror::horizontal(ui, rtl, |ui| {
                 ui.set_min_height(super::conversation::HEADER_ROW);
-                ui.add_space(room.left);
+                ui.add_space(if rtl { room.right } else { room.left });
                 let close = crate::i18n::gettext(app.locale, "Close search");
                 if theme::icon_button(ui, Icon::X, 18.0, palette.secondary, palette.text, &close)
                     .tab_stop(Stop::ChatSearchClose)
@@ -497,7 +514,7 @@ fn month_header(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             theme::medium(14.5),
             palette.text,
         );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             // Nothing has been said in a month still to come.
             if !latest
                 && theme::icon_button(
@@ -538,7 +555,7 @@ fn month_grid(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     let left = rect.left();
     let top = rect.top() + head + 4.0;
     for (offset, name) in util::weekday_headings(app.locale).iter().enumerate() {
-        ui.painter().text(
+        ui.painter().bidi_text(
             pos2(
                 left + CELL * offset as f32 + CELL / 2.0,
                 rect.top() + head / 2.0,
@@ -603,7 +620,7 @@ fn month_grid(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         } else {
             palette.text
         };
-        ui.painter().text(
+        ui.painter().bidi_text(
             cell.center(),
             Align2::CENTER_CENTER,
             day.to_string(),
@@ -694,7 +711,11 @@ fn hit_row(
         };
         egui::WidgetInfo::selected(egui::Role::Button, true, selected, text)
     });
-    if ui.is_rect_visible(rect) {
+    let rtl = super::mirror::rtl(ui.ctx());
+    super::mirror::mirrored(ui, rtl, |ui| {
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
         // Highlighted like a chat-list row; the cards keep hits apart, so
         // no rule runs between them.
         if selected {
@@ -704,7 +725,7 @@ fn hit_row(
         }
         let left = rect.left() + 16.0;
         let right = rect.right() - 16.0;
-        ui.painter().text(
+        ui.painter().bidi_text(
             pos2(left, rect.top() + 10.0),
             Align2::LEFT_TOP,
             &stamp,
@@ -720,7 +741,7 @@ fn hit_row(
         } else if let Some(who) = &who {
             let name = widgets::line(
                 ui,
-                &format!("{who}: "),
+                &super::chats::sender_prefix(app.locale, who),
                 theme::regular(13.5),
                 palette.dim,
                 (right - x) * 0.5,
@@ -729,15 +750,18 @@ fn hit_row(
             name.paint(ui, pos2(x, line_y), palette.dim);
             x += name.size().x;
         }
-        paint_snippet(
-            ui,
-            pos2(x, line_y),
-            (right - x).max(0.0),
-            &snippet,
-            found,
-            &palette,
-        );
-    }
+        // The snippet's pieces keep their order, as one line.
+        super::mirror::unit(ui, || {
+            paint_snippet(
+                ui,
+                pos2(x, line_y),
+                (right - x).max(0.0),
+                &snippet,
+                found,
+                &palette,
+            );
+        });
+    });
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if response.clicked() {
         app.actions.push(Action::OpenMessage {

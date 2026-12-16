@@ -4,9 +4,10 @@
 //! The draft lives in `Account::new_group`; this view edits only its name
 //! and the dialog's search, and pushes `Action`s for everything else.
 
-use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, Sense, pos2, vec2};
+use egui::{Align, CornerRadius, Frame, Margin, Rect, Sense, pos2, vec2};
 
 use crate::app::App;
+use crate::bidi::{ResponseExt as _, TextEditExt as _};
 use crate::model::Action;
 use crate::new_group::{Draft, Stage};
 use crate::theme::{self, Icon};
@@ -38,7 +39,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, label: &str) {
     ui.horizontal(|ui| {
         if theme::icon_button(
             ui,
-            Icon::ArrowLeft,
+            super::mirror::icon(Icon::ArrowLeft, super::mirror::rtl(ui.ctx())),
             16.0,
             palette.secondary,
             palette.text,
@@ -49,7 +50,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, label: &str) {
             app.actions.push(Action::NewGroupBack);
         }
         theme::text(ui, label, theme::bold(18.0), palette.text);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             if theme::icon_button(
                 ui,
                 Icon::X,
@@ -106,7 +107,7 @@ fn choosing(app: &mut App, ui: &mut egui::Ui) {
             theme::regular(13.5),
             palette.secondary,
         );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             let next = if adding {
                 crate::i18n::pgettext(app.locale, "add group members", "Add")
             } else {
@@ -115,7 +116,7 @@ fn choosing(app: &mut App, ui: &mut egui::Ui) {
             let pick = crate::i18n::gettext(app.locale, "Choose at least one person");
             let clicked = ui
                 .add_enabled_ui(ready, |ui| {
-                    theme::pill_button(ui, &palette, &next, true).on_disabled_hover_text(pick)
+                    theme::pill_button(ui, &palette, &next, true).bidi_disabled_hover_text(pick)
                 })
                 .inner
                 .clicked();
@@ -248,7 +249,7 @@ fn chips(app: &mut App, ui: &mut egui::Ui, members: &[String]) {
             }
             if response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(&label)
+                .bidi_hover_text(&label)
                 .clicked()
             {
                 app.actions.push(Action::ToggleNewGroupMember(id.clone()));
@@ -259,6 +260,10 @@ fn chips(app: &mut App, ui: &mut egui::Ui, members: &[String]) {
 
 /// One contact with its check box. The row and the box both pick.
 fn member_row(app: &mut App, ui: &mut egui::Ui, id: &str, picked: bool) {
+    super::mirror::row(ui, |ui| member_row_ltr(app, ui, id, picked))
+}
+
+fn member_row_ltr(app: &mut App, ui: &mut egui::Ui, id: &str, picked: bool) {
     let palette = app.palette;
     let name = app.display_name(id);
     let (rect, response) =
@@ -279,7 +284,11 @@ fn member_row(app: &mut App, ui: &mut egui::Ui, id: &str, picked: bool) {
             pos2(rect.right() - 18.0, rect.center().y),
             egui::Vec2::splat(20.0),
         );
-        toggled = super::widgets::round_check(ui, &palette, check, id, picked, true, &name);
+        // Hit, focused and painted where the mirrored row shows it.
+        let check = super::mirror::place(ui, check);
+        toggled = super::mirror::kept(ui, || {
+            super::widgets::round_check(ui, &palette, check, id, picked, true, &name)
+        });
         let avatar = Rect::from_center_size(
             pos2(rect.left() + 23.0, rect.center().y),
             egui::Vec2::splat(38.0),
@@ -333,13 +342,13 @@ fn naming(app: &mut App, ui: &mut egui::Ui) {
                 palette.secondary,
             );
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             let create = crate::i18n::gettext(app.locale, "Create");
             let needs_name = crate::i18n::gettext(app.locale, "Enter a name for the group.");
             let clicked = ui
                 .add_enabled_ui(ready, |ui| {
                     theme::pill_button(ui, &palette, &create, true)
-                        .on_disabled_hover_text(needs_name)
+                        .bidi_disabled_hover_text(needs_name)
                 })
                 .inner
                 .clicked();
@@ -435,23 +444,27 @@ fn naming_details(app: &mut App, ui: &mut egui::Ui, draft: &Draft) -> bool {
                     1,
                 );
                 let width = (ui.available_width() - counter.size().x - 8.0).max(40.0);
-                let response = ui.add_enabled(
-                    !draft.creating,
-                    egui::TextEdit::singleline(&mut name)
-                        .id(name_field_id())
-                        .hint_text(
-                            egui::RichText::new(hint.as_ref())
-                                .color(palette.dim)
-                                .font(theme::regular(16.0)),
-                        )
-                        .font(theme::regular(16.0))
-                        .text_color(palette.text)
-                        .frame(Frame::NONE)
-                        .char_limit(crate::model::GROUP_NAME_LIMIT)
-                        .desired_width(width)
-                        .align(egui::Align2([align, egui::Align::TOP]))
-                        .layouter(&mut layouter),
-                );
+                let response = ui
+                    .add_enabled(
+                        !draft.creating,
+                        egui::TextEdit::singleline(&mut name)
+                            .id(name_field_id())
+                            .bidi_hint_text(
+                                ui,
+                                egui::RichText::new(hint.as_ref())
+                                    .color(palette.dim)
+                                    .font(theme::regular(16.0)),
+                                theme::regular(16.0),
+                            )
+                            .font(theme::regular(16.0))
+                            .text_color(palette.text)
+                            .frame(Frame::NONE)
+                            .char_limit(crate::model::GROUP_NAME_LIMIT)
+                            .desired_width(width)
+                            .align(egui::Align2([align, egui::Align::TOP]))
+                            .layouter(&mut layouter),
+                    )
+                    .bidi_hint(&hint);
                 let (spot, _) = ui.allocate_exact_size(counter.size(), Sense::hover());
                 counter.paint(ui, spot.min, palette.dim);
                 response

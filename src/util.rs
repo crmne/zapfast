@@ -560,7 +560,27 @@ pub fn weekday_headings(locale: Locale) -> [String; 7] {
         Weekday::Saturday,
         Weekday::Sunday,
     ]
-    .map(|weekday| weekday_name(locale, weekday).chars().take(2).collect())
+    .map(|weekday| match locale {
+        // Every Arabic weekday name starts with the article "ال", so its first
+        // two letters would head all seven columns alike. Arabic calendars head
+        // them with one letter of each name instead.
+        Locale::Arabic => arabic_weekday_letter(weekday).to_owned(),
+        _ => weekday_name(locale, weekday).chars().take(2).collect(),
+    })
+}
+
+/// The one-letter heading Arabic calendars give a weekday.
+fn arabic_weekday_letter(weekday: jiff::civil::Weekday) -> &'static str {
+    use jiff::civil::Weekday;
+    match weekday {
+        Weekday::Sunday => "ح",
+        Weekday::Monday => "ن",
+        Weekday::Tuesday => "ث",
+        Weekday::Wednesday => "ر",
+        Weekday::Thursday => "خ",
+        Weekday::Friday => "ج",
+        Weekday::Saturday => "س",
+    }
 }
 
 /// A month's name in a date, after the day's number: "23 September". A
@@ -594,10 +614,13 @@ fn month_in_date(locale: Locale, month: i8) -> String {
 
 /// A date as "23 Sep 2026".
 pub fn short_date(locale: Locale, date: Date) -> String {
-    let month: String = month_in_date(locale, date.month())
-        .chars()
-        .take(3)
-        .collect();
+    let month = month_in_date(locale, date.month());
+    // Arabic does not shorten month names: the first three letters of one
+    // are not an abbreviation a reader knows.
+    let month: String = match locale {
+        Locale::Arabic => month,
+        _ => month.chars().take(3).collect(),
+    };
     format!("{} {month} {}", date.day(), date.year())
 }
 
@@ -1513,6 +1536,21 @@ mod tests {
         assert_eq!(
             short_date(Locale::German, jiff::civil::date(2024, 3, 5)),
             "5 Mär 2024"
+        );
+        assert_eq!(
+            short_date(Locale::Arabic, jiff::civil::date(2024, 9, 5)),
+            "5 سبتمبر 2024"
+        );
+    }
+
+    /// Arabic weekday names all start with "ال", so the day filter heads its
+    /// columns with one distinct letter each.
+    #[test]
+    fn arabic_weekday_headings_are_distinct() {
+        let headings = weekday_headings(Locale::Arabic);
+        assert_eq!(
+            headings,
+            ["ن", "ث", "ر", "خ", "ج", "س", "ح"].map(String::from)
         );
     }
 

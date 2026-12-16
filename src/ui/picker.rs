@@ -11,6 +11,7 @@ use egui::{
 };
 
 use crate::app::App;
+use crate::bidi::{PainterExt as _, ResponseExt as _, TextEditExt as _};
 use crate::emoji;
 use crate::i18n::gettext;
 use crate::model::{Action, Dialog, PickerTab, StickerPack, StickerShelf};
@@ -540,7 +541,7 @@ fn reaction_picker(app: &mut App, ctx: &egui::Context) {
                                     theme::semibold(13.0),
                                     palette.text,
                                 );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                                     if theme::icon_button(
                                         ui,
                                         Icon::X,
@@ -678,7 +679,7 @@ fn category_tabs(
                 }
                 if response
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(section_name(app.locale, label))
+                    .bidi_hover_text(section_name(app.locale, label))
                     .clicked()
                 {
                     app.picker_search.clear();
@@ -849,7 +850,7 @@ fn emoji_grid(
                         vec2(ui.available_width(), row_height),
                         Sense::hover(),
                     );
-                    ui.painter().text(
+                    ui.painter().bidi_text(
                         pos2(rect.left() + 4.0, rect.bottom() - 8.0),
                         Align2::LEFT_BOTTOM,
                         section_name(app.locale, label).as_ref(),
@@ -1133,10 +1134,12 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             .show(ui, |ui| {
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut app.settings.giphy_key)
-                        .hint_text(
+                        .bidi_hint_text(
+                            ui,
                             egui::RichText::new("GIPHY API key")
                                 .color(palette.dim)
                                 .font(theme::regular(13.5)),
+                            theme::regular(13.5),
                         )
                         .font(theme::regular(13.5))
                         .text_color(palette.text)
@@ -1413,7 +1416,7 @@ fn shelf_strip(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                     };
                     if response
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(tip.as_ref())
+                        .bidi_hover_text(tip.as_ref())
                         .clicked()
                     {
                         picked = Some(shelf);
@@ -1521,7 +1524,7 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                 };
                 ui.horizontal(|ui| {
                     theme::text(ui, &pack.name, theme::semibold(13.0), palette.text);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                         let remove = theme::icon_button(
                             ui,
                             Icon::Trash,
@@ -1693,19 +1696,23 @@ fn new_pack_row(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             .corner_radius(CornerRadius::same(theme::RADIUS))
             .inner_margin(Margin::symmetric(10, 6))
             .show(ui, |ui| {
+                let hint = gettext(locale, "New pack…");
                 ui.add(
                     egui::TextEdit::singleline(&mut app.sticker_pack_name)
                         .id(egui::Id::unique("sticker-pack-name"))
-                        .hint_text(
-                            egui::RichText::new(gettext(locale, "New pack…"))
+                        .bidi_hint_text(
+                            ui,
+                            egui::RichText::new(&*hint)
                                 .color(palette.dim)
                                 .font(theme::regular(13.0)),
+                            theme::regular(13.0),
                         )
                         .font(theme::regular(13.0))
                         .text_color(palette.text)
                         .frame(Frame::NONE)
                         .desired_width(ui.available_width() - button - 26.0),
                 )
+                .bidi_hint(&hint)
             });
         theme::focus_outline(
             ui,
@@ -1742,19 +1749,23 @@ fn import_row(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             .corner_radius(CornerRadius::same(theme::RADIUS))
             .inner_margin(Margin::symmetric(10, 6))
             .show(ui, |ui| {
+                let hint = gettext(locale, "Paste a signal.art link");
                 ui.add(
                     egui::TextEdit::singleline(&mut app.sticker_link)
                         .id(egui::Id::unique("sticker-link"))
-                        .hint_text(
-                            egui::RichText::new(gettext(locale, "Paste a signal.art link"))
+                        .bidi_hint_text(
+                            ui,
+                            egui::RichText::new(&*hint)
                                 .color(palette.dim)
                                 .font(theme::regular(13.0)),
+                            theme::regular(13.0),
                         )
                         .font(theme::regular(13.0))
                         .text_color(palette.text)
                         .frame(Frame::NONE)
                         .desired_width(ui.available_width() - buttons - 26.0),
                 )
+                .bidi_hint(&hint)
             });
         theme::focus_outline(
             ui,
@@ -1774,7 +1785,7 @@ fn import_row(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         }
         // Open the gallery where users can copy signal.art pack links.
         if theme::soft_button(ui, palette, Some(Icon::ExternalLink), &find, false)
-            .on_hover_text(gettext(locale, "Browse signalstickers.org").as_ref())
+            .bidi_hover_text(gettext(locale, "Browse signalstickers.org").as_ref())
             .clicked()
         {
             app.actions
