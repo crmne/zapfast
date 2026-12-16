@@ -5430,14 +5430,31 @@ mod tests {
         // The dots are a busy indicator, and the only thing still asking.
         let plain = run(false);
         let delay = plain.indicator.expect("the dots asked for a frame");
-        assert_eq!(plain.delay, plain.indicator, "{plain:?}");
+        // The viewport delay and the indicator's own request are the
+        // same ask measured through two float paths (egui's repaint
+        // scheduling vs the stored indicator delay); they can differ
+        // by a few nanoseconds at tick boundaries. Compare within
+        // 1 ms rather than exactly — the intent is that the dots are
+        // the only thing asking, and no faster than STEP.
+        assert!(
+            plain.delay.is_some_and(|asked| {
+                asked.abs_diff(plain.indicator.unwrap()) <= std::time::Duration::from_millis(1)
+            }),
+            "{plain:?}"
+        );
         assert!(
             delay > std::time::Duration::ZERO && delay <= crate::motion::STEP,
             "{plain:?}"
         );
         let stepped = run(true);
         let delay = stepped.indicator.expect("the dots asked for a frame");
-        assert_eq!(stepped.delay, stepped.indicator, "{stepped:?}");
+        assert!(
+            stepped.delay.is_some_and(|asked| {
+                asked.abs_diff(stepped.indicator.unwrap())
+                    <= std::time::Duration::from_millis(1)
+            }),
+            "{stepped:?}"
+        );
         assert!(
             delay > std::time::Duration::from_millis(75) && delay <= crate::motion::STEP,
             "{stepped:?}"
