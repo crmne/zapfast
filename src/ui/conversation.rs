@@ -8132,6 +8132,33 @@ fn context_menu(
         call_menu(ui, view, &message.id, group, actions);
         return;
     }
+    let frame = widgets::menu_frame(&palette).inner_margin;
+    let menu_top = ui.cursor().top();
+    let outer_max =
+        (ui.ctx().content_rect().height() - frame.top as f32 - frame.bottom as f32 - 16.0)
+            .max(0.0);
+    egui::ScrollArea::vertical()
+        .id_salt("context-menu-scroll")
+        .max_height(outer_max)
+        .min_scrolled_height(0.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            context_menu_body(ui, view, message, origin, menu_top, frame, actions);
+        });
+}
+
+fn context_menu_body(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    origin: MenuOrigin,
+    menu_top: f32,
+    frame: egui::Margin,
+    actions: &mut Vec<Action>,
+) {
+    let palette = view.palette;
+    let chat = &view.chat.id;
+    let outer_start = ui.cursor().top();
     let mine = own_reaction(message);
     ui.allocate_ui_with_layout(
         vec2(ui.available_width(), 34.0),
@@ -8348,56 +8375,33 @@ fn context_menu(
         // the popup's: the popup sits below its bubble, and that offset
         // spends window height too. The reserved height below includes
         // the frame's bottom margin.
-        let frame = widgets::menu_frame(&palette).inner_margin;
         let below = ui
             .ctx()
             .data(|data| data.get_temp::<f32>(menu_below_height_id(ui.layer_id().id)))
             .unwrap_or(320.0)
             + frame.bottom as f32;
-        let above = ui.cursor().top() - ui.ctx().content_rect().top();
-        let max_height = inner_entries_max_height(ui.ctx().content_rect().height(), above, below);
-        egui::ScrollArea::vertical()
-            .max_height(max_height)
-            // A budget under the scroll area's default 64-point minimum
-            // would still render 64 points tall and push the rows below
-            // off a short window.
-            .min_scrolled_height(0.0)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                for entry in entries {
-                    // Hover text is out of a screen reader's reach, so an unavailable
-                    // entry says why in its name too: both read in this language.
-                    let accessible = match entry.hint {
-                        Some(hint) if !entry.enabled => crate::a11y::fill(
-                            &crate::i18n::gettext(view.locale, "{option}, unavailable: {reason}"),
-                            &[
-                                ("option", &entry.label),
-                                ("reason", &hint.said(view.locale)),
-                            ],
-                        ),
-                        _ => entry.label.clone(),
-                    };
-                    let response = widgets::menu_item_focusable(
-                        ui,
-                        &palette,
-                        Some(entry.icon),
-                        &entry.label,
-                        &accessible,
-                        entry.enabled,
-                        entry.enabled,
-                    );
-                    if entry.enabled {
-                        first.get_or_insert(response.id);
-                    }
-                    let clicked = response.clicked();
-                    if let Some(hint) = entry.hint {
-                        response.on_hover_text(hint.said(view.locale));
-                    }
-                    if clicked && let Some(action) = entry.action {
-                        actions.push(action);
-                    }
-                }
-            });
+        let rows_above = ui.cursor().top() - outer_start;
+        let above = (menu_top - ui.ctx().content_rect().top()).max(0.0) + rows_above;
+        if let Some(max_height) =
+            inner_entries_max_height(ui.ctx().content_rect().height(), above, below)
+        {
+            egui::ScrollArea::vertical()
+                .max_height(max_height)
+                // A budget under the scroll area's default 64-point minimum
+                // would still render 64 points tall and push the rows below
+                // off a short window.
+                .min_scrolled_height(0.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    draw_inner_entries(ui, view, entries, &mut first, actions);
+                });
+        } else {
+            // The surrounding rows leave less than one row for an inner
+            // section (as at the 300-point minimum window height): draw the
+            // entries inline so the outer menu scroll area keeps both
+            // these entries and the rows below reachable by keyboard.
+            draw_inner_entries(ui, view, entries, &mut first, actions);
+        }
         // The separator under the section counts as part of the rows
         // below it, so their measured height includes it.
         below_top = Some(ui.cursor().top());
@@ -8607,6 +8611,49 @@ fn context_menu(
     }
 }
 
+fn draw_inner_entries(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    entries: Vec<InnerEntry>,
+    first: &mut Option<egui::Id>,
+    actions: &mut Vec<Action>,
+) {
+    let palette = view.palette;
+    for entry in entries {
+        // Hover text is out of a screen reader's reach, so an unavailable
+        // entry says why in its name too: both read in this language.
+        let accessible = match entry.hint {
+            Some(hint) if !entry.enabled => crate::a11y::fill(
+                &crate::i18n::gettext(view.locale, "{option}, unavailable: {reason}"),
+                &[
+                    ("option", &entry.label),
+                    ("reason", &hint.said(view.locale)),
+                ],
+            ),
+            _ => entry.label.clone(),
+        };
+        let response = widgets::menu_item_focusable(
+            ui,
+            &palette,
+            Some(entry.icon),
+            &entry.label,
+            &accessible,
+            entry.enabled,
+            entry.enabled,
+        );
+        if entry.enabled {
+            first.get_or_insert(response.id);
+        }
+        let clicked = response.clicked();
+        if let Some(hint) = entry.hint {
+            response.on_hover_text(hint.said(view.locale));
+        }
+        if clicked && let Some(action) = entry.action {
+            actions.push(action);
+        }
+    }
+}
+
 /// One menu entry for something inside a message: a link, a poll option or
 /// an interactive button. Everything a pointer reaches in the bubble is also
 /// here, for the keyboard and for screen readers.
@@ -8789,12 +8836,13 @@ fn menu_below_height_id(popup: egui::Id) -> egui::Id {
 /// points in a tall window, less when the rows above it (measured this
 /// pass) and below it (measured last pass, frame margin included) would
 /// otherwise push the bottom rows off the bottom of a short window.
-fn inner_entries_max_height(screen_height: f32, above: f32, below: f32) -> f32 {
-    // No floor above zero: when the rows around the section leave less
-    // than any positive minimum, a floor would push the rows below the
-    // section off a short window. The section then takes what is left
-    // (possibly nothing) and its rows stay reachable by scrolling.
-    (screen_height - above - below).clamp(0.0, 300.0)
+/// Returns `None` when less than one 28-point row fits, so the caller
+/// renders the entries inline inside the outer menu scroll area instead
+/// of collapsing the section to zero height.
+fn inner_entries_max_height(screen_height: f32, above: f32, below: f32) -> Option<f32> {
+    const MIN_INNER_ROW_HEIGHT: f32 = 28.0;
+    let remaining = screen_height - above - below;
+    (remaining >= MIN_INNER_ROW_HEIGHT).then(|| remaining.min(300.0))
 }
 
 /// Where a message menu's popup records the link that was right-clicked.
@@ -9110,11 +9158,16 @@ fn vcard_tel_account(property: &str, value: &str) -> Option<String> {
             .then(|| digits(value.trim_matches('"')))
     });
     // A `tel:` URI value (`TEL;VALUE=uri:tel:+1...`) names the account
-    // the same way once its scheme is stripped; a local `tel:` number
-    // without a country code still names none.
+    // the same way once its scheme and any URI parameters (`;ext=...`)
+    // are stripped; a local `tel:` number without a country code still
+    // names none.
     let value = value.trim();
     let number = match value.get(..4) {
-        Some(prefix) if prefix.eq_ignore_ascii_case("tel:") => value[4..].trim(),
+        Some(prefix) if prefix.eq_ignore_ascii_case("tel:") => value[4..]
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim(),
         _ => value,
     };
     waid.or_else(|| number.starts_with('+').then(|| digits(number)))
@@ -13733,8 +13786,20 @@ END:VCARD"
         )
         .expect("a contact");
         assert_eq!(contact.account.as_deref(), Some("12025550101"));
+        let with_ext = first_contact(
+            "BEGIN:VCARD\nFN:Uri ext\nTEL;VALUE=uri:tel:+12025550101;ext=123\nEND:VCARD",
+            "Fallback",
+        )
+        .expect("a contact");
+        assert_eq!(with_ext.account.as_deref(), Some("12025550101"));
+        let with_waid = first_contact(
+            "BEGIN:VCARD\nFN:Uri waid\nTEL;VALUE=uri;WAID=15551234567:tel:+12025550101;ext=123\nEND:VCARD",
+            "Fallback",
+        )
+        .expect("a contact");
+        assert_eq!(with_waid.account.as_deref(), Some("15551234567"));
         let local = first_contact(
-            "BEGIN:VCARD\nFN:Local uri\nTEL;VALUE=uri:tel:5550101\nEND:VCARD",
+            "BEGIN:VCARD\nFN:Local uri\nTEL;VALUE=uri:tel:5550101;phone-context=+1\nEND:VCARD",
             "Fallback",
         )
         .expect("a contact");
@@ -13948,14 +14013,16 @@ END:VCARD"
     #[test]
     fn inner_entries_section_height_leaves_room_for_the_rows_around_it() {
         // A tall window keeps the 300-point cap.
-        assert_eq!(inner_entries_max_height(780.0, 190.0, 170.0), 300.0);
+        assert_eq!(inner_entries_max_height(780.0, 190.0, 170.0), Some(300.0));
         // A short one shrinks the section by what the rows above and
         // below it take, so the bottom rows stay on screen.
-        assert_eq!(inner_entries_max_height(560.0, 190.0, 170.0), 200.0);
-        // No floor: when nothing is left, the section takes nothing
-        // rather than pushing the rows below it off the window.
-        assert_eq!(inner_entries_max_height(300.0, 190.0, 170.0), 0.0);
-        assert_eq!(inner_entries_max_height(400.0, 247.0, 172.0), 0.0);
+        assert_eq!(inner_entries_max_height(560.0, 190.0, 170.0), Some(200.0));
+        // When less than one row fits, return `None` so the caller renders
+        // the entries inline inside the outer menu scroll area instead of
+        // collapsing the section to zero height.
+        assert_eq!(inner_entries_max_height(300.0, 190.0, 170.0), None);
+        assert_eq!(inner_entries_max_height(400.0, 247.0, 172.0), None);
+        assert_eq!(inner_entries_max_height(380.0, 190.0, 170.0), None);
     }
 
     #[test]

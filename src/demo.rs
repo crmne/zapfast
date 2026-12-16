@@ -9597,6 +9597,73 @@ mod tests {
         }
     }
 
+    #[test]
+    fn keyboard_menu_at_minimum_height_keeps_contacts_and_bottom_rows_reachable() {
+        let height = 300.0;
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        ctx.enable_accesskit();
+        render_sized(&mut app, &ctx, egui::vec2(1180.0, height));
+        let mut vcard = String::new();
+        for i in 1..=10 {
+            vcard.push_str(&format!(
+                "BEGIN:VCARD\nFN:Contact {i}\nTEL:+155501010{i:02}\nEND:VCARD\n"
+            ));
+        }
+        focus_fixture_message_sized(
+            &mut app,
+            &ctx,
+            Content::Contact {
+                display_name: "Several contacts".into(),
+                vcard,
+            },
+            height,
+        );
+        press_key_sized(
+            &mut app,
+            &ctx,
+            egui::Key::F10,
+            egui::Modifiers::SHIFT,
+            height,
+        );
+        render_sized(&mut app, &ctx, egui::vec2(1180.0, height));
+        render_sized(&mut app, &ctx, egui::vec2(1180.0, height));
+
+        let first_number = crate::util::phone("15550101001");
+        let mut reached_contact_number = false;
+        let mut reached_last_contact = false;
+        let mut reached_delete = false;
+        let mut reached_copy_id = false;
+        for _ in 0..50 {
+            let tree = tree_after_sized(&mut app, &ctx, Some(egui::Key::Tab), height);
+            let focused = tree
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == tree.focus)
+                .and_then(|(_, node)| node.label());
+            if let Some(label) = focused {
+                if label.starts_with(&first_number) {
+                    reached_contact_number = true;
+                }
+                if label == "Chat with Contact 10" {
+                    reached_last_contact = true;
+                }
+                if label == "Delete for me" {
+                    reached_delete = true;
+                }
+                if label == "Copy message ID" {
+                    reached_copy_id = true;
+                    break;
+                }
+            }
+        }
+        assert!(reached_contact_number, "Tab never reached contact number at {height}pt");
+        assert!(reached_last_contact, "Tab never reached last contact at {height}pt");
+        assert!(reached_delete, "Tab never reached Delete for me at {height}pt");
+        assert!(reached_copy_id, "Tab never reached Copy message ID at {height}pt");
+    }
+
     /// Shift+F10 lands on a row of the menu whatever the message holds: a
     /// deleted message has no Reply, Star or Select, and its menu still
     /// takes focus rather than leaving it on the list behind.
