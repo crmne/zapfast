@@ -1335,6 +1335,53 @@ const DELETE_FOR_EVERYONE_KEYS: &str = if cfg!(target_os = "macos") {
     "Shift+Delete"
 };
 
+const VIM_SCROLL_KEYS: &str = if cfg!(target_os = "macos") {
+    "Control+U / Control+D"
+} else {
+    "Ctrl+U / Ctrl+D"
+};
+
+const VIM_SELECT_LINE_KEYS: &str = if cfg!(target_os = "macos") {
+    "Control+Shift+K / J"
+} else {
+    "Ctrl+Shift+K / J"
+};
+
+const VIM_DELETE_LINE_KEYS: &str = if cfg!(target_os = "macos") {
+    "Control+H / Control+U"
+} else {
+    "Ctrl+H / Ctrl+U"
+};
+
+/// Shortcuts shown in the help dialog when Vim navigation is enabled.
+pub const VIM_SHORTCUTS: &[(&str, &str)] = &[
+    ("Alt+H / J / K / L", "Move cursor or selection (vim mode)"),
+    (
+        "Alt+Shift+K / Alt+Shift+J",
+        "Previous / next chat (vim mode)",
+    ),
+    (VIM_SCROLL_KEYS, "Scroll chat or list by a page (vim mode)"),
+    ("Alt+G / Alt+Shift+G", "Top / bottom (vim mode)"),
+    ("Alt+B / Alt+W / Alt+E", "Previous / next word (vim mode)"),
+    ("Alt+0 / Alt+^ / Alt+$", "Line start / end (vim mode)"),
+    (
+        "Alt+Shift+H / Alt+Shift+L",
+        "Select left / right (vim mode)",
+    ),
+    (VIM_SELECT_LINE_KEYS, "Select up / down (vim mode)"),
+    (VIM_DELETE_LINE_KEYS, "Delete back / line start (vim mode)"),
+    ("Alt+X / Alt+D", "Delete char / word forward (vim mode)"),
+];
+
+/// Shortcuts shown in the help dialog.
+pub fn visible_shortcuts(vim: bool) -> Vec<(&'static str, &'static str)> {
+    let mut rows = SHORTCUTS.to_vec();
+    if vim {
+        rows.extend_from_slice(VIM_SHORTCUTS);
+    }
+    rows
+}
+
 /// Shortcuts shown in the help dialog.
 pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+K / Ctrl+Shift+F", "Search chats"),
@@ -1505,6 +1552,24 @@ pub fn does(locale: crate::i18n::Locale, what: &'static str) -> std::borrow::Cow
             gettext(locale, "Close the window (ZapFast remains in the tray)")
         }
         "Quit" => gettext(locale, "Quit"),
+        "Move cursor or selection (vim mode)" => {
+            gettext(locale, "Move cursor or selection (vim mode)")
+        }
+        "Previous / next chat (vim mode)" => gettext(locale, "Previous / next chat (vim mode)"),
+        "Scroll chat or list by a page (vim mode)" => {
+            gettext(locale, "Scroll chat or list by a page (vim mode)")
+        }
+        "Top / bottom (vim mode)" => gettext(locale, "Top / bottom (vim mode)"),
+        "Previous / next word (vim mode)" => gettext(locale, "Previous / next word (vim mode)"),
+        "Line start / end (vim mode)" => gettext(locale, "Line start / end (vim mode)"),
+        "Select left / right (vim mode)" => gettext(locale, "Select left / right (vim mode)"),
+        "Select up / down (vim mode)" => gettext(locale, "Select up / down (vim mode)"),
+        "Delete back / line start (vim mode)" => {
+            gettext(locale, "Delete back / line start (vim mode)")
+        }
+        "Delete char / word forward (vim mode)" => {
+            gettext(locale, "Delete char / word forward (vim mode)")
+        }
         other => other.into(),
     }
 }
@@ -1545,7 +1610,7 @@ mod tests {
             })
             .expect("the function that says them");
         let english = crate::i18n::Locale::default();
-        for (_, what) in SHORTCUTS {
+        for (_, what) in SHORTCUTS.iter().chain(VIM_SHORTCUTS.iter()) {
             assert!(
                 said.contains(&format!("\"{what}\"")),
                 "{what:?} is not said by its own literal"

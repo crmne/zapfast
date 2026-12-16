@@ -163,6 +163,11 @@ name or description, in the interface language or in English.
 
 - **Enter sends**: when off, Enter adds a line and `Ctrl+Enter` (Command+Enter
   on macOS) sends.
+- **Vim navigation**: off by default. Enables `Alt+H/J/K/L` (Option on macOS)
+  for directional navigation and cursor movement, `Alt+Shift+K/J` to switch
+  chats, `Ctrl+U/D` (`Control+U/D` on macOS) to scroll by a page, `Alt+G` /
+  `Alt+Shift+G` for top and bottom, and `Alt+W/B/E/0/^/$/X/D` plus `Ctrl+H/U`
+  for editing in text fields.
 - **Download files automatically**: attachments up to 64 MiB download as they
   come into view. When off, click one to download it. Visible stickers still
   download automatically. Larger attachments download only when clicked.
