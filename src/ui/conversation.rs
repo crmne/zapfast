@@ -4666,6 +4666,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     conversation.key_scroll = key_scroll;
     app.conversations
         .insert(chat.id.clone(), std::mem::take(&mut conversation));
+    app.account_mut().touch_conversation(&chat.id);
     app.at_bottom = at_bottom;
     if app.scroll_to_bottom
         && (reader_scrolled || (keyboard_navigation.get() && !scroll_forced && !hold_bottom))

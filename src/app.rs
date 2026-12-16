@@ -1057,6 +1057,10 @@ pub struct App {
     focus_left: Option<Instant>,
     /// Whether this background stint already trimmed the image caches.
     background_trimmed: bool,
+    /// Demo/test apps seed conversations in memory with no archive
+    /// behind them, so evicting one would lose it for good. Real
+    /// (windowed) apps re-page evicted chats from the archive.
+    retain_all_conversations: bool,
     /// Whether this session draws through Wayland, where a compositor ignores
     /// a programmatic focus or unminimize request and the window is closed and
     /// reopened instead.
@@ -1616,7 +1620,9 @@ impl App {
             active: account.id.0.clone(),
             ..AccountRoster::default()
         };
-        let app = Self::with_accounts(dirs, settings, roster, vec![account], 0, Waker::default());
+        let mut app =
+            Self::with_accounts(dirs, settings, roster, vec![account], 0, Waker::default());
+        app.retain_all_conversations = true;
         (app, events)
     }
 
@@ -1934,6 +1940,7 @@ impl App {
             has_focus: false,
             focus_left: None,
             background_trimmed: false,
+            retain_all_conversations: false,
             wayland: wayland_session(),
             reopen: false,
             control_commands: None,
@@ -3166,6 +3173,20 @@ impl App {
 
     pub fn chat_mut(&mut self, id: &str) -> Option<&mut Chat> {
         self.chats.iter_mut().find(|chat| chat.id == id)
+    }
+
+    /// Bounds retained conversation history per account (audit F2):
+    /// opened chats accumulate loaded pages in memory for the whole
+    /// session otherwise. The open chat is always kept; evicted
+    /// chats re-page from the archive when opened again.
+    fn evict_excess_conversations(&mut self) {
+        if self.retain_all_conversations {
+            return;
+        }
+        for account in &mut self.accounts {
+            let keep = account.open_chat.clone();
+            account.evict_conversations(keep.as_ref());
+        }
     }
 
     /// Drops every trace of a chat that no longer exists. Unlike hiding a
@@ -4773,6 +4794,7 @@ impl App {
                 }
                 // Request phone history when sync created a chat without messages.
                 let bare = !older && complete && conversation.messages.is_empty();
+                self.account_mut().touch_conversation(&chat);
                 // A message that arrives while the viewer is open joins its album.
                 if !older {
                     self.refresh_viewer_album(&chat);
@@ -11858,6 +11880,7 @@ impl App {
         // Before this frame's pages: a reader who moved on ends the wait.
         self.end_pending_follow(ctx);
         self.handle_events();
+        self.evict_excess_conversations();
         self.forget_vanished_pictures(Instant::now());
         for uri in std::mem::take(&mut self.stale_images) {
             crate::image_cache::forget(ctx, &uri);
@@ -23259,6 +23282,65 @@ mod tests {
             forwarded: false,
             thumbnail: None,
         }
+    }
+
+    /// Retention probe (perf audit F2), tightened by the fix: before
+    /// the bound this held 50 conversations / 10,000 messages /
+    /// 2,242,500 payload bytes; afterwards at most
+    /// `MAX_RETAINED_CONVERSATIONS` conversations stay resident and
+    /// the open chat is never evicted.
+    #[test]
+    fn retained_conversations_are_bounded_and_the_open_one_is_kept() {
+        let mut app = app();
+        let body = "x".repeat(200);
+        for chat in 0..50 {
+            let id = format!("peer{chat}@s.whatsapp.net");
+            let cid: crate::model::ChatId = id.clone().into();
+            let messages: Vec<Message> = (0..200)
+                .map(|n| {
+                    let mut m = message(&id, &format!("m{n}"), 1_700_000_000 + n);
+                    m.content = Content::text(body.clone());
+                    m
+                })
+                .collect();
+            app.accounts[0]
+                .conversations
+                .entry(cid.clone())
+                .or_default()
+                .merge(messages, false);
+            app.accounts[0].touch_conversation(&cid);
+        }
+        let open: crate::model::ChatId = "peer49@s.whatsapp.net".into();
+        app.accounts[0].open_chat = Some(open.clone());
+        app.accounts[0].evict_conversations(Some(&open));
+        let account = &app.accounts[0];
+        assert_eq!(
+            account.conversations.len(),
+            crate::account::MAX_RETAINED_CONVERSATIONS
+        );
+        assert!(account.conversations.contains_key(&open), "open chat kept");
+        let retained: usize = account
+            .conversations
+            .values()
+            .map(|c| c.messages.len())
+            .sum();
+        assert_eq!(retained, 8 * 200);
+        let bytes: usize = account
+            .conversations
+            .values()
+            .flat_map(|c| c.messages.iter())
+            .map(|m| {
+                m.id.len()
+                    + m.chat.len()
+                    + if let Content::Text { text, .. } = &m.content {
+                        text.len()
+                    } else {
+                        0
+                    }
+            })
+            .sum();
+        eprintln!("RETENTION-AFTER conversations=8 messages={retained} payload_bytes={bytes}");
+        assert!(bytes < 2_242_500 / 5, "{bytes} bytes retained");
     }
 
     /// Settings measures the account's media cache as it opens; Clear empties

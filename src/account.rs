@@ -42,6 +42,10 @@ pub struct Account {
     pub chats: Vec<Chat>,
     pub contacts: HashMap<String, Contact>,
     pub conversations: HashMap<ChatId, Conversation>,
+    /// Recently used conversation ids, least recent first, for
+    /// [`Self::evict_conversations`]. Entries for forgotten chats are
+    /// pruned by the eviction sweep.
+    pub(crate) conversation_recency: Vec<ChatId>,
     pub open_chat: Option<ChatId>,
     /// The background-history state last sent to this account's worker: the
     /// switch and the chat on screen.
@@ -205,6 +209,13 @@ pub struct StatusDraft {
     pub caption: String,
 }
 
+/// How many conversations' loaded history stays resident per account.
+/// Opening more chats (or receiving into more chats) evicts the least
+/// recently used ones; their history re-pages from the archive on the
+/// next open (pages of 60, `crate::app::PAGE`). The open chat is never
+/// evicted.
+pub(crate) const MAX_RETAINED_CONVERSATIONS: usize = 8;
+
 impl Account {
     /// The composer's status draft as it is now.
     pub fn status_draft(&self) -> StatusDraft {
@@ -257,6 +268,7 @@ impl Account {
             chats: Vec::new(),
             contacts: HashMap::new(),
             conversations: HashMap::new(),
+            conversation_recency: Vec::new(),
             open_chat,
             prefetch_sent: None,
             scroll_chat_into_view: None,
@@ -354,6 +366,42 @@ impl Account {
     }
 
     /// Opens a live account from disk, migrating older global fields onto account 1.
+    /// Records `id` as the most recently used conversation.
+    pub(crate) fn touch_conversation(&mut self, id: &ChatId) {
+        self.conversation_recency.retain(|recent| recent != id);
+        self.conversation_recency.push(id.clone());
+    }
+
+    /// Drops least-recently-used conversations (never `keep`, the open
+    /// chat) until at most [`MAX_RETAINED_CONVERSATIONS`] remain.
+    /// Returns how many were dropped. Their messages and row heights
+    /// go with them; the archive still holds every row, and opening
+    /// the chat again re-pages it. Drafts live outside conversations
+    /// and are unaffected.
+    pub(crate) fn evict_conversations(&mut self, keep: Option<&ChatId>) -> usize {
+        self.conversation_recency
+            .retain(|id| self.conversations.contains_key(id));
+        let mut evicted = 0;
+        while self.conversations.len() > MAX_RETAINED_CONVERSATIONS {
+            let victim = self
+                .conversation_recency
+                .iter()
+                .find(|id| Some(*id) != keep)
+                .cloned()
+                .or_else(|| {
+                    self.conversations
+                        .keys()
+                        .find(|id| Some(*id) != keep)
+                        .cloned()
+                });
+            let Some(victim) = victim else { break };
+            self.conversations.remove(&victim);
+            self.conversation_recency.retain(|recent| recent != &victim);
+            evicted += 1;
+        }
+        evicted
+    }
+
     pub fn spawn(
         app_dirs: &AppDirs,
         id: AccountId,
