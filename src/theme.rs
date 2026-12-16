@@ -3,6 +3,7 @@
 //! The UI uses Inter's font weights and Lucide icons. [`Palette`] holds all
 //! light and dark theme colors.
 
+use crate::bidi::{PainterExt as _, ResponseExt as _};
 use egui::{Color32, CornerRadius, Response, Sense, Stroke, Vec2};
 
 /// A local JSON palette, known by its filename in the themes directory.
@@ -1012,7 +1013,7 @@ pub fn icon_button(
     if tooltip.is_empty() {
         response
     } else {
-        response.on_hover_text(tooltip)
+        response.bidi_hover_text(tooltip)
     }
 }
 
@@ -1047,7 +1048,7 @@ pub fn circle_button(
     if tooltip.is_empty() {
         response
     } else {
-        response.on_hover_text(tooltip)
+        response.bidi_hover_text(tooltip)
     }
 }
 
@@ -1155,7 +1156,7 @@ const SOFT_ICON: f32 = 15.0;
 pub fn soft_button_width(ui: &egui::Ui, label: &str, icon: bool) -> f32 {
     let galley = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), medium(13.0), Color32::WHITE);
+        .bidi_layout_no_wrap(label.to_owned(), medium(13.0), Color32::WHITE);
     let icon_width = if icon { SOFT_ICON + 6.0 } else { 0.0 };
     (galley.size().x + icon_width + 24.0).ceil()
 }
@@ -1302,9 +1303,12 @@ pub fn text(
     color: Color32,
 ) -> Response {
     ui.add(
-        egui::Label::new(egui::RichText::new(text).font(font).color(color))
-            .truncate()
-            .selectable(false),
+        crate::bidi::label_widget(
+            ui,
+            egui::RichText::new(text).font(font).color(color),
+            egui::TextWrapMode::Truncate,
+        )
+        .selectable(false),
     )
 }
 
@@ -1315,7 +1319,14 @@ pub fn selectable_text(
     font: egui::FontId,
     color: Color32,
 ) -> Response {
-    ui.add(egui::Label::new(egui::RichText::new(text).font(font).color(color)).selectable(true))
+    ui.add(
+        crate::bidi::label_widget(
+            ui,
+            egui::RichText::new(text).font(font).color(color),
+            ui.wrap_mode(),
+        )
+        .selectable(true),
+    )
 }
 
 /// Wrapping text label.
@@ -1326,9 +1337,12 @@ pub fn paragraph(
     color: Color32,
 ) -> Response {
     ui.add(
-        egui::Label::new(egui::RichText::new(text).font(font).color(color))
-            .wrap()
-            .selectable(false),
+        crate::bidi::label_widget(
+            ui,
+            egui::RichText::new(text).font(font).color(color),
+            egui::TextWrapMode::Wrap,
+        )
+        .selectable(false),
     )
 }
 
@@ -1340,10 +1354,13 @@ pub fn link(
     color: Color32,
 ) -> Response {
     let response = ui.add(
-        egui::Label::new(egui::RichText::new(text).font(font).color(color))
-            .truncate()
-            .selectable(false)
-            .sense(Sense::click()),
+        crate::bidi::label_widget(
+            ui,
+            egui::RichText::new(text).font(font).color(color),
+            egui::TextWrapMode::Truncate,
+        )
+        .selectable(false)
+        .sense(Sense::click()),
     );
     if response.hovered() {
         let rect = response.rect;
