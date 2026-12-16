@@ -8127,7 +8127,6 @@ fn context_menu(
     actions: &mut Vec<Action>,
 ) {
     let palette = view.palette;
-    let chat = &view.chat.id;
     if let Content::Call { group, .. } = message.content {
         call_menu(ui, view, &message.id, group, actions);
         return;
@@ -8384,11 +8383,10 @@ fn context_menu_body(
         // the popup's: the popup sits below its bubble, and that offset
         // spends window height too. The reserved height below includes
         // the frame's bottom margin.
-        let below = ui
+        let measured_below = ui
             .ctx()
-            .data(|data| data.get_temp::<f32>(menu_below_height_id(ui.layer_id().id)))
-            .unwrap_or(320.0)
-            + frame.bottom as f32;
+            .data(|data| data.get_temp::<f32>(menu_below_height_id(ui.layer_id().id)));
+        let below = measured_below.unwrap_or(320.0) + frame.bottom as f32;
         let rows_above = ui.cursor().top() - outer_start;
         let above = (menu_top - ui.ctx().content_rect().top()).max(0.0) + rows_above;
         if let Some(max_height) =
@@ -8407,9 +8405,10 @@ fn context_menu_body(
         } else {
             // The surrounding rows leave less than one row for an inner
             // section (as at the 300-point minimum window height): draw the
-            // entries inline and scroll the whole menu on the next pass so
-            // both these entries and the rows below stay reachable.
-            scroll_whole = true;
+            // entries inline and scroll the whole menu on the next pass once
+            // `below` has been measured, so both these entries and the rows
+            // below stay reachable without flip-flopping on pass 1.
+            scroll_whole = measured_below.is_some();
             draw_inner_entries(ui, view, entries, &mut first, actions);
         }
         // The separator under the section counts as part of the rows
