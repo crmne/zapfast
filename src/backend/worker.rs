@@ -1583,12 +1583,12 @@ pub async fn run(
                     None => std::future::pending().await,
                 }
             } => worker.call_frame(tick),
-            Some((generation, result)) = async {
+            Some((generation, attempt, result)) = async {
                 match screen_share_results.as_mut() {
                     Some(results) => results.recv().await.ok(),
                     None => std::future::pending().await,
                 }
-            } => worker.screen_share_ready(generation, result).await,
+            } => worker.screen_share_ready(generation, attempt, result).await,
             _ = async {
                 match deadline {
                     Some(deadline) => tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await,

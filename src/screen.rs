@@ -332,9 +332,30 @@ trait BackendControl: Send {
 }
 
 impl ScreenSource {
-    /// Requests OS permission and starts native desktop capture if supported.
+    /// Requests OS permission and starts native desktop capture asynchronously.
     ///
+    /// Cancellable while the portal dialog is open (`cancel` + `cancel_notify`).
     /// Never persists restore tokens or starts silently without user approval.
+    pub async fn open_interactive_async(
+        profile: ScreenProfile,
+        cancel: Arc<AtomicBool>,
+        cancel_notify: Arc<tokio::sync::Notify>,
+    ) -> std::result::Result<Self, ScreenError> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ScreenError::Cancelled);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            linux::open_interactive_async(profile, cancel, cancel_notify).await
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (profile, cancel_notify);
+            Err(ScreenError::Unsupported)
+        }
+    }
+
+    /// Blocking wrapper around [`ScreenSource::open_interactive_async`] when called synchronously.
     pub fn open_interactive(
         profile: ScreenProfile,
         cancel: Arc<AtomicBool>,
@@ -344,7 +365,12 @@ impl ScreenSource {
         }
         #[cfg(target_os = "linux")]
         {
-            linux::open_interactive(profile, cancel)
+            let notify = Arc::new(tokio::sync::Notify::new());
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| ScreenError::Portal(e.to_string()))?;
+            rt.block_on(linux::open_interactive_async(profile, cancel, notify))
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -373,31 +399,55 @@ impl ScreenSource {
 
     /// Waits briefly for the next captured frame and scales/converts it into tightly packed I420.
     ///
-    /// Returns [`ScreenRead::Frame`] with the negotiated output size `(w, h)` inside `budget`.
-    /// Resizes `out` cleanly when capture dimensions or target tier change.
+    /// Wrapper without pacing (`min_interval = Duration::ZERO`).
     pub fn read_into(
         &mut self,
         budget: (usize, usize),
         out: &mut Vec<u8>,
         scratch: &mut ScreenConversionScratch,
     ) -> ScreenRead {
-        if !self.cancel.load(Ordering::Relaxed) {
-            // Normal running state uses `cancel == false`? No: `cancel` is true when cancelled.
-        }
+        let mut due = None;
+        self.read_due_into(budget, Duration::ZERO, &mut due, out, scratch)
+    }
+
+    /// Waits for a frame and only converts pixels once `next_due` has arrived (with 2 ms phase
+    /// slack so 60 Hz compositors hit 10/15 fps cleanly without slipping a whole compositor period).
+    pub fn read_due_into(
+        &mut self,
+        budget: (usize, usize),
+        min_interval: Duration,
+        next_due: &mut Option<Instant>,
+        out: &mut Vec<u8>,
+        scratch: &mut ScreenConversionScratch,
+    ) -> ScreenRead {
         if self.cancel.load(Ordering::Relaxed) {
             return ScreenRead::Ended(None);
         }
-        struct ConvertedFrame {
-            captured: Instant,
-            size: (usize, usize),
-            converted_size: (usize, usize),
+        enum PacedOutcome {
+            Frame {
+                captured: Instant,
+                size: (usize, usize),
+                converted_size: (usize, usize),
+            },
+            SkippedNotDue,
+            Malformed(String),
         }
-        let mut converted: std::result::Result<ConvertedFrame, String> = Err("no frame".to_owned());
-        let outcome = self.slot.take_wait(Duration::from_millis(50), |frame| {
+        let slack = Duration::from_millis(2);
+        let mut outcome_kind = PacedOutcome::SkippedNotDue;
+        let wait = self.slot.take_wait(Duration::from_millis(50), |frame| {
+            if let Some(due) = *next_due
+                && !min_interval.is_zero()
+                && frame.captured_at + slack < due
+            {
+                outcome_kind = PacedOutcome::SkippedNotDue;
+                return;
+            }
             let target = crate::camera::fit_even((frame.width, frame.height), budget);
             let needed = i420_byte_len(target);
             if needed == 0 {
-                converted = Err("screen capture reported zero-sized dimensions".to_owned());
+                outcome_kind = PacedOutcome::Malformed(
+                    "screen capture reported zero-sized dimensions".to_owned(),
+                );
                 return;
             }
             if out.len() != needed {
@@ -405,28 +455,42 @@ impl ScreenSource {
             }
             match convert_screen_to_i420(frame, target, out, scratch) {
                 Ok(()) => {
-                    converted = Ok(ConvertedFrame {
+                    if !min_interval.is_zero() {
+                        let advanced = next_due
+                            .map_or(frame.captured_at + min_interval, |due| due + min_interval);
+                        *next_due = Some(if advanced + min_interval < frame.captured_at {
+                            frame.captured_at + min_interval
+                        } else {
+                            advanced
+                        });
+                    }
+                    outcome_kind = PacedOutcome::Frame {
                         captured: frame.captured_at,
                         size: (frame.width, frame.height),
                         converted_size: target,
-                    });
+                    };
                 }
                 Err(error) => {
-                    converted = Err(error);
+                    outcome_kind = PacedOutcome::Malformed(error);
                 }
             }
         });
-        match outcome {
-            Ok(Some(())) => match converted {
-                Ok(frame) => {
-                    self.last_size = Some(frame.converted_size);
+        match wait {
+            Ok(Some(())) => match outcome_kind {
+                PacedOutcome::Frame {
+                    captured,
+                    size,
+                    converted_size,
+                } => {
+                    self.last_size = Some(converted_size);
                     ScreenRead::Frame {
-                        captured: frame.captured,
-                        size: frame.size,
-                        converted_size: frame.converted_size,
+                        captured,
+                        size,
+                        converted_size,
                     }
                 }
-                Err(error) => {
+                PacedOutcome::SkippedNotDue => ScreenRead::Idle,
+                PacedOutcome::Malformed(error) => {
                     log::warn!("[SCREEN] skipping malformed captured frame: {error}");
                     ScreenRead::Idle
                 }

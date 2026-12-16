@@ -28,14 +28,18 @@ pub(super) struct CallRuntime {
     /// Portal/capture initialization result for the current call generation.
     pub(super) screen_share_results: async_channel::Receiver<(
         u64,
+        u64,
         std::result::Result<crate::screen::ScreenSource, crate::screen::ScreenError>,
     )>,
     screen_share_tx: async_channel::Sender<(
         u64,
+        u64,
         std::result::Result<crate::screen::ScreenSource, crate::screen::ScreenError>,
     )>,
+    screen_share_attempt: u64,
     screen_share_task: Option<(
         std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::sync::Arc<tokio::sync::Notify>,
         tokio::task::AbortHandle,
     )>,
     /// Whether the media-plane watcher was started for this call's handle.
@@ -46,8 +50,9 @@ pub(super) struct CallRuntime {
 
 impl Drop for CallRuntime {
     fn drop(&mut self) {
-        if let Some((cancel, abort)) = self.screen_share_task.take() {
+        if let Some((cancel, notify, abort)) = self.screen_share_task.take() {
             cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            notify.notify_waiters();
             abort.abort();
         }
     }
@@ -70,7 +75,7 @@ impl CallRuntime {
     /// to watch, and gets one the moment it is placed or answered.
     pub(super) fn new(call: Call, frames: Option<async_channel::Receiver<VideoTick>>) -> Self {
         let (_tx, events) = async_channel::bounded(64);
-        let (screen_share_tx, screen_share_results) = async_channel::bounded(2);
+        let (screen_share_tx, screen_share_results) = async_channel::bounded(8);
         let last = call.update();
         Self {
             call,
@@ -78,6 +83,7 @@ impl CallRuntime {
             frames,
             screen_share_results,
             screen_share_tx,
+            screen_share_attempt: 0,
             screen_share_task: None,
             watching: false,
             last,
@@ -90,7 +96,7 @@ impl CallRuntime {
         frames: Option<async_channel::Receiver<VideoTick>>,
         events: async_channel::Receiver<CallRuntimeEvent>,
     ) -> Self {
-        let (screen_share_tx, screen_share_results) = async_channel::bounded(2);
+        let (screen_share_tx, screen_share_results) = async_channel::bounded(8);
         let last = call.update();
         Self {
             call,
@@ -98,6 +104,7 @@ impl CallRuntime {
             frames,
             screen_share_results,
             screen_share_tx,
+            screen_share_attempt: 0,
             screen_share_task: None,
             watching: false,
             last,
@@ -670,24 +677,24 @@ impl Worker {
                     return;
                 }
                 runtime.call.set_screen_share_pending(true);
+                runtime.screen_share_attempt = runtime.screen_share_attempt.wrapping_add(1);
+                let attempt = runtime.screen_share_attempt;
                 let generation = runtime.call.generation();
                 let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let cancel_portal = std::sync::Arc::clone(&cancel);
+                let cancel_notify = std::sync::Arc::new(tokio::sync::Notify::new());
+                let notify_portal = std::sync::Arc::clone(&cancel_notify);
                 let tx = runtime.screen_share_tx.clone();
                 let handle = tokio::spawn(async move {
-                    let res = tokio::task::spawn_blocking(move || {
-                        crate::screen::ScreenSource::open_interactive(
-                            crate::screen::DEFAULT_PROFILE,
-                            cancel_portal,
-                        )
-                    })
-                    .await
-                    .unwrap_or_else(|err| {
-                        Err(crate::screen::ScreenError::Capture(err.to_string()))
-                    });
-                    let _ = tx.send((generation, res)).await;
+                    let res = crate::screen::ScreenSource::open_interactive_async(
+                        crate::screen::DEFAULT_PROFILE,
+                        cancel_portal,
+                        notify_portal,
+                    )
+                    .await;
+                    let _ = tx.send((generation, attempt, res)).await;
                 });
-                runtime.screen_share_task = Some((cancel, handle.abort_handle()));
+                runtime.screen_share_task = Some((cancel, cancel_notify, handle.abort_handle()));
                 runtime.call.update()
             };
             self.emit_call(update);
@@ -695,9 +702,9 @@ impl Worker {
             let outcome = match self.call.as_mut() {
                 Some(runtime) => {
                     let cancelled_pending =
-                        if let Some((cancel, abort)) = runtime.screen_share_task.take() {
+                        if let Some((cancel, notify, _abort)) = runtime.screen_share_task.take() {
                             cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                            abort.abort();
+                            notify.notify_waiters();
                             runtime.call.set_screen_share_pending(false);
                             true
                         } else {
@@ -732,6 +739,7 @@ impl Worker {
     pub(super) async fn screen_share_ready(
         &mut self,
         generation: u64,
+        attempt: u64,
         result: std::result::Result<crate::screen::ScreenSource, crate::screen::ScreenError>,
     ) {
         let Some(runtime) = self.call.as_mut() else {
@@ -740,7 +748,10 @@ impl Worker {
             }
             return;
         };
-        if runtime.call.generation() != generation || !runtime.call.screen_share_pending() {
+        if runtime.call.generation() != generation
+            || runtime.screen_share_attempt != attempt
+            || !runtime.call.screen_share_pending()
+        {
             if let Ok(mut source) = result {
                 source.stop();
             }
@@ -2610,7 +2621,7 @@ mod tests {
 
         // Deliver ready result belonging to an older generation than the active call.
         worker
-            .screen_share_ready(current_gen + 999, Ok(late_source))
+            .screen_share_ready(current_gen + 999, 0, Ok(late_source))
             .await;
 
         assert!(
@@ -2634,7 +2645,7 @@ mod tests {
 
         // Portal Cancel clears pending quietly without failing the call.
         worker
-            .screen_share_ready(generation, Err(crate::screen::ScreenError::Cancelled))
+            .screen_share_ready(generation, 0, Err(crate::screen::ScreenError::Cancelled))
             .await;
         assert!(!worker.call.as_ref().unwrap().call.screen_share_pending());
         assert!(!worker.call.as_ref().unwrap().call.screen_sharing());
@@ -2653,6 +2664,7 @@ mod tests {
         worker
             .screen_share_ready(
                 generation,
+                0,
                 Err(crate::screen::ScreenError::PermissionDenied),
             )
             .await;
@@ -2661,5 +2673,53 @@ mod tests {
             std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(e, Event::Error(_))),
             "permission denial surfaces clear feedback"
         );
+    }
+
+    #[tokio::test]
+    async fn rapid_screen_share_cancel_and_restart_ignores_stale_attempt() {
+        let (mut worker, events, _inbox, _wa) = super::super::receipt_tests::worker();
+        let mut call = Call::test_active("120363000000000001@g.us", true, true);
+        call.set_screen_share_pending(true);
+        let generation = call.generation();
+        let cancel_attempt_1 = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let notify_attempt_1 = std::sync::Arc::new(tokio::sync::Notify::new());
+        let dummy_task = tokio::spawn(async {});
+        let mut runtime = CallRuntime::new(call, None);
+        runtime.screen_share_attempt = 1;
+        runtime.screen_share_task = Some((
+            std::sync::Arc::clone(&cancel_attempt_1),
+            notify_attempt_1,
+            dummy_task.abort_handle(),
+        ));
+        worker.call = Some(runtime);
+
+        // Cancelling while the portal dialog is open signals cancellation and clears pending.
+        worker.set_call_screen_share(false).await;
+        assert!(cancel_attempt_1.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!worker.call.as_ref().unwrap().call.screen_share_pending());
+        assert!(worker.call.as_ref().unwrap().screen_share_task.is_none());
+
+        // User immediately starts a second attempt on the same call generation.
+        let runtime = worker.call.as_mut().unwrap();
+        runtime.screen_share_attempt = 2;
+        runtime.call.set_screen_share_pending(true);
+
+        // Late Cancelled from attempt 1 must NOT disturb attempt 2.
+        worker
+            .screen_share_ready(generation, 1, Err(crate::screen::ScreenError::Cancelled))
+            .await;
+        assert!(worker.call.as_ref().unwrap().call.screen_share_pending());
+
+        // Stale Ok(source) from attempt 1 must also be stopped immediately.
+        let slot = crate::screen::LatestFrameSlot::new();
+        let late_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let late_source =
+            crate::screen::ScreenSource::from_slot(slot, std::sync::Arc::clone(&late_cancel));
+        worker
+            .screen_share_ready(generation, 1, Ok(late_source))
+            .await;
+        assert!(late_cancel.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(worker.call.as_ref().unwrap().call.screen_share_pending());
+        let _ = std::iter::from_fn(|| events.try_recv().ok()).count();
     }
 }

@@ -16,8 +16,10 @@ use pw::spa::param::ParamType;
 use pw::spa::param::format::{MediaSubtype, MediaType};
 use pw::spa::param::video::{VideoFormat, VideoInfoRaw};
 use pw::spa::pod::Pod;
-use zbus::blocking::{Connection, Proxy};
+use zbus::blocking::{Connection as BlockingConnection, Proxy as BlockingProxy};
+use zbus::export::futures_core::Stream;
 use zbus::zvariant::{OwnedFd as ZbusOwnedFd, OwnedObjectPath, OwnedValue, Value};
+use zbus::{Connection, Proxy};
 
 use super::{
     BackendControl, LatestFrameSlot, ScreenError, ScreenFormat, ScreenProfile, ScreenSource,
@@ -43,13 +45,14 @@ fn next_token(prefix: &str) -> String {
     format!("{prefix}_{}_{}", std::process::id(), seq)
 }
 
-pub(super) fn open_interactive(
+pub(super) async fn open_interactive_async(
     profile: ScreenProfile,
     cancel: Arc<AtomicBool>,
+    cancel_notify: Arc<tokio::sync::Notify>,
 ) -> Result<ScreenSource, ScreenError> {
-    let portal = open_portal_session(&cancel)?;
+    let portal = open_portal_session_async(&cancel, &cancel_notify).await?;
     if cancel.load(Ordering::Relaxed) {
-        portal.close_now();
+        portal.close_now().await;
         return Err(ScreenError::Cancelled);
     }
     let pipewire_fd = portal.pipewire_fd;
@@ -57,14 +60,43 @@ pub(super) fn open_interactive(
     let session_path = portal.session_path.clone();
 
     let slot = LatestFrameSlot::new();
-    let pw_handle = start_pipewire_worker(
-        pipewire_fd,
-        node_id,
-        profile,
-        slot.clone(),
-        Arc::clone(&cancel),
-        session_path,
-    )?;
+    let cancel_pw = Arc::clone(&cancel);
+    let slot_ret = slot.clone();
+    let watch_stop = Arc::new(AtomicBool::new(false));
+    let watch_notify = Arc::new(tokio::sync::Notify::new());
+    let session_watch = session_path.clone();
+    let stop_flag = Arc::clone(&watch_stop);
+    let mut pw_handle = tokio::task::spawn_blocking(move || {
+        start_pipewire_worker(
+            pipewire_fd,
+            node_id,
+            profile,
+            slot_ret,
+            cancel_pw,
+            session_path,
+            stop_flag,
+        )
+    })
+    .await
+    .map_err(|e| ScreenError::Capture(e.to_string()))??;
+
+    // Async portal closure monitor cancels deterministically on `stop()` with 0 leaked OS threads.
+    let quit_watch = pw_handle.quit_tx.clone();
+    let slot_watch = slot.clone();
+    let stop_flag = Arc::clone(&pw_handle.portal_watch_stop);
+    let stop_notify = Arc::clone(&watch_notify);
+    let watch_task = tokio::spawn(async move {
+        watch_portal_closed_async(
+            &session_watch,
+            quit_watch,
+            &stop_flag,
+            &stop_notify,
+            &slot_watch,
+        )
+        .await;
+    });
+    pw_handle.watch_notify = Some(watch_notify);
+    pw_handle.watch_abort = Some(watch_task.abort_handle());
 
     Ok(ScreenSource {
         slot,
@@ -81,29 +113,43 @@ struct OpenedPortal {
 }
 
 impl OpenedPortal {
-    fn close_now(self) {
-        let _ = close_portal_session(&self.session_path);
+    async fn close_now(self) {
+        let _ = close_portal_session_async(&self.session_path).await;
     }
 }
 
-fn close_portal_session(session_path: &OwnedObjectPath) -> Result<(), zbus::Error> {
-    let conn = Connection::session()?;
-    let proxy = Proxy::new(&conn, PORTAL_BUS, session_path.as_str(), SESSION_IFACE)?;
+fn close_portal_session_blocking(session_path: &OwnedObjectPath) -> Result<(), zbus::Error> {
+    let conn = BlockingConnection::session()?;
+    let proxy = BlockingProxy::new(&conn, PORTAL_BUS, session_path.as_str(), SESSION_IFACE)?;
     proxy.call_noreply("Close", &())
 }
 
-fn open_portal_session(cancel: &Arc<AtomicBool>) -> Result<OpenedPortal, ScreenError> {
-    let conn = Connection::session().map_err(|e| ScreenError::Portal(e.to_string()))?;
+async fn close_portal_session_async(session_path: &OwnedObjectPath) -> Result<(), zbus::Error> {
+    let conn = Connection::session().await?;
+    let proxy = Proxy::new(&conn, PORTAL_BUS, session_path.as_str(), SESSION_IFACE).await?;
+    proxy.call_noreply("Close", &()).await
+}
+
+async fn open_portal_session_async(
+    cancel: &Arc<AtomicBool>,
+    cancel_notify: &Arc<tokio::sync::Notify>,
+) -> Result<OpenedPortal, ScreenError> {
+    let conn = Connection::session()
+        .await
+        .map_err(|e| ScreenError::Portal(e.to_string()))?;
     let sender = unique_sender(&conn)?;
     let screencast = Proxy::new(&conn, PORTAL_BUS, PORTAL_PATH, SCREENCAST_IFACE)
+        .await
         .map_err(|e| ScreenError::Portal(e.to_string()))?;
 
-    let version: u32 = screencast.get_property("version").unwrap_or(1);
+    let version: u32 = screencast.get_property("version").await.unwrap_or(1);
     let available_sources: u32 = screencast
         .get_property("AvailableSourceTypes")
+        .await
         .unwrap_or(SOURCE_MONITOR);
     let available_cursor: u32 = screencast
         .get_property("AvailableCursorModes")
+        .await
         .unwrap_or(CURSOR_HIDDEN);
 
     // Step 1: CreateSession (never request restore tokens or persist_mode).
@@ -113,7 +159,7 @@ fn open_portal_session(cancel: &Arc<AtomicBool>) -> Result<OpenedPortal, ScreenE
     create_opts.insert("handle_token", Value::from(req_token.as_str()));
     create_opts.insert("session_handle_token", Value::from(sess_token.as_str()));
 
-    let (code, results) = call_portal_request(
+    let (code, results) = call_portal_request_async(
         &conn,
         &screencast,
         &sender,
@@ -121,14 +167,16 @@ fn open_portal_session(cancel: &Arc<AtomicBool>) -> Result<OpenedPortal, ScreenE
         "CreateSession",
         &(&create_opts,),
         cancel,
-    )?;
+        cancel_notify,
+    )
+    .await?;
     if code != 0 {
         return Err(classify_portal_code(code, "CreateSession failed"));
     }
     let session_path = extract_session_path(&results)?;
 
     if cancel.load(Ordering::Relaxed) {
-        let _ = close_portal_session(&session_path);
+        let _ = close_portal_session_async(&session_path).await;
         return Err(ScreenError::Cancelled);
     }
 
@@ -136,7 +184,7 @@ fn open_portal_session(cancel: &Arc<AtomicBool>) -> Result<OpenedPortal, ScreenE
     let req_token = next_token("whatsapprust_sel");
     let select_opts =
         build_select_sources_options(&req_token, version, available_sources, available_cursor);
-    let select_res = call_portal_request(
+    let select_res = call_portal_request_async(
         &conn,
         &screencast,
         &sender,
@@ -144,29 +192,31 @@ fn open_portal_session(cancel: &Arc<AtomicBool>) -> Result<OpenedPortal, ScreenE
         "SelectSources",
         &(session_path.as_ref(), &select_opts),
         cancel,
-    );
+        cancel_notify,
+    )
+    .await;
     let (code, _) = match select_res {
         Ok(res) => res,
         Err(err) => {
-            let _ = close_portal_session(&session_path);
+            let _ = close_portal_session_async(&session_path).await;
             return Err(err);
         }
     };
     if code != 0 {
-        let _ = close_portal_session(&session_path);
+        let _ = close_portal_session_async(&session_path).await;
         return Err(classify_portal_code(code, "SelectSources rejected"));
     }
 
     if cancel.load(Ordering::Relaxed) {
-        let _ = close_portal_session(&session_path);
+        let _ = close_portal_session_async(&session_path).await;
         return Err(ScreenError::Cancelled);
     }
 
-    // Step 3: Start (explicit user OS dialog).
+    // Step 3: Start (explicit user OS dialog — cancellable while dialog is open).
     let req_token = next_token("whatsapprust_start");
     let mut start_opts = HashMap::new();
     start_opts.insert("handle_token", Value::from(req_token.as_str()));
-    let start_res = call_portal_request(
+    let start_res = call_portal_request_async(
         &conn,
         &screencast,
         &sender,
@@ -174,39 +224,46 @@ fn open_portal_session(cancel: &Arc<AtomicBool>) -> Result<OpenedPortal, ScreenE
         "Start",
         &(session_path.as_ref(), "", &start_opts),
         cancel,
-    );
+        cancel_notify,
+    )
+    .await;
     let (code, start_results) = match start_res {
         Ok(res) => res,
         Err(err) => {
-            let _ = close_portal_session(&session_path);
+            let _ = close_portal_session_async(&session_path).await;
             return Err(err);
         }
     };
     if code != 0 {
-        let _ = close_portal_session(&session_path);
+        let _ = close_portal_session_async(&session_path).await;
         return Err(classify_portal_code(code, "ScreenCast Start failed"));
     }
     let node_id = match extract_first_stream_node(&start_results) {
         Ok(id) => id,
         Err(err) => {
-            let _ = close_portal_session(&session_path);
+            let _ = close_portal_session_async(&session_path).await;
             return Err(err);
         }
     };
 
     if cancel.load(Ordering::Relaxed) {
-        let _ = close_portal_session(&session_path);
+        let _ = close_portal_session_async(&session_path).await;
         return Err(ScreenError::Cancelled);
     }
 
     // Step 4: OpenPipeWireRemote.
     let empty: HashMap<&str, Value<'_>> = HashMap::new();
-    let remote: ZbusOwnedFd = screencast
+    let remote: Result<ZbusOwnedFd, ScreenError> = screencast
         .call("OpenPipeWireRemote", &(session_path.as_ref(), &empty))
-        .map_err(|e| {
-            let _ = close_portal_session(&session_path);
-            ScreenError::Portal(e.to_string())
-        })?;
+        .await
+        .map_err(|e| ScreenError::Portal(e.to_string()));
+    let remote = match remote {
+        Ok(fd) => fd,
+        Err(err) => {
+            let _ = close_portal_session_async(&session_path).await;
+            return Err(err);
+        }
+    };
     let pipewire_fd = OwnedFd::from(remote);
 
     Ok(OpenedPortal {
@@ -216,7 +273,12 @@ fn open_portal_session(cancel: &Arc<AtomicBool>) -> Result<OpenedPortal, ScreenE
     })
 }
 
-fn call_portal_request<B: serde::Serialize + zbus::zvariant::DynamicType>(
+async fn next_signal_msg(stream: &mut zbus::proxy::SignalStream<'_>) -> Option<zbus::Message> {
+    std::future::poll_fn(|cx| std::pin::Pin::new(&mut *stream).poll_next(cx)).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn call_portal_request_async<B: serde::Serialize + zbus::zvariant::DynamicType>(
     conn: &Connection,
     screencast: &Proxy<'_>,
     sender: &str,
@@ -224,49 +286,65 @@ fn call_portal_request<B: serde::Serialize + zbus::zvariant::DynamicType>(
     method: &str,
     body: &B,
     cancel: &Arc<AtomicBool>,
+    cancel_notify: &Arc<tokio::sync::Notify>,
 ) -> Result<(u32, HashMap<String, OwnedValue>), ScreenError> {
     let expected_path = format!("{PORTAL_PATH}/request/{sender}/{token}");
     let request = Proxy::new(conn, PORTAL_BUS, expected_path.as_str(), REQUEST_IFACE)
+        .await
         .map_err(|e| ScreenError::Portal(e.to_string()))?;
     let mut responses = request
         .receive_signal("Response")
+        .await
         .map_err(|e| ScreenError::Portal(e.to_string()))?;
 
     let returned_path: OwnedObjectPath = screencast
         .call(method, body)
+        .await
         .map_err(|e| ScreenError::Portal(e.to_string()))?;
 
-    // If the portal returned a different object path (older portals), follow it cleanly.
-    if returned_path.as_str() != expected_path {
+    let active_request = if returned_path.as_str() != expected_path {
         let alt = Proxy::new(conn, PORTAL_BUS, returned_path.as_str(), REQUEST_IFACE)
+            .await
             .map_err(|e| ScreenError::Portal(e.to_string()))?;
-        let mut alt_responses = alt
+        responses = alt
             .receive_signal("Response")
+            .await
             .map_err(|e| ScreenError::Portal(e.to_string()))?;
-        if cancel.load(Ordering::Relaxed) {
-            let _ = alt.call_noreply("Close", &());
-            return Err(ScreenError::Cancelled);
-        }
-        let msg = alt_responses
-            .next()
-            .ok_or_else(|| ScreenError::Portal("ScreenCast portal did not respond".to_owned()))?;
-        return msg
-            .body()
-            .deserialize()
-            .map_err(|e| ScreenError::Portal(e.to_string()));
-    }
+        alt
+    } else {
+        request
+    };
 
     if cancel.load(Ordering::Relaxed) {
-        let _ = request.call_noreply("Close", &());
+        let _ = active_request.call_noreply("Close", &()).await;
         return Err(ScreenError::Cancelled);
     }
 
-    let msg = responses
-        .next()
-        .ok_or_else(|| ScreenError::Portal("ScreenCast portal did not respond".to_owned()))?;
+    let msg = tokio::select! {
+        maybe_msg = next_signal_msg(&mut responses) => {
+            maybe_msg.ok_or_else(|| ScreenError::Portal("ScreenCast portal did not respond".to_owned()))?
+        }
+        () = wait_for_cancel(cancel, cancel_notify) => {
+            // Immediately ask xdg-desktop-portal to close the OS permission prompt.
+            let _ = active_request.call_noreply("Close", &()).await;
+            return Err(ScreenError::Cancelled);
+        }
+    };
     msg.body()
         .deserialize()
         .map_err(|e| ScreenError::Portal(e.to_string()))
+}
+
+async fn wait_for_cancel(cancel: &AtomicBool, notify: &tokio::sync::Notify) {
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        tokio::select! {
+            () = notify.notified() => {}
+            () = tokio::time::sleep(Duration::from_millis(100)) => {}
+        }
+    }
 }
 
 fn unique_sender(conn: &Connection) -> Result<String, ScreenError> {
@@ -346,18 +424,26 @@ struct PipeWireHandle {
     join: Option<std::thread::JoinHandle<()>>,
     session_path: OwnedObjectPath,
     portal_watch_stop: Arc<AtomicBool>,
+    watch_notify: Option<Arc<tokio::sync::Notify>>,
+    watch_abort: Option<tokio::task::AbortHandle>,
 }
 
 impl BackendControl for PipeWireHandle {
     fn stop(&mut self) {
         self.portal_watch_stop.store(true, Ordering::Relaxed);
+        if let Some(notify) = &self.watch_notify {
+            notify.notify_waiters();
+        }
+        if let Some(abort) = self.watch_abort.take() {
+            abort.abort();
+        }
+        let _ = close_portal_session_blocking(&self.session_path);
         if let Some(tx) = self.quit_tx.take() {
             let _ = tx.send(());
         }
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
-        let _ = close_portal_session(&self.session_path);
     }
 }
 
@@ -368,23 +454,10 @@ fn start_pipewire_worker(
     slot: LatestFrameSlot,
     cancel: Arc<AtomicBool>,
     session_path: OwnedObjectPath,
+    portal_watch_stop: Arc<AtomicBool>,
 ) -> Result<PipeWireHandle, ScreenError> {
     let (quit_tx, quit_rx) = pw::channel::channel::<()>();
-    let portal_watch_stop = Arc::new(AtomicBool::new(false));
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
-
-    // Monitor `org.freedesktop.portal.Session::Closed` so compositor revocation immediately closes the stream.
-    {
-        let session_watch = session_path.clone();
-        let watch_quit = quit_tx.clone();
-        let watch_stop = Arc::clone(&portal_watch_stop);
-        let slot_watch = slot.clone();
-        let _ = std::thread::Builder::new()
-            .name("whatsapprust-portal-watch".to_owned())
-            .spawn(move || {
-                watch_portal_closed(&session_watch, &watch_quit, &watch_stop, &slot_watch);
-            });
-    }
 
     let slot_pw = slot.clone();
     let cancel_pw = Arc::clone(&cancel);
@@ -415,19 +488,21 @@ fn start_pipewire_worker(
             join: Some(join),
             session_path,
             portal_watch_stop,
+            watch_notify: None,
+            watch_abort: None,
         }),
         Ok(Err(err)) => {
             let _ = quit_tx.send(());
             let _ = join.join();
             portal_watch_stop.store(true, Ordering::Relaxed);
-            let _ = close_portal_session(&session_path);
+            let _ = close_portal_session_blocking(&session_path);
             Err(ScreenError::Capture(err))
         }
         Err(_) => {
             portal_watch_stop.store(true, Ordering::Relaxed);
             let _ = quit_tx.send(());
             let _ = join.join();
-            let _ = close_portal_session(&session_path);
+            let _ = close_portal_session_blocking(&session_path);
             Err(ScreenError::Capture(
                 "PipeWire screen stream did not connect in time".to_owned(),
             ))
@@ -435,29 +510,34 @@ fn start_pipewire_worker(
     }
 }
 
-fn watch_portal_closed(
+async fn watch_portal_closed_async(
     session_path: &OwnedObjectPath,
-    quit_tx: &pw::channel::Sender<()>,
+    quit_tx: Option<pw::channel::Sender<()>>,
     stop: &AtomicBool,
+    stop_notify: &tokio::sync::Notify,
     slot: &LatestFrameSlot,
 ) {
-    let Ok(conn) = Connection::session() else {
+    let Ok(conn) = Connection::session().await else {
         return;
     };
-    let Ok(proxy) = Proxy::new(&conn, PORTAL_BUS, session_path.as_str(), SESSION_IFACE) else {
+    let Ok(proxy) = Proxy::new(&conn, PORTAL_BUS, session_path.as_str(), SESSION_IFACE).await
+    else {
         return;
     };
-    let Ok(mut closed_sig) = proxy.receive_signal("Closed") else {
+    let Ok(mut closed_sig) = proxy.receive_signal("Closed").await else {
         return;
     };
-    // zbus blocking signal iterator waits for signal or disconnect; `stop` checks around signal.
-    if closed_sig.next().is_some() {
-        if stop.load(Ordering::Relaxed) {
-            return;
+    tokio::select! {
+        maybe_msg = next_signal_msg(&mut closed_sig) => {
+            if maybe_msg.is_some() && !stop.load(Ordering::Relaxed) {
+                log::info!("[SCREEN] portal session closed externally");
+                slot.close(Some("Screen sharing was ended by the system".to_owned()));
+                if let Some(tx) = &quit_tx {
+                    let _ = tx.send(());
+                }
+            }
         }
-        log::info!("[SCREEN] portal session closed externally");
-        slot.close(Some("Screen sharing was ended by the system".to_owned()));
-        let _ = quit_tx.send(());
+        () = wait_for_cancel(stop, stop_notify) => {}
     }
 }
 

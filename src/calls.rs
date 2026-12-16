@@ -1029,6 +1029,13 @@ impl VideoPipeline {
         Ok(())
     }
 
+    /// Enables outbound desktop frame publishing once screen-sharing signaling succeeds.
+    fn enable_screen_publishing(&self) {
+        if let Some(screen) = &self.screen {
+            screen.enable_publishing();
+        }
+    }
+
     /// Stops any active screen capture cleanly.
     fn stop_screen(&mut self) {
         if let Some(mut screen) = self.screen.take() {
@@ -1083,6 +1090,9 @@ struct ScreenCapture {
     running: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
     keyframe: Arc<AtomicBool>,
+    /// Held `false` until `start_screen_share` signaling succeeds so desktop frames cannot reach
+    /// remote transport before screen sharing is active.
+    publish_gate: Arc<AtomicBool>,
     finished: std::sync::mpsc::Receiver<()>,
 }
 
@@ -1101,11 +1111,13 @@ impl ScreenCapture {
         let running = Arc::new(AtomicBool::new(true));
         let cancel = Arc::new(AtomicBool::new(false));
         let keyframe = Arc::new(AtomicBool::new(true));
+        let publish_gate = Arc::new(AtomicBool::new(false));
         let (done, finished) = std::sync::mpsc::channel::<()>();
         let alive = CaptureAlive(Arc::clone(&running));
         let stopping = Arc::clone(&running);
         let forced = Arc::clone(&keyframe);
         let cancel_thread = Arc::clone(&cancel);
+        let gate_thread = Arc::clone(&publish_gate);
         std::thread::Builder::new()
             .name("whatsapprust-screen-encode".to_owned())
             .spawn(move || {
@@ -1119,7 +1131,14 @@ impl ScreenCapture {
                     id,
                     carried_us,
                 };
-                screen_capture_frames(&mut source, profile, controls, &ticks, &cancel_thread);
+                screen_capture_frames(
+                    &mut source,
+                    profile,
+                    controls,
+                    &ticks,
+                    &cancel_thread,
+                    &gate_thread,
+                );
                 source.stop();
                 let _ = done.send(());
             })
@@ -1128,11 +1147,18 @@ impl ScreenCapture {
             running,
             cancel,
             keyframe,
+            publish_gate,
             finished,
         })
     }
 
+    fn enable_publishing(&self) {
+        self.keyframe.store(true, Ordering::Release);
+        self.publish_gate.store(true, Ordering::Release);
+    }
+
     fn stop(&mut self) {
+        self.publish_gate.store(false, Ordering::Release);
         self.cancel.store(true, Ordering::Relaxed);
         if self.running.swap(false, Ordering::Relaxed) {
             let _ = self.finished.recv_timeout(SCREEN_RELEASE);
@@ -1570,6 +1596,7 @@ fn screen_capture_frames(
     controls: CaptureControls<'_>,
     ticks: &async_channel::Sender<VideoTick>,
     cancel: &AtomicBool,
+    publish_gate: &AtomicBool,
 ) {
     let min_interval = Duration::from_secs_f64(1.0 / f64::from(profile.fps.max(1)));
     let line = controls.line;
@@ -1577,7 +1604,7 @@ fn screen_capture_frames(
     let mut scratch = crate::screen::ScreenConversionScratch::default();
     let mut bytes = Vec::new();
     let mut encoder: Option<(CameraEncoder, (usize, usize), u32)> = None;
-    let mut last_encoded_at: Option<Instant> = None;
+    let mut next_due: Option<Instant> = None;
     let mut resync = false;
     let mut resynced_at: Option<Instant> = None;
 
@@ -1586,13 +1613,23 @@ fn screen_capture_frames(
         profile.name
     );
     while controls.stopping.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
+        if !publish_gate.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
         let wanted = controls.rate.load();
         let tier = wanted.tier();
         let budget = (
             tier.long_side.min(profile.long_side),
             tier.short_side.min(profile.short_side),
         );
-        let captured = match source.read_into(budget, &mut bytes, &mut scratch) {
+        let captured = match source.read_due_into(
+            budget,
+            min_interval,
+            &mut next_due,
+            &mut bytes,
+            &mut scratch,
+        ) {
             crate::screen::ScreenRead::Frame {
                 captured,
                 converted_size,
@@ -1609,12 +1646,6 @@ fn screen_capture_frames(
             }
         };
         let (captured, out_size) = captured;
-        if let Some(prev) = last_encoded_at
-            && captured.saturating_duration_since(prev) < min_interval
-        {
-            continue;
-        }
-        last_encoded_at = Some(captured);
 
         let max_bitrate = profile
             .max_bitrate
@@ -4307,6 +4338,7 @@ impl Call {
         self.camera_before_screen = Some(was_camera_on);
         self.camera_wanted = was_camera_on;
         if let Some(pipe) = &self.video_pipe {
+            pipe.enable_screen_publishing();
             pipe.force_keyframe();
         }
         log::info!(
@@ -6565,6 +6597,23 @@ mod screen_share_tests {
             px[2] = 60;
             px[3] = 255;
         }
+        // Before `enable_screen_publishing()`, frames must NOT reach transport (`FrameLine`).
+        slot.push_copy(
+            ScreenFormat::Bgrx,
+            320,
+            180,
+            320 * 4,
+            Instant::now(),
+            &bgrx_small,
+        );
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(
+            pipe.line.rx.try_recv().is_err(),
+            "desktop frames must be gated until screen-share signaling succeeds"
+        );
+
+        // Once signaling succeeds, frames enter `FrameLine` cleanly.
+        pipe.enable_screen_publishing();
         slot.push_copy(
             ScreenFormat::Bgrx,
             320,
@@ -6686,6 +6735,89 @@ mod screen_share_tests {
         assert!(!upd.group.as_ref().unwrap().participants[0].screen_sharing);
     }
 
+    #[test]
+    fn read_due_into_paces_steady_target_without_skipping_jittered_ticks() {
+        let slot = LatestFrameSlot::new();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut source = ScreenSource::from_slot(slot.clone(), cancel);
+        let bgrx = vec![42u8; 64 * 64 * 4];
+        let interval = Duration::from_secs_f64(1.0 / 15.0);
+        let start = Instant::now();
+        let mut next_due = None;
+        let mut i420 = Vec::new();
+        let mut scratch = crate::screen::ScreenConversionScratch::default();
+        let mut encoded_ticks = 0usize;
+
+        // Simulate 60 compositor frames over 1s with +-0.8ms phase jitter.
+        for tick in 0..60u64 {
+            let jitter_us = if tick % 2 == 0 { -800i64 } else { 800i64 };
+            let ts =
+                start + Duration::from_micros(((tick * 16_667) as i64 + jitter_us).max(0) as u64);
+            slot.push_copy(ScreenFormat::Bgrx, 64, 64, 64 * 4, ts, &bgrx);
+            if matches!(
+                source.read_due_into(
+                    (PROFILE_720P15.long_side, PROFILE_720P15.short_side),
+                    interval,
+                    &mut next_due,
+                    &mut i420,
+                    &mut scratch,
+                ),
+                crate::screen::ScreenRead::Frame { .. }
+            ) {
+                encoded_ticks += 1;
+            }
+        }
+        assert_eq!(
+            encoded_ticks, 15,
+            "due-time slack pacing must yield full 15 fps without skipping jittered 60 Hz ticks"
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_screen_share_without_handle_still_stops_local_capture_and_clears_state() {
+        let mut call = Call::test_snapshot("120363000000000001@g.us");
+        call.phase = CallPhase::Active;
+        call.video = true;
+        call.screen_sharing = true;
+        call.screen_share_pending = true;
+        call.camera_before_screen = Some(true);
+
+        let mut pipe = super::tests::pipeline_with_a_running_camera();
+        pipe.camera = None;
+        let (ticks_tx, _ticks_rx) = async_channel::bounded::<VideoTick>(8);
+        let rate_share = Arc::new(RateShare::default());
+        let diag = Arc::new(crate::call_diag::CallVideo::new("stop-no-handle"));
+        let slot = LatestFrameSlot::new();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let source = ScreenSource::from_slot(slot, Arc::clone(&cancel));
+        let cap = ScreenCapture::start(
+            source,
+            PROFILE_720P15,
+            pipe.line.clone(),
+            ticks_tx,
+            rate_share,
+            diag,
+        )
+        .expect("screen capture starts");
+        pipe.screen = Some(cap);
+        assert!(pipe.screen_running());
+        call.video_pipe = Some(pipe);
+
+        let err = call
+            .stop_screen_share()
+            .await
+            .expect_err("missing handle reports signaling error");
+        assert!(err.to_string().contains("not up"));
+        assert!(!call.screen_sharing());
+        assert!(!call.screen_share_pending());
+        assert!(
+            cancel.load(Ordering::Relaxed),
+            "local screen capture must stop immediately even when signaling cannot proceed"
+        );
+        assert!(!call.video_pipe.as_ref().unwrap().screen_running());
+        call.video_pipe.take().unwrap().shutdown();
+    }
+
     #[cfg(target_os = "linux")]
     fn read_smaps_kb() -> (u64, u64, u64) {
         let Ok(text) = std::fs::read_to_string("/proc/self/smaps_rollup") else {
@@ -6768,6 +6900,7 @@ mod screen_share_tests {
                 diag,
             )
             .expect("start screen capture");
+            cap.enable_publishing();
             let start_ms = t_start.elapsed().as_secs_f64() * 1000.0;
 
             // Measure isolated single-pass format conversion + resize latency on 1080p BGRx -> profile budget.
@@ -6816,14 +6949,24 @@ mod screen_share_tests {
             let _ = isolated_enc.encode(&yuv_view, false).expect("encode bench");
             let enc_ms = t_enc.elapsed().as_secs_f64() * 1000.0;
 
-            // Push frames for 2.0 seconds at 60 Hz compositor rate while consumer encodes at `profile.fps`.
+            // Warm encoder cleanly, then push sustained 60 Hz compositor frames for 4.0 seconds.
+            slot.push_copy(
+                ScreenFormat::Bgrx,
+                src_w,
+                src_h,
+                src_w * 4,
+                Instant::now(),
+                &frame_buf,
+            );
+            let _ = line.rx.recv_blocking();
+
             let cpu0 = process_cpu_us();
             let wall0 = Instant::now();
             let mut pushed = 0u64;
             let mut encoded_frames = 0u64;
             let mut encoded_bytes = 0u64;
             let interval = Duration::from_nanos(1_000_000_000 / 60);
-            let duration = Duration::from_secs(2);
+            let duration = Duration::from_secs(4);
             let mut next_push = wall0;
 
             while wall0.elapsed() < duration {
@@ -6895,6 +7038,7 @@ mod screen_share_tests {
                 diag,
             )
             .expect("cycle start");
+            cap.enable_publishing();
             slot.push_copy(
                 ScreenFormat::Bgrx,
                 1280,
