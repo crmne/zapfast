@@ -44,7 +44,7 @@ fi
 
 # Refuse anything that looks like a real daily profile.
 case "$profile" in
-  *"/whatsappRust"|*"/zapfast"*|"$HOME"/.local/share/whatsappRust)
+  *"/whatsapprust"|*"/zapfast"*|"$HOME"/.local/share/whatsappRust)
     echo "refusing non-test profile root: $profile" >&2
     exit 2
     ;;
@@ -71,9 +71,9 @@ echo "  binary:        $binary"
 echo "  version:       $version"
 echo "  build-revision: $revision"
 echo "  profile root:  $profile"
-echo "  config:        $XDG_CONFIG_HOME/whatsappRust"
+echo "  config:        $XDG_CONFIG_HOME/whatsapprust"
 echo "  state:         $XDG_STATE_HOME/whatsappRust (session.db, archive.db)"
-echo "  cache:         $XDG_CACHE_HOME/whatsappRust"
+echo "  cache:         $XDG_CACHE_HOME/whatsapprust"
 echo "  runtime:       $XDG_RUNTIME_DIR"
 echo "  keyring:       service io.github.chandan0000001.whatsappRust, credential per profile folder hash (shared login keyring, disjoint entries)"
 
