@@ -511,6 +511,9 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
     if let Some(id) = edit_previous.then(|| app.previous_own_editable()).flatten() {
         actions.push(Action::Edit(id));
     }
+    if vim {
+        translate_vim_keys(ctx, editing_text);
+    }
     drop_shortcut_text(ctx);
     app.actions.extend(actions);
 }
@@ -990,6 +993,7 @@ fn drop_shortcut_text(ctx: &egui::Context) {
                 continue;
             }
             if digit_held(modifiers)
+                && !modifiers.shift
                 && matches!(
                     key,
                     Key::Num0
@@ -1005,7 +1009,8 @@ fn drop_shortcut_text(ctx: &egui::Context) {
                 )
             {
                 taken_digits.push(key.name());
-            } else if modifiers.alt
+            }
+            if modifiers.alt
                 && !modifiers.ctrl
                 && !modifiers.command
                 && !modifiers.mac_cmd
@@ -1207,6 +1212,89 @@ fn next_account_action(app: &App) -> Option<Action> {
 /// Control held without macOS Command, Alt, or Shift.
 pub(crate) fn ctrl_only(modifiers: Modifiers) -> bool {
     modifiers.ctrl && !modifiers.mac_cmd && !modifiers.alt && !modifiers.shift
+}
+
+/// Control and Shift held without macOS Command or Alt.
+fn ctrl_shift_only(modifiers: Modifiers) -> bool {
+    modifiers.ctrl && modifiers.shift && !modifiers.mac_cmd && !modifiers.alt
+}
+
+/// Translates remaining vim navigation and editing shortcuts into standard
+/// egui arrow, jump, selection, and deletion events for search fields,
+/// pickers, menus, and text editors.
+fn translate_vim_keys(ctx: &egui::Context, editing_text: bool) {
+    ctx.input_mut(|input| {
+        for event in &mut input.events {
+            if let egui::Event::Key {
+                key,
+                physical_key,
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+                && let Some((mapped_key, mapped_modifiers)) =
+                    translate_vim_key(*key, *physical_key, *modifiers, editing_text)
+            {
+                *key = mapped_key;
+                *physical_key = None;
+                *modifiers = mapped_modifiers;
+            }
+        }
+    });
+}
+
+fn translate_vim_key(
+    key: Key,
+    physical_key: Option<Key>,
+    modifiers: Modifiers,
+    editing_text: bool,
+) -> Option<(Key, Modifiers)> {
+    if modifiers.matches_exact(Modifiers::ALT) {
+        match key {
+            Key::H => return Some((Key::ArrowLeft, Modifiers::NONE)),
+            Key::J => return Some((Key::ArrowDown, Modifiers::NONE)),
+            Key::K => return Some((Key::ArrowUp, Modifiers::NONE)),
+            Key::L => return Some((Key::ArrowRight, Modifiers::NONE)),
+            _ => {}
+        }
+    }
+    if !editing_text {
+        return None;
+    }
+    if modifiers.matches_exact(Modifiers::ALT) {
+        return match key {
+            Key::B => Some((Key::ArrowLeft, Modifiers::CTRL)),
+            Key::W | Key::E => Some((Key::ArrowRight, Modifiers::CTRL)),
+            Key::Num0 => Some((Key::Home, Modifiers::NONE)),
+            Key::G => Some((Key::Home, Modifiers::CTRL)),
+            Key::D => Some((Key::Delete, Modifiers::CTRL)),
+            Key::X => Some((Key::Delete, Modifiers::NONE)),
+            _ => None,
+        };
+    }
+    if modifiers.matches_exact(Modifiers::ALT | Modifiers::SHIFT) {
+        return match physical_key.unwrap_or(key) {
+            Key::H => Some((Key::ArrowLeft, Modifiers::SHIFT)),
+            Key::L => Some((Key::ArrowRight, Modifiers::SHIFT)),
+            Key::B => Some((Key::ArrowLeft, Modifiers::CTRL | Modifiers::SHIFT)),
+            Key::W | Key::E => Some((Key::ArrowRight, Modifiers::CTRL | Modifiers::SHIFT)),
+            Key::Num6 => Some((Key::Home, Modifiers::NONE)),
+            Key::Num4 => Some((Key::End, Modifiers::NONE)),
+            Key::G => Some((Key::End, Modifiers::CTRL)),
+            _ => None,
+        };
+    }
+    if ctrl_shift_only(modifiers) {
+        return match key {
+            Key::J => Some((Key::ArrowDown, Modifiers::SHIFT)),
+            Key::K => Some((Key::ArrowUp, Modifiers::SHIFT)),
+            _ => None,
+        };
+    }
+    if ctrl_only(modifiers) && key == Key::D {
+        return Some((Key::Delete, Modifiers::NONE));
+    }
+    None
 }
 
 /// Control held with no other modifier: on macOS, Command+Control is
@@ -3244,5 +3332,130 @@ mod tests {
             assert!(!press(&mut app, &ctx, key, modifiers));
             assert_eq!(app.actions, [expected], "{key:?}");
         }
+    }
+
+    #[test]
+    fn vim_editing_and_navigation_keys_translate_and_edit_text() {
+        let (_root, mut app, ids) = app_with_chats(1);
+        app.open_chat = Some(ids[0].clone());
+        app.settings.vim_navigation = true;
+
+        // Without text focus, directional keys translate while editing keys stay untouched.
+        assert_eq!(
+            translate_vim_key(Key::H, None, Modifiers::ALT, false),
+            Some((Key::ArrowLeft, Modifiers::NONE))
+        );
+        assert_eq!(translate_vim_key(Key::W, None, Modifiers::ALT, false), None);
+        assert_eq!(
+            translate_vim_key(Key::D, None, Modifiers::CTRL, false),
+            None
+        );
+
+        // With text focus, word jumps, line edges, selection, and deletion translate.
+        assert_eq!(
+            translate_vim_key(Key::B, None, Modifiers::ALT, true),
+            Some((Key::ArrowLeft, Modifiers::CTRL))
+        );
+        assert_eq!(
+            translate_vim_key(Key::W, None, Modifiers::ALT, true),
+            Some((Key::ArrowRight, Modifiers::CTRL))
+        );
+        assert_eq!(
+            translate_vim_key(
+                Key::Num4,
+                Some(Key::Num4),
+                Modifiers::ALT | Modifiers::SHIFT,
+                true
+            ),
+            Some((Key::End, Modifiers::NONE))
+        );
+        assert_eq!(
+            translate_vim_key(
+                Key::Num6,
+                Some(Key::Num6),
+                Modifiers::ALT | Modifiers::SHIFT,
+                true
+            ),
+            Some((Key::Home, Modifiers::NONE))
+        );
+        assert_eq!(
+            translate_vim_key(Key::D, None, Modifiers::ALT, true),
+            Some((Key::Delete, Modifiers::CTRL))
+        );
+        assert_eq!(
+            translate_vim_key(Key::X, None, Modifiers::ALT, true),
+            Some((Key::Delete, Modifiers::NONE))
+        );
+
+        // End-to-end inside a focused TextEdit: move, jump word, delete, and drop Alt text.
+        let ctx = egui::Context::default();
+        let field = egui::Id::unique("vim-test-editor");
+        let mut text = "hello world".to_owned();
+        ctx.memory_mut(|memory| memory.request_focus(field));
+        let run_field = |app: &mut App, text: &mut String, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    handle(app, ui.ctx());
+                    ui.add(egui::TextEdit::singleline(text).id(field));
+                },
+            );
+            output.textures_delta.clear();
+        };
+        // Focus and place cursor at end.
+        run_field(&mut app, &mut text, vec![]);
+        // Alt+0 moves to start of line (and paired Alt text "0" is dropped).
+        run_field(
+            &mut app,
+            &mut text,
+            vec![
+                egui::Event::Key {
+                    key: Key::Num0,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::ALT,
+                },
+                egui::Event::Text("0".into()),
+            ],
+        );
+        // Alt+D deletes first word ("hello"), leaving " world" (or "world").
+        run_field(
+            &mut app,
+            &mut text,
+            vec![
+                egui::Event::Key {
+                    key: Key::D,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::ALT,
+                },
+                egui::Event::Text("∂".into()),
+            ],
+        );
+        assert!(!text.contains('0') && !text.contains('∂'), "{text:?}");
+        assert!(
+            !text.contains("hello") && text.contains("world"),
+            "{text:?}"
+        );
+
+        // Alt+X deletes the first remaining character (' ' or 'w').
+        let before_len = text.len();
+        run_field(
+            &mut app,
+            &mut text,
+            vec![egui::Event::Key {
+                key: Key::X,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::ALT,
+            }],
+        );
+        assert_eq!(text.len(), before_len - 1);
     }
 }
