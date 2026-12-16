@@ -1516,6 +1516,10 @@ pub async fn run(
             .call
             .as_ref()
             .and_then(|runtime| runtime.frames.clone());
+        let mut screen_share_results = worker
+            .call
+            .as_ref()
+            .map(|runtime| runtime.screen_share_results.clone());
         tokio::select! {
             command = next_command(&mut early, &mut inbox) => {
                 match command {
@@ -1579,6 +1583,12 @@ pub async fn run(
                     None => std::future::pending().await,
                 }
             } => worker.call_frame(tick),
+            Some((generation, result)) = async {
+                match screen_share_results.as_mut() {
+                    Some(results) => results.recv().await.ok(),
+                    None => std::future::pending().await,
+                }
+            } => worker.screen_share_ready(generation, result).await,
             _ = async {
                 match deadline {
                     Some(deadline) => tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await,
@@ -8256,6 +8266,7 @@ impl Worker {
             Command::SetCallMuted(muted) => self.set_call_muted(muted).await,
             Command::SetCallSpeakerMuted(muted) => self.set_call_speaker_muted(muted),
             Command::SetCallCamera(on) => self.set_call_camera(on).await,
+            Command::SetCallScreenShare(on) => self.set_call_screen_share(on).await,
             Command::SetCallMicrophone(device) => self.set_call_microphone(device),
             Command::SetCallSpeaker(device) => self.set_call_speaker(device),
             Command::SetCallCameraDevice(device) => self.set_call_camera_device(device).await,

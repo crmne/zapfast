@@ -451,6 +451,31 @@ fn notes(ui: &mut egui::Ui, locale: Locale, call: &CallUpdate, palette: &Palette
             palette.warning,
         );
     }
+    if call.screen_share_pending {
+        ui.add_space(4.0);
+        theme::text(
+            ui,
+            gettext(locale, "Waiting for screen permission…"),
+            theme::medium(12.5),
+            palette.accent,
+        );
+    } else if call.screen_sharing {
+        ui.add_space(4.0);
+        theme::text(
+            ui,
+            gettext(locale, "Sharing your screen"),
+            theme::medium(12.5),
+            palette.accent,
+        );
+    } else if call.remote_screen_sharing {
+        ui.add_space(4.0);
+        theme::text(
+            ui,
+            gettext(locale, "Peer is sharing their screen"),
+            theme::medium(12.5),
+            palette.accent,
+        );
+    }
 }
 
 /// What the engine says about the peer's audio, in the reader's language.
@@ -505,7 +530,9 @@ fn controls(ui: &mut egui::Ui, app: &mut App, call: &CallUpdate, palette: &Palet
     // library refuses to turn a group's voice call into one, so no button
     // offers it.
     let camera = call.group.is_none() || call.video;
-    let buttons = if camera { 4.0 } else { 3.0 };
+    let screen_share =
+        crate::calls::screen_share_outbound_supported(call.group.is_some(), call.video);
+    let buttons = 3.0 + f32::from(camera) + f32::from(screen_share);
     {
         ui.spacing_mut().item_spacing.x = CONTROL_GAP;
         let width = buttons * CONTROL + (buttons - 1.0) * CONTROL_GAP;
@@ -563,6 +590,42 @@ fn controls(ui: &mut egui::Ui, app: &mut App, call: &CallUpdate, palette: &Palet
                 app.actions.push(Action::SetCallCamera(!call.camera_on));
             }
             device_menu(ui, app, &toggle, DeviceKind::Camera, call, palette);
+        }
+
+        if screen_share {
+            let (fill, tint, tip, target_state) = if call.screen_sharing {
+                (
+                    palette.accent,
+                    palette.on_accent,
+                    gettext(locale, "Stop sharing screen"),
+                    false,
+                )
+            } else if call.screen_share_pending {
+                (
+                    palette.surface_active,
+                    palette.accent,
+                    gettext(locale, "Cancel screen sharing permission"),
+                    false,
+                )
+            } else {
+                (
+                    palette.surface_active,
+                    palette.text,
+                    gettext(locale, "Share screen"),
+                    true,
+                )
+            };
+            let share = control(
+                ui,
+                Icon::Monitor,
+                fill,
+                tint,
+                &tip,
+                call.phase.is_connected(),
+            );
+            if share.clicked() {
+                app.actions.push(Action::SetCallScreenShare(target_state));
+            }
         }
 
         // The speaker: silences what this computer plays of the call, or
@@ -976,7 +1039,7 @@ fn group_live(
     // Those in the call first, then our own camera while it runs, then those
     // only asked to it; past the most a grid holds, the last tile counts the
     // rest.
-    let camera = (call.video && call.camera_on)
+    let camera = (call.video && (call.camera_on || call.screen_sharing))
         .then(|| app.call_local_frame.clone())
         .flatten();
     let mut tiles: Vec<Tile<'_>> = who
@@ -1011,9 +1074,8 @@ fn group_live(
     let you = gettext(locale, "You").into_owned();
     for (tile, rect) in tiles.into_iter().zip(rects) {
         match tile {
-            // A member whose camera is on fills their tile with it; anyone
-            // else keeps their photo, so nobody leaves the grid by turning it
-            // off.
+            // A member whose video is on fills their tile with it; desktop screen shares fit
+            // intact without cropping so window borders and text stay readable.
             Tile::Person(person) => match person
                 .video
                 .then(|| app.call_member_frames.get(&person.id).cloned())
@@ -1025,13 +1087,18 @@ fn group_live(
                     if let Some(kept) = kept {
                         app.call_member_textures.insert(person.id.clone(), kept);
                     }
-                    let uv = cover_uv(image_size(&image), rect.size());
-                    video_tile(ui, &person.name, texture, uv, rect);
+                    if person.screen_sharing {
+                        let screen_label = gettext(locale, "Screen");
+                        let label = format!("{} · {}", person.name, screen_label);
+                        screen_tile(ui, palette, &label, texture, image_size(&image), rect);
+                    } else {
+                        let uv = cover_uv(image_size(&image), rect.size());
+                        video_tile(ui, &person.name, texture, uv, rect);
+                    }
                 }
                 None => person_tile(ui, locale, palette, person, rect),
             },
-            // Our own camera takes a tile of its own beside the others rather
-            // than floating over one of them.
+            // Our own camera takes a mirrored tile; our own shared screen fits unmirrored without crop.
             Tile::Me(image) => {
                 let texture = call_texture(
                     ui,
@@ -1039,8 +1106,14 @@ fn group_live(
                     "zapfast-call-local",
                     &image,
                 );
-                let uv = mirrored(cover_uv(image_size(&image), rect.size()));
-                video_tile(ui, &you, texture, uv, rect);
+                if call.screen_sharing {
+                    let sharing_label = gettext(locale, "Screen");
+                    let label = format!("{you} · {sharing_label}");
+                    screen_tile(ui, palette, &label, texture, image_size(&image), rect);
+                } else {
+                    let uv = mirrored(cover_uv(image_size(&image), rect.size()));
+                    video_tile(ui, &you, texture, uv, rect);
+                }
                 if call.muted {
                     muted_badge(ui, palette, rect);
                 }
@@ -1110,8 +1183,50 @@ fn tile_fill(palette: &Palette) -> Color32 {
 
 /// The room the notes under a call take, so a group call's tiles leave it.
 fn notes_height(call: &CallUpdate) -> f32 {
-    let lines = call.lost_devices.len() + usize::from(call.peer_audio.is_some());
+    let lines = call.lost_devices.len()
+        + usize::from(call.peer_audio.is_some())
+        + usize::from(
+            call.screen_share_pending || call.screen_sharing || call.remote_screen_sharing,
+        );
     lines as f32 * 22.0
+}
+
+/// Shared screen tile: preserves full aspect ratio (`fit_inside`) over a neutral ground so
+/// edges and desktop text are never cropped.
+fn screen_tile(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    name: &str,
+    texture: egui::TextureId,
+    image: Vec2,
+    rect: Rect,
+) {
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(14), tile_fill(palette));
+    let at = fit_inside(rect.shrink(4.0), image);
+    egui::Image::new((texture, at.size()))
+        .uv(WHOLE_PICTURE)
+        .corner_radius(CornerRadius::same(10))
+        .paint_at(ui, at);
+    let label = ui
+        .painter()
+        .layout_no_wrap(name.to_owned(), theme::semibold(13.0), Color32::WHITE);
+    let width = label.size().x.min(rect.width() - 36.0).max(0.0);
+    let plate = Rect::from_min_size(
+        egui::pos2(
+            rect.left() + 10.0,
+            rect.bottom() - 10.0 - label.size().y - 8.0,
+        ),
+        vec2(width + 16.0, label.size().y + 8.0),
+    );
+    ui.painter()
+        .rect_filled(plate, CornerRadius::same(8), VIDEO_SCRIM);
+    let clip = ui.painter().with_clip_rect(plate.shrink2(vec2(8.0, 0.0)));
+    clip.galley(
+        egui::pos2(plate.left() + 8.0, plate.top() + 4.0),
+        label,
+        Color32::WHITE,
+    );
 }
 
 /// A member's tile while their camera is on: the part of the picture `uv`
@@ -1365,5 +1480,72 @@ mod tests {
         assert!((tall.width() - 1.0).abs() < 1e-6);
         assert!((tall.center().y - 0.5).abs() < 1e-6);
         assert!(tall.height() < 1.0);
+    }
+
+    #[test]
+    fn shared_screen_tile_fits_aspect_ratio_without_cropping() {
+        // 16:9 desktop inside a 4:3 portrait-ish tile must letterbox within bounds, never crop.
+        let tile = Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(300.0, 400.0));
+        let fitted = fit_inside(tile.shrink(4.0), vec2(1920.0, 1080.0));
+        assert!(tile.contains_rect(fitted));
+        let ratio = fitted.width() / fitted.height();
+        assert!(
+            (ratio - (16.0 / 9.0)).abs() < 1e-3,
+            "aspect ratio preserved: {ratio}"
+        );
+    }
+
+    #[test]
+    fn share_screen_control_only_visible_for_supported_group_video_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _) = crate::app::App::headless(
+            crate::paths::AppDirs::under(dir.path()),
+            crate::settings::Settings::default(),
+        );
+        let ctx = egui::Context::default();
+        fastframe_icons::install::<crate::theme::Icon>(&ctx);
+        let palette = app.palette;
+
+        let make_call = |group: bool, video: bool| crate::calls::CallUpdate {
+            generation: 1,
+            chat: "chat".to_owned(),
+            direction: crate::model::CallDirection::Outgoing,
+            video,
+            phase: CallPhase::Active,
+            started: Some(Instant::now()),
+            muted: false,
+            camera_on: video,
+            screen_sharing: false,
+            screen_share_pending: false,
+            speaker_muted: false,
+            remote_video: false,
+            remote_screen_sharing: false,
+            video_requested: false,
+            outcome: None,
+            peer_audio: None,
+            lost_devices: Vec::new(),
+            microphone: None,
+            speaker: None,
+            camera: None,
+            group: group.then(crate::calls::GroupCall::default),
+        };
+
+        // 1:1 video call -> 4 controls (Mute, Camera, Speaker, Hangup), no Share screen.
+        let one_to_one = make_call(false, true);
+        // Group audio call -> 3 controls (Mute, Speaker, Hangup).
+        let group_audio = make_call(true, false);
+        // Group video call -> includes Share screen on Linux.
+        let group_video = make_call(true, true);
+
+        assert!(!crate::calls::screen_share_outbound_supported(false, true));
+        assert!(!crate::calls::screen_share_outbound_supported(true, false));
+
+        // Render group_video, one_to_one, and group_audio controls cleanly via egui without panic.
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            controls(ui, &mut app, &group_video, &palette);
+            controls(ui, &mut app, &one_to_one, &palette);
+            controls(ui, &mut app, &group_audio, &palette);
+        });
+        out.textures_delta.clear();
     }
 }

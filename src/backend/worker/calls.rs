@@ -25,10 +25,32 @@ pub(super) struct CallRuntime {
     pub(super) events: async_channel::Receiver<CallRuntimeEvent>,
     /// Video frames for the UI.
     pub(super) frames: Option<async_channel::Receiver<VideoTick>>,
+    /// Portal/capture initialization result for the current call generation.
+    pub(super) screen_share_results: async_channel::Receiver<(
+        u64,
+        std::result::Result<crate::screen::ScreenSource, crate::screen::ScreenError>,
+    )>,
+    screen_share_tx: async_channel::Sender<(
+        u64,
+        std::result::Result<crate::screen::ScreenSource, crate::screen::ScreenError>,
+    )>,
+    screen_share_task: Option<(
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        tokio::task::AbortHandle,
+    )>,
     /// Whether the media-plane watcher was started for this call's handle.
     watching: bool,
     /// The snapshot the UI was last handed, so the periodic check publishes only real changes.
     last: CallUpdate,
+}
+
+impl Drop for CallRuntime {
+    fn drop(&mut self) {
+        if let Some((cancel, abort)) = self.screen_share_task.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            abort.abort();
+        }
+    }
 }
 
 /// What a call's background tasks report back to the worker loop.
@@ -48,11 +70,15 @@ impl CallRuntime {
     /// to watch, and gets one the moment it is placed or answered.
     pub(super) fn new(call: Call, frames: Option<async_channel::Receiver<VideoTick>>) -> Self {
         let (_tx, events) = async_channel::bounded(64);
+        let (screen_share_tx, screen_share_results) = async_channel::bounded(2);
         let last = call.update();
         Self {
             call,
             events,
             frames,
+            screen_share_results,
+            screen_share_tx,
+            screen_share_task: None,
             watching: false,
             last,
         }
@@ -64,11 +90,15 @@ impl CallRuntime {
         frames: Option<async_channel::Receiver<VideoTick>>,
         events: async_channel::Receiver<CallRuntimeEvent>,
     ) -> Self {
+        let (screen_share_tx, screen_share_results) = async_channel::bounded(2);
         let last = call.update();
         Self {
             call,
             events,
             frames,
+            screen_share_results,
+            screen_share_tx,
+            screen_share_task: None,
             watching: false,
             last,
         }
@@ -613,6 +643,138 @@ impl Worker {
         }
     }
 
+    /// Starts or stops desktop screen sharing on an active supported group video call.
+    pub(super) async fn set_call_screen_share(&mut self, on: bool) {
+        if on {
+            let update = {
+                let Some(runtime) = self.call.as_mut() else {
+                    return;
+                };
+                if !calls::screen_share_outbound_supported(
+                    runtime.call.is_group(),
+                    runtime.call.is_video(),
+                ) {
+                    self.emit(Event::Error(
+                        crate::i18n::gettext(
+                            self.locale,
+                            "Screen sharing is supported only in active group video calls",
+                        )
+                        .into_owned(),
+                    ));
+                    return;
+                }
+                if !runtime.call.phase().is_connected() {
+                    return;
+                }
+                if runtime.call.screen_sharing() || runtime.call.screen_share_pending() {
+                    return;
+                }
+                runtime.call.set_screen_share_pending(true);
+                let generation = runtime.call.generation();
+                let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let cancel_portal = std::sync::Arc::clone(&cancel);
+                let tx = runtime.screen_share_tx.clone();
+                let handle = tokio::spawn(async move {
+                    let res = tokio::task::spawn_blocking(move || {
+                        crate::screen::ScreenSource::open_interactive(
+                            crate::screen::DEFAULT_PROFILE,
+                            cancel_portal,
+                        )
+                    })
+                    .await
+                    .unwrap_or_else(|err| {
+                        Err(crate::screen::ScreenError::Capture(err.to_string()))
+                    });
+                    let _ = tx.send((generation, res)).await;
+                });
+                runtime.screen_share_task = Some((cancel, handle.abort_handle()));
+                runtime.call.update()
+            };
+            self.emit_call(update);
+        } else {
+            let outcome = match self.call.as_mut() {
+                Some(runtime) => {
+                    let cancelled_pending =
+                        if let Some((cancel, abort)) = runtime.screen_share_task.take() {
+                            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                            abort.abort();
+                            runtime.call.set_screen_share_pending(false);
+                            true
+                        } else {
+                            false
+                        };
+                    if runtime.call.screen_sharing() {
+                        Some(runtime.call.stop_screen_share().await)
+                    } else if cancelled_pending {
+                        Some(Ok(runtime.call.update()))
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            };
+            if let Some(res) = outcome {
+                match res {
+                    Ok(update) => self.emit_call(update),
+                    Err(error) => {
+                        if let Some(runtime) = self.call.as_ref() {
+                            self.emit_call(runtime.call.update());
+                        }
+                        self.emit(Event::Error(error.to_string()));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Completes interactive screen-share startup on the worker loop, rejecting late results from
+    /// ended or superseded calls immediately.
+    pub(super) async fn screen_share_ready(
+        &mut self,
+        generation: u64,
+        result: std::result::Result<crate::screen::ScreenSource, crate::screen::ScreenError>,
+    ) {
+        let Some(runtime) = self.call.as_mut() else {
+            if let Ok(mut source) = result {
+                source.stop();
+            }
+            return;
+        };
+        if runtime.call.generation() != generation || !runtime.call.screen_share_pending() {
+            if let Ok(mut source) = result {
+                source.stop();
+            }
+            return;
+        }
+        runtime.screen_share_task = None;
+        runtime.call.set_screen_share_pending(false);
+        match result {
+            Ok(source) => {
+                match runtime
+                    .call
+                    .activate_screen_share(source, crate::screen::DEFAULT_PROFILE)
+                    .await
+                {
+                    Ok(update) => self.emit_call(update),
+                    Err(error) => {
+                        let update = runtime.call.update();
+                        self.emit_call(update);
+                        self.emit(Event::Error(error.to_string()));
+                    }
+                }
+            }
+            Err(crate::screen::ScreenError::Cancelled) => {
+                let update = runtime.call.update();
+                self.emit_call(update);
+            }
+            Err(error) => {
+                let update = runtime.call.update();
+                self.emit_call(update);
+                self.emit(Event::Error(error.to_string()));
+            }
+        }
+    }
+
     /// The devices a call starts on: those picked in Settings, checked against what the machine
     /// has, so one that is unplugged falls back to the default and the call screen says so. A
     /// voice call takes no camera.
@@ -1016,6 +1178,12 @@ impl Worker {
                 && let Err(error) = runtime.call.set_camera(false).await
             {
                 log::warn!("[CALL] the peer was not told the camera stopped: {error}");
+            }
+            if runtime.call.screen_share_stalled()
+                && let Err(error) = runtime.call.stop_screen_share().await
+            {
+                log::warn!("[CALL] screen sharing ended unexpectedly: {error}");
+                self.emit(Event::Error(error.to_string()));
             }
         }
         if !lost.is_empty() {
@@ -2406,5 +2574,92 @@ mod tests {
             })
         ));
         assert!(missed_call_stub(StubType::GROUP_CREATE).is_none());
+    }
+
+    #[tokio::test]
+    async fn worker_rejects_outbound_screen_share_on_one_to_one_call() {
+        let (mut worker, events, _inbox, _wa) = super::super::receipt_tests::worker();
+        let call = Call::test_active("15551234567@s.whatsapp.net", false, true);
+        worker.call = Some(CallRuntime::new(call, None));
+
+        worker.set_call_screen_share(true).await;
+
+        let rt = worker.call.as_ref().expect("call stays active");
+        assert!(!rt.call.screen_sharing());
+        assert!(!rt.call.screen_share_pending());
+        let mut saw_error = false;
+        while let Ok(ev) = events.try_recv() {
+            if matches!(ev, Event::Error(_)) {
+                saw_error = true;
+            }
+        }
+        assert!(saw_error, "1:1 screen share refusal surfaces Event::Error");
+    }
+
+    #[tokio::test]
+    async fn worker_ignores_late_screen_share_from_old_call_generation() {
+        let (mut worker, events, _inbox, _wa) = super::super::receipt_tests::worker();
+        let call = Call::test_active("120363000000000001@g.us", true, true);
+        let current_gen = call.generation();
+        worker.call = Some(CallRuntime::new(call, None));
+
+        let slot = crate::screen::LatestFrameSlot::new();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let late_source =
+            crate::screen::ScreenSource::from_slot(slot, std::sync::Arc::clone(&cancel));
+
+        // Deliver ready result belonging to an older generation than the active call.
+        worker
+            .screen_share_ready(current_gen + 999, Ok(late_source))
+            .await;
+
+        assert!(
+            cancel.load(std::sync::atomic::Ordering::Relaxed),
+            "late ScreenSource from stale generation must be stopped immediately"
+        );
+        assert!(
+            !worker.call.as_ref().unwrap().call.screen_sharing(),
+            "newer call must remain untouched"
+        );
+        assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn worker_clears_pending_screen_share_on_portal_cancel_and_denial() {
+        let (mut worker, events, _inbox, _wa) = super::super::receipt_tests::worker();
+        let mut call = Call::test_active("120363000000000001@g.us", true, true);
+        call.set_screen_share_pending(true);
+        let generation = call.generation();
+        worker.call = Some(CallRuntime::new(call, None));
+
+        // Portal Cancel clears pending quietly without failing the call.
+        worker
+            .screen_share_ready(generation, Err(crate::screen::ScreenError::Cancelled))
+            .await;
+        assert!(!worker.call.as_ref().unwrap().call.screen_share_pending());
+        assert!(!worker.call.as_ref().unwrap().call.screen_sharing());
+        assert!(
+            !std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(e, Event::Error(_))),
+            "plain cancel does not raise an error toast"
+        );
+
+        // Portal PermissionDenied clears pending AND emits Event::Error.
+        worker
+            .call
+            .as_mut()
+            .unwrap()
+            .call
+            .set_screen_share_pending(true);
+        worker
+            .screen_share_ready(
+                generation,
+                Err(crate::screen::ScreenError::PermissionDenied),
+            )
+            .await;
+        assert!(!worker.call.as_ref().unwrap().call.screen_share_pending());
+        assert!(
+            std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(e, Event::Error(_))),
+            "permission denial surfaces clear feedback"
+        );
     }
 }

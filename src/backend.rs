@@ -587,6 +587,8 @@ pub enum Command {
     SetCallSpeakerMuted(bool),
     /// Turns the current call's camera on or off.
     SetCallCamera(bool),
+    /// Starts or stops desktop screen sharing on the current supported group video call.
+    SetCallScreenShare(bool),
     /// Rebinds the current call's microphone; `None` is the system default.
     SetCallMicrophone(Option<String>),
     /// Rebinds the current call's speaker; `None` is the system default.

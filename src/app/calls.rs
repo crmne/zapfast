@@ -33,6 +33,8 @@ pub struct CallPerson {
     pub joined: bool,
     /// Whether their camera's picture is arriving.
     pub video: bool,
+    /// Whether they announced active screen sharing on their stream.
+    pub screen_sharing: bool,
 }
 
 /// How long a call may stay placing with no word from its worker before the
@@ -131,6 +133,7 @@ impl App {
     /// Ourselves on a group call, as our own tile shows us: our photo under
     /// "You". `None` on a one-to-one call.
     pub fn call_self(&mut self) -> Option<CallPerson> {
+        let screen_sharing = self.call.as_ref()?.screen_sharing;
         self.call.as_ref()?.group.as_ref()?;
         let you = crate::i18n::gettext(self.locale, "You").into_owned();
         self.with_call_account(|app| {
@@ -141,6 +144,7 @@ impl App {
                 id,
                 joined: true,
                 video: false,
+                screen_sharing,
             })
         })
     }
@@ -164,6 +168,7 @@ impl App {
                     picture: app.avatar(&person.id),
                     joined: person.joined,
                     video: person.video,
+                    screen_sharing: person.screen_sharing,
                     id: person.id,
                 })
                 .collect()
@@ -700,6 +705,9 @@ impl App {
             Action::StartCall(chat) => self.place_call(chat, false),
             Action::StartVideoCall(chat) => self.place_call(chat, true),
             Action::SetCallCamera(on) => self.send_call_command(Command::SetCallCamera(on)),
+            Action::SetCallScreenShare(on) => {
+                self.send_call_command(Command::SetCallScreenShare(on));
+            }
             Action::SetCallCameraDevice(device) => {
                 self.send_call_command(Command::SetCallCameraDevice(device));
             }
@@ -828,8 +836,11 @@ mod tests {
             started: (phase == CallPhase::Active).then(Instant::now),
             muted: false,
             camera_on: false,
+            screen_sharing: false,
+            screen_share_pending: false,
             speaker_muted: false,
             remote_video: false,
+            remote_screen_sharing: false,
             video_requested: false,
             outcome: None,
             peer_audio: None,
@@ -1000,6 +1011,7 @@ mod tests {
                     id: ADA.to_owned(),
                     joined: true,
                     video,
+                    screen_sharing: false,
                 }],
             });
             update

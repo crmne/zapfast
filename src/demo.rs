@@ -5154,8 +5154,11 @@ pub fn call_sample(app: &mut App, incoming: bool, video: bool) {
             .then(|| std::time::Instant::now() - std::time::Duration::from_secs(221)),
         muted: false,
         camera_on: video,
+        screen_sharing: false,
+        screen_share_pending: false,
         speaker_muted: false,
         remote_video: video && !incoming,
+        remote_screen_sharing: false,
         video_requested: false,
         outcome: None,
         peer_audio: None,
@@ -5202,6 +5205,7 @@ pub fn group_call_sample(app: &mut App, incoming: bool, video: bool) {
                     id: (*id).to_owned(),
                     joined: *joined,
                     video: sending(id),
+                    screen_sharing: false,
                 })
                 .collect(),
         });

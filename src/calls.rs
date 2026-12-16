@@ -29,6 +29,21 @@ use whatsapp_rust::voip::{
     CallEvent, CallHandle, TimedVideoFrame, VideoFrame, VideoSink, VideoSource,
 };
 
+/// Whether outbound screen sharing can be offered on this call and platform.
+///
+/// Pinned `whatsapp-rust` (`8d17998`) delegates `CallHandle::start_screen_share` /
+/// `stop_screen_share` exclusively to `GroupControl::set_screen_share_for_generation`, which
+/// rejects 1:1 calls (`"call is not an active group call"`) and audio-only group calls.
+pub const fn screen_share_outbound_supported(is_group: bool, is_video: bool) -> bool {
+    is_group && is_video && crate::screen::platform_supported()
+}
+
+/// Whether incoming peer screen-sharing signaling (`CallEvent::ScreenShareChanged`) and desktop
+/// video fitting are supported for this call.
+pub const fn screen_share_inbound_supported(is_video: bool) -> bool {
+    is_video
+}
+
 /// The pixel budget one camera session encodes within: a landscape frame at most 1280 by 720, a
 /// portrait one at most 720 by 1280. It is the largest step of [`crate::video_rate::TIERS`]; a path
 /// that carries less is sent one of the smaller ones.
@@ -172,10 +187,16 @@ pub struct CallUpdate {
     pub started: Option<Instant>,
     pub muted: bool,
     pub camera_on: bool,
-    /// Whether the person silenced the speaker here; the peer is not told.
+    /// Whether this side is actively capturing and sharing the desktop screen instead of camera.
+    pub screen_sharing: bool,
+    /// Whether screen sharing is waiting for the desktop portal's permission/stream selection.
+    pub screen_share_pending: bool,
+    /// Whether the speaker is muted here.
     pub speaker_muted: bool,
     /// Whether the peer's picture has started arriving.
     pub remote_video: bool,
+    /// Whether a 1:1 peer announced active screen sharing on their video plane.
+    pub remote_screen_sharing: bool,
     /// Whether the peer asked to turn a voice call into a video call and waits for an answer.
     pub video_requested: bool,
     /// How the call ended, once it has. Worded by the call screen, stored by the call history.
@@ -218,6 +239,8 @@ pub struct Participant {
     /// Whether their camera's picture is arriving: set by their first frame, cleared when they
     /// say their video stopped or leave the call.
     pub video: bool,
+    /// Whether they announced active screen sharing on their video stream.
+    pub screen_sharing: bool,
 }
 
 impl GroupCall {
@@ -240,8 +263,11 @@ impl CallUpdate {
             started: None,
             muted: false,
             camera_on: false,
+            screen_sharing: false,
+            screen_share_pending: false,
             speaker_muted: false,
             remote_video: false,
+            remote_screen_sharing: false,
             video_requested: false,
             outcome: None,
             peer_audio: None,
@@ -556,6 +582,9 @@ const MAX_REMOTE_STREAMS: usize = 16;
 /// The largest a group member's picture is converted at, either way round.
 const TILE_PICTURE: (usize, usize) = (640, 360);
 
+/// Maximum decoded group tile resolution for a participant actively sharing a screen.
+const SCREEN_TILE_PICTURE: (usize, usize) = (1280, 720);
+
 /// The size a group member's picture of `size` is converted at: its own, or smaller to fit
 /// [`TILE_PICTURE`] at its own shape. Never larger than it came.
 fn tile_picture(size: (usize, usize)) -> (usize, usize) {
@@ -797,13 +826,15 @@ pub struct VideoPipeline {
     ticks: async_channel::Sender<VideoTick>,
     remote_tx: async_channel::Sender<VideoFrame>,
     camera: Option<CameraCapture>,
-    /// Where every camera of this call sends its frames.
+    screen: Option<ScreenCapture>,
+    /// Where every camera or screen source of this call sends its frames.
     line: FrameLine,
     device: Option<String>,
-    /// How much the camera sends, adapted to the peer's reports. It outlives a camera switch: the
-    /// path has not changed because the camera did.
+    /// How much video is sent, adapted to the peer's reports.
     rate: RateControl,
     rate_share: Arc<RateShare>,
+    /// Active group screen-sharing participants so their tiles decode without excessive shrinking.
+    screen_senders: Arc<std::sync::Mutex<Vec<Jid>>>,
     /// What both directions' pictures did, counted for the heartbeat, and dumped when asked.
     diag: Arc<crate::call_diag::CallVideo>,
     /// What the peer's RTCP feedback has asked of our video, for the heartbeat's log line.
@@ -837,7 +868,13 @@ impl VideoPipeline {
         // Room for a picture from each of several group members between two drains.
         let (ticks, tick_rx) = async_channel::bounded::<VideoTick>(8);
         let (remote_tx, remote_rx) = async_channel::bounded::<VideoFrame>(8);
-        decode_remote(remote_rx, ticks.clone(), Arc::clone(&diag));
+        let screen_senders = Arc::new(std::sync::Mutex::new(Vec::new()));
+        decode_remote(
+            remote_rx,
+            ticks.clone(),
+            Arc::clone(&diag),
+            Arc::clone(&screen_senders),
+        );
         let rate_share = Arc::new(RateShare::default());
         let rate = RateControl::new(Arc::clone(&rate_share));
         let line = FrameLine::new();
@@ -862,10 +899,12 @@ impl VideoPipeline {
                 ticks,
                 remote_tx,
                 camera,
+                screen: None,
                 line,
                 device,
                 rate,
                 rate_share,
+                screen_senders,
                 feedback: Default::default(),
                 report_extension: Vec::new(),
                 peer_jitter: None,
@@ -924,14 +963,13 @@ impl VideoPipeline {
     fn source(&self) -> LocalVideoSource {
         let (empty_tx, empty) = async_channel::bounded::<Vec<u8>>(1);
         drop(empty_tx);
-        let timed = match &self.camera {
-            Some(_) => self.line.rx.clone(),
-            // No camera running: a closed timestamped channel, so the feed simply sees no frames.
-            None => {
-                let (unused, closed) = async_channel::bounded::<TimedVideoFrame>(1);
-                drop(unused);
-                closed
-            }
+        let timed = if self.camera.is_some() || self.screen.is_some() {
+            self.line.rx.clone()
+        } else {
+            // No capture running: a closed timestamped channel, so the feed simply sees no frames.
+            let (unused, closed) = async_channel::bounded::<TimedVideoFrame>(1);
+            drop(unused);
+            closed
         };
         LocalVideoSource { timed, empty }
     }
@@ -970,6 +1008,48 @@ impl VideoPipeline {
         Ok(())
     }
 
+    /// Starts screen capture on `line`, stopping any active previous screen source.
+    fn start_screen(
+        &mut self,
+        source: crate::screen::ScreenSource,
+        profile: crate::screen::ScreenProfile,
+    ) -> Result<()> {
+        if let Some(mut previous) = self.screen.take() {
+            previous.stop();
+        }
+        let screen = ScreenCapture::start(
+            source,
+            profile,
+            self.line.clone(),
+            self.ticks.clone(),
+            Arc::clone(&self.rate_share),
+            Arc::clone(&self.diag),
+        )?;
+        self.screen = Some(screen);
+        Ok(())
+    }
+
+    /// Stops any active screen capture cleanly.
+    fn stop_screen(&mut self) {
+        if let Some(mut screen) = self.screen.take() {
+            screen.stop();
+        }
+    }
+
+    /// Whether a screen-capture session is currently running.
+    pub fn screen_running(&self) -> bool {
+        self.screen.as_ref().is_some_and(ScreenCapture::running)
+    }
+
+    /// Synchronizes which group members are sharing their screen for higher decode sizing.
+    fn set_screen_share_senders(&self, senders: Vec<Jid>) {
+        let mut guard = self
+            .screen_senders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = senders;
+    }
+
     /// Whether the camera is capturing right now. A capture thread that ended (an unplugged
     /// camera, one another program took) reads as off, so the frame channel and the controls agree.
     pub fn camera_running(&self) -> bool {
@@ -977,18 +1057,96 @@ impl VideoPipeline {
     }
 
     /// Asks the encoder for a keyframe, which the engine needs whenever the peer's decoder has
-    /// lost track (a lost packet, a resumed camera).
+    /// lost track (a lost packet, a resumed camera, a source switch).
     pub fn force_keyframe(&self) {
         if let Some(camera) = &self.camera {
             camera.keyframe.store(true, Ordering::Relaxed);
+        }
+        if let Some(screen) = &self.screen {
+            screen.keyframe.store(true, Ordering::Relaxed);
         }
     }
 
     /// Ends the video direction: the capture thread stops and the device is released.
     pub fn shutdown(&mut self) {
+        if let Some(mut screen) = self.screen.take() {
+            screen.stop();
+        }
         if let Some(mut camera) = self.camera.take() {
             camera.stop();
         }
+    }
+}
+
+/// The active local screen capture feeding encoded H.264 access units onto `FrameLine`.
+struct ScreenCapture {
+    running: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
+    keyframe: Arc<AtomicBool>,
+    finished: std::sync::mpsc::Receiver<()>,
+}
+
+const SCREEN_RELEASE: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl ScreenCapture {
+    fn start(
+        mut source: crate::screen::ScreenSource,
+        profile: crate::screen::ScreenProfile,
+        line: FrameLine,
+        ticks: async_channel::Sender<VideoTick>,
+        rate: Arc<RateShare>,
+        diag: Arc<crate::call_diag::CallVideo>,
+    ) -> Result<Self> {
+        let (id, carried_us) = line.next_camera();
+        let running = Arc::new(AtomicBool::new(true));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let keyframe = Arc::new(AtomicBool::new(true));
+        let (done, finished) = std::sync::mpsc::channel::<()>();
+        let alive = CaptureAlive(Arc::clone(&running));
+        let stopping = Arc::clone(&running);
+        let forced = Arc::clone(&keyframe);
+        let cancel_thread = Arc::clone(&cancel);
+        std::thread::Builder::new()
+            .name("whatsapprust-screen-encode".to_owned())
+            .spawn(move || {
+                let _alive = alive;
+                let controls = CaptureControls {
+                    stopping: &stopping,
+                    keyframe: &forced,
+                    rate: &rate,
+                    diag: &diag,
+                    line: &line,
+                    id,
+                    carried_us,
+                };
+                screen_capture_frames(&mut source, profile, controls, &ticks, &cancel_thread);
+                source.stop();
+                let _ = done.send(());
+            })
+            .context("screen capture encoder thread could not be started")?;
+        Ok(Self {
+            running,
+            cancel,
+            keyframe,
+            finished,
+        })
+    }
+
+    fn stop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        if self.running.swap(false, Ordering::Relaxed) {
+            let _ = self.finished.recv_timeout(SCREEN_RELEASE);
+        }
+    }
+
+    fn running(&self) -> bool {
+        self.running.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for ScreenCapture {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -1171,7 +1329,7 @@ fn video_encoder(
     use openh264::encoder::{
         BitRate, Encoder, EncoderConfig, FrameRate, IntraFramePeriod, Profile, RateControlMode,
     };
-    let fps = fps.clamp(1.0, f64::from(VIDEO_FPS));
+    let fps = fps.clamp(1.0, 30.0_f64.max(f64::from(VIDEO_FPS)));
     let config = EncoderConfig::new()
         .profile(Profile::Baseline)
         .bitrate(BitRate::from_bps(bitrate))
@@ -1404,6 +1562,182 @@ impl openh264::formats::YUVSource for Yuv420<'_> {
     }
 }
 
+/// Captures desktop frames from `source`, resizing/converting into a reusable I420 buffer and
+/// encoding with `openh264` onto `controls.line` without blocking on transport backpressure.
+fn screen_capture_frames(
+    source: &mut crate::screen::ScreenSource,
+    profile: crate::screen::ScreenProfile,
+    controls: CaptureControls<'_>,
+    ticks: &async_channel::Sender<VideoTick>,
+    cancel: &AtomicBool,
+) {
+    let min_interval = Duration::from_secs_f64(1.0 / f64::from(profile.fps.max(1)));
+    let line = controls.line;
+    let mut clock = FrameClock::new(line.origin, f64::from(profile.fps)).after(controls.carried_us);
+    let mut scratch = crate::screen::ScreenConversionScratch::default();
+    let mut bytes = Vec::new();
+    let mut encoder: Option<(CameraEncoder, (usize, usize), u32)> = None;
+    let mut last_encoded_at: Option<Instant> = None;
+    let mut resync = false;
+    let mut resynced_at: Option<Instant> = None;
+
+    log::info!(
+        "[CALL] screen sharing capture started profile={}",
+        profile.name
+    );
+    while controls.stopping.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
+        let wanted = controls.rate.load();
+        let tier = wanted.tier();
+        let budget = (
+            tier.long_side.min(profile.long_side),
+            tier.short_side.min(profile.short_side),
+        );
+        let captured = match source.read_into(budget, &mut bytes, &mut scratch) {
+            crate::screen::ScreenRead::Frame {
+                captured,
+                converted_size,
+                ..
+            } => (captured, converted_size),
+            crate::screen::ScreenRead::Idle => continue,
+            crate::screen::ScreenRead::Ended(reason) => {
+                if let Some(reason) = reason {
+                    log::warn!("[CALL] screen capture ended: {reason}");
+                } else {
+                    log::info!("[CALL] screen capture ended");
+                }
+                return;
+            }
+        };
+        let (captured, out_size) = captured;
+        if let Some(prev) = last_encoded_at
+            && captured.saturating_duration_since(prev) < min_interval
+        {
+            continue;
+        }
+        last_encoded_at = Some(captured);
+
+        let max_bitrate = profile
+            .max_bitrate
+            .min(tier.max_bitrate)
+            .max(crate::video_rate::MIN_BITRATE);
+        let target_bitrate = controls
+            .rate
+            .encoder_bitrate(wanted)
+            .min(profile.max_bitrate)
+            .max(crate::video_rate::MIN_BITRATE);
+
+        let needs_new_encoder = match &encoder {
+            Some((_, current_size, current_max)) => {
+                *current_size != out_size || *current_max != max_bitrate
+            }
+            None => true,
+        };
+        if needs_new_encoder {
+            let synth_plan = SendPlan {
+                full: out_size,
+                camera_fps: f64::from(profile.fps),
+                setting: crate::video_rate::Setting {
+                    tier: wanted.tier,
+                    bitrate: target_bitrate,
+                },
+                size: out_size,
+                every: 1,
+            };
+            match CameraEncoder::new(&synth_plan) {
+                Ok(mut fresh) => {
+                    fresh.set_bitrate(target_bitrate);
+                    encoder = Some((fresh, out_size, max_bitrate));
+                    controls.keyframe.store(true, Ordering::Relaxed);
+                    log::info!(
+                        "[CALL] screen encoder configured {}x{} at {} fps ({} kbps)",
+                        out_size.0,
+                        out_size.1,
+                        profile.fps,
+                        target_bitrate / 1000
+                    );
+                }
+                Err(error) => {
+                    log::warn!("[CALL] screen encoder could not start: {error}");
+                    continue;
+                }
+            }
+        }
+
+        let Some((active_encoder, _, _)) = encoder.as_mut() else {
+            continue;
+        };
+        active_encoder.set_bitrate(target_bitrate);
+
+        let (width, height) = out_size;
+        let luma_len = width * height;
+        let chroma_len = (width / 2) * (height / 2);
+        if bytes.len() < luma_len + 2 * chroma_len {
+            continue;
+        }
+        let luma = &bytes[..luma_len];
+        let chroma_u = &bytes[luma_len..luma_len + chroma_len];
+        let chroma_v = &bytes[luma_len + chroma_len..luma_len + 2 * chroma_len];
+        let planes = Yuv420 {
+            y: luma,
+            u: chroma_u,
+            v: chroma_v,
+            size: out_size,
+        };
+
+        let resync_due = resync && resynced_at.is_none_or(|at| at.elapsed() >= RESYNC_GAP);
+        let encode = !resync || resync_due;
+        let keyframe = encode && (controls.keyframe.swap(false, Ordering::Relaxed) || resync_due);
+        if resync_due {
+            resynced_at = Some(Instant::now());
+        }
+        if encode {
+            match active_encoder.encode(&planes, keyframe) {
+                Ok(unit) => {
+                    controls.diag.counters.sent(&unit);
+                    controls.diag.sent.write(&unit);
+                    let len = unit.len();
+                    let captured_at =
+                        whatsapp_rust::wacore::time::Instant::now() - captured.elapsed();
+                    let frame = TimedVideoFrame::builder()
+                        .data(unit)
+                        .timestamp(clock.stamp(captured))
+                        .captured_at(captured_at)
+                        .build();
+                    match line.send(controls.id, frame, clock.last_us()) {
+                        Sent::Stopped => break,
+                        Sent::Full => {
+                            resync = true;
+                            controls.rate.note_queue_drop();
+                        }
+                        Sent::Queued => {
+                            controls.rate.note_sent(len);
+                            if keyframe {
+                                resync = false;
+                            }
+                        }
+                    }
+                }
+                Err(error) => log::warn!("[CALL] screen frame encode failed: {error}"),
+            }
+        }
+
+        let image = crate::video::rgb_image(
+            luma,
+            chroma_u,
+            chroma_v,
+            (width, width / 2, width / 2),
+            (width, height),
+            preview_size(out_size),
+            0,
+        );
+        let _ = ticks.try_send(VideoTick::Local(Arc::new(image)));
+    }
+    log::info!(
+        "[CALL] screen sharing capture stopped dropped_capture_frames={}",
+        source.dropped_frames()
+    );
+}
+
 /// Decodes the peer's access units into pictures for the UI.
 ///
 /// A decoder cannot start on a delta frame, so frames are skipped until the sink marks one as a
@@ -1415,6 +1749,7 @@ fn decode_remote(
     frames: async_channel::Receiver<VideoFrame>,
     ticks: async_channel::Sender<VideoTick>,
     diag: Arc<crate::call_diag::CallVideo>,
+    screen_senders: Arc<std::sync::Mutex<Vec<Jid>>>,
 ) {
     let spawned = std::thread::Builder::new()
         .name("zapfast-remote-video".to_owned())
@@ -1506,11 +1841,19 @@ fn decode_remote(
                             size = (width, height);
                             log::info!("[CALL] the peer's video decodes at {width}x{height}");
                         }
-                        // A member's picture fills a tile of a grid, never the window, so it is
-                        // converted at a tile's size: a dozen full pictures a frame would be more
-                        // than the interface thread can upload.
-                        let out = if key.is_some() {
-                            tile_picture((width, height))
+                        // A member's camera fills a small tile, while a member's shared screen keeps
+                        // crisp readability up to 720p so small text is legible.
+                        let out = if let Some(sender) = &key {
+                            let is_screen = screen_senders
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .iter()
+                                .any(|s| s.user == sender.user && s.server == sender.server);
+                            if is_screen {
+                                crate::camera::fit_even((width, height), SCREEN_TILE_PICTURE)
+                            } else {
+                                tile_picture((width, height))
+                            }
                         } else {
                             (width, height)
                         };
@@ -1749,6 +2092,7 @@ pub struct Call {
     speaker: Option<AudioOutput>,
     video_pipe: Option<VideoPipeline>,
     remote_video: bool,
+    remote_screen_sharing: bool,
     microphone: Option<String>,
     speaker_device: Option<String>,
     camera: Option<String>,
@@ -1757,6 +2101,14 @@ pub struct Call {
     /// Whether the call asked the camera to capture. Kept apart from whether frames are really
     /// arriving, so a camera that stopped on its own is told from one the user switched off.
     camera_wanted: bool,
+    /// Whether this side is actively streaming a shared desktop screen.
+    screen_sharing: bool,
+    /// Whether screen sharing is awaiting OS portal confirmation.
+    screen_share_pending: bool,
+    /// Camera enabled state saved immediately before screen sharing replaced the video plane.
+    camera_before_screen: Option<bool>,
+    /// Monotonic identifier handed to `CallHandle::start_screen_share`.
+    next_screen_share_id: u32,
     /// The peer's request to turn this voice call into a video call, which turning the camera on
     /// answers.
     peer_video_request: Option<whatsapp_rust::voip::VideoUpgradeToken>,
@@ -1786,6 +2138,8 @@ struct GroupRoster {
     participants: Vec<GroupCallParticipant>,
     /// The members whose pictures are arriving, by their roster JID.
     video: Vec<Jid>,
+    /// The members who have announced active screen sharing, by their roster JID.
+    screen_sharing: Vec<Jid>,
     /// Whether we joined through a call link.
     link: bool,
     /// Us (our privacy id and phone number), on a call we started: the roster lists our own entry
@@ -1882,6 +2236,11 @@ impl GroupRoster {
                 .iter()
                 .any(|person| &person.jid.to_non_ad() == jid && person.is_connected())
         });
+        self.screen_sharing.retain(|jid| {
+            participants
+                .iter()
+                .any(|person| &person.jid.to_non_ad() == jid && person.is_connected())
+        });
         true
     }
 
@@ -1913,7 +2272,29 @@ impl GroupRoster {
         };
         let before = self.video.len();
         self.video.retain(|known| known != &jid);
-        self.video.len() != before
+        let share_before = self.screen_sharing.len();
+        self.screen_sharing.retain(|known| known != &jid);
+        self.video.len() != before || self.screen_sharing.len() != share_before
+    }
+
+    /// Notes that `sender` started or stopped screen sharing. Returns whether state changed.
+    fn set_screen_sharing(&mut self, sender: &Jid, active: bool) -> bool {
+        let jid = self
+            .member(sender)
+            .map(|person| person.jid.to_non_ad())
+            .unwrap_or_else(|| sender.to_non_ad());
+        if active {
+            if self.screen_sharing.contains(&jid) {
+                return false;
+            }
+            self.screen_sharing.push(jid);
+            true
+        } else {
+            let before = self.screen_sharing.len();
+            self.screen_sharing
+                .retain(|known| !(known.user == jid.user && known.server == jid.server));
+            self.screen_sharing.len() != before
+        }
     }
 
     fn view(&self) -> GroupCall {
@@ -1927,6 +2308,14 @@ impl GroupRoster {
                     id: participant_id(person),
                     joined: person.is_connected(),
                     video: self.video.contains(&person.jid.to_non_ad()),
+                    screen_sharing: self.screen_sharing.iter().any(|s| {
+                        let jid = person.jid.to_non_ad();
+                        (s.user == jid.user && s.server == jid.server)
+                            || person
+                                .pn
+                                .as_ref()
+                                .is_some_and(|pn| s.user == pn.user && s.server == pn.server)
+                    }),
                 })
                 .collect(),
         }
@@ -2064,11 +2453,16 @@ impl Call {
                 camera_wanted: video_pipe
                     .as_ref()
                     .is_some_and(VideoPipeline::camera_running),
+                screen_sharing: false,
+                screen_share_pending: false,
+                camera_before_screen: None,
+                next_screen_share_id: 1,
                 peer_video_request: None,
                 began: crate::util::now(),
                 rang: std::time::Instant::now(),
                 video_pipe,
                 remote_video: false,
+                remote_screen_sharing: false,
                 microphone,
                 speaker_device: speaker,
                 camera,
@@ -2108,11 +2502,16 @@ impl Call {
             speaker: None,
             video_pipe: None,
             remote_video: false,
+            remote_screen_sharing: false,
             microphone: None,
             speaker_device: None,
             camera: None,
             lost_devices: Vec::new(),
             camera_wanted: false,
+            screen_sharing: false,
+            screen_share_pending: false,
+            camera_before_screen: None,
+            next_screen_share_id: 1,
             peer_video_request: None,
             began: crate::util::now(),
             rang: std::time::Instant::now(),
@@ -2204,11 +2603,16 @@ impl Call {
                 camera_wanted: video_pipe
                     .as_ref()
                     .is_some_and(VideoPipeline::camera_running),
+                screen_sharing: false,
+                screen_share_pending: false,
+                camera_before_screen: None,
+                next_screen_share_id: 1,
                 peer_video_request: None,
                 began: crate::util::now(),
                 rang: std::time::Instant::now(),
                 video_pipe,
                 remote_video: false,
+                remote_screen_sharing: false,
                 microphone,
                 speaker_device: speaker,
                 camera,
@@ -2326,11 +2730,16 @@ impl Call {
                 camera_wanted: video_pipe
                     .as_ref()
                     .is_some_and(VideoPipeline::camera_running),
+                screen_sharing: false,
+                screen_share_pending: false,
+                camera_before_screen: None,
+                next_screen_share_id: 1,
                 peer_video_request: None,
                 began: crate::util::now(),
                 rang: std::time::Instant::now(),
                 video_pipe,
                 remote_video: false,
+                remote_screen_sharing: false,
                 microphone,
                 speaker_device: speaker,
                 camera,
@@ -2447,11 +2856,16 @@ impl Call {
             speaker: None,
             video_pipe: None,
             remote_video: false,
+            remote_screen_sharing: false,
             microphone: None,
             speaker_device: None,
             camera: None,
             lost_devices: Vec::new(),
             camera_wanted: false,
+            screen_sharing: false,
+            screen_share_pending: false,
+            camera_before_screen: None,
+            next_screen_share_id: 1,
             peer_video_request: None,
             began: crate::util::now(),
             rang: std::time::Instant::now(),
@@ -2466,6 +2880,16 @@ impl Call {
     pub(crate) fn test_answered(chat: &str) -> Self {
         Self {
             phase: CallPhase::Accepted,
+            ..Self::test_snapshot(chat)
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_active(chat: &str, group: bool, video: bool) -> Self {
+        Self {
+            phase: CallPhase::Active,
+            video,
+            group: group.then(GroupRoster::default),
             ..Self::test_snapshot(chat)
         }
     }
@@ -2509,12 +2933,16 @@ impl Call {
             phase: self.phase,
             started: self.started,
             muted: self.handle.as_ref().is_some_and(|handle| handle.is_muted()),
-            camera_on: self
-                .video_pipe
-                .as_ref()
-                .is_some_and(VideoPipeline::camera_running),
+            camera_on: !self.screen_sharing
+                && self
+                    .video_pipe
+                    .as_ref()
+                    .is_some_and(VideoPipeline::camera_running),
+            screen_sharing: self.screen_sharing,
+            screen_share_pending: self.screen_share_pending,
             speaker_muted: self.speaker.as_ref().is_some_and(AudioOutput::is_muted),
             remote_video: self.remote_video,
+            remote_screen_sharing: self.remote_screen_sharing,
             video_requested: self.peer_video_request.is_some(),
             outcome: self.outcome,
             peer_audio: self.peer_audio,
@@ -2651,12 +3079,35 @@ impl Call {
     /// The peer has a video stream open at this point, so a stalled camera is stopped the same way
     /// a switched-off one is instead of being left frozen.
     pub fn camera_stalled(&self) -> bool {
-        self.camera_wanted
+        !self.screen_sharing
+            && self.camera_wanted
             && self.handle.is_some()
             && self
                 .video_pipe
                 .as_ref()
                 .is_some_and(|pipe| !pipe.camera_running())
+    }
+
+    /// Whether active screen sharing lost its capture stream (portal closed or PipeWire ended).
+    pub fn screen_share_stalled(&self) -> bool {
+        self.screen_sharing
+            && self.handle.is_some()
+            && self
+                .video_pipe
+                .as_ref()
+                .is_some_and(|pipe| !pipe.screen_running())
+    }
+
+    pub fn screen_sharing(&self) -> bool {
+        self.screen_sharing
+    }
+
+    pub fn screen_share_pending(&self) -> bool {
+        self.screen_share_pending
+    }
+
+    pub fn set_screen_share_pending(&mut self, pending: bool) {
+        self.screen_share_pending = pending;
     }
 
     /// Starts a ringing call's selections from the devices picked in Settings, so answering opens
@@ -2841,6 +3292,10 @@ impl Call {
         if let Some(mut pipe) = self.video_pipe.take() {
             pipe.shutdown();
         }
+        self.screen_sharing = false;
+        self.screen_share_pending = false;
+        self.camera_before_screen = None;
+        self.remote_screen_sharing = false;
         if let Some(mut mic) = self.mic.take() {
             mic.stop();
         }
@@ -3087,6 +3542,36 @@ impl Call {
                     }
                 }
                 None
+            }
+            CallEvent::ScreenShareChanged {
+                participant,
+                screen_share,
+            } => {
+                let active = screen_share.state
+                    == whatsapp_rust::types::group_call::ScreenShareState::Started;
+                if let Some(roster) = self.group.as_mut() {
+                    if !roster.set_screen_sharing(participant, active) {
+                        return None;
+                    }
+                    let senders = roster.screen_sharing.clone();
+                    if let Some(pipe) = &self.video_pipe {
+                        pipe.set_screen_share_senders(senders);
+                    }
+                    log::info!(
+                        "[CALL] group participant screen_sharing={active} call_id={}",
+                        self.call_id
+                    );
+                    return Some(self.update());
+                }
+                if self.remote_screen_sharing == active {
+                    return None;
+                }
+                self.remote_screen_sharing = active;
+                log::info!(
+                    "[CALL] remote screen_sharing={active} call_id={}",
+                    self.call_id
+                );
+                Some(self.update())
             }
             // The peer's reports on what it received, which is what the camera's rate follows.
             CallEvent::RtcpReceived {
@@ -3501,6 +3986,10 @@ impl Call {
         let Some(handle) = self.handle.clone() else {
             return Err(anyhow!("the call is not up"));
         };
+        if self.screen_sharing {
+            self.camera_before_screen = Some(on);
+            return self.stop_screen_share().await;
+        }
         self.note_transition(if on {
             "camera on requested"
         } else {
@@ -3720,12 +4209,183 @@ impl Call {
     /// if it were live. The state that says otherwise is the peer's own `<video state=N>` signaling.
     /// Returns whether this was a change, so only a change is published.
     pub fn remote_video_stopped(&mut self) -> bool {
-        if !self.remote_video {
+        if !self.remote_video && !self.remote_screen_sharing {
             return false;
         }
         self.remote_video = false;
+        self.remote_screen_sharing = false;
         log::info!("[CALL] remote video stopped call_id={}", self.call_id);
         true
+    }
+
+    /// Switches this call's video plane from camera (or idle) to `source` screen capture.
+    ///
+    /// Rejects non-group or audio-only calls cleanly without inventing 1:1 protocol semantics.
+    /// Rolls back local capture and restores any prior camera state if signaling fails.
+    pub async fn activate_screen_share(
+        &mut self,
+        mut source: crate::screen::ScreenSource,
+        profile: crate::screen::ScreenProfile,
+    ) -> Result<CallUpdate> {
+        self.screen_share_pending = false;
+        let Some(handle) = self.handle.clone() else {
+            source.stop();
+            return Err(anyhow!("the call is not up"));
+        };
+        if !self.is_group() || !self.video {
+            source.stop();
+            return Err(anyhow!(
+                "Screen sharing is supported only in active group video calls"
+            ));
+        }
+        if self.video_pipe.is_none() {
+            source.stop();
+            return Err(anyhow!("this call has no active video pipeline"));
+        }
+        if self.screen_sharing {
+            source.stop();
+            return Ok(self.update());
+        }
+
+        let was_camera_on = self.camera_wanted
+            || self
+                .video_pipe
+                .as_ref()
+                .is_some_and(VideoPipeline::camera_running);
+        self.note_transition("screen share start");
+        let pipe = self.video_pipe.as_mut().expect("checked above");
+        pipe.pause_camera();
+        if let Err(error) = pipe.start_screen(source, profile) {
+            if was_camera_on {
+                let _ = pipe.resume_camera(self.camera.clone()).await;
+                pipe.force_keyframe();
+            }
+            self.media_stream_changed();
+            return Err(error);
+        }
+        if let Some(speaker) = &self.speaker {
+            speaker.relink();
+        }
+
+        // `whatsapp-rust` requires local video state to be `VideoState::Enabled` before `start_screen_share`.
+        let mut resumed_here = false;
+        if !was_camera_on {
+            let (video_source, video_sink) = (pipe.source(), pipe.sink());
+            if let Err(error) = handle.resume_video(video_source, video_sink).await {
+                if let Some(pipe) = self.video_pipe.as_mut() {
+                    pipe.stop_screen();
+                }
+                self.camera_wanted = false;
+                self.media_stream_changed();
+                return Err(anyhow!(
+                    "could not enable video for screen sharing: {error}"
+                ));
+            }
+            resumed_here = true;
+        }
+
+        let share_id = self.next_screen_share_id;
+        self.next_screen_share_id = self.next_screen_share_id.wrapping_add(1).max(1);
+        if let Err(error) = handle.start_screen_share(Some(share_id)).await {
+            if let Some(pipe) = self.video_pipe.as_mut() {
+                pipe.stop_screen();
+                if was_camera_on {
+                    let _ = pipe.resume_camera(self.camera.clone()).await;
+                    pipe.force_keyframe();
+                }
+            }
+            if resumed_here {
+                let _ = handle.stop_video().await;
+            }
+            self.camera_wanted = was_camera_on;
+            self.media_stream_changed();
+            self.note_transition("screen share start rolled back");
+            return Err(anyhow!("the peer did not accept screen sharing: {error}"));
+        }
+
+        self.screen_sharing = true;
+        self.camera_before_screen = Some(was_camera_on);
+        self.camera_wanted = was_camera_on;
+        if let Some(pipe) = &self.video_pipe {
+            pipe.force_keyframe();
+        }
+        log::info!(
+            "[CALL] screen sharing enabled call_id={} profile={} was_camera_on={}",
+            self.call_id,
+            profile.name,
+            was_camera_on
+        );
+        self.note_transition("screen share started");
+        Ok(self.update())
+    }
+
+    /// Stops screen sharing and restores the camera state remembered before sharing began.
+    pub async fn stop_screen_share(&mut self) -> Result<CallUpdate> {
+        self.screen_share_pending = false;
+        let was_sharing = self.screen_sharing;
+        let restore_camera = self.camera_before_screen.take().unwrap_or(false);
+        self.screen_sharing = false;
+
+        let Some(handle) = self.handle.clone() else {
+            if let Some(pipe) = self.video_pipe.as_mut() {
+                pipe.stop_screen();
+            }
+            return Err(anyhow!("the call is not up"));
+        };
+
+        self.note_transition("screen share stop");
+        let signaled = if was_sharing {
+            handle.stop_screen_share().await
+        } else {
+            Ok(())
+        };
+        if let Some(pipe) = self.video_pipe.as_mut() {
+            pipe.stop_screen();
+        }
+
+        let mut camera_err: Option<anyhow::Error> = None;
+        if restore_camera {
+            let camera = self.camera.clone();
+            if let Some(pipe) = self.video_pipe.as_mut() {
+                match pipe.resume_camera(camera).await {
+                    Ok(()) => {
+                        pipe.force_keyframe();
+                        self.camera_wanted = true;
+                    }
+                    Err(error) => {
+                        self.camera_wanted = false;
+                        let _ = handle.stop_video().await;
+                        camera_err = Some(error);
+                    }
+                }
+            }
+        } else if was_sharing {
+            self.camera_wanted = false;
+            if let Err(error) = handle.stop_video().await
+                && signaled.is_ok()
+            {
+                camera_err = Some(anyhow!("could not stop video plane: {error}"));
+            }
+        }
+
+        self.media_stream_changed();
+        log::info!(
+            "[CALL] screen sharing stopped call_id={} restore_camera={restore_camera}",
+            self.call_id
+        );
+        if let Err(error) = signaled {
+            self.note_transition("screen share stop, peer not told");
+            return Err(anyhow!(
+                "screen sharing stopped locally, but the peer was not told: {error}"
+            ));
+        }
+        if let Some(error) = camera_err {
+            return Err(anyhow!(
+                "screen sharing stopped, but the camera could not be restored: {error}"
+            ));
+        }
+        self.note_transition("screen share stopped");
+        Ok(self.update())
     }
 }
 
@@ -3886,7 +4546,7 @@ mod tests {
     ///
     /// Enough to drive the paths that only ask whether a camera is capturing, which is what a
     /// machine with no camera cannot exercise otherwise.
-    fn pipeline_with_a_running_camera() -> VideoPipeline {
+    pub(super) fn pipeline_with_a_running_camera() -> VideoPipeline {
         let (ticks, _ticks_rx) = async_channel::bounded::<VideoTick>(2);
         let (remote_tx, _remote_rx) = async_channel::bounded::<VideoFrame>(8);
         // No thread behind it.
@@ -3900,10 +4560,12 @@ mod tests {
                 keyframe: Arc::new(AtomicBool::new(false)),
                 finished,
             }),
+            screen: None,
             line: FrameLine::new(),
             device: None,
             rate: RateControl::new(Arc::clone(&rate_share)),
             rate_share,
+            screen_senders: Arc::new(std::sync::Mutex::new(Vec::new())),
             feedback: Default::default(),
             report_extension: Vec::new(),
             peer_jitter: None,
@@ -3995,7 +4657,7 @@ mod tests {
         let (output, _frames) = AudioOutput::spawn(None, &crate::call_audio::FarEnd::new());
         call.speaker = Some(output);
         call.video = true;
-        call.video_pipe = Some(pipeline_with_a_running_camera());
+        call.video_pipe = Some(super::tests::pipeline_with_a_running_camera());
         assert!(
             !call.speaker.as_ref().is_some_and(AudioOutput::relink_told),
             "nothing has relinked yet"
@@ -4266,8 +4928,11 @@ mod tests {
             started: None,
             muted: false,
             camera_on,
+            screen_sharing: false,
+            screen_share_pending: false,
             speaker_muted: false,
             remote_video: false,
+            remote_screen_sharing: false,
             video_requested: false,
             outcome: None,
             peer_audio: None,
@@ -4764,7 +5429,7 @@ mod tests {
         };
         let mut call = dialing();
         call.video = true;
-        call.video_pipe = Some(pipeline_with_a_running_camera());
+        call.video_pipe = Some(super::tests::pipeline_with_a_running_camera());
         let rate = |call: &Call| call.video_pipe.as_ref().expect("video").rate().bitrate;
         let start = rate(&call);
         assert_eq!(start, crate::video_rate::START_BITRATE);
@@ -4814,7 +5479,7 @@ mod tests {
         call.video = true;
         call.phase = CallPhase::Accepted;
         call.media_ready = true;
-        call.video_pipe = Some(pipeline_with_a_running_camera());
+        call.video_pipe = Some(super::tests::pipeline_with_a_running_camera());
         fn pipe(call: &Call) -> &VideoPipeline {
             call.video_pipe.as_ref().expect("video")
         }
@@ -4850,7 +5515,7 @@ mod tests {
             .build();
         let mut call = dialing();
         call.video = true;
-        call.video_pipe = Some(pipeline_with_a_running_camera());
+        call.video_pipe = Some(super::tests::pipeline_with_a_running_camera());
         call.media(&CallEvent::RtcpReceived {
             packet_types: vec![201, 205, 206, 206],
             sender_ssrc: 1,
@@ -4913,7 +5578,7 @@ mod tests {
         };
         let mut call = dialing();
         call.video = true;
-        let mut pipe = pipeline_with_a_running_camera();
+        let mut pipe = super::tests::pipeline_with_a_running_camera();
         // Two seconds ago nothing had been sent; since then 700 kbit/s has.
         let earlier = Instant::now() - std::time::Duration::from_secs(2);
         let nothing_yet = crate::video_rate::PeerReceiving {
@@ -4987,11 +5652,16 @@ mod tests {
             speaker: None,
             video_pipe: None,
             remote_video: false,
+            remote_screen_sharing: false,
             microphone: None,
             speaker_device: None,
             camera: None,
             lost_devices: Vec::new(),
             camera_wanted: false,
+            screen_sharing: false,
+            screen_share_pending: false,
+            camera_before_screen: None,
+            next_screen_share_id: 1,
             peer_video_request: None,
             began: crate::util::now(),
             rang: std::time::Instant::now(),
@@ -5058,11 +5728,13 @@ mod tests {
                     id: "200000000000001@lid".to_owned(),
                     joined: true,
                     video: false,
+                    screen_sharing: false,
                 },
                 Participant {
                     id: "200000000000002@lid".to_owned(),
                     joined: false,
                     video: false,
+                    screen_sharing: false,
                 },
             ]
         );
@@ -5836,5 +6508,409 @@ pub(crate) mod test_offers {
             })
             .group(Box::new(roster(1, participants)))
             .build()
+    }
+}
+
+#[cfg(test)]
+mod screen_share_tests {
+    use super::*;
+    use crate::screen::{
+        LatestFrameSlot, PROFILE_480P10, PROFILE_720P15, PROFILE_1080P30, ScreenFormat,
+        ScreenSource,
+    };
+    use whatsapp_rust::types::group_call::{ScreenShare, ScreenShareState};
+
+    #[test]
+    fn screen_share_capability_gates_follow_verified_protocol() {
+        // Inbound supported on any video call (1:1 or group).
+        assert!(screen_share_inbound_supported(true));
+        assert!(!screen_share_inbound_supported(false));
+        // Outbound disabled on 1:1 and audio-only group calls; enabled on Linux group video calls.
+        assert!(!screen_share_outbound_supported(false, true));
+        assert!(!screen_share_outbound_supported(false, false));
+        assert!(!screen_share_outbound_supported(true, false));
+        assert_eq!(
+            screen_share_outbound_supported(true, true),
+            crate::screen::platform_supported()
+        );
+    }
+
+    #[test]
+    fn screen_capture_encodes_annex_b_handles_resize_and_keeps_line_monotonic() {
+        let mut pipe = super::tests::pipeline_with_a_running_camera();
+        // Simulate an earlier camera frame at 1_500_000 us so screen share must continue past it.
+        let _ = pipe.line.send(
+            1,
+            TimedVideoFrame::builder()
+                .data(vec![0, 0, 0, 1])
+                .timestamp(135_000)
+                .build(),
+            Some(1_500_000),
+        );
+
+        let slot = LatestFrameSlot::new();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let source = ScreenSource::from_slot(slot.clone(), Arc::clone(&cancel));
+
+        pipe.pause_camera();
+        assert!(!pipe.camera_running());
+        pipe.start_screen(source, PROFILE_720P15)
+            .expect("screen capture starts");
+        assert!(pipe.screen_running());
+
+        let mut bgrx_small = vec![64u8; 320 * 180 * 4];
+        for px in bgrx_small.as_chunks_mut::<4>().0 {
+            px[0] = 220;
+            px[1] = 140;
+            px[2] = 60;
+            px[3] = 255;
+        }
+        slot.push_copy(
+            ScreenFormat::Bgrx,
+            320,
+            180,
+            320 * 4,
+            Instant::now(),
+            &bgrx_small,
+        );
+        let first = pipe
+            .line
+            .rx
+            .recv_blocking()
+            .expect("first encoded screen AU");
+        assert!(
+            first
+                .data
+                .starts_with(&[0x00, 0x00, 0x00, 0x01, 0x09, 0xF0])
+        );
+        let mut dec = openh264::decoder::Decoder::new().expect("openh264 dec");
+        assert!(dec.decode(&first.data).is_ok());
+
+        // Dynamic resolution change (e.g. compositor window resize) + monotonic timestamp advance.
+        std::thread::sleep(Duration::from_millis(75));
+        let bgrx_hd = vec![180u8; 640 * 360 * 4];
+        slot.push_copy(
+            ScreenFormat::Bgrx,
+            640,
+            360,
+            640 * 4,
+            Instant::now(),
+            &bgrx_hd,
+        );
+        let second = pipe
+            .line
+            .rx
+            .recv_blocking()
+            .expect("resized encoded screen AU");
+        assert!(second.timestamp >= first.timestamp);
+        let decoded_yuv = dec.decode(&second.data).expect("decode resized AU");
+        if let Some(frame) = decoded_yuv {
+            use openh264::formats::YUVSource;
+            assert_eq!(frame.dimensions(), (640, 360));
+        }
+
+        pipe.stop_screen();
+        assert!(!pipe.screen_running());
+        pipe.shutdown();
+    }
+
+    #[tokio::test]
+    async fn unsupported_activate_and_stall_predicates_behave_safely() {
+        let mut call = Call::test_snapshot("15551234567@s.whatsapp.net");
+        call.phase = CallPhase::Active;
+        call.video = true;
+        call.camera_wanted = true;
+        call.video_pipe = Some(super::tests::pipeline_with_a_running_camera());
+
+        let slot = LatestFrameSlot::new();
+        let source = ScreenSource::from_slot(slot, Arc::new(AtomicBool::new(false)));
+        let err = call
+            .activate_screen_share(source, PROFILE_720P15)
+            .await
+            .expect_err("1:1 call or no handle must reject screen share");
+        assert!(!err.to_string().is_empty());
+        assert!(!call.screen_sharing());
+
+        // When screen_sharing is active, camera_stalled() stays false while screen_share_stalled() monitors screen.
+        call.screen_sharing = true;
+        assert!(!call.camera_stalled());
+        assert!(!call.screen_share_stalled(), "no handle yet");
+    }
+
+    #[test]
+    fn inbound_screen_share_changed_updates_direct_and_group_calls() {
+        // 1:1 video call receiving peer screen share
+        let mut direct = Call::test_snapshot("15551234567@s.whatsapp.net");
+        direct.video = true;
+        direct.phase = CallPhase::Active;
+        let peer: Jid = "15551234567@s.whatsapp.net".parse().unwrap();
+        let started = CallEvent::ScreenShareChanged {
+            participant: peer.clone(),
+            screen_share: ScreenShare::new(ScreenShareState::Started, Some(1)),
+        };
+        let upd = direct.media(&started).expect("1:1 screen share started");
+        assert!(upd.remote_screen_sharing);
+        let stopped = CallEvent::ScreenShareChanged {
+            participant: peer.clone(),
+            screen_share: ScreenShare::new(ScreenShareState::Stopped, Some(1)),
+        };
+        let upd = direct.media(&stopped).expect("1:1 screen share stopped");
+        assert!(!upd.remote_screen_sharing);
+
+        // Group video call receiving participant screen share + leaving call clears it
+        let mut offer = test_offers::group_offer(vec![
+            test_offers::member("200000000000001", true),
+            test_offers::member("200000000000002", true),
+        ]);
+        let _ = &mut offer;
+        let mut group = Call::ringing(test_offers::GROUP.to_owned(), Box::new(offer), true);
+        group.phase = CallPhase::Active;
+        let member1: Jid = "200000000000001@lid".parse().unwrap();
+        let upd = group
+            .media(&CallEvent::ScreenShareChanged {
+                participant: member1.clone(),
+                screen_share: ScreenShare::new(ScreenShareState::Started, Some(2)),
+            })
+            .expect("member screen share started");
+        let g = upd.group.as_ref().unwrap();
+        assert!(g.participants[0].screen_sharing);
+        assert!(!g.participants[1].screen_sharing);
+
+        // Member stopping video clears their screen_sharing too
+        let upd = group
+            .media(&CallEvent::ScreenShareChanged {
+                participant: member1,
+                screen_share: ScreenShare::new(ScreenShareState::Stopped, Some(2)),
+            })
+            .expect("member screen share stopped");
+        assert!(!upd.group.as_ref().unwrap().participants[0].screen_sharing);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn read_smaps_kb() -> (u64, u64, u64) {
+        let Ok(text) = std::fs::read_to_string("/proc/self/smaps_rollup") else {
+            return (0, 0, 0);
+        };
+        let mut rss = 0;
+        let mut pss = 0;
+        let mut pd = 0;
+        for line in text.lines() {
+            let val = line
+                .split_whitespace()
+                .nth(1)
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0);
+            if line.starts_with("Rss:") {
+                rss = val;
+            } else if line.starts_with("Pss:") {
+                pss = val;
+            } else if line.starts_with("Private_Dirty:") {
+                pd = val;
+            }
+        }
+        (rss, pss, pd)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn process_cpu_us() -> u64 {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+        unsafe {
+            libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr());
+            let u = usage.assume_init();
+            let user = u.ru_utime.tv_sec as u64 * 1_000_000 + u.ru_utime.tv_usec as u64;
+            let sys = u.ru_stime.tv_sec as u64 * 1_000_000 + u.ru_stime.tv_usec as u64;
+            user + sys
+        }
+    }
+
+    /// Release benchmark for §10 comparing 480p10, 720p15, 1080p30 profiles + start/stop cycles.
+    #[test]
+    #[ignore = "run in release mode with --nocapture"]
+    fn benchmark_screen_profiles_and_cycles_release() {
+        let profiles = [PROFILE_480P10, PROFILE_720P15, PROFILE_1080P30];
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
+
+        // Synthetic 1920x1080 desktop frame with grid & crisp rectangle edges to stress H.264.
+        let src_w = 1920usize;
+        let src_h = 1080usize;
+        let mut frame_buf = vec![0u8; src_w * src_h * 4];
+        for y in 0..src_h {
+            for x in 0..src_w {
+                let off = (y * src_w + x) * 4;
+                frame_buf[off] = ((x * 3 + y) & 0xff) as u8;
+                frame_buf[off + 1] = ((x ^ y) & 0xff) as u8;
+                frame_buf[off + 2] = if (x % 80 < 2) || (y % 40 < 2) {
+                    245
+                } else {
+                    40
+                };
+                frame_buf[off + 3] = 255;
+            }
+        }
+
+        for profile in profiles {
+            let t_start = Instant::now();
+            let line = FrameLine::new();
+            let (ticks_tx, ticks_rx) = async_channel::bounded::<VideoTick>(8);
+            let rate_share = Arc::new(RateShare::default());
+            let diag = Arc::new(crate::call_diag::CallVideo::new("bench"));
+            let slot = LatestFrameSlot::new();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let source = ScreenSource::from_slot(slot.clone(), Arc::clone(&cancel));
+            let mut cap = ScreenCapture::start(
+                source,
+                profile,
+                line.clone(),
+                ticks_tx,
+                Arc::clone(&rate_share),
+                diag,
+            )
+            .expect("start screen capture");
+            let start_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+
+            // Measure isolated single-pass format conversion + resize latency on 1080p BGRx -> profile budget.
+            let mut bench_scratch = crate::screen::ScreenConversionScratch::default();
+            let target_sz =
+                crate::camera::fit_even((src_w, src_h), (profile.long_side, profile.short_side));
+            let mut yuv_bench = vec![0u8; crate::screen::i420_byte_len(target_sz)];
+            let raw_bench = crate::screen::RawScreenFrame {
+                format: ScreenFormat::Bgrx,
+                width: src_w,
+                height: src_h,
+                stride: src_w * 4,
+                captured_at: Instant::now(),
+                data: frame_buf.clone(),
+            };
+            let t_conv = Instant::now();
+            crate::screen::convert_screen_to_i420(
+                &raw_bench,
+                target_sz,
+                &mut yuv_bench,
+                &mut bench_scratch,
+            )
+            .expect("bench convert");
+            let conv_ms = t_conv.elapsed().as_secs_f64() * 1000.0;
+
+            let enc_plan = SendPlan {
+                full: target_sz,
+                camera_fps: f64::from(profile.fps),
+                setting: crate::video_rate::Setting {
+                    tier: crate::video_rate::TIERS.len() - 1,
+                    bitrate: profile.bitrate,
+                },
+                size: target_sz,
+                every: 1,
+            };
+            let mut isolated_enc = CameraEncoder::new(&enc_plan).expect("bench enc");
+            let luma_len = target_sz.0 * target_sz.1;
+            let chroma_len = (target_sz.0 / 2) * (target_sz.1 / 2);
+            let yuv_view = Yuv420 {
+                y: &yuv_bench[..luma_len],
+                u: &yuv_bench[luma_len..luma_len + chroma_len],
+                v: &yuv_bench[luma_len + chroma_len..luma_len + 2 * chroma_len],
+                size: target_sz,
+            };
+            let t_enc = Instant::now();
+            let _ = isolated_enc.encode(&yuv_view, false).expect("encode bench");
+            let enc_ms = t_enc.elapsed().as_secs_f64() * 1000.0;
+
+            // Push frames for 2.0 seconds at 60 Hz compositor rate while consumer encodes at `profile.fps`.
+            let cpu0 = process_cpu_us();
+            let wall0 = Instant::now();
+            let mut pushed = 0u64;
+            let mut encoded_frames = 0u64;
+            let mut encoded_bytes = 0u64;
+            let interval = Duration::from_nanos(1_000_000_000 / 60);
+            let duration = Duration::from_secs(2);
+            let mut next_push = wall0;
+
+            while wall0.elapsed() < duration {
+                let now = Instant::now();
+                if now >= next_push {
+                    let stripe = ((pushed as usize * 17) % (src_h - 4)) * src_w * 4;
+                    frame_buf[stripe..stripe + 1024].fill((pushed & 0xff) as u8);
+                    slot.push_copy(ScreenFormat::Bgrx, src_w, src_h, src_w * 4, now, &frame_buf);
+                    pushed += 1;
+                    next_push += interval;
+                }
+                while let Ok(au) = line.rx.try_recv() {
+                    encoded_frames += 1;
+                    encoded_bytes += au.data.len() as u64;
+                }
+                while ticks_rx.try_recv().is_ok() {}
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            while let Ok(au) = line.rx.try_recv() {
+                encoded_frames += 1;
+                encoded_bytes += au.data.len() as u64;
+            }
+            let elapsed = wall0.elapsed().as_secs_f64();
+            let cpu_us = process_cpu_us().saturating_sub(cpu0);
+            let one_core_pct = (cpu_us as f64 / (elapsed * 1_000_000.0)) * 100.0;
+            let total_pct = one_core_pct / cores as f64;
+            let dropped = slot.dropped_frames();
+            let qdepth = slot.queue_depth();
+            let kbps = (encoded_bytes as f64 * 8.0) / elapsed / 1000.0;
+            let mem = read_smaps_kb();
+            let t_stop = Instant::now();
+            cap.stop();
+            let stop_ms = t_stop.elapsed().as_secs_f64() * 1000.0;
+            let mem_post = read_smaps_kb();
+
+            println!(
+                "BENCH_PROFILE name={} start_ms={start_ms:.2} stop_ms={stop_ms:.2} conv_ms={conv_ms:.2} enc_ms={enc_ms:.2} push_fps={:.1} enc_fps={:.1} dropped={} queue_depth={} bitrate_kbps={:.1} cpu_1core_pct={:.2} cpu_total_pct={:.2} rss_kib={} pss_kib={} pd_kib={} post_stop_rss_kib={}",
+                profile.name,
+                pushed as f64 / elapsed,
+                encoded_frames as f64 / elapsed,
+                dropped,
+                qdepth,
+                kbps,
+                one_core_pct,
+                total_pct,
+                mem.0,
+                mem.1,
+                mem.2,
+                mem_post.0
+            );
+        }
+
+        // Start/stop cycle leak check (20 cycles)
+        let baseline = read_smaps_kb();
+        for _ in 0..20 {
+            let line = FrameLine::new();
+            let (ticks_tx, _ticks_rx) = async_channel::bounded::<VideoTick>(8);
+            let rate_share = Arc::new(RateShare::default());
+            let diag = Arc::new(crate::call_diag::CallVideo::new("cycle"));
+            let slot = LatestFrameSlot::new();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let source = ScreenSource::from_slot(slot.clone(), Arc::clone(&cancel));
+            let mut cap = ScreenCapture::start(
+                source,
+                PROFILE_720P15,
+                line.clone(),
+                ticks_tx,
+                rate_share,
+                diag,
+            )
+            .expect("cycle start");
+            slot.push_copy(
+                ScreenFormat::Bgrx,
+                1280,
+                720,
+                1280 * 4,
+                Instant::now(),
+                &frame_buf[..1280 * 720 * 4],
+            );
+            let _ = line.rx.recv_blocking();
+            cap.stop();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        let after = read_smaps_kb();
+        println!(
+            "BENCH_CYCLES cycles=20 before_rss_kib={} after_rss_kib={} before_pd_kib={} after_pd_kib={}",
+            baseline.0, after.0, baseline.2, after.2
+        );
     }
 }

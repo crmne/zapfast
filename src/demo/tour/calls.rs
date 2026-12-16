@@ -151,6 +151,7 @@ fn ring_group(app: &mut App) {
                     id: (*id).to_owned(),
                     joined: false,
                     video: false,
+                    screen_sharing: false,
                 })
                 .collect(),
         });

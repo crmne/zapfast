@@ -758,4 +758,110 @@ mod tests {
             assert_eq!(std::fs::read_dir(temp_dir.path()).unwrap().count(), 0);
         }
     }
+
+    #[test]
+    #[ignore = "Phase 22 verification of Phase 21 worst-case 4096x4096 GIF memory pressure"]
+    fn phase21_worst_case_gif_memory_probe() {
+        fn sample_smaps_kb() -> (u64, u64, u64) {
+            let Ok(text) = std::fs::read_to_string("/proc/self/smaps_rollup") else {
+                return (0, 0, 0);
+            };
+            let mut rss = 0;
+            let mut pss = 0;
+            let mut pd = 0;
+            for line in text.lines() {
+                let val = line
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(0);
+                if line.starts_with("Rss:") {
+                    rss = val;
+                } else if line.starts_with("Pss:") {
+                    pss = val;
+                } else if line.starts_with("Private_Dirty:") {
+                    pd = val;
+                }
+            }
+            (rss, pss, pd)
+        }
+
+        // Solid-color 4096x4096 2-frame GIF compresses via LZW well below MAX_INPUT_BYTES while exercising
+        // MAX_SOURCE_SIDE (4096) and MAX_SOURCE_PIXELS (16,777,216) allocations.
+        let temp_dir = tempfile::tempdir().unwrap();
+        let gif = make_synthetic_gif(4096, 4096, &[60, 60], true);
+        assert!(gif.len() < MAX_INPUT_BYTES as usize);
+
+        let before_one = sample_smaps_kb();
+        let peak_one = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(before_one.0));
+        let stop_one = std::sync::Arc::new(AtomicBool::new(false));
+        let sampler = {
+            let peak = std::sync::Arc::clone(&peak_one);
+            let stop = std::sync::Arc::clone(&stop_one);
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let (rss, _, _) = sample_smaps_kb();
+                    peak.fetch_max(rss, Ordering::Relaxed);
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            })
+        };
+        let t0 = Instant::now();
+        let res = convert_bytes_to_mp4(&gif, temp_dir.path(), &AtomicBool::new(false), None)
+            .expect("4096x4096 single conversion");
+        stop_one.store(true, Ordering::Relaxed);
+        let _ = sampler.join();
+        let after_one = sample_smaps_kb();
+        println!(
+            "WORST_CASE_GIF_ONE in_bytes={} out_bytes={} out_size={}x{} elapsed_ms={} rss_before_kib={} rss_peak_kib={} rss_after_kib={}",
+            gif.len(),
+            res.mp4_bytes.len(),
+            res.width,
+            res.height,
+            t0.elapsed().as_millis(),
+            before_one.0,
+            peak_one.load(Ordering::Relaxed),
+            after_one.0
+        );
+
+        // Two concurrent worst-case conversions (matching MAX_CONCURRENT_CONVERSIONS = 2).
+        let before_two = sample_smaps_kb();
+        let peak_two = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(before_two.0));
+        let stop_two = std::sync::Arc::new(AtomicBool::new(false));
+        let sampler2 = {
+            let peak = std::sync::Arc::clone(&peak_two);
+            let stop = std::sync::Arc::clone(&stop_two);
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let (rss, _, _) = sample_smaps_kb();
+                    peak.fetch_max(rss, Ordering::Relaxed);
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            })
+        };
+        let t1 = Instant::now();
+        std::thread::scope(|scope| {
+            let dir1 = temp_dir.path();
+            let dir2 = temp_dir.path();
+            let g1 = &gif;
+            let g2 = &gif;
+            scope.spawn(move || {
+                convert_bytes_to_mp4(g1, dir1, &AtomicBool::new(false), None).expect("concurrent 1")
+            });
+            scope.spawn(move || {
+                convert_bytes_to_mp4(g2, dir2, &AtomicBool::new(false), None).expect("concurrent 2")
+            });
+        });
+        stop_two.store(true, Ordering::Relaxed);
+        let _ = sampler2.join();
+        let after_two = sample_smaps_kb();
+        println!(
+            "WORST_CASE_GIF_TWO elapsed_ms={} rss_before_kib={} rss_peak_kib={} rss_after_kib={} pd_after_kib={}",
+            t1.elapsed().as_millis(),
+            before_two.0,
+            peak_two.load(Ordering::Relaxed),
+            after_two.0,
+            after_two.2
+        );
+    }
 }
