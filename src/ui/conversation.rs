@@ -5931,6 +5931,124 @@ pub(crate) fn callable(chat: &crate::model::Chat, me: Option<&str>) -> bool {
 /// A call's menu: calling back, in a chat that can take a call. A group's
 /// call is called back in its group while group calls are on; a call among
 /// several people with no group behind it cannot be started here.
+fn provisional_menu(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &str,
+    provisional: &crate::model::ProvisionalSend,
+    actions: &mut Vec<Action>,
+) {
+    let palette = view.palette;
+    let chat = &view.chat.id;
+    let mut first: Option<egui::Id> = None;
+    if matches!(provisional.stage, crate::model::ProvisionalStage::Failed(_)) {
+        let label = crate::i18n::gettext(view.locale, "Retry");
+        let row = widgets::menu_item_focusable(
+            ui,
+            &palette,
+            Some(Icon::Refresh),
+            &label,
+            &label,
+            true,
+            true,
+        );
+        first.get_or_insert(row.id);
+        if row.clicked() {
+            actions.push(Action::RetryProvisional {
+                chat: chat.clone(),
+                pending_id: message.to_owned(),
+            });
+        }
+    }
+    let remove_label = crate::i18n::gettext(view.locale, "Remove");
+    let remove = widgets::menu_item_focusable(
+        ui,
+        &palette,
+        Some(Icon::Trash),
+        &remove_label,
+        &remove_label,
+        true,
+        true,
+    );
+    first.get_or_insert(remove.id);
+    if remove.clicked() {
+        actions.push(Action::DismissProvisional {
+            chat: chat.clone(),
+            pending_id: message.to_owned(),
+        });
+    }
+    if !ui.is_sizing_pass() {
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(menu_first_item_id(chat, message), first);
+        });
+    }
+}
+
+fn provisional_failure_actions(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message_id: &str,
+    reason: &str,
+    actions: &mut Vec<Action>,
+) {
+    let palette = view.palette;
+    let chat = &view.chat.id;
+    let retry_label = crate::i18n::gettext(view.locale, "Retry");
+    let remove_label = crate::i18n::gettext(view.locale, "Remove");
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let retry = ui
+            .add(
+                egui::Button::new(
+                    egui::RichText::new(retry_label.as_ref())
+                        .font(theme::medium(12.0))
+                        .color(palette.on_accent),
+                )
+                .fill(palette.accent)
+                .stroke(Stroke::NONE)
+                .corner_radius(CornerRadius::same(12))
+                .min_size(vec2(0.0, 24.0)),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(bubble_id(chat, message_id).with("retry"), retry.rect);
+        });
+        let retry = if reason.is_empty() {
+            retry
+        } else {
+            retry.on_hover_text(reason)
+        };
+        if retry.clicked() {
+            actions.push(Action::RetryProvisional {
+                chat: chat.clone(),
+                pending_id: message_id.to_owned(),
+            });
+        }
+        let remove = ui
+            .add(
+                egui::Button::new(
+                    egui::RichText::new(remove_label.as_ref())
+                        .font(theme::medium(12.0))
+                        .color(palette.text),
+                )
+                .fill(palette.surface)
+                .stroke(Stroke::new(1.0, palette.outline))
+                .corner_radius(CornerRadius::same(12))
+                .min_size(vec2(0.0, 24.0)),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(bubble_id(chat, message_id).with("remove"), remove.rect);
+        });
+        if remove.clicked() {
+            actions.push(Action::DismissProvisional {
+                chat: chat.clone(),
+                pending_id: message_id.to_owned(),
+            });
+        }
+    });
+}
+
 fn call_menu(
     ui: &mut egui::Ui,
     view: &View<'_>,
@@ -6471,6 +6589,11 @@ fn bubble_frame(
         } = &message.content
         {
             interactive_buttons(ui, view, message, card, settled.unwrap_or(cap), actions);
+        }
+        if let Some(provisional) = view.provisional(&message.id)
+            && let crate::model::ProvisionalStage::Failed(reason) = &provisional.stage
+        {
+            provisional_failure_actions(ui, view, &message.id, reason, actions);
         }
         if let Some((reserved, galley)) = forwarded {
             let at = pos2(ui.min_rect().left(), reserved.top());
@@ -8342,6 +8465,10 @@ fn context_menu(
     let chat = &view.chat.id;
     if let Content::Call { group, .. } = message.content {
         call_menu(ui, view, &message.id, group, actions);
+        return;
+    }
+    if let Some(provisional) = view.provisional(&message.id) {
+        provisional_menu(ui, view, &message.id, provisional, actions);
         return;
     }
     let mine = own_reaction(message);
@@ -15421,6 +15548,154 @@ END:VCARD"
         };
         assert!(offers("pregnant", "🤰"));
         assert!(offers("thumbsup", "👍"));
+    }
+
+    #[test]
+    fn failed_provisional_bubble_offers_retry_and_remove_buttons() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        with_still_view(|base| {
+            let mut message =
+                crate::archive::tests::message("1@s.whatsapp.net", "pending-1", 0, true);
+            message.status = crate::model::Delivery::Failed;
+            let mut provisionals = HashMap::new();
+            provisionals.insert(
+                "pending-1".to_owned(),
+                crate::model::ProvisionalSend {
+                    id: "pending-1".to_owned(),
+                    chat: "1@s.whatsapp.net".to_owned(),
+                    attempt: 1,
+                    stage: crate::model::ProvisionalStage::Failed("Upload failed".to_owned()),
+                    payload: crate::model::ProvisionalPayload::Sticker {
+                        path: PathBuf::from("/tmp/missing.webp"),
+                    },
+                    quoting: None,
+                    poster: None,
+                },
+            );
+            let view = View {
+                provisional: Some(&provisionals),
+                ..*base
+            };
+            let run = |ctx: &egui::Context, events: Vec<egui::Event>, view: &View<'_>| {
+                let mut actions = Vec::new();
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(480.0, 240.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        bubble_frame(
+                            ui,
+                            view,
+                            &view.palette,
+                            &message,
+                            None,
+                            false,
+                            false,
+                            320.0,
+                            &mut actions,
+                        );
+                    },
+                );
+                output.textures_delta.clear();
+                actions
+            };
+            let _ = run(&ctx, Vec::new(), &view);
+            // Second pass registers `early` bubble interaction before inner widgets so inner
+            // Retry/Remove buttons sit on top in egui's hit-test list.
+            let _ = run(&ctx, Vec::new(), &view);
+            let retry_rect = ctx
+                .data(|data| {
+                    data.get_temp::<Rect>(bubble_id("1@s.whatsapp.net", "pending-1").with("retry"))
+                })
+                .expect("failed bubble renders a retry button");
+            let remove_rect = ctx
+                .data(|data| {
+                    data.get_temp::<Rect>(bubble_id("1@s.whatsapp.net", "pending-1").with("remove"))
+                })
+                .expect("failed bubble renders a remove button");
+            let click_at = |pos: egui::Pos2| {
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            };
+            let retry_actions = run(&ctx, click_at(retry_rect.center()), &view);
+            assert!(retry_actions.contains(&Action::RetryProvisional {
+                chat: "1@s.whatsapp.net".to_owned(),
+                pending_id: "pending-1".to_owned(),
+            }));
+            let remove_actions = run(&ctx, click_at(remove_rect.center()), &view);
+            assert!(remove_actions.contains(&Action::DismissProvisional {
+                chat: "1@s.whatsapp.net".to_owned(),
+                pending_id: "pending-1".to_owned(),
+            }));
+        });
+    }
+
+    #[test]
+    fn provisional_context_menu_offers_retry_and_remove_without_archive_actions() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        with_still_view(|base| {
+            let mut message =
+                crate::archive::tests::message("1@s.whatsapp.net", "pending-2", 0, true);
+            message.status = crate::model::Delivery::Failed;
+            let mut provisionals = HashMap::new();
+            provisionals.insert(
+                "pending-2".to_owned(),
+                crate::model::ProvisionalSend {
+                    id: "pending-2".to_owned(),
+                    chat: "1@s.whatsapp.net".to_owned(),
+                    attempt: 1,
+                    stage: crate::model::ProvisionalStage::Failed("Network error".to_owned()),
+                    payload: crate::model::ProvisionalPayload::Sticker {
+                        path: PathBuf::from("/tmp/missing.webp"),
+                    },
+                    quoting: None,
+                    poster: None,
+                },
+            );
+            let view = View {
+                provisional: Some(&provisionals),
+                ..*base
+            };
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                context_menu(ui, &view, &message, MenuOrigin::Chat, &mut actions);
+            });
+            output.textures_delta.clear();
+            let tree = output
+                .platform_output
+                .accesskit_update
+                .expect("accessibility tree");
+            let labels: Vec<_> = tree
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label())
+                .collect();
+            assert!(labels.contains(&"Retry"), "{labels:?}");
+            assert!(labels.contains(&"Remove"), "{labels:?}");
+            assert!(!labels.contains(&"Reply"), "{labels:?}");
+            assert!(!labels.contains(&"Delete for me"), "{labels:?}");
+        });
     }
 }
 

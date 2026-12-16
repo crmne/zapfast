@@ -97,14 +97,13 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             if alpha > 0.0 {
                 let palette = app.palette;
                 let screen = ctx.content_rect();
-                let x = closing
-                    .anchor
-                    .left()
-                    .clamp(screen.left() + 8.0, (screen.right() - WIDTH - 8.0).max(8.0));
-                let y =
-                    (closing.anchor.top() - HEIGHT - 10.0).max(screen.top() + 8.0) + 6.0 * eased;
+                let width = picker_width(screen);
+                let outer = f32::from(FRAME_MARGIN) * 2.0;
+                let base =
+                    place_picker(screen, Some(closing.anchor), width + outer, HEIGHT + outer);
+                let pos = pos2(base.x, base.y + 6.0 * eased);
                 egui::Area::new(area_id().with("closing"))
-                    .fixed_pos(pos2(x, y))
+                    .fixed_pos(pos)
                     .order(egui::Order::Foreground)
                     .interactable(false)
                     .show(ctx, |ui| {
@@ -113,10 +112,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                             .fill(palette.overlay)
                             .stroke(Stroke::new(1.0, palette.outline))
                             .corner_radius(CornerRadius::same(theme::RADIUS + 4))
-                            .inner_margin(Margin::same(10))
+                            .inner_margin(Margin::same(FRAME_MARGIN))
                             .shadow(palette.float_shadow())
                             .show(ui, |ui| {
-                                ui.set_width(WIDTH);
+                                ui.set_width(width);
                                 ui.set_height(HEIGHT);
                             });
                     });
@@ -130,12 +129,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         return;
     };
     let screen = ctx.content_rect();
-    let x = anchor
-        .left()
-        .clamp(screen.left() + 8.0, (screen.right() - WIDTH - 8.0).max(8.0));
-    let y = (anchor.top() - HEIGHT - 10.0).max(screen.top() + 8.0);
+    let width = picker_width(screen);
+    let outer = f32::from(FRAME_MARGIN) * 2.0;
+    let pos = place_picker(screen, Some(anchor), width + outer, HEIGHT + outer);
     let area = egui::Area::new(area_id())
-        .fixed_pos(pos2(x, y))
+        .fixed_pos(pos)
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             let mut draw_shell = |ui: &mut egui::Ui| {
@@ -143,15 +141,15 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     .fill(palette.overlay)
                     .stroke(Stroke::new(1.0, palette.outline))
                     .corner_radius(CornerRadius::same(theme::RADIUS + 4))
-                    .inner_margin(Margin::same(10))
+                    .inner_margin(Margin::same(FRAME_MARGIN))
                     .shadow(palette.float_shadow())
                     .show(ui, |ui| {
-                        ui.set_width(WIDTH);
+                        ui.set_width(width);
                         ui.set_height(HEIGHT);
                         ui.spacing_mut().item_spacing.y = 6.0;
                         let body_height = HEIGHT - 44.0;
                         ui.allocate_ui_with_layout(
-                            vec2(WIDTH, body_height),
+                            vec2(width, body_height),
                             egui::Layout::top_down(egui::Align::Min),
                             |ui| match tab {
                                 PickerTab::Emoji => emoji_tab(app, ui, &palette),
@@ -389,6 +387,11 @@ fn rows_for(
         );
     }
     rows
+}
+
+fn picker_width(screen: Rect) -> f32 {
+    let available = (screen.width() - f32::from(FRAME_MARGIN) * 2.0 - 16.0).max(200.0);
+    WIDTH.min(available)
 }
 
 fn place_picker(screen: Rect, anchor: Option<Rect>, width: f32, height: f32) -> egui::Pos2 {
@@ -2416,5 +2419,22 @@ mod pack_tests {
             .expect("a result is drawn");
         frame(&mut app, &ctx, click(tile.center()));
         assert!(app.actions.contains(&Action::SendSticker(sticker)));
+    }
+
+    #[test]
+    fn narrow_viewport_clamps_picker_width_inside_screen() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 640.0));
+        let width = picker_width(screen);
+        let outer = width + f32::from(FRAME_MARGIN) * 2.0;
+        let anchor = egui::Rect::from_min_size(egui::pos2(280.0, 560.0), egui::vec2(36.0, 36.0));
+        let pos = place_picker(
+            screen,
+            Some(anchor),
+            outer,
+            HEIGHT + f32::from(FRAME_MARGIN) * 2.0,
+        );
+        assert!(pos.x >= screen.left() + 8.0);
+        assert!(pos.x + outer <= screen.right() - 8.0 + 0.01);
+        assert!(width < WIDTH);
     }
 }
