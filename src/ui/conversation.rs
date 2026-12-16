@@ -8134,16 +8134,25 @@ fn context_menu(
     }
     let frame = widgets::menu_frame(&palette).inner_margin;
     let menu_top = ui.cursor().top();
-    let outer_max =
-        (ui.ctx().content_rect().height() - frame.top as f32 - frame.bottom as f32 - 16.0).max(0.0);
-    egui::ScrollArea::vertical()
-        .id_salt("context-menu-scroll")
-        .max_height(outer_max)
-        .min_scrolled_height(0.0)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            context_menu_body(ui, view, message, origin, menu_top, frame, actions);
-        });
+    let scroll_whole = ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(menu_scrolls_whole_id(ui.layer_id().id)))
+        .unwrap_or(false);
+    if scroll_whole {
+        let outer_max =
+            (ui.ctx().content_rect().height() - frame.top as f32 - frame.bottom as f32 - 16.0)
+                .max(0.0);
+        egui::ScrollArea::vertical()
+            .id_salt("context-menu-scroll")
+            .max_height(outer_max)
+            .min_scrolled_height(0.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                context_menu_body(ui, view, message, origin, menu_top, frame, actions);
+            });
+    } else {
+        context_menu_body(ui, view, message, origin, menu_top, frame, actions);
+    }
 }
 
 fn context_menu_body(
@@ -8360,6 +8369,7 @@ fn context_menu_body(
     // Where the rows below the section start, set below and stored at the
     // end of this menu so the next pass can reserve their height.
     let mut below_top = None;
+    let mut scroll_whole = false;
     if !entries.is_empty() {
         widgets::menu_separator(ui, &palette);
         // A card naming many people adds a row per action above: bound
@@ -8397,8 +8407,9 @@ fn context_menu_body(
         } else {
             // The surrounding rows leave less than one row for an inner
             // section (as at the 300-point minimum window height): draw the
-            // entries inline so the outer menu scroll area keeps both
-            // these entries and the rows below reachable by keyboard.
+            // entries inline and scroll the whole menu on the next pass so
+            // both these entries and the rows below stay reachable.
+            scroll_whole = true;
             draw_inner_entries(ui, view, entries, &mut first, actions);
         }
         // The separator under the section counts as part of the rows
@@ -8600,14 +8611,15 @@ fn context_menu_body(
     ) {
         actions.push(Action::CopyText(message.id.clone()));
     }
-    if let Some(top) = below_top {
-        ui.ctx().data_mut(|data| {
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(menu_scrolls_whole_id(ui.layer_id().id), scroll_whole);
+        if let Some(top) = below_top {
             data.insert_temp(
                 menu_below_height_id(ui.layer_id().id),
                 ui.cursor().top() - top,
             );
-        });
-    }
+        }
+    });
 }
 
 fn draw_inner_entries(
@@ -8829,6 +8841,12 @@ fn keys_menu_id(popup: egui::Id) -> egui::Id {
 /// them room on a short window.
 fn menu_below_height_id(popup: egui::Id) -> egui::Id {
     popup.with("menu-below-height")
+}
+
+/// Whether the whole message menu needs its own scroll area because the
+/// surrounding rows left less than one row for the inner-entries section.
+fn menu_scrolls_whole_id(popup: egui::Id) -> egui::Id {
+    popup.with("menu-scrolls-whole")
 }
 
 /// The most height the keys menu's inner-entries section may take: 300
