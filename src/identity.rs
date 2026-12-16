@@ -128,4 +128,35 @@ mod tests {
         assert_eq!(short_revision(UPSTREAM_REVISION).len(), 7);
         assert_eq!(short_revision("abc"), "abc");
     }
+
+    #[test]
+    fn embedded_revisions_match_git_checkout() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let Ok(head) = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(root)
+            .output()
+        else {
+            return;
+        };
+        if head.status.success() && option_env!("WHATSAPPRUST_BUILD_REVISION").is_some() {
+            let expected = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+            if !expected.is_empty() {
+                assert_eq!(BUILD_REVISION, expected);
+            }
+        }
+        let Ok(base) = std::process::Command::new("git")
+            .args(["merge-base", "HEAD", "refs/remotes/upstream/main"])
+            .current_dir(root)
+            .output()
+        else {
+            return;
+        };
+        if base.status.success() {
+            let expected = String::from_utf8_lossy(&base.stdout).trim().to_owned();
+            if !expected.is_empty() {
+                assert_eq!(UPSTREAM_REVISION, expected);
+            }
+        }
+    }
 }
