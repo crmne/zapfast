@@ -13,6 +13,7 @@ On Linux:
 | What | Where | Notes |
 | --- | --- | --- |
 | Settings | `~/.config/zapfast/settings.json` | JSON, safe to edit, or declared with the [Home Manager module](/download/); the app lock password and the locked-chats code are kept only as salted verifiers |
+| Approved certificate authorities | `~/.config/zapfast/enterprise-ca.json` | Authorities approved in ZapFast, shared by its accounts |
 | Account list | `~/.config/zapfast/accounts.json` | Which numbers are linked here and which one is showing |
 | Session keys | `~/.local/state/zapfast/accounts/<id>/session.db` | Deleting it unlinks that number |
 | Message archive | `~/.local/state/zapfast/accounts/<id>/archive.db` | Encrypted; the only copy of history WhatsApp will not send again |
@@ -283,7 +284,29 @@ Settings opens.
   honors `NO_PROXY`. A call's signaling goes through the proxy, but its audio
   and video do not: they travel over UDP straight to WhatsApp's call relays,
   which see this computer's address.
-- **GIPHY API key**: for GIF search, unless the build includes one. Set
+- **Trusted certificate authorities**: review the subject, issuer, validity
+  dates and SHA-256 fingerprint of authorities you approved. A network that
+  intercepts TLS may ask you to approve one when WhatsApp or a Signal sticker
+  import cannot be verified. Approving it lets that authority authenticate
+  HTTPS traffic for ZapFast, so approve only one you recognize and trust.
+  Signal sticker imports use Signal's pinned authority and approved exceptions.
+  ZapFast won't offer a public root from its bundled WebPKI list for Signal
+  or use it for Signal even if you approved it earlier.
+  You can also review or remove authorities on the login screen before pairing.
+  When you approve an authority, connected accounts finish any queued forwards
+  before reconnecting with the updated trust list. Removing an authority
+  blocks new requests using the old trust list, including later downloads
+  in a sticker pack, link preview, GIF search or update. Transfers already
+  in progress may finish. Accounts reconnect without waiting for queued
+  forwards. If a download stops, retry it after reconnecting.
+  If ZapFast can't read or validate `enterprise-ca.json`, each service uses
+  its usual trusted certificates without any saved exceptions. Signal
+  sticker imports still require Signal's pinned authority.
+  ZapFast leaves the file untouched. If you need those exceptions, restore a
+  valid copy of the file and restart ZapFast.
+- **GIPHY API key**: for GIF search, unless the build includes one. ZapFast
+  downloads GIFs and thumbnails only over HTTPS from GIPHY media hosts.
+  It does not follow redirects for GIPHY searches or downloads. Set
   `ZAPFAST_GIPHY_KEY` at compile time to include a default key. The earlier
   `FASTSAPP_GIPHY_KEY` remains a fallback for existing builds.
 

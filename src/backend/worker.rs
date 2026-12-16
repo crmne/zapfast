@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{mpsc, oneshot};
@@ -83,6 +84,44 @@ use crate::model::{
 };
 use crate::paths::AccountDirs;
 use crate::privacy::{self, PrivacyChoice, PrivacyKind};
+
+struct CaObservedTransport {
+    inner: Box<dyn whatsapp_rust::transport::TransportFactory>,
+    captured: crate::enterprise_ca::CapturedChain,
+    events: mpsc::UnboundedSender<RuntimeEvent>,
+    generation: u64,
+    approved_trust_revision: Option<u64>,
+}
+
+#[whatsapp_rust::async_trait]
+impl whatsapp_rust::transport::TransportFactory for CaObservedTransport {
+    async fn create_transport(
+        &self,
+    ) -> Result<crate::transport::Link, whatsapp_rust::wacore::net::TransportError> {
+        *self
+            .captured
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+        if let Some(revision) = self.approved_trust_revision {
+            crate::enterprise_ca::ensure_trust_revision(revision)?;
+        }
+        let result = self.inner.create_transport().await;
+        let chain = self
+            .captured
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if result.is_err()
+            && let Some(chain) = chain
+        {
+            let _ = self.events.send(RuntimeEvent::WhatsAppCaFailure {
+                generation: self.generation,
+                chain,
+            });
+        }
+        result
+    }
+}
 
 /// Delay after the last history chunk before sync is complete.
 const SYNC_QUIET: Duration = Duration::from_secs(20);
@@ -220,6 +259,13 @@ fn sticker_failure(locale: crate::i18n::Locale, failure: &str) -> String {
                 return crate::i18n::gettext(
                     locale,
                     "Could not read the Signal certificate: {error}",
+                )
+                .replace("{error}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Could not build the Signal HTTP client: ") {
+                return crate::i18n::gettext(
+                    locale,
+                    "Could not build the Signal HTTP client: {error}",
                 )
                 .replace("{error}", rest);
             }
@@ -1204,6 +1250,7 @@ async fn next_command(
 /// Runs the protocol worker, receiving commands and waking the interface for emitted events.
 pub async fn run(
     dirs: AccountDirs,
+    enterprise_ca_file: PathBuf,
     locale: crate::i18n::Locale,
     events: std::sync::mpsc::Sender<Event>,
     commands: mpsc::UnboundedSender<Command>,
@@ -1364,6 +1411,13 @@ pub async fn run(
         pin_generation: HashMap::new(),
         withheld_pages: Vec::new(),
         dirs,
+        enterprise_ca_file,
+        ca_generation: 0,
+        refresh_ca_after_forwards: false,
+        ca_attempt: 0,
+        ca_probe_started: false,
+        ca_trust: Default::default(),
+        ca_trust_revision: 0,
         events,
         commands,
         waker,
@@ -1592,6 +1646,42 @@ pub async fn run(
     worker.stop_bot().await;
 }
 
+// The trust file is shared by all accounts and the updater.
+static ENTERPRISE_CA_WARNING_SHOWN: AtomicBool = AtomicBool::new(false);
+
+fn network_enterprise_ca_trust(
+    path: &Path,
+    locale: crate::i18n::Locale,
+    warning_shown: &AtomicBool,
+    report_warning: impl FnOnce(Event),
+) -> crate::enterprise_ca::NetworkTrust {
+    let snapshot = crate::enterprise_ca::NetworkTrust::load(path);
+    if !snapshot.valid && !warning_shown.swap(true, Ordering::Relaxed) {
+        report_warning(Event::Error(
+            crate::i18n::gettext(
+                locale,
+                "Could not load enterprise-ca.json. ZapFast is using default certificates. Restore a valid copy or move the file, then restart ZapFast.",
+            )
+            .into_owned(),
+        ));
+    }
+    snapshot
+}
+
+fn network_updater(
+    path: &Path,
+    locale: crate::i18n::Locale,
+    events: &std::sync::mpsc::Sender<Event>,
+    waker: &Waker,
+) -> anyhow::Result<crate::updates::Updater> {
+    let snapshot =
+        network_enterprise_ca_trust(path, locale, &ENTERPRISE_CA_WARNING_SHOWN, |event| {
+            let _ = events.send(event);
+            waker.wake();
+        });
+    crate::updates::updater_with_trust(snapshot)
+}
+
 impl Worker {
     /// Handles `first` and the events already waiting behind it, up to
     /// `EVENT_BATCH` or `EVENT_BATCH_TIME`, with their archive writes
@@ -1623,6 +1713,61 @@ impl Worker {
         match event {
             RuntimeEvent::WhatsApp { session, event } => {
                 self.whatsapp_event(session, event).await;
+            }
+            RuntimeEvent::WhatsAppLifecycle {
+                session,
+                generation,
+                event,
+            } => {
+                if generation == self.ca_generation {
+                    self.whatsapp_event(session, event).await;
+                }
+            }
+            RuntimeEvent::WhatsAppCaFailure { generation, chain } => {
+                if generation != self.ca_generation
+                    || self.ca_probe_started
+                    || self.status.is_connected()
+                {
+                    return;
+                }
+                self.ca_probe_started = true;
+                self.ca_attempt = self.ca_attempt.wrapping_add(1);
+                let attempt = self.ca_attempt;
+                let trust_revision = crate::enterprise_ca::trust_revision();
+                self.set_status(LinkStatus::Failed(crate::i18n::gettext(
+                    self.locale,
+                    "Could not verify WhatsApp's connection certificate. Check your network or try again.",
+                ).into_owned()));
+                let commands = self.commands.clone();
+                tokio::task::spawn_blocking(move || {
+                    let candidate = (|| {
+                        let uri: http::Uri =
+                            whatsapp_rust::wacore::net::WHATSAPP_WEB_WS_URL.parse()?;
+                        let host = uri
+                            .host()
+                            .ok_or_else(|| anyhow::anyhow!("WhatsApp URL has no host"))?;
+                        let Some(root) =
+                            crate::enterprise_ca::find_validated_root_candidate(host, &chain)?
+                        else {
+                            return Ok(None);
+                        };
+                        let info = crate::enterprise_ca::certificate_info(&root.der)?;
+                        Ok::<_, anyhow::Error>(Some((root, info)))
+                    })();
+                    let candidate = match candidate {
+                        Ok(candidate) => candidate,
+                        Err(error) => {
+                            log::debug!("Could not inspect WhatsApp TLS certificate: {error:#}");
+                            None
+                        }
+                    };
+                    let _ = commands.send(Command::WhatsAppCaProbed {
+                        generation,
+                        attempt,
+                        trust_revision,
+                        candidate,
+                    });
+                });
             }
             RuntimeEvent::MessageRemoval { generation, event } => {
                 self.handle_session_deletion(generation, event).await;
@@ -1666,6 +1811,16 @@ enum RuntimeEvent {
     WhatsApp {
         session: u64,
         event: Arc<wa_events::Event>,
+    },
+    WhatsAppLifecycle {
+        session: u64,
+        generation: u64,
+        event: Arc<wa_events::Event>,
+    },
+    /// Shares the lifecycle queue so an earlier failure cannot overtake recovery.
+    WhatsAppCaFailure {
+        generation: u64,
+        chain: crate::enterprise_ca::PresentedChain,
     },
     MessageRemoval {
         generation: u64,
@@ -1781,6 +1936,7 @@ fn privacy_backoff(attempts: u32) -> Duration {
 struct UiEvents {
     sender: mpsc::UnboundedSender<RuntimeEvent>,
     generation: u64,
+    ca_generation: u64,
     /// The account session this connection belongs to: its events reach the
     /// worker only while that session is still the worker's.
     session: u64,
@@ -1794,6 +1950,26 @@ impl wa_events::EventHandler for UiEvents {
         ) {
             RuntimeEvent::MessageRemoval {
                 generation: self.generation,
+                event,
+            }
+        } else if matches!(
+            event.as_ref(),
+            wa_events::Event::PairingQrCode(_)
+                | wa_events::Event::PairingCode(_)
+                | wa_events::Event::PairingCodeError(_)
+                | wa_events::Event::PairingQrCodesExhausted(_)
+                | wa_events::Event::PairSuccess(_)
+                | wa_events::Event::Connected(_)
+                | wa_events::Event::Disconnected(_)
+                | wa_events::Event::LoggedOut(_)
+                | wa_events::Event::ConnectFailure(_)
+                | wa_events::Event::StreamReplaced(_)
+                | wa_events::Event::TemporaryBan(_)
+                | wa_events::Event::ClientOutdated(_)
+        ) {
+            RuntimeEvent::WhatsAppLifecycle {
+                session: self.session,
+                generation: self.ca_generation,
                 event,
             }
         } else {
@@ -1950,6 +2126,14 @@ struct Worker {
     /// one has, an answer with an unknown id is still matched by its chat.
     older_ids_match: bool,
     dirs: AccountDirs,
+    enterprise_ca_file: PathBuf,
+    ca_generation: u64,
+    refresh_ca_after_forwards: bool,
+    ca_attempt: u64,
+    ca_probe_started: bool,
+    ca_trust: crate::enterprise_ca::EnterpriseCaTrust,
+    // Removing and re-approving the same root still retires the original client.
+    ca_trust_revision: u64,
     events: std::sync::mpsc::Sender<Event>,
     commands: mpsc::UnboundedSender<Command>,
     waker: Waker,
@@ -3080,6 +3264,8 @@ impl Worker {
         if self.status != status {
             log::info!("link: {}", status.log_label());
             if matches!(status, LinkStatus::Connected) {
+                self.ca_attempt = self.ca_attempt.wrapping_add(1);
+                self.ca_probe_started = false;
                 // The phone may have history for us again.
                 self.prefetch.on_connected();
             }
@@ -3788,6 +3974,8 @@ impl Worker {
     }
 
     async fn start_bot(&mut self) {
+        self.ca_generation = self.ca_generation.wrapping_add(1);
+        self.ca_probe_started = false;
         let path = self.dirs.session_db();
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -3802,6 +3990,80 @@ impl Worker {
                 return;
             }
         };
+
+        let snapshot = network_enterprise_ca_trust(
+            &self.enterprise_ca_file,
+            self.locale,
+            &ENTERPRISE_CA_WARNING_SHOWN,
+            |event| self.emit(event),
+        );
+        let trust_revision = snapshot.revision;
+        let enterprise_ca_trust = snapshot.trust;
+        self.ca_trust = enterprise_ca_trust.clone();
+
+        if !enterprise_ca_trust.approved_roots.is_empty() {
+            log::info!(
+                "loaded {} explicitly approved enterprise CA(s)",
+                enterprise_ca_trust.approved_roots.len()
+            );
+        }
+
+        let captured = Arc::new(std::sync::Mutex::new(None));
+        let roots = match enterprise_ca_trust.native_roots() {
+            Ok(roots) => roots
+                .into_iter()
+                .map(|root| rustls::pki_types::CertificateDer::from(root.der))
+                .collect::<Vec<_>>(),
+            Err(error) => {
+                self.set_status(LinkStatus::Failed(
+                    crate::i18n::gettext(
+                        self.locale,
+                        "Could not load enterprise CA trust settings: {error}",
+                    )
+                    .replace("{error}", &error.to_string()),
+                ));
+                return;
+            }
+        };
+        let connector =
+            match crate::enterprise_ca::capturing_tls_connector(Arc::clone(&captured), roots) {
+                Ok(connector) => connector,
+                Err(error) => {
+                    self.set_status(LinkStatus::Failed(
+                        crate::i18n::gettext(
+                            self.locale,
+                            "Could not configure WhatsApp TLS: {error}",
+                        )
+                        .replace("{error}", &error.to_string()),
+                    ));
+                    return;
+                }
+            };
+        let approved_http = if enterprise_ca_trust.approved_roots.is_empty() {
+            None
+        } else {
+            let http = match crate::enterprise_ca::ApprovedReqwestHttpClient::new(
+                &enterprise_ca_trust,
+                trust_revision,
+            )
+            .await
+            {
+                Ok(http) => http,
+                Err(error) => {
+                    self.set_status(LinkStatus::Failed(
+                        crate::i18n::gettext(
+                            self.locale,
+                            "Could not configure approved enterprise CA for HTTP TLS: {error}",
+                        )
+                        .replace("{error}", &error.to_string()),
+                    ));
+                    return;
+                }
+            };
+
+            Some(http)
+        };
+
         let sender = self.wa_sender.clone();
         let builder = host_owned_presence(Bot::builder().with_backend(store))
             .with_watched_ab_props([
@@ -3809,20 +4071,33 @@ impl Worker {
                 abprops::web::ENABLE_WEB_CALLING,
                 abprops::web::ENABLE_WEB_GROUP_CALLING,
             ]);
-        let builder = match crate::proxy::for_whatsapp() {
+        let proxy = crate::proxy::for_whatsapp();
+        let transport: Box<dyn whatsapp_rust::transport::TransportFactory> = match proxy.clone() {
             Some(proxy) => {
                 log::info!("connecting through the proxy {}", proxy.redacted());
-                builder
-                    .with_transport_factory(crate::proxy::ProxyTransportFactory::new(proxy))
-                    .with_http_client(whatsapp_rust::http::UreqHttpClient::with_agent(
-                        crate::proxy::agent(),
-                    ))
+                Box::new(crate::proxy::ProxyTransportFactory::with_connector(
+                    proxy, connector,
+                ))
             }
-            // Every address the host resolves to is dialed, not only the first
-            // one, so a network whose IPv6 does not answer still links over
-            // IPv4 (#212).
-            None => builder
-                .with_transport_factory(crate::transport::HappyEyeballsTransportFactory::new()),
+            None => {
+                Box::new(crate::transport::HappyEyeballsTransportFactory::with_connector(connector))
+            }
+        };
+        let builder = builder.with_transport_factory(CaObservedTransport {
+            inner: transport,
+            captured,
+            events: sender.clone(),
+            generation: self.ca_generation,
+            approved_trust_revision: approved_http.as_ref().map(|_| trust_revision),
+        });
+        let builder = if let Some(http) = approved_http {
+            builder.with_http_client(http)
+        } else if proxy.is_some() {
+            builder.with_http_client(whatsapp_rust::http::UreqHttpClient::with_agent(
+                crate::proxy::agent(),
+            ))
+        } else {
+            builder
         };
         let bot = builder
             // WhatsApp reads the linked-device name, version, and icon at pairing.
@@ -3835,6 +4110,7 @@ impl Worker {
             .with_event_handler(UiEvents {
                 sender,
                 generation: self.privacy_generation,
+                ca_generation: self.ca_generation,
                 session: self.account_session,
             })
             .build()
@@ -3842,6 +4118,7 @@ impl Worker {
         match bot {
             Ok(bot) => {
                 let handle = bot.spawn();
+                self.ca_trust_revision = trust_revision;
                 self.client = Some(handle.client());
                 self.handle = Some(handle);
                 self.set_status(LinkStatus::Connecting);
@@ -4115,6 +4392,12 @@ impl Worker {
     }
 
     async fn stop_bot(&mut self) {
+        self.ca_generation = self.ca_generation.wrapping_add(1);
+        self.ca_probe_started = false;
+        self.refresh_ca_after_forwards = false;
+        self.qr = None;
+        self.pair_code = None;
+        self.pairing_phone = None;
         self.blocklist.invalidate();
         self.client = None;
         // A batch still going belongs to the session that was sending it, and
@@ -4805,6 +5088,8 @@ impl Worker {
                 );
             }
             E::PairingQrCode(qr) => {
+                self.ca_attempt = self.ca_attempt.wrapping_add(1);
+                self.ca_probe_started = false;
                 // The prefix lets the phone camera open WhatsApp at Linked devices.
                 self.qr = Some(format!("{NATIVE_CAMERA_DEEP_LINK_PREFIX}{}", qr.code));
                 let status = self.unlinked();
@@ -8636,13 +8921,203 @@ impl Worker {
                 failed,
             } => self.bot_names(generation, names, failed),
             Command::StarsRecovered { complete } => self.stars_recovered(complete),
-            Command::ImportStickerUrl { url } => {
+            Command::WhatsAppCaProbed {
+                generation,
+                attempt,
+                trust_revision,
+                candidate,
+            } => {
+                if generation == self.ca_generation
+                    && attempt == self.ca_attempt
+                    && trust_revision == crate::enterprise_ca::trust_revision()
+                    && self.ca_probe_started
+                    && !self.status.is_connected()
+                {
+                    // A candidate may still await approval. Without one, let the next failure probe again.
+                    self.ca_probe_started = candidate.is_some();
+                    // Another account may have approved this CA while the probe ran.
+                    let Ok(trust) =
+                        crate::enterprise_ca::EnterpriseCaTrust::load(&self.enterprise_ca_file)
+                    else {
+                        return;
+                    };
+                    if trust != self.ca_trust {
+                        self.stop_bot().await;
+                        self.start_bot().await;
+                        return;
+                    }
+                    let Some((root, certificate)) = candidate else {
+                        return;
+                    };
+                    if trust.is_approved(&root) {
+                        return;
+                    }
+                    let uri: http::Uri = whatsapp_rust::wacore::net::WHATSAPP_WEB_WS_URL
+                        .parse()
+                        .expect("WhatsApp URL");
+                    self.emit(Event::EnterpriseCaApprovalRequired {
+                        host: uri.host().unwrap_or("web.whatsapp.com").to_owned(),
+                        root,
+                        certificate,
+                        retry: crate::model::EnterpriseCaRetry::WhatsApp {
+                            generation,
+                            attempt,
+                            trust_revision,
+                        },
+                    });
+                }
+            }
+            Command::ApproveEnterpriseCa { root, retry } => {
+                if let crate::model::EnterpriseCaRetry::WhatsApp {
+                    generation,
+                    attempt,
+                    ..
+                } = &retry
+                    && (*generation != self.ca_generation
+                        || *attempt != self.ca_attempt
+                        || !self.ca_probe_started
+                        || self.status.is_connected())
+                {
+                    return;
+                }
+                let result = crate::enterprise_ca::approve_at_revision(
+                    &self.enterprise_ca_file,
+                    &root,
+                    retry.trust_revision(),
+                );
+
+                match result {
+                    Ok(change) => {
+                        if change.changed {
+                            self.emit(Event::EnterpriseCaApproved {
+                                sha256: root.sha256,
+                                trust_revision: retry.trust_revision(),
+                                warning: change.warning,
+                            });
+                        }
+                        match retry {
+                            crate::model::EnterpriseCaRetry::SignalSticker {
+                                url,
+                                import_id,
+                                ..
+                            } => {
+                                let _ = self
+                                    .commands
+                                    .send(Command::ImportStickerUrl { url, import_id });
+                            }
+                            crate::model::EnterpriseCaRetry::WhatsApp { .. } => {
+                                self.stop_bot().await;
+                                self.start_bot().await;
+                            }
+                        }
+                    }
+                    Err(error) => match retry {
+                        crate::model::EnterpriseCaRetry::SignalSticker { import_id, .. } => {
+                            let _ = self.commands.send(Command::StickerPackImported {
+                                import_id,
+                                result: Err(crate::i18n::gettext(
+                                    self.locale,
+                                    "Could not save approved enterprise CA: {error}",
+                                )
+                                .replace("{error}", &error.to_string())),
+                            });
+                        }
+                        crate::model::EnterpriseCaRetry::WhatsApp { .. } => {
+                            self.set_status(LinkStatus::Failed(
+                                crate::i18n::gettext(
+                                    self.locale,
+                                    "Could not save approved enterprise CA: {error}",
+                                )
+                                .replace("{error}", &error.to_string()),
+                            ))
+                        }
+                    },
+                }
+            }
+            Command::ImportStickerUrl { url, import_id } => {
                 let commands = self.commands.clone();
+                let events = self.events.clone();
+                let waker = self.waker.clone();
                 let packs = self.packs_dir();
-                tokio::task::spawn_blocking(move || {
-                    let result = super::sticker_import::import_signal_pack(&url, &packs);
-                    let _ = commands.send(Command::StickerPackImported { result });
+                let enterprise_ca_file = self.enterprise_ca_file.clone();
+                let enterprise_ca_file_for_probe = enterprise_ca_file.clone();
+
+                tokio::spawn(async move {
+                    let import_url = url.clone();
+
+                    use super::sticker_import::SignalImportError;
+                    let (result, probe_trust) = tokio::task::spawn_blocking(move || {
+                        let trust = crate::enterprise_ca::NetworkTrust::load(&enterprise_ca_file);
+                        let result =
+                            super::sticker_import::import_signal_pack(&import_url, &packs, &trust);
+                        // Probe with the same roots that failed, even if another account just approved one.
+                        let probe = (trust.valid
+                            && matches!(&result, Err(SignalImportError::Request(_))))
+                        .then_some(trust);
+                        (result, probe)
+                    })
+                    .await
+                    .unwrap_or_else(|error| {
+                        (
+                            Err(SignalImportError::Other(format!(
+                                "Sticker import task failed: {error}"
+                            ))),
+                            None,
+                        )
+                    });
+
+                    if let Some(trust) = probe_trust
+                        && let Ok(Some((root, certificate))) =
+                            super::sticker_import::signal_enterprise_ca_candidate(&trust).await
+                        && !trust.trust.is_approved(&root)
+                        && let Ok((current, trust_revision)) =
+                            crate::enterprise_ca::EnterpriseCaTrust::load_snapshot(
+                                &enterprise_ca_file_for_probe,
+                            )
+                        && trust_revision == trust.revision
+                    {
+                        if !current.is_approved(&root) {
+                            let _ = events.send(Event::EnterpriseCaApprovalRequired {
+                                host: "cdn.signal.org".to_owned(),
+                                root,
+                                certificate,
+                                retry: crate::model::EnterpriseCaRetry::SignalSticker {
+                                    url,
+                                    import_id,
+                                    trust_revision,
+                                },
+                            });
+                            waker.wake();
+                            return;
+                        }
+                        let _ = commands.send(Command::ImportStickerUrl { url, import_id });
+                        return;
+                    }
+
+                    let result = result.map_err(|error| error.to_string());
+
+                    let _ = commands.send(Command::StickerPackImported { import_id, result });
                 });
+            }
+            Command::RefreshEnterpriseCa
+                if self.status.is_connected() && self.forward_queue.is_some() =>
+            {
+                self.refresh_ca_after_forwards = true;
+            }
+            Command::RefreshEnterpriseCa | Command::RestartEnterpriseCa => {
+                if self.handle.is_some()
+                    && !crate::enterprise_ca::EnterpriseCaTrust::load_snapshot(
+                        &self.enterprise_ca_file,
+                    )
+                    .is_ok_and(|(trust, revision)| {
+                        trust == self.ca_trust
+                            && (trust.approved_roots.is_empty()
+                                || revision == self.ca_trust_revision)
+                    })
+                {
+                    self.stop_bot().await;
+                    self.start_bot().await;
+                }
             }
             Command::SetLocale(locale) => self.locale = locale,
             Command::SetProxy(setting) => {
@@ -9218,7 +9693,7 @@ impl Worker {
                 let result = result.map_err(|error| sticker_failure(self.locale, &error));
                 self.emit(Event::PictureEdited { target, result });
             }
-            Command::PickStickerArchive => {
+            Command::PickStickerArchive { import_id } => {
                 let commands = self.commands.clone();
                 let packs = self.packs_dir();
                 let locale = self.locale;
@@ -9236,7 +9711,7 @@ impl Worker {
                         // Ignore file-picker cancellation.
                         None => Err(String::new()),
                     };
-                    let _ = commands.send(Command::StickerPackImported { result });
+                    let _ = commands.send(Command::StickerPackImported { import_id, result });
                 });
             }
             Command::SaveContact {
@@ -9377,20 +9852,23 @@ impl Worker {
                     name: full_name,
                 });
             }
-            Command::StickerPackImported { result } => match result {
-                Ok(name) => {
-                    self.emit_stickers();
-                    self.emit(Event::Info(
-                        crate::i18n::gettext(self.locale, "Added sticker pack \"{name}\"")
-                            .replace("{name}", &name.to_string()),
-                    ));
+            Command::StickerPackImported { import_id, result } => {
+                self.emit(Event::StickerImportFinished(import_id));
+                match result {
+                    Ok(name) => {
+                        self.emit_stickers();
+                        self.emit(Event::Info(
+                            crate::i18n::gettext(self.locale, "Added sticker pack \"{name}\"")
+                                .replace("{name}", &name.to_string()),
+                        ));
+                    }
+                    Err(error) if error.is_empty() => self.emit_stickers(),
+                    Err(error) => self.emit(Event::Error(
+                        crate::i18n::gettext(self.locale, "Could not add sticker pack: {error}")
+                            .replace("{error}", &sticker_failure(self.locale, &error)),
+                    )),
                 }
-                Err(error) if error.is_empty() => self.emit_stickers(),
-                Err(error) => self.emit(Event::Error(
-                    crate::i18n::gettext(self.locale, "Could not add sticker pack: {error}")
-                        .replace("{error}", &sticker_failure(self.locale, &error)),
-                )),
-            },
+            }
             Command::DeleteStickerPack { dir } => {
                 let root = self.packs_dir();
                 if dir.starts_with(&root) && dir != root && std::fs::remove_dir_all(&dir).is_ok() {
@@ -9423,9 +9901,10 @@ impl Worker {
                 let commands = self.commands.clone();
                 let dir = self.dirs.cache.join("gifs");
                 let locale = self.locale;
-
+                let enterprise_ca_file = self.enterprise_ca_file.clone();
                 tokio::task::spawn_blocking(move || {
-                    let results = search_gifs(locale, &query, &key, &dir, offset);
+                    let results =
+                        search_gifs(locale, &query, &key, &dir, offset, &enterprise_ca_file);
                     let _ = commands.send(Command::GifResults {
                         query,
                         offset,
@@ -9437,14 +9916,21 @@ impl Worker {
             Command::FetchGifAnimation { id, url, extension } => {
                 let commands = self.commands.clone();
                 let dir = self.dirs.cache.join("gifs");
+                let enterprise_ca_file = self.enterprise_ca_file.clone();
+
                 tokio::task::spawn_blocking(move || {
                     let _ = std::fs::create_dir_all(&dir);
+
                     let path = gif_path(&dir, &id, &extension);
+
                     let path = if path.exists() {
                         Some(path)
                     } else {
-                        fetch_gif(&url, &path)
+                        giphy_http_client(&enterprise_ca_file)
+                            .ok()
+                            .and_then(|http| fetch_gif(&url, &path, http.as_ref()))
                     };
+
                     let _ = commands.send(Command::GifAnimated { id, path });
                 });
             }
@@ -9548,6 +10034,7 @@ impl Worker {
             Command::InspectUpdate => {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
+
                 tokio::task::spawn_blocking(move || {
                     let result = crate::updates::updater()
                         .map_err(|error| format!("{error:#}"))
@@ -9561,8 +10048,11 @@ impl Worker {
             Command::DownloadUpdate { release, source } => {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
+                let enterprise_ca_file = self.enterprise_ca_file.clone();
+                let locale = self.locale;
+
                 tokio::task::spawn_blocking(move || {
-                    let result = crate::updates::updater()
+                    let result = network_updater(&enterprise_ca_file, locale, &events, &waker)
                         .and_then(|updater| {
                             updater
                                 .with_source(source)
@@ -9583,6 +10073,7 @@ impl Worker {
             } => {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
+
                 tokio::task::spawn_blocking(move || {
                     let result = crate::updates::updater()
                         .and_then(|updater| updater.handoff(*prepared, arguments))
@@ -9594,8 +10085,14 @@ impl Worker {
             Command::CheckForUpdates => {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
+                let enterprise_ca_file = self.enterprise_ca_file.clone();
+                let locale = self.locale;
+
                 tokio::task::spawn_blocking(move || {
-                    match crate::updates::updater().and_then(|updater| updater.check()) {
+                    let result = network_updater(&enterprise_ca_file, locale, &events, &waker)
+                        .and_then(|updater| updater.check());
+
+                    match result {
                         Ok(Some(release)) => {
                             let _ = events.send(Event::UpdateAvailable {
                                 version: release.version,
@@ -10012,6 +10509,7 @@ impl Worker {
                 self.pair_code = None;
                 let status = self.unlinked();
                 self.set_status(status);
+                let generation = self.ca_generation;
                 let commands = self.commands.clone();
                 tokio::spawn(async move {
                     let result = client
@@ -10021,10 +10519,11 @@ impl Worker {
                         })
                         .await
                         .map_err(|error| error.to_string());
-                    let _ = commands.send(Command::PairCode { result });
+                    let _ = commands.send(Command::PairCode { generation, result });
                 });
             }
-            Command::PairCode { result } => match result {
+            Command::PairCode { generation, .. } if generation != self.ca_generation => {}
+            Command::PairCode { result, .. } => match result {
                 Ok(code) => {
                     self.pair_code = Some(code);
                     let status = self.unlinked();
@@ -10071,7 +10570,10 @@ impl Worker {
                 self.emit(Event::AccountRemoved);
             }
             Command::Reconnect => {
-                if let Some(client) = self.client.clone() {
+                if self.ca_probe_started {
+                    self.stop_bot().await;
+                    self.start_bot().await;
+                } else if let Some(client) = self.client.clone() {
                     tokio::spawn(async move { client.reconnect_immediately().await });
                 } else {
                     self.start_bot().await;
@@ -10138,6 +10640,11 @@ impl Worker {
                 self.emit_message(&chat, &id);
                 self.emit_chat(&chat);
                 self.advance_serial_forward(&id);
+                if self.forward_queue.is_none()
+                    && std::mem::take(&mut self.refresh_ca_after_forwards)
+                {
+                    let _ = self.commands.send(Command::RefreshEnterpriseCa);
+                }
                 if let Some(error) = error {
                     self.emit(Event::Error(
                         crate::i18n::gettext(self.locale, "Message not sent: {error}")
@@ -10953,8 +11460,20 @@ impl Worker {
         }
         let events = self.events.clone();
         let waker = self.waker.clone();
+        let enterprise_ca_file = self.enterprise_ca_file.clone();
+
         self.preview_fetch = Some(tokio::spawn(async move {
-            let preview = link_preview::fetch(url.clone()).await;
+            let trust = tokio::task::spawn_blocking(move || {
+                crate::enterprise_ca::NetworkTrust::load(&enterprise_ca_file)
+            })
+            .await
+            .ok();
+
+            let preview = match trust {
+                Some(trust) => link_preview::fetch(url.clone(), trust).await,
+                None => None,
+            };
+
             let _ = events.send(Event::LinkPreview { url, preview });
             waker.wake();
         }));
@@ -12213,6 +12732,7 @@ impl Worker {
             return;
         };
         let commands = self.commands.clone();
+        let enterprise_ca_file = self.enterprise_ca_file.clone();
         let community = self.archive.is_community(&id);
         tokio::spawn(async move {
             let fetched = async {
@@ -12258,7 +12778,9 @@ impl Worker {
                         Ok(None)
                     };
                 };
-                download_avatar(picture.url, path).await.map(Some)
+                download_avatar(picture.url, path, enterprise_ca_file)
+                    .await
+                    .map(Some)
             }
             .await;
             match fetched {
@@ -13422,6 +13944,7 @@ impl Worker {
         };
         let commands = self.commands.clone();
         let dir = self.dirs.media_cache_dir();
+        let enterprise_ca_file = self.enterprise_ca_file.clone();
         let me = self.me();
         let locale = self.locale;
 
@@ -13429,10 +13952,8 @@ impl Worker {
             let outcome = async {
                 let url = gif.mp4.clone();
                 let bytes = tokio::task::spawn_blocking(move || {
-                    crate::proxy::agent()
-                        .get(&url)
-                        .call()
-                        .and_then(|mut response| response.body_mut().read_to_vec())
+                    let approved_http = giphy_http_client(&enterprise_ca_file)?;
+                    download_gif(&url, approved_http.as_ref(), None)
                         .map_err(|error| error.to_string())
                 })
                 .await
@@ -15007,27 +15528,53 @@ fn avatar_lookup_due(age: Option<Duration>, force: bool) -> bool {
     force || age.is_none_or(|age| age >= AVATAR_FRESH)
 }
 
-async fn download_avatar(url: String, path: PathBuf) -> Result<PathBuf, String> {
+async fn download_avatar(
+    url: String,
+    path: PathBuf,
+    enterprise_ca_file: PathBuf,
+) -> Result<PathBuf, String> {
     let bytes = tokio::task::spawn_blocking(move || {
-        crate::proxy::agent()
-            .get(&url)
-            .call()
-            .and_then(|mut response| response.body_mut().read_to_vec())
-            .map_err(|error| error.to_string())
+        // Account startup reports invalid settings. Pictures can still use standard TLS.
+        let snapshot = crate::enterprise_ca::NetworkTrust::load(&enterprise_ca_file);
+
+        if snapshot.trust.approved_roots.is_empty() {
+            return crate::proxy::agent()
+                .get(&url)
+                .call()
+                .and_then(|mut response| response.body_mut().read_to_vec())
+                .map_err(|error| error.to_string());
+        }
+
+        let client = crate::enterprise_ca::approved_reqwest_client(
+            &snapshot.trust,
+            snapshot.redirect_policy(),
+        )
+        .map_err(|error| error.to_string())?;
+
+        let request = client.get(&url);
+        snapshot.check().map_err(|error| error.to_string())?;
+        let response = request
+            .send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .map_err(|error| error.to_string())?;
+
+        crate::enterprise_ca::read_small_http_body(response).map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| error.to_string())??;
+
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent)
             .await
             .map_err(|error| error.to_string())?;
     }
+
     tokio::fs::write(&path, &bytes)
         .await
         .map_err(|error| error.to_string())?;
+
     Ok(path)
 }
-
 /// Crops a picture file to a centred square and encodes it at the size
 /// WhatsApp uses for profile and group pictures.
 fn profile_picture_jpeg(path: &std::path::Path) -> Result<Vec<u8>, String> {
@@ -15524,6 +16071,49 @@ fn percent_encode(text: &str) -> String {
 /// A search result with its still and animated renditions.
 type GifResult = (Gif, Option<String>, Option<(String, &'static str)>);
 
+struct ApprovedGiphyHttp {
+    client: reqwest::blocking::Client,
+    snapshot: crate::enterprise_ca::NetworkTrust,
+}
+
+impl ApprovedGiphyHttp {
+    fn get(
+        &self,
+        url: &str,
+        timeout: Option<Duration>,
+    ) -> anyhow::Result<reqwest::blocking::Response> {
+        let mut request = self.client.get(url);
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
+        self.snapshot.check()?;
+        request.send().map_err(|error| error.without_url().into())
+    }
+}
+
+fn giphy_http_client(enterprise_ca_file: &Path) -> Result<Option<ApprovedGiphyHttp>, String> {
+    use anyhow::Context;
+
+    let snapshot = crate::enterprise_ca::NetworkTrust::load(enterprise_ca_file);
+
+    if snapshot.trust.approved_roots.is_empty() {
+        return Ok(None);
+    }
+
+    let builder = crate::enterprise_ca::approved_reqwest_client_builder(
+        &snapshot.trust,
+        reqwest::redirect::Policy::none(),
+    )
+    .map_err(|error| error.to_string())?;
+    // Searches and thumbnails set their own timeout. Sending the MP4 has none.
+    builder
+        .timeout(None)
+        .build()
+        .context("could not build approved enterprise HTTP client")
+        .map(|client| Some(ApprovedGiphyHttp { client, snapshot }))
+        .map_err(|error| error.to_string())
+}
+
 /// Searches GIPHY and downloads result stills. Animated previews are fetched
 /// when their tiles first show. Empty queries list trending GIFs.
 fn search_gifs(
@@ -15532,6 +16122,7 @@ fn search_gifs(
     key: &str,
     dir: &Path,
     offset: usize,
+    enterprise_ca_file: &Path,
 ) -> Result<GifPage, GifError> {
     let plain = |message: String| GifError {
         message,
@@ -15553,34 +16144,60 @@ fn search_gifs(
             percent_encode(query.trim())
         )
     };
-    let body = match crate::proxy::agent()
-        .get(&url)
-        .config()
-        .timeout_global(Some(GIF_TIMEOUT))
-        .build()
-        .call()
-    {
-        Ok(mut response) => response.body_mut().read_to_string().map_err(|error| {
-            plain(
-                crate::i18n::gettext(locale, "GIPHY request failed: {error}")
-                    .replace("{error}", &error.to_string()),
-            )
-        })?,
-        // Treat 401 and 403 as API-key failures for the picker.
-        Err(ureq::Error::StatusCode(code @ (401 | 403))) => {
-            return Err(GifError {
-                message: crate::i18n::gettext(locale, "GIPHY rejected the API key (error {code}).")
-                    .replace("{code}", &code.to_string()),
-                bad_key: true,
-            });
+
+    let failed = |error: String| {
+        plain(
+            crate::i18n::gettext(locale, "GIPHY request failed: {error}")
+                .replace("{error}", &error),
+        )
+    };
+    let rejected = |code: u16| GifError {
+        message: crate::i18n::gettext(locale, "GIPHY rejected the API key (error {code}).")
+            .replace("{code}", &code.to_string()),
+        bad_key: true,
+    };
+    let approved_http = giphy_http_client(enterprise_ca_file).map_err(failed)?;
+
+    let body = if let Some(client) = approved_http.as_ref() {
+        let response = client
+            .get(&url, Some(GIF_TIMEOUT))
+            .map_err(|error| failed(error.to_string()))?;
+
+        let code = response.status().as_u16();
+
+        if code == 401 || code == 403 {
+            return Err(rejected(code));
         }
-        Err(error) => {
-            return Err(plain(
-                crate::i18n::gettext(locale, "GIPHY request failed: {error}")
-                    .replace("{error}", &error.to_string()),
-            ));
+
+        if !response.status().is_success() {
+            return Err(failed(format!("HTTP {code}")));
+        }
+
+        let bytes = crate::enterprise_ca::read_small_http_body(response)
+            .map_err(|error| failed(error.to_string()))?;
+        String::from_utf8(bytes)
+            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
+    } else {
+        match crate::proxy::agent()
+            .get(&url)
+            .config()
+            .max_redirects(0)
+            .timeout_global(Some(GIF_TIMEOUT))
+            .build()
+            .call()
+        {
+            Ok(mut response) if response.status().is_success() => response
+                .body_mut()
+                .read_to_string()
+                .map_err(|error| failed(error.to_string()))?,
+            Ok(response) => return Err(failed(format!("HTTP {}", response.status().as_u16()))),
+            Err(ureq::Error::StatusCode(code @ (401 | 403))) => {
+                return Err(rejected(code));
+            }
+            Err(error) => return Err(failed(error.to_string())),
         }
     };
+
     let json: serde_json::Value = serde_json::from_str(&body).map_err(|error| {
         plain(
             crate::i18n::gettext(locale, "Invalid GIPHY response: {error}")
@@ -15667,11 +16284,13 @@ fn search_gifs(
             }
             let still = still.take();
             let still_slot = &mut gif.still;
+            let approved_http = approved_http.as_ref();
+
             scope.spawn(move || {
                 if let Some(url) = still
                     && let Some(path) = still_path
                 {
-                    *still_slot = fetch_gif(&url, &path);
+                    *still_slot = fetch_gif(&url, &path, approved_http);
                 }
             });
         }
@@ -15705,16 +16324,65 @@ fn gif_rendition(images: &serde_json::Value) -> Option<(String, &'static str)> {
 }
 
 /// Downloads one GIF thumbnail, returning its path once written.
-fn fetch_gif(url: &str, path: &Path) -> Option<PathBuf> {
-    let bytes = crate::proxy::agent()
-        .get(url)
-        .config()
-        .timeout_global(Some(GIF_TIMEOUT))
-        .build()
-        .call()
-        .and_then(|mut response| response.body_mut().read_to_vec())
-        .ok()?;
+fn fetch_gif(url: &str, path: &Path, approved_http: Option<&ApprovedGiphyHttp>) -> Option<PathBuf> {
+    let bytes = download_gif(url, approved_http, Some(GIF_TIMEOUT)).ok()?;
     store_gif(path, &bytes)
+}
+
+/// The URL passed to either HTTP client is the one checked against the media hosts.
+fn giphy_media_url(value: &str) -> Option<reqwest::Url> {
+    let (_, rest) = value.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains(['@', '\\']) {
+        return None;
+    }
+    let url = reqwest::Url::parse(value).ok()?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return None;
+    }
+    let host = url.host_str()?;
+    let numbered_media_host = host
+        .strip_prefix("media")
+        .and_then(|name| name.strip_suffix(".giphy.com"))
+        .is_some_and(|number| {
+            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+        });
+    (matches!(host, "media.giphy.com" | "i.giphy.com") || numbered_media_host).then_some(url)
+}
+
+fn download_gif(
+    url: &str,
+    approved_http: Option<&ApprovedGiphyHttp>,
+    timeout: Option<Duration>,
+) -> anyhow::Result<Vec<u8>> {
+    let url = giphy_media_url(url).ok_or_else(|| anyhow::anyhow!("Invalid GIPHY media URL"))?;
+    if let Some(client) = approved_http {
+        let response = client.get(url.as_str(), timeout)?;
+        anyhow::ensure!(
+            response.status().is_success(),
+            "HTTP {}",
+            response.status().as_u16()
+        );
+        return crate::enterprise_ca::read_small_http_body(response);
+    }
+
+    let mut response = crate::proxy::agent()
+        .get(url.as_str())
+        .config()
+        .max_redirects(0)
+        .timeout_global(timeout)
+        .build()
+        .call()?;
+    anyhow::ensure!(
+        response.status().is_success(),
+        "HTTP {}",
+        response.status().as_u16()
+    );
+    Ok(response.body_mut().read_to_vec()?)
 }
 
 /// Stores a downloaded GIF thumbnail only after all of its bytes are on disk.
@@ -16738,6 +17406,53 @@ mod tests {
             "fixed_width_small": {"webp": null, "mp4": "small.mp4"}
         });
         assert_eq!(gif_rendition(&mp4), Some(("small.mp4".into(), "mp4")));
+    }
+
+    #[test]
+    fn giphy_media_urls_require_https_and_a_media_host() {
+        for url in [
+            "https://media.giphy.com/giphy.gif",
+            "https://media0.giphy.com/giphy.mp4",
+            "https://media4.giphy.com/giphy.webp",
+            "https://i.giphy.com/giphy.gif",
+        ] {
+            assert!(giphy_media_url(url).is_some(), "{url}");
+        }
+        assert_eq!(
+            giphy_media_url("https://MEDIA1.GIPHY.COM:443/giphy.mp4")
+                .unwrap()
+                .as_str(),
+            "https://media1.giphy.com/giphy.mp4"
+        );
+
+        for url in [
+            "http://media.giphy.com/giphy.gif",
+            "https://media.giphy.com:8443/giphy.gif",
+            "https://user:password@media.giphy.com/giphy.gif",
+            "https://@media.giphy.com/giphy.gif",
+            "https://media.giphy.com@evil.invalid/giphy.gif",
+            "https://media.giphy.com.evil.invalid/giphy.gif",
+            "https://evilmedia.giphy.com/giphy.gif",
+            "https://media-test.giphy.com/giphy.gif",
+            "https://api.giphy.com/giphy.gif",
+            "https://127.0.0.1/giphy.gif",
+            "https://[::1]/giphy.gif",
+            "//media.giphy.com/giphy.gif",
+        ] {
+            assert!(giphy_media_url(url).is_none(), "{url}");
+        }
+    }
+
+    #[test]
+    fn gif_downloads_reject_an_unapproved_host_before_requesting_it() {
+        let url = "https://evil.invalid/giphy.mp4";
+        let error = download_gif(url, None, None).unwrap_err();
+        assert_eq!(error.to_string(), "Invalid GIPHY media URL");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("thumb.webp");
+        assert_eq!(fetch_gif(url, &path, None), None);
+        assert!(!path.exists());
     }
 
     /// A GIF thumbnail reaches its cache path only once it is fully written.
@@ -22715,6 +23430,35 @@ mod receipt_tests {
         )));
     }
 
+    #[tokio::test]
+    async fn enterprise_ca_refresh_waits_for_the_last_forward() {
+        let (mut worker, _events, mut commands, _wa) = worker();
+        worker.status = LinkStatus::Connected;
+        let mut queue = ForwardQueue::new();
+        let job = || (PEER.to_owned(), Jid::pn(PEER), wa::Message::default(), None);
+        queue
+            .push(vec![("first".into(), job()), ("last".into(), job())])
+            .unwrap();
+        worker.forward_queue = Some(queue);
+        worker.handle_command(Command::RefreshEnterpriseCa).await;
+        assert!(worker.refresh_ca_after_forwards);
+        assert!(commands.try_recv().is_err());
+        assert_eq!(worker.next_writable_forward("first").unwrap().0, "last");
+        worker
+            .handle_command(Command::Sent {
+                chat: PEER.into(),
+                id: "last".into(),
+                error: None,
+            })
+            .await;
+        assert!(worker.forward_queue.is_none());
+        assert!(!worker.refresh_ca_after_forwards);
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::RefreshEnterpriseCa)
+        ));
+    }
+
     /// A batch belongs to the session that was sending it. The proxy-change
     /// reconnect stops the bot and starts another, and every send is its own
     /// task, so one can report its tick after the stop, inside the window the
@@ -22773,6 +23517,149 @@ mod receipt_tests {
         assert!(worker.forward_queue.is_none());
     }
 
+    #[test]
+    fn enterprise_ca_probe_and_approval_ignore_stale_connections() {
+        let _test = crate::enterprise_ca::REVISION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (mut worker, events, _commands, _wa) = worker();
+            worker.status = LinkStatus::Failed("fixture".into());
+            worker.ca_generation = 5;
+            worker.ca_attempt = 2;
+            worker.ca_probe_started = true;
+            let revision = crate::enterprise_ca::trust_revision();
+            let root = crate::enterprise_ca::NativeRoot {
+                der: vec![1],
+                sha256: [1; 32],
+            };
+            let info = crate::enterprise_ca::CertificateInfo {
+                subject: "fixture".into(),
+                issuer: "fixture".into(),
+                not_before: "fixture".into(),
+                not_after: "fixture".into(),
+                sha256: [1; 32],
+            };
+            for (generation, attempt, trust_revision) in [
+                (4, 2, revision),
+                (5, 1, revision),
+                (5, 2, revision.wrapping_sub(1)),
+            ] {
+                worker
+                    .handle_command(Command::WhatsAppCaProbed {
+                        generation,
+                        attempt,
+                        trust_revision,
+                        candidate: Some((root.clone(), info.clone())),
+                    })
+                    .await;
+            }
+            assert!(events.try_recv().is_err());
+            worker
+                .handle_command(Command::WhatsAppCaProbed {
+                    generation: 5,
+                    attempt: 2,
+                    trust_revision: revision,
+                    candidate: Some((root.clone(), info)),
+                })
+                .await;
+            assert!(matches!(
+                events.try_recv(),
+                Ok(Event::EnterpriseCaApprovalRequired { .. })
+            ));
+            worker
+                .handle_command(Command::ApproveEnterpriseCa {
+                    root,
+                    retry: crate::model::EnterpriseCaRetry::WhatsApp {
+                        generation: 4,
+                        attempt: 2,
+                        trust_revision: revision,
+                    },
+                })
+                .await;
+            assert!(!worker.enterprise_ca_file.exists());
+
+            // Another account approves the CA after discovery but before this result arrives.
+            use rustls::pki_types::{CertificateDer, pem::PemObject};
+            let der = CertificateDer::from_pem_slice(include_bytes!(
+                "../../tests/fixtures/enterprise-ca/ca.pem"
+            ))
+            .unwrap();
+            let info = crate::enterprise_ca::certificate_info(der.as_ref()).unwrap();
+            let root = crate::enterprise_ca::NativeRoot {
+                der: der.as_ref().to_vec(),
+                sha256: info.sha256,
+            };
+            let directory = tempfile::tempdir().unwrap();
+            worker.enterprise_ca_file = directory.path().join("trust.json");
+            crate::enterprise_ca::approve_and_save(&worker.enterprise_ca_file, &root).unwrap();
+            // A file in place of the session directory stops the restart before any network I/O.
+            worker.dirs = crate::paths::AppDirs::under(&worker.enterprise_ca_file).as_account();
+            worker
+                .handle_command(Command::WhatsAppCaProbed {
+                    generation: 5,
+                    attempt: 2,
+                    trust_revision: revision,
+                    candidate: Some((root, info)),
+                })
+                .await;
+            assert_ne!(worker.ca_generation, 5);
+            assert!(
+                !events
+                    .try_iter()
+                    .any(|event| matches!(event, Event::EnterpriseCaApprovalRequired { .. }))
+            );
+        });
+    }
+
+    #[test]
+    fn enterprise_ca_probe_without_candidate_allows_the_next_probe() {
+        let _test = crate::enterprise_ca::REVISION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (mut worker, events, _commands, _wa) = worker();
+            worker.status = LinkStatus::Failed("fixture".into());
+            worker.ca_generation = 5;
+            worker.ca_attempt = 2;
+            worker.ca_probe_started = true;
+            let trust_revision = crate::enterprise_ca::trust_revision();
+
+            let completed = |attempt| Command::WhatsAppCaProbed {
+                generation: 5,
+                attempt,
+                trust_revision,
+                candidate: None,
+            };
+            worker.handle_command(completed(1)).await;
+            assert!(worker.ca_probe_started);
+
+            worker.handle_command(completed(2)).await;
+            assert!(!worker.ca_probe_started);
+            assert!(events.try_recv().is_err());
+
+            worker
+                .runtime_event(RuntimeEvent::WhatsAppCaFailure {
+                    generation: 5,
+                    chain: crate::enterprise_ca::PresentedChain {
+                        end_entity: Vec::new(),
+                        intermediates: Vec::new(),
+                    },
+                })
+                .await;
+            assert!(worker.ca_probe_started);
+            assert_eq!(worker.ca_attempt, 3);
+        });
+    }
+
     pub(super) fn worker() -> (
         Worker,
         std::sync::mpsc::Receiver<Event>,
@@ -22788,6 +23675,7 @@ mod receipt_tests {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let root =
             std::env::temp_dir().join(format!("zapfast-worker-test-{}-{n}", std::process::id()));
+        let app_dirs = crate::paths::AppDirs::under(&root);
         let worker = Worker {
             cache_drops_after_commit: Default::default(),
             locale: crate::i18n::Locale::default(),
@@ -22813,6 +23701,13 @@ mod receipt_tests {
             pin_generation: HashMap::new(),
             withheld_pages: Vec::new(),
             dirs: crate::paths::AppDirs::under(&root).as_account(),
+            enterprise_ca_file: app_dirs.enterprise_ca_file(),
+            ca_generation: 0,
+            refresh_ca_after_forwards: false,
+            ca_attempt: 0,
+            ca_probe_started: false,
+            ca_trust: Default::default(),
+            ca_trust_revision: 0,
             events,
             commands,
             waker: Waker::default(),
@@ -26030,6 +26925,259 @@ mod receipt_tests {
         );
     }
 
+    #[test]
+    fn a_fresh_qr_invalidates_the_previous_ca_probe_and_approval() {
+        let _test = crate::enterprise_ca::REVISION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            use rustls::pki_types::{CertificateDer, pem::PemObject};
+
+            let (mut worker, events, _, mut waiting) = worker();
+            let directory = tempfile::tempdir().unwrap();
+            worker.enterprise_ca_file = directory.path().join("trust.json");
+            worker.status = LinkStatus::Connecting;
+            worker.ca_generation = 5;
+            worker.ca_attempt = 1;
+            let revision = crate::enterprise_ca::trust_revision();
+            let der = CertificateDer::from_pem_slice(include_bytes!(
+                "../../tests/fixtures/enterprise-ca/ca.pem"
+            ))
+            .unwrap();
+            let info = crate::enterprise_ca::certificate_info(der.as_ref()).unwrap();
+            let root = crate::enterprise_ca::NativeRoot {
+                der: der.as_ref().to_vec(),
+                sha256: info.sha256,
+            };
+            let qr = wa_events::PairingQrCode::builder()
+                .code("fixture".into())
+                .timeout(Duration::from_secs(20))
+                .build();
+            assert!(
+                worker
+                    .wa_sender
+                    .send(RuntimeEvent::WhatsAppCaFailure {
+                        generation: 5,
+                        chain: crate::enterprise_ca::PresentedChain {
+                            end_entity: Vec::new(),
+                            intermediates: Vec::new(),
+                        },
+                    })
+                    .is_ok()
+            );
+            let handler = UiEvents {
+                sender: worker.wa_sender.clone(),
+                generation: worker.privacy_generation,
+                ca_generation: worker.ca_generation,
+                session: worker.account_session,
+            };
+            wa_events::EventHandler::handle_event(
+                &handler,
+                Arc::new(wa_events::Event::PairingQrCode(qr)),
+            );
+            for _ in 0..2 {
+                worker.runtime_event(waiting.try_recv().unwrap()).await;
+            }
+            assert_eq!(worker.ca_generation, 5);
+            assert_eq!(worker.ca_attempt, 3);
+            assert!(!worker.ca_probe_started);
+
+            worker
+                .handle_command(Command::WhatsAppCaProbed {
+                    generation: 5,
+                    attempt: 2,
+                    trust_revision: revision,
+                    candidate: Some((root.clone(), info)),
+                })
+                .await;
+            worker
+                .handle_command(Command::ApproveEnterpriseCa {
+                    root,
+                    retry: crate::model::EnterpriseCaRetry::WhatsApp {
+                        generation: 5,
+                        attempt: 2,
+                        trust_revision: revision,
+                    },
+                })
+                .await;
+            assert!(!worker.enterprise_ca_file.exists());
+            assert!(
+                !events
+                    .try_iter()
+                    .any(|event| matches!(event, Event::EnterpriseCaApprovalRequired { .. }))
+            );
+        });
+    }
+
+    #[tokio::test]
+    async fn retired_lifecycle_events_are_ignored_but_messages_are_delivered() {
+        let (mut worker, _events, _, mut inbox) = worker();
+        worker.ca_generation = 2;
+        worker.ca_attempt = 4;
+        worker.ca_probe_started = true;
+        worker.status = LinkStatus::Failed("fixture".into());
+        let old = UiEvents {
+            sender: worker.wa_sender.clone(),
+            generation: worker.privacy_generation,
+            ca_generation: 1,
+            session: worker.account_session,
+        };
+        let current = UiEvents {
+            sender: old.sender.clone(),
+            generation: old.generation,
+            ca_generation: worker.ca_generation,
+            session: old.session,
+        };
+        let connected = || {
+            Arc::new(wa_events::Event::Connected(
+                wa_events::Connected::builder().build(),
+            ))
+        };
+        wa_events::EventHandler::handle_event(&old, connected());
+        worker.runtime_event(inbox.try_recv().unwrap()).await;
+        assert!(matches!(worker.status, LinkStatus::Failed(_)));
+        assert_eq!(worker.ca_attempt, 4);
+        assert!(worker.ca_probe_started);
+
+        let (message, info) = sent_elsewhere(PEER, "queued-message", crate::util::now());
+        let inbound = wa_events::InboundMessage::builder()
+            .message(message)
+            .info(Arc::new(info))
+            .build();
+        wa_events::EventHandler::handle_event(
+            &old,
+            Arc::new(wa_events::Event::Messages(
+                wa_events::MessageBatch::builder()
+                    .messages(vec![inbound].into())
+                    .origin(wa_events::BatchOrigin::Live)
+                    .build(),
+            )),
+        );
+        worker.runtime_event(inbox.try_recv().unwrap()).await;
+        assert!(
+            worker
+                .archive
+                .message(PEER, "queued-message")
+                .unwrap()
+                .is_some()
+        );
+
+        wa_events::EventHandler::handle_event(&current, connected());
+        worker.runtime_event(inbox.try_recv().unwrap()).await;
+        assert!(matches!(worker.status, LinkStatus::Connected));
+        assert!(!worker.ca_probe_started);
+
+        let qr = wa_events::PairingQrCode::builder()
+            .code("retired".into())
+            .timeout(Duration::from_secs(20))
+            .build();
+        wa_events::EventHandler::handle_event(&old, Arc::new(wa_events::Event::PairingQrCode(qr)));
+        worker.runtime_event(inbox.try_recv().unwrap()).await;
+        assert!(worker.qr.is_none());
+        assert!(matches!(worker.status, LinkStatus::Connected));
+    }
+
+    #[test]
+    fn network_enterprise_ca_trust_uses_defaults_for_invalid_files() {
+        use crate::enterprise_ca::{ApprovedEnterpriseCa, EnterpriseCaTrust, NativeRoot};
+        use crate::i18n::Locale;
+        use sha2::{Digest, Sha256};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("trust.json");
+        let warning_shown = AtomicBool::new(false);
+        let mut warnings = Vec::new();
+
+        let malformed_der = b"not a DER certificate".to_vec();
+        let root = NativeRoot {
+            sha256: Sha256::digest(&malformed_der).into(),
+            der: malformed_der,
+        };
+        let malformed_cert = EnterpriseCaTrust {
+            approved_roots: vec![ApprovedEnterpriseCa::from_native_root(&root)],
+            ..Default::default()
+        };
+
+        let missing =
+            network_enterprise_ca_trust(&path, Locale::English, &warning_shown, |event| {
+                warnings.push(event);
+            });
+        assert!(missing.valid && missing.trust.approved_roots.is_empty());
+        assert!(warnings.is_empty());
+
+        for contents in [b"{invalid".to_vec(), malformed_cert.contents().unwrap()] {
+            std::fs::write(&path, &contents).unwrap();
+            assert!(EnterpriseCaTrust::load(&path).is_err());
+            let snapshot =
+                network_enterprise_ca_trust(&path, Locale::English, &warning_shown, |event| {
+                    warnings.push(event);
+                });
+            assert!(!snapshot.valid && snapshot.trust.approved_roots.is_empty());
+            assert!(snapshot.check().is_ok());
+            assert_eq!(std::fs::read(&path).unwrap(), contents);
+        }
+
+        let unreadable = directory.path().join("unreadable.json");
+        std::fs::create_dir(&unreadable).unwrap();
+        let snapshot =
+            network_enterprise_ca_trust(&unreadable, Locale::English, &warning_shown, |event| {
+                warnings.push(event);
+            });
+        assert!(!snapshot.valid && snapshot.trust.approved_roots.is_empty());
+        assert!(unreadable.is_dir());
+
+        let [Event::Error(message)] = warnings.as_slice() else {
+            panic!("expected a single warning about the shared trust file");
+        };
+        assert!(message.contains("Restore a valid copy"));
+        let private_path = path.to_string_lossy();
+        assert!(!message.contains(private_path.as_ref()));
+    }
+
+    #[tokio::test]
+    async fn local_update_actions_ignore_invalid_ca_settings() {
+        let (mut worker, events, _, _) = worker();
+        let directory = tempfile::tempdir().unwrap();
+        worker.enterprise_ca_file = directory.path().join("trust.json");
+        std::fs::write(&worker.enterprise_ca_file, b"{invalid").unwrap();
+        assert!(crate::enterprise_ca::EnterpriseCaTrust::load(&worker.enterprise_ca_file).is_err());
+
+        let expected = tokio::task::spawn_blocking(|| {
+            crate::updates::updater()
+                .map_err(|error| format!("{error:#}"))
+                .and_then(|updater| updater.installation().map_err(|reason| reason.to_string()))
+        })
+        .await
+        .unwrap();
+        worker.handle_command(Command::InspectUpdate).await;
+        let Event::UpdateSupport(actual) = events.recv_timeout(Duration::from_secs(15)).unwrap()
+        else {
+            panic!("expected installation support");
+        };
+        assert_eq!(actual, expected);
+
+        let installation = crate::updates::Installation {
+            executable: directory.path().join("zapfast"),
+            kind: crate::updates::Kind::Portable,
+        };
+        worker
+            .handle_command(Command::InstallUpdate {
+                prepared: Box::new(crate::updates::Prepared::sample(installation, "99.0.0")),
+                arguments: Vec::new(),
+            })
+            .await;
+        let Event::UpdateInstalling(Err(error)) =
+            events.recv_timeout(Duration::from_secs(15)).unwrap()
+        else {
+            panic!("expected the sample handoff to be refused");
+        };
+        assert!(error.contains("A sample update cannot be installed"));
+    }
+
     /// A spent QR-only link ends in a client the library shut down for good,
     /// so the worker must ask for a fresh one: reconnecting the old client
     /// left the linking screen on "Waiting for a code from WhatsApp…" forever.
@@ -26049,6 +27197,30 @@ mod receipt_tests {
             matches!(commands.try_recv(), Ok(Command::Relink)),
             "a shut-down client needs a new one, not a reconnect"
         );
+    }
+
+    #[tokio::test]
+    async fn enterprise_ca_restart_rejects_retired_pair_codes() {
+        let (mut worker, _events, _, _) = worker();
+        let generation = worker.ca_generation;
+        worker.pair_code = Some("previous".into());
+        worker.stop_bot().await;
+        assert!(worker.pair_code.is_none());
+        worker.pairing_phone = Some("15550001111".into());
+        for result in [Ok("retired".into()), Err("retired failure".into())] {
+            worker
+                .handle_command(Command::PairCode { generation, result })
+                .await;
+        }
+        assert!(worker.pair_code.is_none());
+        assert!(worker.pairing_phone.is_some());
+        worker
+            .handle_command(Command::PairCode {
+                generation: worker.ca_generation,
+                result: Ok("current".into()),
+            })
+            .await;
+        assert_eq!(worker.pair_code.as_deref(), Some("current"));
     }
 
     /// A live phone-number flow keeps the connection it shares with the QR
@@ -28702,6 +29874,7 @@ mod chat_removal_tests {
         let old = UiEvents {
             sender: sender.clone(),
             generation: 0,
+            ca_generation: worker.ca_generation,
             session: worker.account_session,
         };
         worker.privacy_generation = 1;
@@ -28734,6 +29907,7 @@ mod chat_removal_tests {
         let current = UiEvents {
             sender,
             generation: 1,
+            ca_generation: worker.ca_generation,
             session: worker.account_session,
         };
         wa_events::EventHandler::handle_event(&current, deletion("m200"));

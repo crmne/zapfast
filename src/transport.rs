@@ -205,6 +205,13 @@ impl HappyEyeballsTransportFactory {
             connector: OnceLock::new(),
         }
     }
+
+    pub fn with_connector(connector: Connector) -> Self {
+        Self {
+            url: WHATSAPP_WEB_WS_URL.to_owned(),
+            connector: OnceLock::from(connector),
+        }
+    }
 }
 
 impl Default for HappyEyeballsTransportFactory {
@@ -303,6 +310,75 @@ mod tests {
 
     fn v4(port: u16) -> SocketAddr {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
+    }
+
+    #[tokio::test]
+    async fn injected_connector_captures_untrusted_certificates_on_both_paths() {
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+        use std::sync::Mutex;
+
+        crate::proxy::https_ready();
+        let ca = CertificateDer::from_pem_slice(include_bytes!(
+            "../tests/fixtures/enterprise-ca/ca.pem"
+        ))
+        .unwrap();
+        let leaf = CertificateDer::from_pem_slice(include_bytes!(
+            "../tests/fixtures/enterprise-ca/leaf.pem"
+        ))
+        .unwrap();
+        let key = PrivateKeyDer::from_pem_slice(include_bytes!(
+            "../tests/fixtures/enterprise-ca/leaf.key"
+        ))
+        .unwrap();
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![leaf.clone(), ca], key)
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+
+        for proxied in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let acceptor = acceptor.clone();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                if proxied {
+                    let mut request = Vec::new();
+                    while !request.ends_with(b"\r\n\r\n") {
+                        request.push(stream.read_u8().await.unwrap());
+                    }
+                    assert!(request.starts_with(b"CONNECT web.whatsapp.com:443 HTTP/1.1\r\n"));
+                    stream
+                        .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                        .await
+                        .unwrap();
+                }
+                let _ = acceptor.accept(stream).await;
+            });
+
+            let captured = Arc::new(Mutex::new(None));
+            let connector =
+                crate::enterprise_ca::capturing_tls_connector(Arc::clone(&captured), []).unwrap();
+            let factory: Box<dyn TransportFactory> = if proxied {
+                let proxy = crate::proxy::Proxy::parse(&format!("http://{address}")).unwrap();
+                Box::new(crate::proxy::ProxyTransportFactory::with_connector(
+                    proxy, connector,
+                ))
+            } else {
+                let mut factory = HappyEyeballsTransportFactory::with_connector(connector);
+                factory.url = format!("wss://{address}/ws");
+                Box::new(factory)
+            };
+            assert!(
+                tokio::time::timeout(Duration::from_secs(2), factory.create_transport())
+                    .await
+                    .unwrap()
+                    .is_err()
+            );
+            let chain = captured.lock().unwrap().clone().unwrap();
+            assert_eq!(chain.end_entity.as_slice(), leaf.as_ref());
+            server.await.unwrap();
+        }
     }
 
     #[test]

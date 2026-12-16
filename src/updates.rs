@@ -9,7 +9,9 @@ pub use fastframe_update::{
     CHECK_INTERVAL, DownloadState, Installation, Kind, Prepared, Release, Source, Unsupported,
     Updater,
 };
-use fastframe_update::{MacConfig, ReqwestTransport, UpdateConfig};
+use fastframe_update::{MacConfig, Request, ReqwestTransport, Response, Transport, UpdateConfig};
+
+use crate::enterprise_ca::NetworkTrust;
 
 /// ZapFast's releases and the names its installations have had.
 pub const CONFIG: UpdateConfig = UpdateConfig {
@@ -34,14 +36,41 @@ pub const CONFIG: UpdateConfig = UpdateConfig {
     )
 };
 
+// Fastframe follows release redirects itself. Check each hop and asset.
+struct UpdateTransport {
+    inner: ReqwestTransport,
+    snapshot: NetworkTrust,
+}
+
+impl Transport for UpdateTransport {
+    fn get(&self, request: &Request<'_>) -> anyhow::Result<Response> {
+        self.snapshot.check()?;
+        self.inner.get(request)
+    }
+}
+
 /// An updater on the proxy-aware reqwest client.
 pub fn updater() -> anyhow::Result<Updater> {
+    updater_with_trust(NetworkTrust::default())
+}
+
+pub(crate) fn updater_with_trust(snapshot: NetworkTrust) -> anyhow::Result<Updater> {
     crate::proxy::https_ready();
-    let mut builder = reqwest::blocking::Client::builder();
+    let mut builder = reqwest::blocking::Client::builder().tls_certs_merge(
+        crate::enterprise_ca::approved_reqwest_certs(Some(&snapshot.trust))?,
+    );
+
     if let Some(proxy) = crate::proxy::reqwest_proxy() {
         builder = builder.proxy(proxy);
     }
-    Ok(Updater::new(CONFIG, ReqwestTransport::new(builder)?))
+
+    Ok(Updater::new(
+        CONFIG,
+        UpdateTransport {
+            inner: ReqwestTransport::new(builder)?,
+            snapshot,
+        },
+    ))
 }
 
 #[cfg(test)]

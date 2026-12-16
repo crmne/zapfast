@@ -103,6 +103,7 @@ mod tests {
         let dirs = crate::paths::AppDirs::under(directory.path());
         let mut backend = super::Backend::spawn(
             dirs.as_account(),
+            dirs.enterprise_ca_file(),
             crate::i18n::Locale::default(),
             super::Waker::default(),
         );
@@ -166,6 +167,22 @@ pub struct SendTurn {
 
 #[derive(Debug)]
 pub enum Command {
+    ApproveEnterpriseCa {
+        root: crate::enterprise_ca::NativeRoot,
+        retry: crate::model::EnterpriseCaRetry,
+    },
+    WhatsAppCaProbed {
+        generation: u64,
+        attempt: u64,
+        trust_revision: u64,
+        candidate: Option<(
+            crate::enterprise_ca::NativeRoot,
+            crate::enterprise_ca::CertificateInfo,
+        )>,
+    },
+    /// Additions can wait for queued forwards. Revocations cannot.
+    RefreshEnterpriseCa,
+    RestartEnterpriseCa,
     FetchBlocklist,
     SetBlocked {
         chat: ChatId,
@@ -705,9 +722,12 @@ pub enum Command {
     /// Imports a pack from a signal.art link.
     ImportStickerUrl {
         url: String,
+        import_id: u64,
     },
     /// Selects and imports a .wastickers or zip archive.
-    PickStickerArchive,
+    PickStickerArchive {
+        import_id: u64,
+    },
     /// Asks for an audio file to use as a notification sound.
     PickNotificationSound {
         mention: bool,
@@ -879,6 +899,7 @@ pub enum Command {
     },
     /// Internal pack-import result. An empty error means the picker was canceled.
     StickerPackImported {
+        import_id: u64,
         result: Result<String, String>,
     },
     /// Downloads a sticker pack shared in a chat so it can be viewed.
@@ -1281,6 +1302,7 @@ pub enum Command {
     },
     /// Internal pairing-code result.
     PairCode {
+        generation: u64,
         result: Result<String, String>,
     },
     /// Internal account read-receipt setting.
@@ -1353,6 +1375,20 @@ pub enum Event {
         chats: Vec<Chat>,
         state: crate::blocking::Blocklist,
     },
+
+    StickerImportFinished(u64),
+    EnterpriseCaApproved {
+        sha256: [u8; 32],
+        trust_revision: u64,
+        warning: Option<String>,
+    },
+    EnterpriseCaApprovalRequired {
+        host: String,
+        root: crate::enterprise_ca::NativeRoot,
+        certificate: crate::enterprise_ca::CertificateInfo,
+        retry: crate::model::EnterpriseCaRetry,
+    },
+
     /// The phone's "Disable link previews", sent at start and on every change.
     LinkPreviewsDisabled(bool),
     /// What the page at `url` says about itself, or `None` when it said nothing.
@@ -1957,7 +1993,12 @@ impl Backend {
     /// `locale` is the interface's language from the first moment: the worker
     /// opens the archive and links before it reads its first command, and it
     /// may have to say why that failed.
-    pub fn spawn(dirs: AccountDirs, locale: crate::i18n::Locale, waker: Waker) -> Self {
+    pub fn spawn(
+        dirs: AccountDirs,
+        enterprise_ca_file: PathBuf,
+        locale: crate::i18n::Locale,
+        waker: Waker,
+    ) -> Self {
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = std::sync::mpsc::channel();
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -1973,8 +2014,16 @@ impl Backend {
             .spawn(move || {
                 runtime.block_on(async move {
                     if started.await.is_ok() {
-                        worker::run(dirs, locale, event_tx, worker_commands, command_rx, waker)
-                            .await;
+                        worker::run(
+                            dirs,
+                            enterprise_ca_file,
+                            locale,
+                            event_tx,
+                            worker_commands,
+                            command_rx,
+                            waker,
+                        )
+                        .await;
                     }
                 });
                 runtime.shutdown_timeout(Duration::from_secs(3));

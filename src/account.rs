@@ -97,6 +97,7 @@ pub struct Account {
     pub sticker_packs: Vec<StickerPack>,
     pub stickers_pending: bool,
     pub sticker_import_pending: bool,
+    pub sticker_import_id: u64,
     pub sticker_link: String,
     pub poll_draft: PollDraft,
     /// What the location dialog has to read, cleared when it opens.
@@ -292,6 +293,7 @@ impl Account {
             sticker_packs: Vec::new(),
             stickers_pending: false,
             sticker_import_pending: false,
+            sticker_import_id: 0,
             sticker_link: String::new(),
             poll_draft: Default::default(),
             location_draft: String::new(),
@@ -379,7 +381,12 @@ impl Account {
         // The worker's own words start in the interface's language, read the
         // same way the window reads it: no command can reach it that early.
         let locale = crate::i18n::resolve(legacy.interface_language);
-        let backend = Backend::spawn(dirs.clone(), locale, waker.clone());
+        let backend = Backend::spawn(
+            dirs.clone(),
+            app_dirs.enterprise_ca_file(),
+            locale,
+            waker.clone(),
+        );
         Ok(Self::new(id, dirs, settings, backend))
     }
 

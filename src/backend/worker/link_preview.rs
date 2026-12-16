@@ -5,6 +5,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::enterprise_ca::{NetworkTrust, approved_reqwest_certs};
 use crate::model::{ComposedPreview, LinkPreview};
 
 const USER_AGENT: &str = concat!("ZapFast/", env!("CARGO_PKG_VERSION"));
@@ -433,28 +434,25 @@ fn proxy_url_for_preview(url: &str) -> String {
     }
 }
 
-fn client(url: &reqwest::Url) -> Option<reqwest::Client> {
+fn client(url: &reqwest::Url, trust: &NetworkTrust) -> Option<reqwest::Client> {
     crate::proxy::https_ready();
+    let redirect_trust = trust.clone();
     let mut builder = reqwest::Client::builder()
+        .tls_certs_merge(approved_reqwest_certs(Some(&trust.trust)).ok()?)
         .user_agent(USER_AGENT)
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
             if attempt.previous().len() > MAX_REDIRECTS || !literal_host_allowed(attempt.url()) {
                 attempt.stop()
+            } else if let Err(error) = redirect_trust.check() {
+                attempt.error(error)
             } else {
                 attempt.follow()
             }
         }))
         .no_proxy();
-    let proxied = if let Some(proxy) = crate::proxy::from_settings() {
+    if let Some(proxy) = crate::proxy::for_host(url.host_str()?) {
         builder = builder.proxy(reqwest::Proxy::all(proxy_url_for_preview(proxy.url())).ok()?);
-        true
-    } else if let Some(proxy) = url.host_str().and_then(crate::proxy::from_env) {
-        builder = builder.proxy(reqwest::Proxy::all(proxy_url_for_preview(proxy.url())).ok()?);
-        true
     } else {
-        false
-    };
-    if !proxied {
         builder = builder.dns_resolver(Arc::new(GuardedResolver));
     }
     builder.build().ok()
@@ -463,22 +461,23 @@ fn client(url: &reqwest::Url) -> Option<reqwest::Client> {
 /// Read the page at `url` and, if it describes itself, its picture. Only the
 /// linked site is contacted. Gives `None` on any failure or when the page says
 /// nothing; nothing about the link is logged.
-pub(super) async fn fetch(url: String) -> Option<ComposedPreview> {
-    tokio::time::timeout(TOTAL_TIME, fetch_inner(url))
+pub(super) async fn fetch(url: String, trust: NetworkTrust) -> Option<ComposedPreview> {
+    tokio::time::timeout(TOTAL_TIME, fetch_inner(url, &trust))
         .await
         .ok()
         .flatten()
 }
 
-async fn fetch_inner(url: String) -> Option<ComposedPreview> {
+async fn fetch_inner(url: String, trust: &NetworkTrust) -> Option<ComposedPreview> {
     // The preview names the address that was asked for, not where it led.
     let requested = crate::safety::preview_url(&url)?;
     let parsed = reqwest::Url::parse(&requested).ok()?;
     if !literal_host_allowed(&parsed) {
         return None;
     }
-    let client = client(&parsed)?;
+    let client = client(&parsed, trust)?;
 
+    trust.check().ok()?;
     let response = client.get(parsed).send().await.ok()?;
     if !response.status().is_success() {
         return None;
@@ -508,7 +507,7 @@ async fn fetch_inner(url: String) -> Option<ComposedPreview> {
     }
 
     let thumbnail = match meta.image.as_deref() {
-        Some(image) => fetch_image(&client, image).await,
+        Some(image) => fetch_image(&client, trust, image).await,
         None => None,
     };
     Some(ComposedPreview {
@@ -521,12 +520,13 @@ async fn fetch_inner(url: String) -> Option<ComposedPreview> {
     })
 }
 
-async fn fetch_image(client: &reqwest::Client, url: &str) -> Option<Vec<u8>> {
+async fn fetch_image(client: &reqwest::Client, trust: &NetworkTrust, url: &str) -> Option<Vec<u8>> {
     let url = reqwest::Url::parse(url).ok()?;
     // A literal address skips the resolver, so check it here.
     if !literal_host_allowed(&url) {
         return None;
     }
+    trust.check().ok()?;
     let response = client.get(url).send().await.ok()?;
     if !response.status().is_success() {
         return None;
@@ -832,10 +832,12 @@ mod tests {
     #[tokio::test]
     async fn fetch_refuses_local_without_network() {
         for url in ["http://127.0.0.1:9/", "http://printer.local/"] {
-            let result =
-                tokio::time::timeout(std::time::Duration::from_millis(100), fetch(url.into()))
-                    .await
-                    .expect("refused before any connection");
+            let result = tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                fetch(url.into(), NetworkTrust::default()),
+            )
+            .await
+            .expect("refused before any connection");
             assert!(result.is_none(), "{url}");
         }
     }

@@ -5,6 +5,11 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use anyhow::Context;
+use rustls::pki_types::{CertificateDer, pem::PemObject};
+
+use crate::enterprise_ca::{EnterpriseCaTrust, NetworkTrust};
+
 /// The most one archive entry may hold once inflated. WhatsApp's own
 /// stickers stay under 500 KB; a .wastickers picture may still be a PNG to
 /// convert.
@@ -223,45 +228,132 @@ Lrsybb0z5gg8w7ZblEuB9zOW9M3l60DXuJO6l7g+deV6P96rv2unHS8UlvWiVWDy\n\
 9qfgAJizyy3kqM4lOwBH\n\
 -----END CERTIFICATE-----";
 
-/// HTTP client that trusts only Signal's sticker CDN authority.
-fn signal_agent() -> Result<ureq::Agent, String> {
-    use ureq::tls::{Certificate, RootCerts, TlsConfig};
-    let ca = Certificate::from_pem(SIGNAL_CA.as_bytes())
-        .map_err(|error| format!("Could not read the Signal certificate: {error}"))?;
-    let tls = TlsConfig::builder()
-        .root_certs(RootCerts::new_with_certs(&[ca]))
-        .build();
-    Ok(ureq::Agent::config_builder()
-        .tls_config(tls)
-        .proxy(crate::proxy::ureq_proxy())
-        .build()
-        .into())
+#[derive(Debug)]
+pub(super) enum SignalImportError {
+    Request(String),
+    Other(String),
 }
 
-fn fetch(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, String> {
-    agent
-        .get(url)
-        .call()
-        .map_err(|error| format!("signal.art request failed: {error}"))?
-        .body_mut()
-        .read_to_vec()
-        .map_err(|error| format!("Could not read the signal.art response: {error}"))
+impl std::fmt::Display for SignalImportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Request(message) | Self::Other(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for SignalImportError {}
+
+impl From<String> for SignalImportError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+fn signal_roots(trust: &EnterpriseCaTrust) -> anyhow::Result<Vec<CertificateDer<'static>>> {
+    let mut roots = vec![
+        CertificateDer::from_pem_slice(SIGNAL_CA.as_bytes())
+            .context("Could not read the Signal certificate")?,
+    ];
+    for root in trust.native_roots()? {
+        if crate::enterprise_ca::is_non_webpki_root(&root.der)? {
+            roots.push(CertificateDer::from(root.der));
+        }
+    }
+    Ok(roots)
+}
+
+pub(super) async fn signal_enterprise_ca_candidate(
+    trust: &NetworkTrust,
+) -> anyhow::Result<
+    Option<(
+        crate::enterprise_ca::NativeRoot,
+        crate::enterprise_ca::CertificateInfo,
+    )>,
+> {
+    const HOST: &str = "cdn.signal.org";
+
+    if !trust.valid {
+        return Ok(None);
+    }
+    let roots = signal_roots(&trust.trust)?;
+    crate::enterprise_ca::ensure_trust_revision(trust.revision)?;
+    let Some(chain) =
+        crate::enterprise_ca::probe_server_chain_with_roots(HOST, 443, roots, false).await?
+    else {
+        return Ok(None);
+    };
+
+    let Some(root) = crate::enterprise_ca::find_validated_non_webpki_root_candidate(HOST, &chain)
+    else {
+        return Ok(None);
+    };
+
+    let certificate = crate::enterprise_ca::certificate_info(&root.der)?;
+
+    Ok(Some((root, certificate)))
+}
+
+/// HTTP client that trusts Signal's sticker CDN authority and approved private roots.
+fn signal_client(trust: &NetworkTrust) -> Result<reqwest::blocking::Client, String> {
+    let certificates = signal_roots(&trust.trust)
+        .map_err(|error| error.to_string())?
+        .iter()
+        .map(|root| reqwest::Certificate::from_der(root.as_ref()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+
+    crate::proxy::https_ready();
+    let builder = reqwest::blocking::Client::builder()
+        .tls_certs_only(certificates)
+        .redirect(trust.redirect_policy())
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .proxy(crate::proxy::approved_reqwest_proxy());
+
+    builder
+        .build()
+        .map_err(|error| format!("Could not build the Signal HTTP client: {error}"))
+}
+
+fn fetch_reqwest(
+    client: &reqwest::blocking::Client,
+    trust: &NetworkTrust,
+    url: &str,
+) -> Result<Vec<u8>, SignalImportError> {
+    let request = client.get(url);
+    trust.check().map_err(|error| error.to_string())?;
+    let response = request
+        .send()
+        .map_err(|error| SignalImportError::Request(format!("signal.art request failed: {error}")))?
+        .error_for_status()
+        .map_err(|error| SignalImportError::Other(format!("signal.art request failed: {error}")))?;
+
+    crate::enterprise_ca::read_small_http_body(response).map_err(|error| {
+        SignalImportError::Other(format!("Could not read the signal.art response: {error}"))
+    })
 }
 
 /// Downloads a signal.art pack into a directory named after its title.
-pub fn import_signal_pack(url: &str, packs: &Path) -> Result<String, String> {
+pub(super) fn import_signal_pack(
+    url: &str,
+    packs: &Path,
+    trust: &NetworkTrust,
+) -> Result<String, SignalImportError> {
     let (id, key) = parse_signal_url(url)?;
-    let agent = signal_agent()?;
+    let client = signal_client(trust)?;
     let manifest = decrypt_blob(
-        &fetch(
-            &agent,
+        &fetch_reqwest(
+            &client,
+            trust,
             &format!("https://cdn.signal.org/stickers/{id}/manifest.proto"),
         )?,
         &key,
     )?;
     let (title, stickers) = parse_manifest(&manifest)?;
     if stickers.is_empty() {
-        return Err("This pack contains no stickers".to_owned());
+        return Err(SignalImportError::Other(
+            "This pack contains no stickers".to_owned(),
+        ));
     }
     let ids: Vec<u64> = stickers.iter().map(|sticker| sticker.id).collect();
     // Download several of the pack's files concurrently.
@@ -271,11 +363,12 @@ pub fn import_signal_pack(url: &str, packs: &Path) -> Result<String, String> {
         for (chunk, out) in ids.chunks(lane).zip(blobs.chunks_mut(lane)) {
             let id = &id;
             let key = &key;
-            let agent = &agent;
+            let client = &client;
             scope.spawn(move || {
                 for (sticker, slot) in chunk.iter().zip(out) {
-                    if let Ok(payload) = fetch(
-                        agent,
+                    if let Ok(payload) = fetch_reqwest(
+                        client,
+                        trust,
                         &format!("https://cdn.signal.org/stickers/{id}/full/{sticker}"),
                     ) && let Ok(bytes) = decrypt_blob(&payload, key)
                     {
@@ -285,6 +378,7 @@ pub fn import_signal_pack(url: &str, packs: &Path) -> Result<String, String> {
             });
         }
     });
+    trust.check().map_err(|error| error.to_string())?;
     // Keep each sticker's emoji in the file, where search and WhatsApp read it.
     let files: Vec<Vec<u8>> = blobs
         .into_iter()
@@ -300,7 +394,7 @@ pub fn import_signal_pack(url: &str, packs: &Path) -> Result<String, String> {
             Some(crate::sticker_meta::write(&webp, &info).unwrap_or(webp))
         })
         .collect();
-    write_pack(packs, &title, files)
+    Ok(write_pack(packs, &title, files)?)
 }
 
 /// Imports a .wastickers or zip archive. Uses `title.txt` or the filename as title.
@@ -609,6 +703,70 @@ mod tests {
     use super::*;
 
     #[test]
+    fn signal_roots_keep_the_pin_and_approved_private_ca() {
+        use crate::enterprise_ca::NativeRoot;
+        use sha2::{Digest, Sha256};
+
+        let private_ca = CertificateDer::from_pem_slice(include_bytes!(
+            "../../tests/fixtures/enterprise-ca/ca.pem"
+        ))
+        .unwrap();
+        let mut trust = EnterpriseCaTrust::default();
+        let pin = CertificateDer::from_pem_slice(SIGNAL_CA.as_bytes()).unwrap();
+        assert_eq!(signal_roots(&trust).unwrap(), vec![pin.clone()]);
+        assert!(trust.approve(&NativeRoot {
+            der: private_ca.as_ref().to_vec(),
+            sha256: Sha256::digest(private_ca.as_ref()).into(),
+        }));
+        assert_eq!(signal_roots(&trust).unwrap(), vec![pin, private_ca]);
+    }
+
+    #[test]
+    fn signal_fetch_rejects_revoked_roots_from_the_import_snapshot() {
+        use crate::enterprise_ca::{
+            NativeRoot, REVISION_TEST_LOCK, approve_and_save, remove_and_save,
+        };
+        use sha2::{Digest, Sha256};
+
+        let _test = REVISION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("enterprise-ca.json");
+        let ca = CertificateDer::from_pem_slice(include_bytes!(
+            "../../tests/fixtures/enterprise-ca/ca.pem"
+        ))
+        .unwrap();
+        let root = NativeRoot {
+            der: ca.as_ref().to_vec(),
+            sha256: Sha256::digest(ca.as_ref()).into(),
+        };
+        assert!(approve_and_save(&path, &root).unwrap());
+        let trust = NetworkTrust::load(&path);
+        let client = signal_client(&trust).unwrap();
+        assert!(remove_and_save(&path, &root.fingerprint()).unwrap().changed);
+
+        let error = fetch_reqwest(&client, &trust, "ftp://example.invalid/").unwrap_err();
+        assert!(
+            matches!(error, SignalImportError::Other(message) if message == "Enterprise CA trust settings changed")
+        );
+    }
+
+    #[test]
+    fn invalid_enterprise_ca_file_keeps_signal_pin() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("enterprise-ca.json");
+        std::fs::write(&path, b"broken").unwrap();
+
+        let trust = NetworkTrust::load(&path);
+        assert!(!trust.valid);
+        assert!(trust.check().is_ok());
+        let pin = CertificateDer::from_pem_slice(SIGNAL_CA.as_bytes()).unwrap();
+        assert_eq!(signal_roots(&trust.trust).unwrap(), vec![pin]);
+        assert_eq!(std::fs::read(path).unwrap(), b"broken");
+    }
+
+    #[test]
     fn a_signal_link_gives_up_its_id_and_key() {
         let url = format!(
             "https://signal.art/addstickers/#pack_id={}&pack_key={}",
@@ -876,7 +1034,7 @@ mod tests {
             "https://signal.art/addstickers/#pack_id=9acc9e8aba563d26a4994e69263e3b25&pack_key=5a6dff3948c28efb9b7aaf93ecc375c69fc316e78077ed26867a14d10a0f6a12"
                 .to_owned()
         });
-        let title = import_signal_pack(&url, &root).expect("imports");
+        let title = import_signal_pack(&url, &root, &NetworkTrust::default()).expect("imports");
         let mut files = 0;
         let mut moving = 0;
         for entry in std::fs::read_dir(root.join(&title))

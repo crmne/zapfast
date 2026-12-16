@@ -84,6 +84,17 @@ pub(super) fn card(
 fn body(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let locale = app.locale;
+    if theme::link(
+        ui,
+        crate::i18n::gettext(locale, "Trusted certificate authorities"),
+        theme::medium(13.0),
+        palette.link,
+    )
+    .clicked()
+    {
+        app.actions
+            .push(Action::ShowDialog(Dialog::TrustedEnterpriseCas));
+    }
     match app.link.clone() {
         LinkStatus::Starting | LinkStatus::Connecting => {
             busy(
@@ -177,7 +188,6 @@ fn body(app: &mut App, ui: &mut egui::Ui) {
         }
     }
     super::accounts::login_choices(app, ui);
-    ui.add_space(18.0);
     theme::paragraph(
         ui,
         crate::i18n::gettext(
