@@ -548,8 +548,7 @@ fn decode_into(
     // Alpha-carrying pictures keep the old route: `fitted` resamples
     // premultiplied, so a transparent pixel's colour cannot bleed
     // into its neighbours. Opaque pictures (JPEGs) skip that copy.
-    if !image.color().has_alpha()
-        && (image.width() > texture_side || image.height() > texture_side)
+    if !image.color().has_alpha() && (image.width() > texture_side || image.height() > texture_side)
     {
         let scale = f32::min(
             texture_side as f32 / image.width() as f32,
@@ -1036,8 +1035,8 @@ mod tests {
             "DECODE-JPG source={}x{} out={}x{} elapsed={elapsed:?} rss_before={before} peak_sampled={} during={during}",
             before_dims.0,
             before_dims.1,
-            image.size()[0],
-            image.size()[1],
+            image.resolution()[0],
+            image.resolution()[1],
             peak.lock().unwrap()
         );
     }

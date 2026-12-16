@@ -4988,13 +4988,11 @@ impl App {
                                         .position(|message| message.id == id)
                                 });
                             let at_newest = anchor_idx.is_none_or(|index| {
-                                index
-                                    >= conversation.messages.len().saturating_sub(PAGE)
+                                index >= conversation.messages.len().saturating_sub(PAGE)
                             });
                             !at_newest
                                 && messages.iter().all(|message| {
-                                    !message.from_me
-                                        && conversation.message(&message.id).is_none()
+                                    !message.from_me && conversation.message(&message.id).is_none()
                                 })
                         };
                     if skip_live_tail {
@@ -5010,8 +5008,7 @@ impl App {
                         // contiguous resident key before this merge: a
                         // live arrival beyond the gap must not become
                         // the pagination cursor.
-                        let gap_key = if conversation.has_newer
-                            && conversation.gap_after.is_none()
+                        let gap_key = if conversation.has_newer && conversation.gap_after.is_none()
                         {
                             conversation
                                 .messages
@@ -5054,10 +5051,8 @@ impl App {
                         } else {
                             None
                         };
-                        conversation.trim_to_window(
-                            anchor.as_deref(),
-                            &std::collections::HashSet::new(),
-                        );
+                        conversation
+                            .trim_to_window(anchor.as_deref(), &std::collections::HashSet::new());
                     }
                     // Request phone history when sync created a chat without messages.
                     let bare = !older && complete && conversation.messages.is_empty();
@@ -5129,10 +5124,8 @@ impl App {
                         } else {
                             None
                         };
-                        conversation.trim_to_window(
-                            anchor.as_deref(),
-                            &std::collections::HashSet::new(),
-                        );
+                        conversation
+                            .trim_to_window(anchor.as_deref(), &std::collections::HashSet::new());
                     }
                 }
                 self.account_mut().touch_conversation(&chat);
@@ -24152,7 +24145,10 @@ mod tests {
         let chat: crate::model::ChatId = "peer@s.whatsapp.net".into();
         app.accounts[0].open_chat = Some(chat.clone());
         {
-            let conversation = app.accounts[0].conversations.entry(chat.clone()).or_default();
+            let conversation = app.accounts[0]
+                .conversations
+                .entry(chat.clone())
+                .or_default();
             conversation.merge(numbered_messages("peer@s.whatsapp.net", 0..1500), false);
             conversation.viewport_top = Some("m00000".into());
         }
@@ -24185,7 +24181,10 @@ mod tests {
             assert!(resident <= 1500 + 60, "bounded while hidden: {resident}");
         }
         let conversation = &app.accounts[0].conversations[&chat];
-        assert!(conversation.messages.iter().any(|m| m.id == "m01500"), "pending send kept");
+        assert!(
+            conversation.messages.iter().any(|m| m.id == "m01500"),
+            "pending send kept"
+        );
         assert!(conversation.has_newer, "gap flagged");
         let gap = conversation.gap_after.clone().expect("gap cursor kept");
         assert_ne!(gap.1, "m02599", "cursor must not leapfrog to the live tail");
@@ -24214,7 +24213,10 @@ mod tests {
         let chat: crate::model::ChatId = "peer@s.whatsapp.net".into();
         app.accounts[0].open_chat = Some(chat.clone());
         {
-            let conversation = app.accounts[0].conversations.entry(chat.clone()).or_default();
+            let conversation = app.accounts[0]
+                .conversations
+                .entry(chat.clone())
+                .or_default();
             conversation.merge(numbered_messages("peer@s.whatsapp.net", 0..1500), false);
             conversation.viewport_top = Some("m00750".into());
         }
@@ -24280,7 +24282,10 @@ mod tests {
         let chat: crate::model::ChatId = "peer@s.whatsapp.net".into();
         app.accounts[0].open_chat = Some(chat.clone());
         {
-            let conversation = app.accounts[0].conversations.entry(chat.clone()).or_default();
+            let conversation = app.accounts[0]
+                .conversations
+                .entry(chat.clone())
+                .or_default();
             conversation.merge(numbered_messages("peer@s.whatsapp.net", 0..1500), false);
             conversation.viewport_top = Some("m00000".into());
         }
