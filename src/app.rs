@@ -35,6 +35,13 @@ fn download_notice(locale: crate::i18n::Locale, error: String) -> String {
 
 /// Initial and incremental message-page size.
 pub const PAGE: usize = 60;
+/// Resident message window per conversation: loaded history beyond
+/// this many messages is evicted from memory (never from the
+/// archive) once the viewport is at the opposite end, and re-paged
+/// on demand (`LoadChat` older, `LoadNewer` newer). Measured at
+/// 600/1200/2400 in the Phase 12 stress tests; 1200 keeps several
+/// screens of context in both directions at ~1-2 MB payload.
+pub(crate) const MAX_RESIDENT_MESSAGES: usize = 1200;
 /// Minimum delay between phone history requests.
 const PHONE_COOLDOWN: Duration = Duration::from_secs(6);
 /// WhatsApp message-edit window.
@@ -197,6 +204,11 @@ pub struct Conversation {
     /// Whether the local archive has no earlier messages.
     pub complete: bool,
     pub loading_older: bool,
+    /// Whether newer archived messages exist beyond the resident
+    /// window (evicted from its back while browsing older history).
+    pub has_newer: bool,
+    /// Whether a newer page (`Command::LoadNewer`) is in flight.
+    pub loading_newer: bool,
     /// Whether the initial page was requested.
     pub requested: bool,
     /// Whether a phone history request is active.
@@ -328,6 +340,86 @@ impl Conversation {
     fn sort(&mut self) {
         self.messages
             .sort_by_key(|message| (message.timestamp, message.history_order.unwrap_or(i64::MAX)));
+    }
+
+    /// Bounds the resident window to [`MAX_RESIDENT_MESSAGES`] by
+    /// dropping whole pages from one end, returning how many dropped.
+    ///
+    /// Only ends far from `anchor` (the message in view, if known) are
+    /// candidates: the front when the anchor is in the newest page,
+    /// the back when it is in the oldest page. In the middle, nothing
+    /// is dropped, so the viewport never moves under the reader.
+    /// Pending/failed sends and `protected` ids (selection, anchors)
+    /// block their side instead of being dropped. Dropping the front
+    /// marks earlier archive history as not-loaded (`complete` =
+    /// false, re-paged by the existing older direction); dropping
+    /// the back sets `has_newer` (re-paged by `LoadNewer`). The
+    /// archive keeps every row either way.
+    pub(crate) fn trim_to_window(
+        &mut self,
+        anchor: Option<&str>,
+        protected: &std::collections::HashSet<String>,
+    ) -> usize {
+        if self.messages.len() <= MAX_RESIDENT_MESSAGES {
+            return 0;
+        }
+        let mut dropped = 0;
+        loop {
+            if self.messages.len() <= MAX_RESIDENT_MESSAGES {
+                break;
+            }
+            let len = self.messages.len();
+            let anchor_idx =
+                anchor.and_then(|id| self.messages.iter().position(|message| message.id == id));
+            let at_newest = anchor_idx.is_none_or(|index| index >= len.saturating_sub(PAGE));
+            let at_oldest = anchor_idx.is_some_and(|index| index < PAGE);
+            if !at_newest && !at_oldest {
+                break;
+            }
+            let sides: [bool; 2] = if at_newest {
+                [true, false]
+            } else {
+                [false, true]
+            };
+            let mut progressed = false;
+            for front in sides {
+                let count = PAGE.min(len - MAX_RESIDENT_MESSAGES);
+                let range = if front { 0..count } else { len - count..len };
+                // The anchor's own page never drops either: falling
+                // back to the other side must not move the viewport.
+                let blocked = self.messages[range.clone()].iter().any(|message| {
+                    matches!(
+                        message.status,
+                        crate::model::Delivery::Pending | crate::model::Delivery::Failed
+                    ) || protected.contains(&message.id)
+                        || Some(message.id.as_str()) == anchor
+                });
+                if blocked {
+                    continue;
+                }
+                let ids: Vec<String> = self.messages[range.clone()]
+                    .iter()
+                    .map(|message| message.id.clone())
+                    .collect();
+                if front {
+                    self.messages.drain(..count);
+                    self.complete = false;
+                } else {
+                    self.messages.drain(len - count..);
+                    self.has_newer = true;
+                }
+                for id in &ids {
+                    self.rows.remove(id);
+                }
+                dropped += count;
+                progressed = true;
+                break;
+            }
+            if !progressed {
+                break;
+            }
+        }
+        dropped
     }
 
     pub fn message_mut(&mut self, id: &str) -> Option<&mut Message> {
@@ -1059,8 +1151,10 @@ pub struct App {
     background_trimmed: bool,
     /// Demo/test apps seed conversations in memory with no archive
     /// behind them, so evicting one would lose it for good. Real
-    /// (windowed) apps re-page evicted chats from the archive.
-    retain_all_conversations: bool,
+    /// (windowed) apps re-page evicted chats from the archive. This
+    /// exempts both retention layers (whole conversations and the
+    /// intra-conversation window) in those apps only.
+    pub(crate) retain_all_conversations: bool,
     /// Whether this session draws through Wayland, where a compositor ignores
     /// a programmatic focus or unminimize request and the window is closed and
     /// reopened instead.
@@ -4779,21 +4873,34 @@ impl App {
                 {
                     self.backend.send(Command::LoadCallLog);
                 }
-                let conversation = self.conversations.entry(chat.clone()).or_default();
-                let was_empty = conversation.messages.is_empty();
-                let messages_empty = messages.is_empty();
-                if older && !messages.is_empty() {
-                    conversation.phone_delivered = true;
-                }
-                conversation.merge(messages, older);
-                if older {
-                    conversation.loading_older = false;
-                    conversation.complete = complete;
-                } else if was_empty {
-                    conversation.complete = complete;
-                }
-                // Request phone history when sync created a chat without messages.
-                let bare = !older && complete && conversation.messages.is_empty();
+                let is_open = self.open_chat.as_deref() == Some(chat.as_str());
+                let retain_all = self.retain_all_conversations;
+                let (was_empty, messages_empty, bare) = {
+                    let conversation = self.conversations.entry(chat.clone()).or_default();
+                    let was_empty = conversation.messages.is_empty();
+                    let messages_empty = messages.is_empty();
+                    if older && !messages.is_empty() {
+                        conversation.phone_delivered = true;
+                    }
+                    conversation.merge(messages, older);
+                    if older {
+                        conversation.loading_older = false;
+                        conversation.complete = complete;
+                    } else if was_empty {
+                        conversation.complete = complete;
+                        // A fresh newest page: nothing newer is missing.
+                        conversation.has_newer = false;
+                    }
+                    if !is_open && !retain_all {
+                        // Not on screen: bound this chat now (newest end
+                        // anchored by default). The open chat is trimmed
+                        // by the conversation view, which knows the anchor.
+                        conversation.trim_to_window(None, &std::collections::HashSet::new());
+                    }
+                    // Request phone history when sync created a chat without messages.
+                    let bare = !older && complete && conversation.messages.is_empty();
+                    (was_empty, messages_empty, bare)
+                };
                 self.account_mut().touch_conversation(&chat);
                 // A message that arrives while the viewer is open joins its album.
                 if !older {
@@ -4801,7 +4908,7 @@ impl App {
                 }
                 // A replied message the keys wait for is in the chat on
                 // screen; another account's chat of the same id is not it.
-                if live && older {
+                if live && (older || was_empty) {
                     self.settle_pending_follow(&chat, messages_empty, complete);
                 }
                 if live && self.open_chat.as_deref() == Some(chat.as_str()) {
@@ -4834,6 +4941,24 @@ impl App {
                         }
                     }
                 }
+            }
+            Event::NewerMessages {
+                chat,
+                messages,
+                complete,
+            } => {
+                let is_open = self.open_chat.as_deref() == Some(chat.as_str());
+                let retain_all = self.retain_all_conversations;
+                {
+                    let conversation = self.conversations.entry(chat.clone()).or_default();
+                    conversation.loading_newer = false;
+                    conversation.merge(messages, false);
+                    conversation.has_newer = !complete;
+                    if !is_open && !retain_all {
+                        conversation.trim_to_window(None, &std::collections::HashSet::new());
+                    }
+                }
+                self.account_mut().touch_conversation(&chat);
             }
             Event::ChatShared { request, result } => {
                 // Only the answer to the request being waited for counts:
@@ -7038,6 +7163,64 @@ impl App {
         });
     }
 
+    /// Loads the next newer page into a window whose newest pages
+    /// were evicted, debounced by `loading_newer` (cleared when the
+    /// page lands or the chat errors).
+    pub fn fetch_newer(&mut self, chat: &str) {
+        let account = &mut self.accounts[self.active];
+        let Some(conversation) = account.conversations.get_mut(chat) else {
+            return;
+        };
+        if conversation.loading_newer || !conversation.has_newer {
+            return;
+        }
+        let Some(last) = conversation.messages.last() else {
+            return;
+        };
+        let after = (last.timestamp, last.id.clone());
+        conversation.loading_newer = true;
+        account.backend.send(Command::LoadNewer {
+            chat: chat.to_owned(),
+            after: Some(after),
+        });
+    }
+
+    /// Drops the resident window so the next load is the newest page
+    /// again — the recovery for jumping to a message outside the
+    /// window on the newer side, which older-direction paging can
+    /// never reach. Pending/failed sends are kept (they may not be
+    /// in the archive page that follows); drafts live elsewhere.
+    /// Afterwards `ensure_loaded` re-requests the newest page and
+    /// the existing anchor-follow paging walks older toward the
+    /// target from there.
+    pub fn reload_newest_window(&mut self, chat: &str) {
+        let account = &mut self.accounts[self.active];
+        if let Some(conversation) = account.conversations.get_mut(chat) {
+            let kept: Vec<Message> = conversation
+                .messages
+                .iter()
+                .filter(|message| {
+                    matches!(
+                        message.status,
+                        crate::model::Delivery::Pending | crate::model::Delivery::Failed
+                    )
+                })
+                .cloned()
+                .collect();
+            conversation.messages.clear();
+            conversation.rows.clear();
+            conversation.has_newer = false;
+            conversation.loading_newer = false;
+            conversation.loading_older = false;
+            conversation.complete = false;
+            conversation.requested = false;
+            if !kept.is_empty() {
+                conversation.merge(kept, false);
+            }
+        }
+        self.ensure_loaded(chat);
+    }
+
     /// Requests older phone history when available and outside the cooldown.
     /// `explicit` when the reader asked by scrolling to the top; automatic
     /// requests never report a silent phone.
@@ -8731,18 +8914,30 @@ impl App {
                 self.scroll_anchor = Some(message.clone());
                 self.jump_highlight = Some(JumpHighlight::new(chat.clone(), message.clone()));
                 self.follow_message(&chat, &message);
-                let load = {
+                let (missing, has_newer, load) = {
                     let conversation = self.conversations.entry(chat.clone()).or_default();
-                    if conversation.message(&message).is_none() && !conversation.loading_older {
+                    let missing = conversation.message(&message).is_none();
+                    let load = if missing && !conversation.loading_older {
                         conversation.messages.first().map(|oldest| {
                             conversation.loading_older = true;
                             (oldest.timestamp, oldest.id.clone())
                         })
                     } else {
                         None
-                    }
+                    };
+                    (missing, conversation.has_newer, load)
                 };
-                if let Some(before) = load {
+                if missing && has_newer {
+                    self.reload_newest_window(&chat);
+                    self.pending_follow = Some(PendingFollow {
+                        chat: chat.clone(),
+                        message: message.clone(),
+                        focus: ctx.memory(|memory| memory.focused()),
+                        frame: ctx.cumulative_frame_nr(),
+                        asked: false,
+                        answered: false,
+                    });
+                } else if let Some(before) = load {
                     self.backend.send(Command::LoadUntil {
                         chat,
                         id: message,
@@ -8839,6 +9034,8 @@ impl App {
             Action::MarkUnread(chat) => self.mark_unread(&chat),
             Action::LoadOlder { chat, explicit } => self.load_older(&chat, explicit),
             Action::FetchOlder(chat) => self.fetch_older(&chat, true),
+            Action::FetchNewer(chat) => self.fetch_newer(&chat),
+            Action::ReloadNewest(chat) => self.reload_newest_window(&chat),
             Action::ReloadHistory { chat, message } => {
                 if !self.is_connected() {
                     return;
@@ -12659,18 +12856,30 @@ impl App {
     /// loaded and no older page is already on its way. Returns whether it
     /// asked.
     fn load_until(&mut self, chat: &str, id: &str) -> bool {
-        // Load older archive pages toward the target.
-        let load = {
+        // Load older archive pages toward the target. A target newer
+        // than the resident window (evicted from its back) can never
+        // be reached by paging older: reload the newest window and
+        // let the anchor-follow page older from there instead.
+        let (missing, has_newer, load) = {
             let conversation = self.conversations.entry(chat.to_owned()).or_default();
-            if conversation.message(id).is_none() && !conversation.loading_older {
+            let missing = conversation.message(id).is_none();
+            let load = if missing && !conversation.loading_older {
                 conversation.messages.first().map(|oldest| {
                     conversation.loading_older = true;
                     (oldest.timestamp, oldest.id.clone())
                 })
             } else {
                 None
-            }
+            };
+            (missing, conversation.has_newer, load)
         };
+        if missing && has_newer {
+            // Not a toward-the-target request yet: returning false
+            // lets the caller's follow (or settle on the fresh page)
+            // ask for older pages toward the target from there.
+            self.reload_newest_window(chat);
+            return false;
+        }
         let Some(before) = load else {
             return false;
         };
@@ -23462,7 +23671,11 @@ mod tests {
         let cid: crate::model::ChatId = id.into();
         let (rss0, priv0) = proc_memory_kb();
         let started = Instant::now();
-        let total = 50_000usize;
+        let merge_time = std::cell::Cell::new(Duration::ZERO);
+        let total: usize = std::env::var("STRESS_MESSAGES")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(50_000);
         let page = 60usize;
         // Newest page first (older=false), then older pages prepended.
         let mut end = total;
@@ -23476,11 +23689,19 @@ mod tests {
                     m
                 })
                 .collect();
+            let merging = Instant::now();
             app.accounts[0]
                 .conversations
                 .entry(cid.clone())
                 .or_default()
                 .merge(messages, !first);
+            merge_time.set(merge_time.get() + merging.elapsed());
+            if std::env::var_os("STRESS_TRIM").is_some() {
+                // Simulate browsing at the newest end: drop older pages.
+                let conversation = app.accounts[0].conversations.get_mut(&cid).unwrap();
+                let anchor = conversation.messages.last().map(|m| m.id.clone());
+                conversation.trim_to_window(anchor.as_deref(), &std::collections::HashSet::new());
+            }
             first = false;
             end = start;
         }
@@ -23488,14 +23709,166 @@ mod tests {
         let (rss1, priv1) = proc_memory_kb();
         let conversation = &app.accounts[0].conversations[&cid];
         eprintln!(
-            "STRESS-B messages={} elapsed={elapsed:?} rss_kb {} -> {} private_dirty_kb {} -> {}",
+            "STRESS-B messages={} elapsed={elapsed:?} merge_only={:?} rss_kb {} -> {} private_dirty_kb {} -> {}",
             conversation.messages.len(),
+            merge_time.get(),
             rss0,
             rss1,
             priv0,
             priv1
         );
-        assert_eq!(conversation.messages.len(), total);
+        if std::env::var_os("STRESS_TRIM").is_none() {
+            assert_eq!(conversation.messages.len(), total);
+        } else {
+            assert!(conversation.messages.len() <= MAX_RESIDENT_MESSAGES + PAGE);
+            assert_eq!(
+                conversation.messages.last().unwrap().timestamp,
+                1_700_000_000 + (total - 1) as i64
+            );
+        }
+    }
+
+    fn numbered_messages(chat: &str, range: std::ops::Range<usize>) -> Vec<Message> {
+        range
+            .map(|n| message(chat, &format!("m{n:05}"), 1_700_000_000 + n as i64))
+            .collect()
+    }
+
+    /// Bounded-window trim: drops from the end opposite the anchor,
+    /// never from the middle, and never pending sends or protected
+    /// ids (selection/anchors).
+    #[test]
+    fn trim_drops_the_far_end_and_protects_pending_and_selection() {
+        let chat = "peer@s.whatsapp.net";
+        // Anchor at the newest end: oldest pages drop, complete clears.
+        let mut conversation = Conversation::default();
+        conversation
+            .messages
+            .extend(numbered_messages(chat, 0..1500));
+        conversation.complete = true;
+        let dropped = conversation.trim_to_window(Some("m01499"), &Default::default());
+        assert!(dropped > 0);
+        assert_eq!(conversation.messages.len(), MAX_RESIDENT_MESSAGES);
+        assert!(
+            !conversation.complete,
+            "earlier history now lives only in the archive"
+        );
+        assert_eq!(conversation.messages.last().unwrap().id, "m01499");
+
+        // Anchor at the oldest end: newest pages drop, has_newer sets.
+        let mut conversation = Conversation::default();
+        conversation
+            .messages
+            .extend(numbered_messages(chat, 0..1500));
+        let dropped = conversation.trim_to_window(Some("m00000"), &Default::default());
+        assert!(dropped > 0);
+        assert!(conversation.has_newer);
+        assert_eq!(conversation.messages.first().unwrap().id, "m00000");
+
+        // Anchor in the middle: nothing drops (viewport preserved).
+        let mut conversation = Conversation::default();
+        conversation
+            .messages
+            .extend(numbered_messages(chat, 0..1500));
+        assert_eq!(
+            conversation.trim_to_window(Some("m00750"), &Default::default()),
+            0
+        );
+
+        // Pending sends block their side.
+        let mut conversation = Conversation::default();
+        conversation
+            .messages
+            .extend(numbered_messages(chat, 0..1500));
+        conversation.messages[0].status = crate::model::Delivery::Pending;
+        let dropped = conversation.trim_to_window(Some("m01499"), &Default::default());
+        assert_eq!(
+            dropped, 0,
+            "front holds the pending send, back holds the anchor: neither side gives"
+        );
+        assert!(
+            conversation
+                .messages
+                .iter()
+                .any(|m| m.status == crate::model::Delivery::Pending)
+        );
+
+        // Protected ids (a selection) block their page too.
+        let mut conversation = Conversation::default();
+        conversation
+            .messages
+            .extend(numbered_messages(chat, 0..1500));
+        conversation.messages[0].status = crate::model::Delivery::Sent;
+        let mut protected = std::collections::HashSet::new();
+        protected.insert("m00030".to_owned());
+        let dropped = conversation.trim_to_window(Some("m01499"), &protected);
+        assert_eq!(
+            dropped, 0,
+            "first page holds the selection: front blocked, back is the anchor end"
+        );
+        assert_eq!(conversation.messages.len(), 1500);
+    }
+
+    /// Newer-page arrivals merge after an eviction with no gap or
+    /// duplicate at the boundary, and FetchNewer debounces.
+    #[test]
+    fn newer_pages_refill_after_eviction_without_duplicates() {
+        let mut app = production_app();
+        let chat: crate::model::ChatId = "peer@s.whatsapp.net".into();
+        app.accounts[0].open_chat = Some(chat.clone());
+        {
+            let conversation = app.accounts[0]
+                .conversations
+                .entry(chat.clone())
+                .or_default();
+            conversation.merge(numbered_messages("peer@s.whatsapp.net", 0..1500), false);
+        }
+        // Browse the oldest end: newest pages evict.
+        {
+            let conversation = app.accounts[0].conversations.get_mut(&chat).unwrap();
+            let dropped = conversation.trim_to_window(Some("m00000"), &Default::default());
+            assert!(dropped > 0 && conversation.has_newer);
+        }
+        let resident_end = app.accounts[0].conversations[&chat]
+            .messages
+            .last()
+            .unwrap()
+            .id
+            .clone();
+        let next: usize = resident_end[1..].parse().unwrap();
+        let page = numbered_messages("peer@s.whatsapp.net", next + 1..next + 61);
+        app.apply_backend_event(
+            crate::backend::Event::NewerMessages {
+                chat: chat.clone(),
+                messages: page,
+                complete: false,
+            },
+            true,
+        );
+        let conversation = &app.accounts[0].conversations[&chat];
+        let ids: Vec<&str> = conversation
+            .messages
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect();
+        let mut deduped = ids.clone();
+        deduped.sort();
+        deduped.dedup();
+        assert_eq!(ids.len(), deduped.len(), "no duplicates at the boundary");
+        assert!(conversation.messages.windows(2).all(|pair| {
+            (pair[0].timestamp, pair[0].history_order) <= (pair[1].timestamp, pair[1].history_order)
+        }));
+        // FetchNewer debounces while a page is in flight.
+        app.apply(
+            crate::model::Action::FetchNewer(chat.clone()),
+            &egui::Context::default(),
+        );
+        assert!(app.accounts[0].conversations[&chat].loading_newer);
+        app.apply(
+            crate::model::Action::FetchNewer(chat.clone()),
+            &egui::Context::default(),
+        );
+        assert!(app.accounts[0].conversations[&chat].loading_newer);
     }
 
     /// Retention probe (perf audit F2), tightened by the fix: before

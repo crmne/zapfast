@@ -313,6 +313,13 @@ pub enum Command {
         chat: ChatId,
         before: Option<PageKey>,
     },
+    /// Loads archived chat messages after an optional boundary (the
+    /// mirror of `LoadChat`), for refilling a resident window whose
+    /// newest pages were evicted while browsing older history.
+    LoadNewer {
+        chat: ChatId,
+        after: Option<PageKey>,
+    },
     /// Asks for one chat's active pins, for the line under its header.
     LoadPins(ChatId),
     /// Requests messages before the archive's earliest message. `explicit`
@@ -1468,6 +1475,13 @@ pub enum Event {
         chat: ChatId,
         messages: Vec<Message>,
         older: bool,
+        complete: bool,
+    },
+    /// Chat messages after a boundary, ascending. `complete` means the
+    /// archive has no newer rows beyond this page.
+    NewerMessages {
+        chat: ChatId,
+        messages: Vec<Message>,
         complete: bool,
     },
     /// History toward a message (`Command::LoadUntil`) that could not be

@@ -4660,10 +4660,43 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         key_scroll = None;
         if scroll.kind == Scroll::Bottom {
             // Keep later messages pinned, as Ctrl+End already does.
+            // Across evicted newer pages that means reloading the
+            // newest window, not paging newer one page at a time.
+            if conversation.has_newer {
+                actions.push(Action::ReloadNewest(chat.id.clone()));
+            }
             app.scroll_to_bottom = true;
         }
     }
     conversation.key_scroll = key_scroll;
+    // Bound the resident window around what is on screen (the
+    // cursor message); pages beyond it re-page from the archive.
+    {
+        let mut protected: HashSet<String> = HashSet::new();
+        if let Some(ids) = &selection {
+            protected.extend(ids.iter().cloned());
+        }
+        if let Some(anchor) = app.scroll_anchor.as_deref() {
+            protected.insert(anchor.to_owned());
+        }
+        if let Some(jump) = &app.jump_highlight
+            && jump.chat == chat.id
+        {
+            protected.insert(jump.message.clone());
+        }
+        if !app.retain_all_conversations {
+            conversation.trim_to_window(cursor_id.as_deref(), &protected);
+        }
+    }
+    // Stuck to the bottom of a window with evicted newer pages:
+    // keep refilling toward the newest message.
+    if conversation.has_newer
+        && at_bottom
+        && !conversation.loading_newer
+        && !conversation.messages.is_empty()
+    {
+        actions.push(Action::FetchNewer(chat.id.clone()));
+    }
     app.conversations
         .insert(chat.id.clone(), std::mem::take(&mut conversation));
     app.account_mut().touch_conversation(&chat.id);

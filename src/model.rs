@@ -3142,6 +3142,13 @@ pub enum Action {
     },
     /// Requests messages older than the local archive, for the reader.
     FetchOlder(ChatId),
+    /// Loads the next page of newer messages for a conversation whose
+    /// newest pages were evicted from the resident window.
+    FetchNewer(ChatId),
+    /// Drops the resident window and reloads the newest page (jump to
+    /// latest across evicted newer pages, or a target outside the
+    /// window on the newer side).
+    ReloadNewest(ChatId),
     ReloadHistory {
         chat: ChatId,
         message: String,

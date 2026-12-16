@@ -1812,6 +1812,8 @@ impl wa_events::EventHandler for UiEvents {
 enum WithheldPage {
     /// `Command::LoadChat`.
     Page(ChatId, Option<super::PageKey>),
+    /// `Command::LoadNewer`.
+    NewerPage(ChatId, Option<super::PageKey>),
     /// `Command::LoadUntil`.
     Until(ChatId, String, super::PageKey),
     /// `Command::ListChatShared`, with its request.
@@ -4108,6 +4110,7 @@ impl Worker {
         for page in std::mem::take(&mut self.withheld_pages) {
             match page {
                 WithheldPage::Page(chat, before) => self.send_page(&chat, before),
+                WithheldPage::NewerPage(chat, after) => self.send_newer_page(&chat, after),
                 WithheldPage::Until(chat, id, before) => self.load_until(chat, id, before),
                 WithheldPage::Media(chat, request) => self.load_chat_media(chat, request),
             }
@@ -8362,6 +8365,7 @@ impl Worker {
                 }
             }
             Command::LoadChat { chat, before } => self.load_chat(chat, before),
+            Command::LoadNewer { chat, after } => self.send_newer_page(&chat, after),
             Command::SetChatExportAllowed(allowed) => {
                 self.chat_export.allowed = allowed;
                 if !allowed {
@@ -12422,6 +12426,40 @@ impl Worker {
                     chat: chat.clone(),
                     messages,
                     older: before.is_some(),
+                    complete,
+                });
+            }
+            Err(error) => self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "Could not read the chat: {error}")
+                    .replace("{error}", &error.to_string()),
+            )),
+        }
+    }
+
+    /// Sends the page of a chat after `after`, for refilling a
+    /// resident window whose newest pages were evicted. Mirrors
+    /// `send_page` in the other direction, including the privacy
+    /// withhold while private content is withheld.
+    fn send_newer_page(&mut self, chat: &ChatId, after: Option<super::PageKey>) {
+        if self.withhold(WithheldPage::NewerPage(chat.clone(), after.clone())) {
+            return;
+        }
+        match self.archive.messages_after(
+            chat,
+            after.as_ref().map(|(time, id)| (*time, id.as_str())),
+            PAGE + 1,
+        ) {
+            Ok(mut messages) => {
+                let complete = messages.len() <= PAGE;
+                if !complete {
+                    messages.pop();
+                }
+                for message in &mut messages {
+                    self.polish(message);
+                }
+                self.emit(Event::NewerMessages {
+                    chat: chat.clone(),
+                    messages,
                     complete,
                 });
             }
