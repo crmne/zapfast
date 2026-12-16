@@ -522,7 +522,7 @@ fn perf_startup() {
                 ..Default::default()
             },
             |ui| {
-                ui.label("Hello");
+                crate::bidi::label(ui, "Hello");
             },
         );
         let fonts_first_pass = t.elapsed();

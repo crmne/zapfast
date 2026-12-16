@@ -7,6 +7,7 @@
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, Sense, pos2, vec2};
 
 use crate::app::App;
+use crate::bidi::{ResponseExt as _, TextEditExt as _};
 use crate::model::Action;
 use crate::new_group::{Draft, Stage};
 use crate::theme::{self, Icon};
@@ -115,7 +116,7 @@ fn choosing(app: &mut App, ui: &mut egui::Ui) {
             let pick = crate::i18n::gettext(app.locale, "Choose at least one person");
             let clicked = ui
                 .add_enabled_ui(ready, |ui| {
-                    theme::pill_button(ui, &palette, &next, true).on_disabled_hover_text(pick)
+                    theme::pill_button(ui, &palette, &next, true).bidi_disabled_hover_text(pick)
                 })
                 .inner
                 .clicked();
@@ -248,7 +249,7 @@ fn chips(app: &mut App, ui: &mut egui::Ui, members: &[String]) {
             }
             if response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(&label)
+                .bidi_hover_text(&label)
                 .clicked()
             {
                 app.actions.push(Action::ToggleNewGroupMember(id.clone()));
@@ -339,7 +340,7 @@ fn naming(app: &mut App, ui: &mut egui::Ui) {
             let clicked = ui
                 .add_enabled_ui(ready, |ui| {
                     theme::pill_button(ui, &palette, &create, true)
-                        .on_disabled_hover_text(needs_name)
+                        .bidi_disabled_hover_text(needs_name)
                 })
                 .inner
                 .clicked();
@@ -435,23 +436,27 @@ fn naming_details(app: &mut App, ui: &mut egui::Ui, draft: &Draft) -> bool {
                     1,
                 );
                 let width = (ui.available_width() - counter.size().x - 8.0).max(40.0);
-                let response = ui.add_enabled(
-                    !draft.creating,
-                    egui::TextEdit::singleline(&mut name)
-                        .id(name_field_id())
-                        .hint_text(
-                            egui::RichText::new(hint.as_ref())
-                                .color(palette.dim)
-                                .font(theme::regular(16.0)),
-                        )
-                        .font(theme::regular(16.0))
-                        .text_color(palette.text)
-                        .frame(Frame::NONE)
-                        .char_limit(crate::model::GROUP_NAME_LIMIT)
-                        .desired_width(width)
-                        .align(egui::Align2([align, egui::Align::TOP]))
-                        .layouter(&mut layouter),
-                );
+                let response = ui
+                    .add_enabled(
+                        !draft.creating,
+                        egui::TextEdit::singleline(&mut name)
+                            .id(name_field_id())
+                            .bidi_hint_text(
+                                ui,
+                                egui::RichText::new(hint.as_ref())
+                                    .color(palette.dim)
+                                    .font(theme::regular(16.0)),
+                                theme::regular(16.0),
+                            )
+                            .font(theme::regular(16.0))
+                            .text_color(palette.text)
+                            .frame(Frame::NONE)
+                            .char_limit(crate::model::GROUP_NAME_LIMIT)
+                            .desired_width(width)
+                            .align(egui::Align2([align, egui::Align::TOP]))
+                            .layouter(&mut layouter),
+                    )
+                    .bidi_hint(&hint);
                 let (spot, _) = ui.allocate_exact_size(counter.size(), Sense::hover());
                 counter.paint(ui, spot.min, palette.dim);
                 response

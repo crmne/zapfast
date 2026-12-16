@@ -8482,6 +8482,248 @@ mod tests {
         id
     }
 
+    /// The notice under a group where only admins send is one sentence in
+    /// every language, so a right-to-left translation's words stay in their
+    /// order around the highlighted word.
+    #[test]
+    fn the_read_only_group_notice_reads_as_one_sentence() {
+        use crate::i18n::{Locale, gettext};
+
+        fn matching_text<'a>(
+            shape: &'a egui::Shape,
+            expected: &str,
+        ) -> Option<&'a egui::epaint::TextShape> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == expected => Some(text),
+                egui::Shape::Vec(shapes) => shapes
+                    .iter()
+                    .find_map(|shape| matching_text(shape, expected)),
+                _ => None,
+            }
+        }
+
+        let chat = SAMPLES
+            .iter()
+            .find(|sample| sample.name == "Section 8 Berlin")
+            .expect("read-only group sample")
+            .id;
+        for locale in Locale::ALL {
+            let mut app = app();
+            app.locale = locale;
+            app.actions
+                .push(crate::model::Action::OpenChat(chat.to_owned()));
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            assert!(!app.chat(chat).unwrap().can_send());
+            let expected = gettext(locale, "Only {admins} can send messages")
+                .replace("{admins}", &gettext(locale, "admins"));
+
+            for width in [1180.0, 320.0] {
+                let size = egui::vec2(width, 780.0);
+                render_sized(&mut app, &ctx, size);
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let ctx = ui.ctx().clone();
+                        app.background_frame(&ctx);
+                        app.frame_ui(ui);
+                    },
+                );
+                output.textures_delta.clear();
+                let (text, clip) = output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| {
+                        matching_text(&clipped.shape, &expected)
+                            .map(|text| (text, clipped.clip_rect))
+                    })
+                    .unwrap_or_else(|| {
+                        panic!("{locale:?} at {width} points: no single galley for {expected:?}")
+                    });
+                let bounds = text.galley.rect.translate(text.pos.to_vec2());
+                assert!(
+                    clip.expand(1.0).contains_rect(bounds),
+                    "{locale:?} at {width} points: notice {bounds:?} clipped by {clip:?}"
+                );
+                let atlas = ctx.fonts(|fonts| fonts.image());
+                crate::bidi::assert_rows_follow_uba(&text.galley, &atlas);
+            }
+        }
+    }
+
+    /// The credit line is one sentence in every language, so a right-to-left
+    /// translation's words stay in their order around the name, and only the
+    /// name opens the author's page.
+    #[test]
+    fn the_credit_reads_as_one_sentence_and_only_the_name_is_a_link() {
+        use crate::i18n::{Locale, gettext};
+        use crate::ui::widgets::{AUTHOR, AUTHOR_URL};
+
+        fn matching_text(shape: &egui::Shape, expected: &str) -> Option<egui::epaint::TextShape> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == expected => Some(text.clone()),
+                egui::Shape::Vec(shapes) => shapes
+                    .iter()
+                    .find_map(|shape| matching_text(shape, expected)),
+                _ => None,
+            }
+        }
+
+        for locale in Locale::ALL {
+            let expected = format!(
+                "\u{2665}  {}",
+                gettext(locale, "Built with love by {name}").replace("{name}", AUTHOR)
+            );
+            let name = expected.find(AUTHOR).expect("the name is in the sentence");
+            let name = name..name + AUTHOR.len();
+            for width in [1180.0, 420.0] {
+                let mut app = app();
+                app.locale = locale;
+                let ctx = egui::Context::default();
+                app.attach(&ctx);
+                app.dialog = Some(crate::model::Dialog::About);
+                let size = egui::vec2(width, 780.0);
+                render_sized(&mut app, &ctx, size);
+                let mut run = |events: Vec<egui::Event>| {
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            let ctx = ui.ctx().clone();
+                            app.background_frame(&ctx);
+                            app.frame_ui(ui);
+                        },
+                    );
+                    output.textures_delta.clear();
+                    output
+                };
+                let output = run(Vec::new());
+                let (text, clip) = output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| {
+                        matching_text(&clipped.shape, &expected)
+                            .map(|text| (text, clipped.clip_rect))
+                    })
+                    .unwrap_or_else(|| {
+                        panic!("{locale:?} at {width} points: no single galley for {expected:?}")
+                    });
+                let bounds = text.galley.rect.translate(text.pos.to_vec2());
+                assert!(
+                    clip.expand(1.0).contains_rect(bounds),
+                    "{locale:?} at {width} points: credit {bounds:?} clipped by {clip:?}"
+                );
+                let atlas = ctx.fonts(|fonts| fonts.image());
+                crate::bidi::assert_rows_follow_uba(&text.galley, &atlas);
+
+                // A point on a glyph of the name, and one on a word of the sentence.
+                let glyph_at = |on_name: bool| {
+                    text.galley
+                        .rows
+                        .iter()
+                        .find_map(|placed| {
+                            placed
+                                .row
+                                .glyphs
+                                .iter()
+                                .find(|glyph| {
+                                    let cluster = glyph.cluster as usize;
+                                    name.contains(&cluster) == on_name
+                                        && cluster > "\u{2665}  ".len()
+                                        && glyph.advance_width > 2.0
+                                        && !expected[cluster..].starts_with(' ')
+                                })
+                                .map(|glyph| {
+                                    glyph.logical_rect().center()
+                                        + placed.pos.to_vec2()
+                                        + text.pos.to_vec2()
+                                })
+                        })
+                        .expect("a glyph")
+                };
+                let mut opened = |pos: egui::Pos2| {
+                    run(vec![egui::Event::PointerMoved(pos)]);
+                    run(Vec::new());
+                    let mut urls = Vec::new();
+                    for pressed in [true, false] {
+                        let output = run(vec![egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        }]);
+                        urls.extend(output.platform_output.commands.into_iter().filter_map(
+                            |command| match command {
+                                egui::OutputCommand::OpenUrl(open) => Some(open.url),
+                                _ => None,
+                            },
+                        ));
+                    }
+                    urls.extend(
+                        run(Vec::new())
+                            .platform_output
+                            .commands
+                            .into_iter()
+                            .filter_map(|command| match command {
+                                egui::OutputCommand::OpenUrl(open) => Some(open.url),
+                                _ => None,
+                            }),
+                    );
+                    urls
+                };
+                assert_eq!(
+                    opened(glyph_at(false)),
+                    Vec::<String>::new(),
+                    "{locale:?} at {width} points: the words around the name are not a link"
+                );
+                // The link check hands the page on with its path spelled out.
+                let page = format!("{AUTHOR_URL}/");
+                assert_eq!(
+                    opened(glyph_at(true)),
+                    vec![page.clone()],
+                    "{locale:?} at {width} points: the name opens the author's page"
+                );
+                // Tab reaches the line, as it reached the name when that was a
+                // widget of its own, and Enter on it opens the page.
+                ctx.enable_accesskit();
+                let reached = (0..60).any(|_| {
+                    let tree = run(vec![key(egui::Key::Tab, egui::Modifiers::NONE)])
+                        .platform_output
+                        .accesskit_update
+                        .expect("an accessibility tree");
+                    node(&tree, tree.focus)
+                        .and_then(|node| node.label().or_else(|| node.value()).map(str::to_owned))
+                        == Some(expected.clone())
+                });
+                assert!(
+                    reached,
+                    "{locale:?} at {width} points: Tab reaches the credit"
+                );
+                let urls: Vec<String> = run(vec![key(egui::Key::Enter, egui::Modifiers::NONE)])
+                    .platform_output
+                    .commands
+                    .into_iter()
+                    .chain(run(Vec::new()).platform_output.commands)
+                    .filter_map(|command| match command {
+                        egui::OutputCommand::OpenUrl(open) => Some(open.url),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    urls,
+                    vec![page],
+                    "{locale:?} at {width} points: Enter on the focused credit opens the page"
+                );
+            }
+        }
+    }
+
     /// A long read-only chat opened from the keyboard for the first time
     /// shows its newest messages in the first frame it is drawn, never its
     /// oldest (#357), and its message list has the focus.

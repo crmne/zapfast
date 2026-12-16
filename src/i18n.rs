@@ -46,11 +46,13 @@ pub enum Locale {
     Dutch,
     #[serde(rename = "pl")]
     Polish,
+    #[serde(rename = "ar")]
+    Arabic,
 }
 
 impl Locale {
     /// Every locale shown in the language picker, in a stable order.
-    pub const ALL: [Locale; 16] = [
+    pub const ALL: [Locale; 17] = [
         Self::English,
         Self::PortugueseBrazil,
         Self::PortuguesePortugal,
@@ -67,6 +69,7 @@ impl Locale {
         Self::Sundanese,
         Self::Dutch,
         Self::Polish,
+        Self::Arabic,
     ];
 
     /// The language's own name, for the picker.
@@ -88,6 +91,7 @@ impl Locale {
             Self::Sundanese => "Basa Sunda",
             Self::Dutch => "Nederlands",
             Self::Polish => "Polski",
+            Self::Arabic => "العربية",
         }
     }
 
@@ -123,6 +127,7 @@ impl Locale {
             "su" => Self::Sundanese,
             "nl" => Self::Dutch,
             "pl" => Self::Polish,
+            "ar" => Self::Arabic,
             "zh" => match (tag.script.as_deref(), tag.region.as_deref()) {
                 // An explicit script decides on its own: a tag that asks for
                 // Simplified and names a region where Traditional is the
@@ -160,6 +165,7 @@ impl fastframe_i18n::Locale for Locale {
             Self::Sundanese => Some(&su::Translator),
             Self::Dutch => Some(&nl::Translator),
             Self::Polish => Some(&pl::Translator),
+            Self::Arabic => Some(&ar::Translator),
             Self::English => None,
         }
     }
@@ -277,6 +283,53 @@ mod tests {
         ] {
             assert_eq!(
                 ngettext(Locale::Polish, "{} chat", "{} chats", count),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn arabic_is_detected_and_preserved_as_a_language_choice() {
+        for identifier in ["ar", "ar-SA", "ar-EG", "ar_SA.UTF-8", "ar_AE.UTF-8"] {
+            assert_eq!(Locale::from_system(identifier), Some(Locale::Arabic));
+        }
+        assert!(Locale::ALL.contains(&Locale::Arabic));
+        assert_eq!(Locale::Arabic.label(), "العربية");
+        assert_eq!(serde_json::to_string(&Locale::Arabic).unwrap(), "\"ar\"");
+        assert_eq!(
+            serde_json::from_str::<Locale>("\"ar\"").unwrap(),
+            Locale::Arabic
+        );
+        assert_eq!(resolve(Some(Locale::Arabic)), Locale::Arabic);
+    }
+
+    /// Arabic has six plural forms: zero, one, two, a few (3 to 10 in the
+    /// last two digits), many (11 to 99 in the last two digits), and the
+    /// rest, such as 100 to 102.
+    #[test]
+    fn arabic_catalog_translates_plain_contextual_and_plural_messages() {
+        assert_eq!(gettext(Locale::Arabic, "Search"), "بحث");
+        assert_eq!(gettext(Locale::Arabic, "Settings"), "الإعدادات");
+        assert_eq!(gettext(Locale::Arabic, "About"), "حول");
+        assert_eq!(pgettext(Locale::Arabic, "profile", "About"), "النبذة");
+        assert_eq!(pgettext(Locale::Arabic, "mention", "all"), "الجميع");
+        let missing = "A string nobody has translated";
+        assert_eq!(gettext(Locale::Arabic, missing), missing);
+        for (count, expected) in [
+            (0, "لا أعضاء"),
+            (1, "عضو واحد"),
+            (2, "عضوان"),
+            (3, "{} أعضاء"),
+            (10, "{} أعضاء"),
+            (11, "{} عضوًا"),
+            (99, "{} عضوًا"),
+            (100, "{} عضو"),
+            (102, "{} عضو"),
+            (103, "{} أعضاء"),
+            (111, "{} عضوًا"),
+        ] {
+            assert_eq!(
+                ngettext(Locale::Arabic, "{} member", "{} members", count),
                 expected
             );
         }
