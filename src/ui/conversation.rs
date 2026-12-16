@@ -4671,6 +4671,9 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     conversation.key_scroll = key_scroll;
     // Bound the resident window around what is on screen (the
     // cursor message); pages beyond it re-page from the archive.
+    // The protected set is only built when over the cap.
+    if !app.retain_all_conversations
+        && conversation.messages.len() > crate::app::MAX_RESIDENT_MESSAGES
     {
         let mut protected: HashSet<String> = HashSet::new();
         if let Some(ids) = &selection {
@@ -4684,9 +4687,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         {
             protected.insert(jump.message.clone());
         }
-        if !app.retain_all_conversations {
-            conversation.trim_to_window(cursor_id.as_deref(), &protected);
-        }
+        conversation.trim_to_window(cursor_id.as_deref(), &protected);
     }
     // Stuck to the bottom of a window with evicted newer pages:
     // keep refilling toward the newest message.
