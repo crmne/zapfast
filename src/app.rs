@@ -42,6 +42,15 @@ pub const PAGE: usize = 60;
 /// 600/1200/2400 in the Phase 12 stress tests; 1200 keeps several
 /// screens of context in both directions at ~1-2 MB payload.
 pub(crate) const MAX_RESIDENT_MESSAGES: usize = 1200;
+/// Resident payload budget per conversation, on top of the count cap:
+/// message bodies vary from a word to megabytes, so a count alone
+/// does not bound memory. Estimated from id/sender + text body +
+/// thumbnail bytes (see `Conversation::estimated_bytes`); 1200
+/// typical messages sit far below it, thumbnail-heavy ones trim
+/// earlier. Measured per-message overhead beyond payload (struct,
+/// Vec growth) is ~0.7 KB at 200-byte bodies (Phase 12 §1), so this
+/// bounds the dominant term.
+pub(crate) const MAX_RESIDENT_BYTES: usize = 16 * 1024 * 1024;
 /// Minimum delay between phone history requests.
 const PHONE_COOLDOWN: Duration = Duration::from_secs(6);
 /// WhatsApp message-edit window.
@@ -209,6 +218,12 @@ pub struct Conversation {
     pub has_newer: bool,
     /// Whether a newer page (`Command::LoadNewer`) is in flight.
     pub loading_newer: bool,
+    /// Archive cursor where the resident window's missing newer
+    /// pages begin: the last contiguous resident message when newer
+    /// pages were evicted. Live arrivals beyond the gap must not
+    /// advance this — paging newer from the resident tail would
+    /// skip the gap forever.
+    pub gap_after: Option<crate::backend::PageKey>,
     /// Whether the initial page was requested.
     pub requested: bool,
     /// Whether a phone history request is active.
@@ -355,17 +370,65 @@ impl Conversation {
     /// false, re-paged by the existing older direction); dropping
     /// the back sets `has_newer` (re-paged by `LoadNewer`). The
     /// archive keeps every row either way.
+    /// Estimated retained payload bytes: ids/senders, text bodies,
+    /// quoted summaries and inline thumbnails. Struct/Vec overhead
+    /// (~0.7 KB/message at small bodies) is on top of this.
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        self.messages
+            .iter()
+            .map(|message| {
+                let body = match &message.content {
+                    crate::model::Content::Text { text, .. } => text.len(),
+                    _ => 0,
+                };
+                message.id.len()
+                    + message.chat.len()
+                    + message.sender.len()
+                    + message.sender_name.as_deref().map_or(0, str::len)
+                    + message.thumbnail.as_ref().map_or(0, Vec::len)
+                    + message
+                        .quoted
+                        .as_ref()
+                        .map_or(0, |quoted| quoted.summary.len())
+                    + body
+            })
+            .sum()
+    }
+
+    /// Whether the resident window is over either budget (count or
+    /// estimated bytes). The conversation view checks this per frame;
+    /// at typical sizes it is two length reads and one O(n) sum of
+    /// string lengths, still far cheaper than a frame.
+    pub(crate) fn over_resident_limits(&self) -> bool {
+        self.messages.len() > MAX_RESIDENT_MESSAGES || self.estimated_bytes() > MAX_RESIDENT_BYTES
+    }
+
     pub(crate) fn trim_to_window(
         &mut self,
         anchor: Option<&str>,
         protected: &std::collections::HashSet<String>,
     ) -> usize {
-        if self.messages.len() <= MAX_RESIDENT_MESSAGES {
+        self.trim_to_window_limits(MAX_RESIDENT_MESSAGES, MAX_RESIDENT_BYTES, anchor, protected)
+    }
+
+    /// [`Self::trim_to_window`] with explicit budgets, for the
+    /// 600/1200/2400 comparison measurements.
+    pub(crate) fn trim_to_window_limits(
+        &mut self,
+        max_count: usize,
+        max_bytes: usize,
+        anchor: Option<&str>,
+        protected: &std::collections::HashSet<String>,
+    ) -> usize {
+        let over = |conversation: &Conversation| -> bool {
+            conversation.messages.len() > max_count || conversation.estimated_bytes() > max_bytes
+        };
+        if !over(self) {
             return 0;
         }
         let mut dropped = 0;
         loop {
-            if self.messages.len() <= MAX_RESIDENT_MESSAGES {
+            if !over(self) {
                 break;
             }
             let len = self.messages.len();
@@ -383,7 +446,12 @@ impl Conversation {
             };
             let mut progressed = false;
             for front in sides {
-                let count = PAGE.min(len - MAX_RESIDENT_MESSAGES);
+                let excess = len.saturating_sub(max_count);
+                let count = if excess > 0 {
+                    PAGE.min(excess)
+                } else {
+                    PAGE.min(len)
+                };
                 let range = if front { 0..count } else { len - count..len };
                 // The anchor's own page never drops either: falling
                 // back to the other side must not move the viewport.
@@ -407,6 +475,10 @@ impl Conversation {
                 } else {
                     self.messages.drain(len - count..);
                     self.has_newer = true;
+                    self.gap_after = self
+                        .messages
+                        .last()
+                        .map(|last| (last.timestamp, last.id.clone()));
                 }
                 for id in &ids {
                     self.rows.remove(id);
@@ -4877,6 +4949,18 @@ impl App {
                 let retain_all = self.retain_all_conversations;
                 let (was_empty, messages_empty, bare) = {
                     let conversation = self.conversations.entry(chat.clone()).or_default();
+                    // If newer pages were evicted, remember the last
+                    // contiguous resident key before this merge: a
+                    // live arrival beyond the gap must not become
+                    // the pagination cursor.
+                    let gap_key = if conversation.has_newer && conversation.gap_after.is_none() {
+                        conversation
+                            .messages
+                            .last()
+                            .map(|last| (last.timestamp, last.id.clone()))
+                    } else {
+                        None
+                    };
                     let was_empty = conversation.messages.is_empty();
                     let messages_empty = messages.is_empty();
                     if older && !messages.is_empty() {
@@ -4890,6 +4974,12 @@ impl App {
                         conversation.complete = complete;
                         // A fresh newest page: nothing newer is missing.
                         conversation.has_newer = false;
+                        conversation.gap_after = None;
+                    }
+                    if conversation.gap_after.is_none()
+                        && let Some(key) = gap_key
+                    {
+                        conversation.gap_after = Some(key);
                     }
                     if !is_open && !retain_all {
                         // Not on screen: bound this chat now (newest end
@@ -4952,8 +5042,14 @@ impl App {
                 {
                     let conversation = self.conversations.entry(chat.clone()).or_default();
                     conversation.loading_newer = false;
+                    let page_last = messages
+                        .last()
+                        .map(|message| (message.timestamp, message.id.clone()));
                     conversation.merge(messages, false);
                     conversation.has_newer = !complete;
+                    // Advance the gap cursor only to this page's end,
+                    // never to a live arrival beyond it.
+                    conversation.gap_after = if complete { None } else { page_last };
                     if !is_open && !retain_all {
                         conversation.trim_to_window(None, &std::collections::HashSet::new());
                     }
@@ -7177,7 +7273,13 @@ impl App {
         let Some(last) = conversation.messages.last() else {
             return;
         };
-        let after = (last.timestamp, last.id.clone());
+        // Page from the gap boundary, not the resident tail: a live
+        // message may already sit beyond the gap, and paging from
+        // it would skip the evicted pages between.
+        let after = conversation
+            .gap_after
+            .clone()
+            .unwrap_or_else(|| (last.timestamp, last.id.clone()));
         conversation.loading_newer = true;
         account.backend.send(Command::LoadNewer {
             chat: chat.to_owned(),
@@ -7211,6 +7313,7 @@ impl App {
             conversation.rows.clear();
             conversation.has_newer = false;
             conversation.loading_newer = false;
+            conversation.gap_after = None;
             conversation.loading_older = false;
             conversation.complete = false;
             conversation.requested = false;
@@ -23698,9 +23801,20 @@ mod tests {
             merge_time.set(merge_time.get() + merging.elapsed());
             if std::env::var_os("STRESS_TRIM").is_some() {
                 // Simulate browsing at the newest end: drop older pages.
+                // STRESS_MAX overrides the count cap for the
+                // 600/1200/2400 comparison (bytes unbounded there).
+                let max_count: usize = std::env::var("STRESS_MAX")
+                    .ok()
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or(MAX_RESIDENT_MESSAGES);
                 let conversation = app.accounts[0].conversations.get_mut(&cid).unwrap();
                 let anchor = conversation.messages.last().map(|m| m.id.clone());
-                conversation.trim_to_window(anchor.as_deref(), &std::collections::HashSet::new());
+                conversation.trim_to_window_limits(
+                    max_count,
+                    usize::MAX,
+                    anchor.as_deref(),
+                    &std::collections::HashSet::new(),
+                );
             }
             first = false;
             end = start;
@@ -23720,7 +23834,11 @@ mod tests {
         if std::env::var_os("STRESS_TRIM").is_none() {
             assert_eq!(conversation.messages.len(), total);
         } else {
-            assert!(conversation.messages.len() <= MAX_RESIDENT_MESSAGES + PAGE);
+            let cap: usize = std::env::var("STRESS_MAX")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(MAX_RESIDENT_MESSAGES);
+            assert!(conversation.messages.len() <= cap + PAGE);
             assert_eq!(
                 conversation.messages.last().unwrap().timestamp,
                 1_700_000_000 + (total - 1) as i64
@@ -23807,6 +23925,75 @@ mod tests {
             "first page holds the selection: front blocked, back is the anchor end"
         );
         assert_eq!(conversation.messages.len(), 1500);
+    }
+
+    /// Overshoot is bounded by the anchor, not by the cap: while the
+    /// reader stays mid-conversation nothing drops (the viewport is
+    /// never moved), and arrivals keep growing the resident set
+    /// until the anchor reaches an end again. Recovery is one trim
+    /// at the end. Also: the byte budget binds large bodies and
+    /// thumbnails that the count cap alone would pass.
+    #[test]
+    fn overshoot_while_mid_conversation_recovers_at_the_ends_and_bytes_bound_bodies() {
+        // The production constructor never sets the demo exemption:
+        // tray/headless production operation keeps both bounds.
+        assert!(!production_app().retain_all_conversations);
+        let chat = "peer@s.whatsapp.net";
+        let mut conversation = Conversation::default();
+        conversation
+            .messages
+            .extend(numbered_messages(chat, 0..1500));
+        // Mid anchor: no trim, however far over the count cap.
+        assert_eq!(
+            conversation.trim_to_window(Some("m00750"), &Default::default()),
+            0
+        );
+        assert_eq!(conversation.messages.len(), 1500);
+        // Live arrivals while mid-conversation grow it further.
+        conversation.merge(numbered_messages(chat, 1500..2000), false);
+        assert_eq!(conversation.messages.len(), 2000);
+        assert_eq!(
+            conversation.trim_to_window(Some("m00750"), &Default::default()),
+            0
+        );
+        // Anchor reaches the newest page: recovery drops the front.
+        let dropped = conversation.trim_to_window(Some("m01999"), &Default::default());
+        assert!(dropped > 0);
+        assert!(conversation.messages.len() <= MAX_RESIDENT_MESSAGES);
+        assert_eq!(conversation.messages.last().unwrap().id, "m01999");
+
+        // Byte budget: 1200 messages of 20 KB text are at the count
+        // cap but over the byte budget; trim at the newest anchor
+        // drops oldest pages until estimated bytes fit.
+        let mut heavy = Conversation::default();
+        let big = "y".repeat(20_000);
+        heavy.messages = (0..1200)
+            .map(|n| {
+                let mut m = message(chat, &format!("m{n:05}"), 1_700_000_000 + n);
+                m.content = Content::text(big.clone());
+                m
+            })
+            .collect();
+        assert!(!heavy.over_resident_limits() || heavy.estimated_bytes() > MAX_RESIDENT_BYTES);
+        assert!(heavy.estimated_bytes() > MAX_RESIDENT_BYTES);
+        let dropped = heavy.trim_to_window(Some("m01199"), &Default::default());
+        assert!(dropped > 0);
+        assert!(heavy.estimated_bytes() <= MAX_RESIDENT_BYTES);
+        assert!(heavy.messages.len() < 1200);
+        assert_eq!(heavy.messages.last().unwrap().id, "m01199");
+
+        // Thumbnails count toward the estimate: 1200 x 5 KB thumbs.
+        let thumbs = Conversation {
+            messages: (0..1200)
+                .map(|n| {
+                    let mut m = message(chat, &format!("m{n:05}"), 1_700_000_000 + n);
+                    m.thumbnail = Some(vec![0u8; 5120]);
+                    m
+                })
+                .collect(),
+            ..Default::default()
+        };
+        assert!(thumbs.estimated_bytes() >= 1200 * 5120);
     }
 
     /// Newer-page arrivals merge after an eviction with no gap or

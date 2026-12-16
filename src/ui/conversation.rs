@@ -4607,10 +4607,20 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     // scrolls, rather than pushing the offset away from the top; PgUp/PgDn
     // steps are relative and still get it. The pass is redone at the new
     // offset, so the shift never shows.
+    // A jump highlight means the reader just asked to land on a
+    // specific message: its scroll-to already placed the viewport,
+    // and adjusting again for a page that landed above would clamp
+    // the offset to the bottom and lose the landing (the page that
+    // brought the target in lands in the same breath).
+    let jump_settling = app
+        .jump_highlight
+        .as_ref()
+        .is_some_and(|jump| jump.chat == chat.id);
     if grew_above.abs() >= 0.5
         && !lay_out_all
         && !scroll_to_bottom
         && !at_bottom
+        && !jump_settling
         && key_scroll.is_none_or(|scroll| scroll.kind != Scroll::Top)
     {
         let max_offset = (output.content_size.y - output.inner_rect.height()).max(0.0);
@@ -4672,8 +4682,22 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     // Bound the resident window around what is on screen (the
     // cursor message); pages beyond it re-page from the archive.
     // The protected set is only built when over the cap.
+    // Not in the frame that just consumed a jump anchor: its
+    // scroll-to was computed against the pre-trim layout, and
+    // dropping pages underneath it would clamp the offset away
+    // from the target. Trimming resumes next frame, anchored on
+    // the cursor the jump set.
+    // Also not while a jump highlight is settling this chat into
+    // view: trimming under it would invalidate the scroll target
+    // egui just applied. The window re-trims once the highlight
+    // expires (a bounded, temporary overshoot).
     if !app.retain_all_conversations
-        && conversation.messages.len() > crate::app::MAX_RESIDENT_MESSAGES
+        && app.scroll_anchor.is_none()
+        && app
+            .jump_highlight
+            .as_ref()
+            .is_none_or(|jump| jump.chat != chat.id)
+        && conversation.over_resident_limits()
     {
         let mut protected: HashSet<String> = HashSet::new();
         if let Some(ids) = &selection {
@@ -4691,8 +4715,12 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     }
     // Stuck to the bottom of a window with evicted newer pages:
     // keep refilling toward the newest message.
+    // Only on a frame the reader actually scrolled: being clamped
+    // to the bottom after a trim is not intent to descend, and
+    // refilling here would oscillate page-in/page-out per frame.
     if conversation.has_newer
         && at_bottom
+        && reader_scrolled
         && !conversation.loading_newer
         && !conversation.messages.is_empty()
     {
@@ -4783,7 +4811,13 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     let explicit = near_top && !fits && !scroll_to_bottom && reader_moved;
     // A reader reaching the top while an automatic request waits claims it.
     let claim = fetching && explicit && !fetching_explicit;
+    // While a jump is settling into view, do not also fetch older
+    // history at the top: that page lands above the anchor row in
+    // the same breath and the keep-place adjustment loses the
+    // landing the scroll-to just applied. Fetching resumes when
+    // the highlight expires, viewport already settled.
     if !held_place
+        && !jump_settling
         && (near_top || fits)
         && ((!complete && !loading) || (complete && (!fetching || claim) && !exhausted))
     {
