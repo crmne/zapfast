@@ -40,7 +40,15 @@ def sample(pid):
         if len(p) >= 2 and p[0] in ("Rss:", "Pss:", "Private_Dirty:"):
             smaps[p[0].rstrip(":")] = int(p[1])
     f = pathlib.Path(f"/proc/{pid}/stat").read_text().split()
-    return {**smaps, "cpu_s": round((int(f[13]) + int(f[14])) / CLK, 3)}
+    mem_available = 0
+    for line in pathlib.Path("/proc/meminfo").read_text().splitlines():
+        if line.startswith("MemAvailable:"):
+            mem_available = int(line.split()[1])
+    return {
+        **smaps,
+        "cpu_s": round((int(f[13]) + int(f[14])) / CLK, 3),
+        "mem_available_kb": mem_available,
+    }
 
 
 def kwin(text, tag):
