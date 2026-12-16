@@ -27381,7 +27381,14 @@ mod tests {
             "5511988887777@s.whatsapp.net".into(),
             "Ada".into(),
         ));
-        for query in ["55119999", "+55 11 99999-9999", "55 11 9999", "55 99", "+"] {
+        for query in [
+            "55119999",
+            "+55 11 99999-9999",
+            "55 11 9999",
+            "55 99",
+            "(55) 11",
+            "+",
+        ] {
             app.search = query.into();
             assert_eq!(app.visible_chats().len(), 1, "{query}");
         }

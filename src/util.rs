@@ -805,7 +805,7 @@ pub fn phone_title_matches(digits: &str, needle: &str) -> bool {
     }
     if !needle
         .chars()
-        .all(|c| c.is_ascii_digit() || c.is_whitespace() || matches!(c, '+' | '-'))
+        .all(|c| c.is_ascii_digit() || c.is_whitespace() || c.is_ascii_punctuation())
     {
         return false;
     }
