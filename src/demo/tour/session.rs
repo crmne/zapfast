@@ -161,6 +161,7 @@ pub fn respond(app: &mut App) {
                 chat,
                 path,
                 quoting,
+                pending_id,
             } => {
                 let mut media = super::super::media(
                     "image/webp",
@@ -179,7 +180,12 @@ pub fn respond(app: &mut App) {
                     },
                 );
                 row.quoted = quoting.and_then(|id| quote(app, &chat, id));
-                append(app, row);
+                if let Some(pending_id) = pending_id {
+                    update_chat_last(app, &row);
+                    app.reconcile_provisional(&pending_id, row);
+                } else {
+                    append(app, row);
+                }
             }
             // A further page: the same pictures again, as new results.
             Command::SearchGifs {
@@ -404,7 +410,7 @@ fn outgoing(app: &App, chat: &str, content: Content) -> Message {
     )
 }
 
-pub(super) fn append(app: &mut App, row: Message) {
+pub(super) fn update_chat_last(app: &mut App, row: &Message) {
     if let Some(chat) = app.chats.iter_mut().find(|chat| chat.id == row.chat) {
         chat.last_activity = row.timestamp;
         chat.last = Some(LastMessage {
@@ -417,6 +423,10 @@ pub(super) fn append(app: &mut App, row: Message) {
             status: row.status,
         });
     }
+}
+
+pub(super) fn append(app: &mut App, row: Message) {
+    update_chat_last(app, &row);
     app.conversations
         .get_mut(&row.chat)
         .expect("sample chat")

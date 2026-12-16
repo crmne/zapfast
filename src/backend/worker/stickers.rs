@@ -1126,6 +1126,7 @@ impl Worker {
                         row: Box::new(row),
                         raw,
                         turn: None,
+                        pending_id: None,
                     });
                 }
                 Err(error) => {

@@ -123,6 +123,7 @@ impl Worker {
 
     /// Restore composed content if the block arrived after the UI queued a send.
     pub(super) fn refuse_blocked(&self, command: Command) {
+        let mut provisional = None;
         let (chat, quoting, unsent) = match command {
             Command::SendText {
                 chat,
@@ -186,13 +187,29 @@ impl Worker {
                 samples,
                 quoting,
             } => (chat, quoting, Unsent::Voice(samples)),
-            Command::SendSticker { chat, quoting, .. }
-            | Command::StickerMade {
+            Command::SendSticker {
+                chat,
+                quoting,
+                pending_id,
+                ..
+            } => {
+                provisional = pending_id.map(|id| (chat.clone(), id));
+                (chat, quoting, Unsent::Sticker)
+            }
+            Command::StickerMade {
                 chat: Some(chat),
                 quoting,
                 ..
             } => (chat, quoting, Unsent::Sticker),
-            Command::SendGif { chat, quoting, .. } => (chat, quoting, Unsent::Gif),
+            Command::SendGif {
+                chat,
+                quoting,
+                pending_id,
+                ..
+            } => {
+                provisional = pending_id.map(|id| (chat.clone(), id));
+                (chat, quoting, Unsent::Gif)
+            }
             Command::VotePoll { chat, message, .. } => {
                 self.emit(Event::PollVoted {
                     chat,
@@ -222,6 +239,13 @@ impl Worker {
                 return;
             }
         };
+        if let Some((chat, pending_id)) = provisional {
+            self.emit(Event::ProvisionalFailed {
+                chat: chat.clone(),
+                pending_id,
+                error: "Unblock this contact to send messages.".into(),
+            });
+        }
         self.refuse(chat, quoting, unsent, Refusal::Blocked);
     }
 }

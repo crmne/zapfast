@@ -2695,6 +2695,35 @@ pub struct Gif {
     pub height: u32,
 }
 
+/// Lifecycle stage of a UI-only provisional outgoing send (not yet in the archive).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProvisionalStage {
+    Preparing,
+    Uploading,
+    Pending,
+    Failed(String),
+}
+
+/// Payload retained in UI memory so a failed provisional sticker or GIF can be
+/// retried safely without duplicating archive sends.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProvisionalPayload {
+    Sticker { path: PathBuf },
+    Gif { gif: Gif },
+}
+
+/// UI-only optimistic outgoing send before backend persistence.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProvisionalSend {
+    pub id: String,
+    pub chat: ChatId,
+    pub payload: ProvisionalPayload,
+    pub quoting: Option<ReplyTarget>,
+    /// Cached poster path when `Gif::animated` is unavailable locally.
+    pub poster: Option<PathBuf>,
+    pub stage: ProvisionalStage,
+}
+
 /// The tab open in the info panel's media view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MediaTab {
@@ -3495,6 +3524,16 @@ pub enum Action {
         extension: String,
     },
     SendGif(Gif),
+    /// Retries a failed provisional sticker or GIF send in place.
+    RetryProvisional {
+        chat: ChatId,
+        pending_id: String,
+    },
+    /// Dismisses a failed provisional sticker or GIF bubble from the view.
+    DismissProvisional {
+        chat: ChatId,
+        pending_id: String,
+    },
     React {
         chat: ChatId,
         message: String,

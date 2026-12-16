@@ -95,6 +95,9 @@ pub struct Account {
     pub download_progress: HashMap<ChatId, HashMap<String, u8>>,
     /// Files going out, oldest first, for the strip above the composer.
     pub uploads: Vec<crate::model::Upload>,
+    /// UI-only optimistic sends (stickers and GIFs) awaiting archive reconciliation.
+    pub(crate) provisional_sends: HashMap<String, crate::model::ProvisionalSend>,
+    pub(crate) next_pending_id: u64,
     pub stickers: Vec<PathBuf>,
     pub stickers_received: Vec<PathBuf>,
     pub stickers_saved: Vec<PathBuf>,
@@ -298,6 +301,8 @@ impl Account {
             played_told: HashSet::new(),
             download_progress: HashMap::new(),
             uploads: Vec::new(),
+            provisional_sends: HashMap::new(),
+            next_pending_id: 0,
             stickers: Vec::new(),
             stickers_received: Vec::new(),
             stickers_saved: Vec::new(),
@@ -383,15 +388,20 @@ impl Account {
             .retain(|id| self.conversations.contains_key(id));
         let mut evicted = 0;
         while self.conversations.len() > MAX_RETAINED_CONVERSATIONS {
+            let has_provisional = |id: &ChatId| {
+                self.provisional_sends
+                    .values()
+                    .any(|pending| &pending.chat == id)
+            };
             let victim = self
                 .conversation_recency
                 .iter()
-                .find(|id| Some(*id) != keep)
+                .find(|id| Some(*id) != keep && !has_provisional(id))
                 .cloned()
                 .or_else(|| {
                     self.conversations
                         .keys()
-                        .find(|id| Some(*id) != keep)
+                        .find(|id| Some(*id) != keep && !has_provisional(id))
                         .cloned()
                 });
             let Some(victim) = victim else { break };
