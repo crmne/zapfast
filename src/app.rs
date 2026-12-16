@@ -24272,6 +24272,176 @@ mod tests {
         assert!(conversation.message("m01500").is_some(), "own send merged");
     }
 
+    /// Combined background workload (Phase 15 §4): a hidden open
+    /// chat browsed at its oldest visible row, an inactive chat,
+    /// live arrivals, an edit, a pending send and duplicate
+    /// deliveries — all answered from a real encrypted archive
+    /// fixture that ground-truths every resident id.
+    #[test]
+    fn combined_background_workload_stays_consistent_with_the_archive() {
+        let mut app = production_app();
+        let (backend, _commands, _events) =
+            crate::backend::Backend::recording_with_events();
+        app.backend = backend;
+        let dir = tempfile::tempdir().unwrap();
+        let archive = crate::archive::Archive::open_encrypted_for_test(
+            &dir.path().join("fixture.db"),
+            &[9u8; 32],
+        )
+        .unwrap();
+        let chat_a: crate::model::ChatId = "peerA@s.whatsapp.net".into();
+        let chat_b: crate::model::ChatId = "peerB@s.whatsapp.net".into();
+        let a_all = numbered_messages("peerA@s.whatsapp.net", 0..2000);
+        for m in &a_all {
+            archive.insert_message(m, None).unwrap();
+        }
+        app.accounts[0].open_chat = Some(chat_a.clone());
+        app.accounts[0].drafts.insert(chat_a.clone(), "keep me".into());
+        {
+            let conversation = app.accounts[0].conversations.entry(chat_a.clone()).or_default();
+            conversation.merge(a_all[800..].to_vec(), false);
+            conversation.viewport_top = Some("m00800".into());
+        }
+        // Pending own send (persisted first, as the worker does).
+        let mut pending = message("peerA@s.whatsapp.net", "m02000", 1_700_002_000);
+        pending.from_me = true;
+        pending.status = crate::model::Delivery::Pending;
+        archive.insert_message(&pending, None).unwrap();
+        app.apply_backend_event(
+            crate::backend::Event::Messages {
+                chat: chat_a.clone(),
+                messages: vec![pending],
+                older: false,
+                complete: false,
+            },
+            true,
+        );
+        // 600 live arrivals into the open (hidden, old-viewport) chat:
+        // persisted to the fixture first, then emitted.
+        let arrivals = numbered_messages("peerA@s.whatsapp.net", 2001..2601);
+        for m in &arrivals {
+            archive.insert_message(m, None).unwrap();
+        }
+        for chunk in arrivals.chunks(60) {
+            app.apply_backend_event(
+                crate::backend::Event::Messages {
+                    chat: chat_a.clone(),
+                    messages: chunk.to_vec(),
+                    older: false,
+                    complete: false,
+                },
+                true,
+            );
+        }
+        {
+            let conversation = &app.accounts[0].conversations[&chat_a];
+            assert!(conversation.messages.len() <= MAX_RESIDENT_MESSAGES + PAGE);
+            assert!(conversation.has_newer, "skipped tail flagged as gap");
+            assert_eq!(
+                conversation.gap_after.as_ref().map(|key| key.1.as_str()),
+                Some("m02000"),
+                "gap cursor stays at the contiguous boundary (the pending send)"
+            );
+            assert!(conversation.message("m02000").is_some(), "pending kept");
+            assert!(conversation.message("m02599").is_none(), "tail not resident");
+        }
+        // Edit a resident message (archive first, then the update event).
+        let mut edited = message("peerA@s.whatsapp.net", "m01000", 1_700_001_000);
+        edited.content = Content::text("edited body");
+        archive.insert_message(&edited, None).unwrap();
+        app.apply_backend_event(
+            crate::backend::Event::MessageUpdated(Box::new(edited)),
+            true,
+        );
+        assert!(matches!(
+            &app.accounts[0].conversations[&chat_a].message("m01000").unwrap().content,
+            Content::Text { text, .. } if text == "edited body"
+        ));
+        // Duplicate delivery of the same page changes nothing.
+        let before: Vec<String> = app.accounts[0].conversations[&chat_a]
+            .messages
+            .iter()
+            .map(|m| m.id.clone())
+            .collect();
+        app.apply_backend_event(
+            crate::backend::Event::Messages {
+                chat: chat_a.clone(),
+                messages: arrivals[..60].to_vec(),
+                older: false,
+                complete: false,
+            },
+            true,
+        );
+        let after: Vec<String> = app.accounts[0].conversations[&chat_a]
+            .messages
+            .iter()
+            .map(|m| m.id.clone())
+            .collect();
+        assert_eq!(before, after, "duplicate delivery is a no-op");
+        // Inactive chat B: arrivals merge and trim from the front.
+        let b_all = numbered_messages("peerB@s.whatsapp.net", 0..5000);
+        for m in &b_all {
+            archive.insert_message(m, None).unwrap();
+        }
+        for chunk in b_all.chunks(60) {
+            app.apply_backend_event(
+                crate::backend::Event::Messages {
+                    chat: chat_b.clone(),
+                    messages: chunk.to_vec(),
+                    older: false,
+                    complete: false,
+                },
+                true,
+            );
+        }
+        let b = &app.accounts[0].conversations[&chat_b];
+        assert!(b.messages.len() <= MAX_RESIDENT_MESSAGES + PAGE);
+        assert_eq!(b.messages.last().unwrap().id, "m04999");
+        // Refill A from the gap: every archive id from the gap on
+        // must arrive contiguously, with the pending send kept.
+        let gap = app.accounts[0].conversations[&chat_a].gap_after.clone().unwrap();
+        let refill = archive
+            .messages_after(
+                "peerA@s.whatsapp.net",
+                Some((gap.0, gap.1.as_str())),
+                5000,
+            )
+            .unwrap();
+        assert_eq!(refill.first().unwrap().id, "m02001");
+        app.apply_backend_event(
+            crate::backend::Event::NewerMessages {
+                chat: chat_a.clone(),
+                messages: refill,
+                complete: true,
+            },
+            true,
+        );
+        let conversation = &app.accounts[0].conversations[&chat_a];
+        assert!(conversation.messages.len() <= MAX_RESIDENT_MESSAGES + PAGE);
+        assert!(conversation.message("m02000").is_some(), "pending survived refill+trim");
+        // Ground truth: every resident id exists in the archive, in order.
+        let truth: Vec<String> = archive
+            .messages("peerA@s.whatsapp.net", None, 100_000)
+            .unwrap()
+            .iter()
+            .map(|m| m.id.clone())
+            .collect();
+        let truth_set: std::collections::HashSet<&str> =
+            truth.iter().map(String::as_str).collect();
+        assert!(conversation
+            .messages
+            .iter()
+            .all(|m| truth_set.contains(m.id.as_str())));
+        assert!(conversation
+            .messages
+            .windows(2)
+            .all(|pair| (pair[0].timestamp, &pair[0].id) <= (pair[1].timestamp, &pair[1].id)));
+        assert_eq!(
+            app.accounts[0].drafts.get(&chat_a).map(String::as_str),
+            Some("keep me")
+        );
+    }
+
     /// Stress (ignored, measurement): 50,000 live arrivals into a
     /// hidden open chat. Resident count and process memory must
     /// stay bounded regardless of arrival volume.

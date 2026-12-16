@@ -4805,6 +4805,45 @@ pub(crate) mod tests {
     /// paging down from a mid-history key and back up returns every
     /// message exactly once, in order, including same-timestamp
     /// neighbours ordered by history_order.
+    /// Fault injection: with the connection refusing writes
+    /// (`query_only`), inserts fail with an error — never a silent
+    /// success. That is the signal `archive_message` relies on to
+    /// log and return before emitting, so the UI (and the
+    /// live-tail skip) only ever sees persisted messages.
+    #[test]
+    fn inserts_into_a_readonly_archive_fail_loudly() {
+        let connection = Connection::open_in_memory().expect("opens");
+        let archive = Archive::prepare(connection).expect("opens");
+        let first = message("1@s.whatsapp.net", "m1", 100, false);
+        archive.insert_message(&first, None).expect("writable insert");
+        archive
+            .connection
+            .execute_batch("PRAGMA query_only = ON;")
+            .expect("readonly on");
+        let second = message("1@s.whatsapp.net", "m2", 200, false);
+        assert!(
+            archive.insert_message(&second, None).is_err(),
+            "read-only archive must refuse the write"
+        );
+        assert!(
+            archive.message("1@s.whatsapp.net", "m2").unwrap().is_none(),
+            "refused write left no row"
+        );
+        archive
+            .connection
+            .execute_batch("PRAGMA query_only = OFF;")
+            .expect("readonly off");
+        archive.insert_message(&second, None).expect("writable again");
+        assert!(archive
+            .message("1@s.whatsapp.net", "m2")
+            .unwrap()
+            .is_some());
+    }
+
+    /// Newer-direction paging tiles with older-direction paging:
+    /// paging down from a mid-history key and back up returns every
+    /// message exactly once, in order, including same-timestamp
+    /// neighbours ordered by history_order.
     #[test]
     fn messages_after_tiles_with_messages_before() {
         let connection = Connection::open_in_memory().expect("opens");
