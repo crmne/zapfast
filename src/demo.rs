@@ -5450,8 +5450,7 @@ mod tests {
         let delay = stepped.indicator.expect("the dots asked for a frame");
         assert!(
             stepped.delay.is_some_and(|asked| {
-                asked.abs_diff(stepped.indicator.unwrap())
-                    <= std::time::Duration::from_millis(1)
+                asked.abs_diff(stepped.indicator.unwrap()) <= std::time::Duration::from_millis(1)
             }),
             "{stepped:?}"
         );
@@ -28033,6 +28032,226 @@ mod long_chat_tests {
         events: Vec<egui::Event>,
     ) -> Vec<egui::epaint::ClippedShape> {
         frame_output(app, ctx, events).shapes
+    }
+
+    /// Archive-backed GUI navigation across eviction boundaries with
+    /// the production retention policy on (`retain_all_conversations`
+    /// off): the long chat is seeded in memory as usual, but backed
+    /// by a real encrypted archive fixture answering the recording
+    /// backend's page commands exactly as the worker would. Jumping
+    /// far up evicts older pages from memory; jumping back to the
+    /// newest message reloads the newest window. Resident count
+    /// stays bounded and drafts survive.
+    #[test]
+    fn jumping_across_eviction_boundaries_stays_bounded_and_lands() {
+        let (mut app, ctx, chat, _clock) = long_chat();
+        let dir = tempfile::tempdir().unwrap();
+        let archive = crate::archive::Archive::open_encrypted_for_test(
+            &dir.path().join("fixture.db"),
+            &[7u8; 32],
+        )
+        .unwrap();
+        for message in app.conversations[&chat].messages.clone() {
+            archive.insert_message(&message, None).unwrap();
+        }
+        app.retain_all_conversations = false;
+        let (backend, mut commands, events) = crate::backend::Backend::recording_with_events();
+        app.backend = backend;
+        let chat_id: crate::model::ChatId = chat.clone();
+        app.account_mut()
+            .drafts
+            .insert(chat_id.clone(), "keep me".into());
+
+        // Answers page commands from the fixture archive the way the
+        // worker does (same queries, same complete-flag paging).
+        fn pump(
+            app: &mut App,
+            commands: &mut tokio::sync::mpsc::UnboundedReceiver<crate::backend::Command>,
+            events: &std::sync::mpsc::Sender<crate::backend::Event>,
+            archive: &crate::archive::Archive,
+        ) {
+            use crate::backend::{Command, Event};
+            while let Ok(command) = commands.try_recv() {
+                match command {
+                    Command::LoadChat { chat, before } => {
+                        let mut messages = archive
+                            .messages(
+                                &chat,
+                                before.as_ref().map(|(time, id)| (*time, id.as_str())),
+                                crate::app::PAGE + 1,
+                            )
+                            .unwrap();
+                        let complete = messages.len() <= crate::app::PAGE;
+                        if !complete {
+                            messages.remove(0);
+                        }
+                        let _ = events.send(Event::Messages {
+                            chat,
+                            messages,
+                            older: before.is_some(),
+                            complete,
+                        });
+                    }
+                    Command::LoadNewer { chat, after } => {
+                        let mut messages = archive
+                            .messages_after(
+                                &chat,
+                                after.as_ref().map(|(time, id)| (*time, id.as_str())),
+                                crate::app::PAGE + 1,
+                            )
+                            .unwrap();
+                        let complete = messages.len() <= crate::app::PAGE;
+                        if !complete {
+                            messages.pop();
+                        }
+                        let _ = events.send(Event::NewerMessages {
+                            chat,
+                            messages,
+                            complete,
+                        });
+                    }
+                    Command::LoadUntil { chat, id, before } => match archive.message(&chat, &id) {
+                        Ok(Some(target)) => {
+                            let messages = archive
+                                .messages_range(
+                                    &chat,
+                                    target.timestamp,
+                                    (before.0, &before.1),
+                                    2000,
+                                )
+                                .unwrap();
+                            let _ = events.send(Event::Messages {
+                                chat,
+                                messages,
+                                older: true,
+                                complete: false,
+                            });
+                        }
+                        _ => {
+                            let _ = events.send(Event::HistoryUnavailable {
+                                chat,
+                                error: "not stored".into(),
+                            });
+                        }
+                    },
+                    _ => {}
+                }
+            }
+            let _ = app;
+        }
+
+        // Initial frames trim the front (cursor at the newest end).
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+            pump(&mut app, &mut commands, &events, &archive);
+        }
+        let resident = app.conversations[&chat].messages.len();
+        assert!(
+            resident <= crate::app::MAX_RESIDENT_MESSAGES,
+            "resident after initial trim: {resident}"
+        );
+
+        // Jump far up: long-40 was evicted from the front; paging
+        // older from the archive must land on it and stay bounded.
+        app.actions.push(Action::OpenMessage {
+            chat: chat.clone(),
+            message: "long-40".into(),
+        });
+        let mut shapes = Vec::new();
+        for _ in 0..40 {
+            shapes = frame(&mut app, &ctx, Vec::new());
+            pump(&mut app, &mut commands, &events, &archive);
+            if painted_rows(&shapes).contains_key(&40) {
+                break;
+            }
+        }
+        assert!(
+            painted_rows(&shapes).contains_key(&40),
+            "jump far up landed on long-40"
+        );
+        {
+            // Trim resumes once the jump highlight expires; give it
+            // frames to do so before asserting the bound.
+            for _ in 0..300 {
+                if app.conversations[&chat].messages.len()
+                    <= crate::app::MAX_RESIDENT_MESSAGES + crate::app::PAGE
+                {
+                    break;
+                }
+                frame(&mut app, &ctx, Vec::new());
+                pump(&mut app, &mut commands, &events, &archive);
+            }
+            assert!(
+                app.conversations[&chat].messages.len()
+                    <= crate::app::MAX_RESIDENT_MESSAGES + crate::app::PAGE,
+                "resident bounded after jump: {}",
+                app.conversations[&chat].messages.len()
+            );
+        }
+        let conversation = &app.conversations[&chat];
+        let ids: Vec<&str> = conversation
+            .messages
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect();
+        let sorted = {
+            let mut v = ids.clone();
+            v.sort();
+            v
+        };
+        assert_eq!(ids.len(), {
+            let mut d = sorted.clone();
+            d.dedup();
+            d.len()
+        });
+        assert!(
+            conversation
+                .messages
+                .windows(2)
+                .all(|pair| pair[0].timestamp <= pair[1].timestamp)
+        );
+
+        // Jump back to the newest message: newer pages were evicted
+        // from the back, so this reloads the newest window.
+        app.actions.push(Action::OpenMessage {
+            chat: chat.clone(),
+            message: "long-1499".into(),
+        });
+        for _ in 0..40 {
+            shapes = frame(&mut app, &ctx, Vec::new());
+            pump(&mut app, &mut commands, &events, &archive);
+            if painted_rows(&shapes).contains_key(&1499) {
+                break;
+            }
+        }
+        assert!(
+            painted_rows(&shapes).contains_key(&1499),
+            "jump to latest landed on long-1499"
+        );
+        {
+            // As after the far jump: trim resumes when the highlight
+            // expires, then the bound must hold again.
+            for _ in 0..300 {
+                if app.conversations[&chat].messages.len()
+                    <= crate::app::MAX_RESIDENT_MESSAGES + crate::app::PAGE
+                {
+                    break;
+                }
+                frame(&mut app, &ctx, Vec::new());
+                pump(&mut app, &mut commands, &events, &archive);
+            }
+            assert!(
+                app.conversations[&chat].messages.len()
+                    <= crate::app::MAX_RESIDENT_MESSAGES + crate::app::PAGE,
+                "resident bounded after return: {}",
+                app.conversations[&chat].messages.len()
+            );
+        }
+        assert_eq!(
+            app.accounts[0].drafts.get(&chat_id).map(String::as_str),
+            Some("keep me"),
+            "draft preserved across eviction navigation"
+        );
     }
 
     /// A trackpad scroll by `delta` points. Steps under 8 points apply at
