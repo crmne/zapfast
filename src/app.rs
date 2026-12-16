@@ -23295,7 +23295,7 @@ mod tests {
         let body = "x".repeat(200);
         for chat in 0..50 {
             let id = format!("peer{chat}@s.whatsapp.net");
-            let cid: crate::model::ChatId = id.clone().into();
+            let cid: crate::model::ChatId = id.clone();
             let messages: Vec<Message> = (0..200)
                 .map(|n| {
                     let mut m = message(&id, &format!("m{n}"), 1_700_000_000 + n);
