@@ -689,6 +689,12 @@ pub enum Command {
     StarsRecovered {
         complete: bool,
     },
+    /// Internal: the replay of `regular_high` for Muse/WASA bot root secrets
+    /// finished.
+    WasaRootsRecovered {
+        generation: u64,
+        complete: bool,
+    },
     /// Internal: a favorite from the phone finished downloading.
     FavoriteFetched {
         hash: String,

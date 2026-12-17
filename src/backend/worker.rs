@@ -67,6 +67,7 @@ mod star_recovery;
 mod statuses;
 mod sticker_pace;
 mod stickers;
+mod wasa_recovery;
 #[cfg(test)]
 mod write_batching;
 
@@ -1339,6 +1340,18 @@ pub async fn run(
             && archive
                 .set_meta(star_recovery::STARS_RECOVERED, "complete")
                 .is_ok());
+    // Accounts linked before WASA root persistence advanced regular_high past
+    // `wasa_root_secret`; replay once so incoming Muse replies can decrypt.
+    let wasa_roots_recovered = archive
+        .meta(wasa_recovery::WASA_ROOTS_RECOVERED)
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some("complete")
+        || (archive.chats().is_ok_and(|chats| chats.is_empty())
+            && archive
+                .set_meta(wasa_recovery::WASA_ROOTS_RECOVERED, "complete")
+                .is_ok());
     let mut worker = Worker {
         cache_drops_after_commit: Default::default(),
         locale,
@@ -1441,6 +1454,9 @@ pub async fn run(
         bot_names_asked: HashSet::new(),
         stars_recovered,
         stars_recovering: false,
+        wasa_roots_recovered,
+        wasa_roots_recovering: false,
+        wasa_bot_failure_resynced: false,
         downloads: HashSet::new(),
         status_downloads: HashSet::new(),
         read_sync: ReadSync::default(),
@@ -2107,6 +2123,13 @@ struct Worker {
     stars_recovered: bool,
     /// That replay is running.
     stars_recovering: bool,
+    /// True once `regular_high` has been replayed for WASA root secrets.
+    wasa_roots_recovered: bool,
+    /// True while that WASA root snapshot replay is running.
+    wasa_roots_recovering: bool,
+    /// True once an undecryptable bot reply triggered a fallback snapshot
+    /// replay on this connection.
+    wasa_bot_failure_resynced: bool,
     /// Active attachment downloads by chat, message id, and carousel card.
     downloads: HashSet<(ChatId, String, Option<usize>)>,
     /// Status pictures downloading now, by status id.
@@ -4877,6 +4900,8 @@ impl Worker {
                 self.recover_first_names();
                 self.ask_bot_names();
                 self.recover_stars();
+                self.wasa_bot_failure_resynced = false;
+                self.recover_wasa_roots();
                 self.recover_link_previews();
                 let _ = self.archive.retry_poll_votes();
                 self.pump_poll_votes();
@@ -5457,6 +5482,9 @@ impl Worker {
         self.stop_chat_export().await;
         self.contact_generation = self.contact_generation.wrapping_add(1);
         self.privacy_generation = self.privacy_generation.wrapping_add(1);
+        self.wasa_roots_recovered = true;
+        self.wasa_roots_recovering = false;
+        self.wasa_bot_failure_resynced = false;
         self.message_removals_in_flight.clear();
         self.send_turns.clear();
         // End any call the old account was on before its data is cleared. A runtime left standing
@@ -5472,6 +5500,9 @@ impl Worker {
         if let Err(error) = self.archive.clear() {
             log::warn!("could not clear the archive: {error}");
         }
+        let _ = self
+            .archive
+            .set_meta(wasa_recovery::WASA_ROOTS_RECOVERED, "complete");
         self.lid_to_pn.clear();
         self.contacts.clear();
         self.group_info_requested.clear();
@@ -6667,6 +6698,9 @@ impl Worker {
         mode: wa_events::DecryptFailMode,
     ) {
         self.learn_source(&info.source);
+        if unavailable == wa_events::UnavailableType::Bot {
+            self.recover_wasa_roots_on_bot_failure();
+        }
         // The sender marks internal traffic, such as reactions and protocol
         // messages, as not worth a placeholder.
         if info.source.chat.is_status_broadcast() || mode == wa_events::DecryptFailMode::Hide {
@@ -6677,13 +6711,15 @@ impl Worker {
             log::debug!("an unreadable broadcast-list message without its sender was not filed");
             return;
         };
-        if self
-            .archive
-            .message(&chat, &info.id)
-            .ok()
-            .flatten()
-            .is_some()
-        {
+        let row_id = if info.source.chat.is_bot() && !from_me {
+            info.bot_info
+                .as_deref()
+                .and_then(|bot| bot.edit_target_id.as_deref())
+                .unwrap_or(&info.id)
+        } else {
+            &info.id
+        };
+        if self.archive.message(&chat, row_id).ok().flatten().is_some() {
             return;
         }
         let push_name = (!info.push_name.is_empty()).then(|| info.push_name.clone());
@@ -6697,11 +6733,11 @@ impl Worker {
             self.canonical(&info.source.sender)
         };
         let live_location = info.media_type == Some(EncMediaType::LiveLocation);
-        if live_location && self.absorb_masked_live_location(&chat, &sender, &info.id, info) {
+        if live_location && self.absorb_masked_live_location(&chat, &sender, row_id, info) {
             return;
         }
         let row = Message {
-            id: info.id.to_string(),
+            id: row_id.to_owned(),
             chat,
             sender,
             sender_name: if from_me {
@@ -8636,6 +8672,10 @@ impl Worker {
                 failed,
             } => self.bot_names(generation, names, failed),
             Command::StarsRecovered { complete } => self.stars_recovered(complete),
+            Command::WasaRootsRecovered {
+                generation,
+                complete,
+            } => self.wasa_roots_recovered(generation, complete),
             Command::ImportStickerUrl { url } => {
                 let commands = self.commands.clone();
                 let packs = self.packs_dir();
@@ -22890,6 +22930,9 @@ mod receipt_tests {
             bot_names_asked: HashSet::new(),
             stars_recovered: true,
             stars_recovering: false,
+            wasa_roots_recovered: true,
+            wasa_roots_recovering: false,
+            wasa_bot_failure_resynced: false,
             downloads: HashSet::new(),
             status_downloads: HashSet::new(),
             read_sync: ReadSync::default(),
