@@ -2433,28 +2433,28 @@ fn composer_tools_menu(app: &mut App, chat: &Chat, plus: &egui::Response) {
             .width(190.0)
             .frame(widgets::menu_frame(&app.palette))
             .show(|ui| {
-                let send_files = crate::i18n::gettext(app.locale, "Send files");
-                if widgets::menu_item(ui, &app.palette, Some(Icon::Paperclip), &send_files) {
-                    app.actions.push(Action::Attach { documents: false });
-                }
-                // The camera opens over the window, its photo staged here.
-                let take_photo = crate::i18n::gettext(app.locale, "Take photo");
-                if widgets::menu_item(ui, &app.palette, Some(Icon::Camera), &take_photo) {
-                    app.actions.push(Action::OpenCamera);
-                }
                 // Pictures picked here keep their own bytes instead of
                 // becoming compressed photos.
-                let document = crate::i18n::gettext(app.locale, "Send as document");
+                let document = crate::i18n::gettext(app.locale, "Document");
                 if widgets::menu_item(ui, &app.palette, Some(Icon::FileText), &document) {
                     app.actions.push(Action::Attach { documents: true });
                 }
-                let send_location = crate::i18n::gettext(app.locale, "Send location");
-                if widgets::menu_item(ui, &app.palette, Some(Icon::MapPin), &send_location) {
+                let photos_and_videos = crate::i18n::gettext(app.locale, "Photos & videos");
+                if widgets::menu_item(ui, &app.palette, Some(Icon::Image), &photos_and_videos) {
+                    app.actions.push(Action::Attach { documents: false });
+                }
+                // The camera opens over the window, its photo staged here.
+                let camera = crate::i18n::gettext(app.locale, "Camera");
+                if widgets::menu_item(ui, &app.palette, Some(Icon::Camera), &camera) {
+                    app.actions.push(Action::OpenCamera);
+                }
+                let location = crate::i18n::gettext(app.locale, "Location");
+                if widgets::menu_item(ui, &app.palette, Some(Icon::MapPin), &location) {
                     app.actions
                         .push(Action::ShowDialog(Dialog::SendLocation(chat.id.clone())));
                 }
-                let create_poll = crate::i18n::gettext(app.locale, "Create poll");
-                if widgets::menu_item(ui, &app.palette, Some(Icon::ListChecks), &create_poll) {
+                let poll = crate::i18n::gettext(app.locale, "Poll");
+                if widgets::menu_item(ui, &app.palette, Some(Icon::ListChecks), &poll) {
                     app.actions
                         .push(Action::ShowDialog(Dialog::CreatePoll(chat.id.clone())));
                 }
@@ -16412,6 +16412,6 @@ fn view_once_button(app: &App, ui: &mut egui::Ui) -> egui::Response {
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(crate::i18n::gettext(
             app.locale,
-            "The recipient can open this photo only once, on their phone.",
+            "The recipient can open this photo or video only once, on their phone.",
         ))
 }

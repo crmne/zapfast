@@ -15514,9 +15514,16 @@ mod tests {
     }
 
     #[test]
-    fn view_once_toggle_is_hidden_for_documents_batches_and_edits() {
+    fn view_once_toggle_shows_for_video_and_hides_for_documents_gifs_audio_batches_and_edits() {
         use crate::ui::focus::{Stop, control};
-        for kind in ["document", "batch", "video", "edit"] {
+        for (kind, expected_shown) in [
+            ("document", false),
+            ("video", true),
+            ("gif", false),
+            ("audio", false),
+            ("batch", false),
+            ("edit", false),
+        ] {
             let mut app = app();
             apply_flags(&mut app, Some("view-once-off"));
             let path = match &app.pending[0].item {
@@ -15528,6 +15535,12 @@ mod tests {
                 "video" => {
                     app.pending[0].item = crate::app::Pending::File("/fixture/clip.mp4".into())
                 }
+                "gif" => {
+                    app.pending[0].item = crate::app::Pending::File("/fixture/clip.gif".into())
+                }
+                "audio" => {
+                    app.pending[0].item = crate::app::Pending::File("/fixture/song.mp3".into())
+                }
                 "batch" => {
                     app.stage(crate::app::Pending::File(path));
                 }
@@ -15537,7 +15550,11 @@ mod tests {
             let ctx = egui::Context::default();
             app.attach(&ctx);
             render(&mut app, &ctx);
-            assert!(control(&ctx, Stop::ViewOnce).is_none(), "{kind}");
+            assert_eq!(
+                control(&ctx, Stop::ViewOnce).is_some(),
+                expected_shown,
+                "{kind}"
+            );
         }
     }
 
@@ -26817,15 +26834,19 @@ mod tests {
                 _ => None,
             });
             if row == 0.0 {
-                assert_eq!(picked, Some(false), "Send files opens the file picker");
+                assert_eq!(picked, Some(true), "Document opens the document picker");
                 assert_eq!(app.dialog, None);
             } else if row == 1.0 {
-                assert_eq!(picked, None);
-                assert!(app.camera.is_some(), "Take photo opens the camera");
-                assert_eq!(app.camera_chat, Some((app.account().id.clone(), chat)));
-            } else if row == 2.0 {
-                assert_eq!(picked, Some(true), "documents open the file picker");
+                assert_eq!(
+                    picked,
+                    Some(false),
+                    "Photos & videos opens the media picker"
+                );
                 assert_eq!(app.dialog, None);
+            } else if row == 2.0 {
+                assert_eq!(picked, None);
+                assert!(app.camera.is_some(), "Camera opens the camera");
+                assert_eq!(app.camera_chat, Some((app.account().id.clone(), chat)));
             } else if row == 3.0 {
                 assert_eq!(picked, None);
                 assert_eq!(app.dialog, Some(crate::model::Dialog::SendLocation(chat)));

@@ -1400,8 +1400,9 @@ impl App {
         }
     }
 
-    /// Whether exactly one staged photo can be sent with WhatsApp's view-once
-    /// restriction. Documents and batches cannot carry this option.
+    /// Whether exactly one staged photo or video can be sent with WhatsApp's
+    /// view-once restriction. Documents, GIFs, audio, and batches cannot carry
+    /// this option.
     pub(crate) fn pending_supports_view_once(&self) -> bool {
         matches!(
             self.pending.as_slice(),
@@ -1412,7 +1413,7 @@ impl App {
         ) || matches!(
             self.pending.as_slice(),
             [Staged { item: Pending::File(path), .. }]
-                if Pending::is_view_once_photo_file(path)
+                if Pending::is_view_once_media_file(path)
         )
     }
 
@@ -1465,9 +1466,26 @@ pub struct ComposerMention {
 impl Pending {
     /// Whether the composer can preview the file as an image.
     pub fn is_picture_file(path: &std::path::Path) -> bool {
+        if let Some(sniffed) = crate::upload_limits::sniff_media_file(path) {
+            return matches!(
+                sniffed,
+                crate::upload_limits::SniffedMedia::Image { .. }
+                    | crate::upload_limits::SniffedMedia::Gif
+            );
+        }
         mime_guess2::from_path(path)
             .first()
             .is_some_and(|mime| mime.type_() == "image")
+    }
+
+    /// Whether the composer can preview and send the file as an inline MP4 video.
+    pub fn is_video_file(path: &std::path::Path) -> bool {
+        if let Some(sniffed) = crate::upload_limits::sniff_media_file(path) {
+            return matches!(sniffed, crate::upload_limits::SniffedMedia::Video { .. });
+        }
+        mime_guess2::from_path(path)
+            .first_raw()
+            .is_some_and(|mime| mime == "video/mp4")
     }
 
     /// Whether this file can be decoded and sent as a WhatsApp view-once photo.
@@ -1475,6 +1493,16 @@ impl Pending {
         mime_guess2::from_path(path)
             .first_raw()
             .is_some_and(|mime| matches!(mime, "image/jpeg" | "image/png" | "image/webp"))
+    }
+
+    /// Whether this file can be sent with WhatsApp's view-once restriction
+    /// (JPEG/PNG/WebP photos and valid MP4 videos; never documents, GIFs,
+    /// audio, or malformed media).
+    pub fn is_view_once_media_file(path: &std::path::Path) -> bool {
+        if let Some(sniffed) = crate::upload_limits::sniff_media_file(path) {
+            return sniffed.supports_view_once();
+        }
+        Self::is_view_once_photo_file(path) || Self::is_video_file(path)
     }
 }
 
@@ -5304,7 +5332,7 @@ impl App {
                     if documents {
                         self.stage_documents(paths);
                     } else {
-                        self.stage_files(paths);
+                        self.stage_picked_media(paths);
                     }
                 }
             }
@@ -7203,7 +7231,7 @@ impl App {
             ),
             Refusal::UnsupportedViewOnce => crate::i18n::gettext(
                 self.locale,
-                "Not sent: view-once mode is available for one photo at a time.",
+                "Not sent: view-once mode is available for one photo or video at a time.",
             ),
         };
         self.toast_error(message.into_owned());
@@ -7750,6 +7778,13 @@ impl App {
             // A menu asked for in the chat being left is not opened later.
             self.open_message_menu = None;
             self.composer_tools_open = false;
+            if self
+                .video
+                .message()
+                .is_some_and(|message| message.starts_with("staged-preview-"))
+            {
+                self.video.stop();
+            }
             // A photo is for the chat the camera was opened in.
             self.camera = None;
             self.emoji_jump = None;
@@ -8810,6 +8845,58 @@ impl App {
         self.stage_all(paths.into_iter().map(Pending::File));
     }
 
+    /// Adds files picked via "Photos & videos", verifying actual media content.
+    fn stage_picked_media(&mut self, paths: Vec<PathBuf>) {
+        if self.open_chat.is_none() {
+            self.toast_error(crate::i18n::gettext(self.locale, "Open a chat first"));
+            return;
+        }
+        let mut valid = Vec::with_capacity(paths.len());
+        let mut errors = Vec::new();
+        for path in paths {
+            match crate::upload_limits::sniff_media_file(&path) {
+                Some(sniffed) if sniffed.is_photo_or_video() => valid.push(path),
+                Some(sniffed) => {
+                    let name = path.file_name().and_then(|n| n.to_str());
+                    let reason = match sniffed {
+                        crate::upload_limits::SniffedMedia::InvalidMedia(reason) => reason,
+                        _ => crate::upload_limits::MediaRejectionReason::UnsupportedFormat,
+                    };
+                    errors.push(crate::util::format_unsupported_media_error(
+                        self.locale,
+                        name,
+                        reason,
+                    ));
+                }
+                None => valid.push(path),
+            }
+        }
+        if !valid.is_empty() {
+            self.stage_files(valid);
+        }
+        if !errors.is_empty() {
+            self.toast_error(errors.join("\n"));
+        }
+    }
+
+    /// Releases preview textures, metadata, and any active preview player for a staged item.
+    fn forget_staged_item_preview(
+        &mut self,
+        ctx: &egui::Context,
+        id: AttachmentId,
+        path: Option<&std::path::Path>,
+        forget_image_cache: bool,
+    ) {
+        crate::ui::attachment_preview::forget(ctx, id);
+        let key = crate::ui::attachment_preview::staged_video_key(id);
+        if self.video.message() == Some(key.as_str()) {
+            self.video.stop();
+        }
+        if forget_image_cache && let Some(path) = path {
+            crate::image_cache::forget(ctx, &crate::util::image_uri(path));
+        }
+    }
+
     /// Adds files to the open chat's composer to go as documents.
     fn stage_documents(&mut self, paths: Vec<PathBuf>) {
         self.stage_all(paths.into_iter().map(Pending::Document));
@@ -8921,7 +9008,7 @@ impl App {
             self.toast_error(
                 crate::i18n::gettext(
                     self.locale,
-                    "Not sent: view-once mode is available for one photo at a time.",
+                    "Not sent: view-once mode is available for one photo or video at a time.",
                 )
                 .into_owned(),
             );
@@ -10840,16 +10927,70 @@ impl App {
                 chat,
                 caption,
                 mentions,
-            } => self.send_pending(account, chat, caption, mentions),
+            } => {
+                let staged_before: Vec<(AttachmentId, Option<PathBuf>)> = self
+                    .pending
+                    .iter()
+                    .map(|staged| {
+                        let path = match &staged.item {
+                            Pending::File(p) | Pending::Document(p) => Some(p.clone()),
+                            Pending::Picture { .. } => None,
+                        };
+                        (staged.id, path)
+                    })
+                    .collect();
+                let view_once = self.pending_view_once;
+                self.send_pending(account, chat, caption, mentions);
+                if self.pending.is_empty() && !staged_before.is_empty() {
+                    for (id, path) in staged_before {
+                        self.forget_staged_item_preview(ctx, id, path.as_deref(), view_once);
+                    }
+                }
+            }
             Action::RemovePending(index) => {
                 if index < self.pending.len() {
-                    self.pending.remove(index);
+                    let removed = self.pending.remove(index);
+                    let path = match &removed.item {
+                        Pending::File(p) | Pending::Document(p) => Some(p.clone()),
+                        Pending::Picture { .. } => None,
+                    };
+                    self.forget_staged_item_preview(ctx, removed.id, path.as_deref(), false);
                     self.pending_view_once &= !self.pending.is_empty();
                     self.forget_unstaged_pictures();
                 }
             }
             Action::SetPendingViewOnce(view_once) => {
                 self.set_pending_view_once(view_once);
+            }
+            Action::SetPendingDocument { id, document } => {
+                if let Some(at) = self.staged_at(id) {
+                    let swapped = match &self.pending[at].item {
+                        Pending::File(path) if document => {
+                            Some((path.clone(), Pending::Document(path.clone())))
+                        }
+                        Pending::Document(path) if !document => {
+                            Some((path.clone(), Pending::File(path.clone())))
+                        }
+                        _ => None,
+                    };
+                    if let Some((path, replacement)) = swapped {
+                        self.pending[at].item = replacement;
+                        self.pending[at].preview = None;
+                        self.pending_view_once = false;
+                        self.forget_staged_item_preview(ctx, id, Some(&path), false);
+                    }
+                }
+            }
+            Action::ToggleStagedVideo { id, path } => {
+                if self.staged_at(id).is_some() {
+                    let key = crate::ui::attachment_preview::staged_video_key(id);
+                    self.player.stop();
+                    self.voice_chat = None;
+                    self.voice_wanted = None;
+                    self.cancel_sticker_sound();
+                    self.video.set_expanded(true);
+                    self.video.toggle(&key, &path);
+                }
             }
             Action::EditPicture(target) => {
                 // Whatever was being waited for is not what is wanted now.
@@ -10935,7 +11076,14 @@ impl App {
                 self.picture_inspecting = None;
             }
             Action::ClearPending => {
-                self.pending.clear();
+                let removed = std::mem::take(&mut self.pending);
+                for staged in removed {
+                    let path = match &staged.item {
+                        Pending::File(p) | Pending::Document(p) => Some(p.clone()),
+                        Pending::Picture { .. } => None,
+                    };
+                    self.forget_staged_item_preview(ctx, staged.id, path.as_deref(), false);
+                }
                 self.pending_view_once = false;
                 self.forget_unstaged_pictures();
             }
@@ -13506,11 +13654,14 @@ impl App {
             self.viewer_media_chat = None;
             self.viewer_media_state.clear();
         }
-        // Larger frames while the viewer or a status card shows the clip,
-        // the bubble's size otherwise. Only a clip on the viewer plays while
-        // it is open.
+        // Larger frames while the viewer, a status card, or a staged video preview
+        // shows the clip; the bubble's size otherwise.
+        let staged_video = self
+            .video
+            .message()
+            .is_some_and(|message| message.starts_with("staged-preview-"));
         self.video
-            .set_expanded(self.image_preview.is_some() || status_video);
+            .set_expanded(self.image_preview.is_some() || status_video || staged_video);
         if let Some(crate::video::Notice::Unsupported(path)) = self.video.poll(ctx) {
             self.toast(crate::i18n::gettext(
                 self.locale,
@@ -27159,6 +27310,159 @@ mod tests {
                 "{extension} should not be eligible"
             );
         }
+    }
+
+    #[test]
+    fn phase24d_video_preview_sniffing_document_toggle_view_once_and_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut gif_bytes = Vec::new();
+        {
+            let mut enc = image::codecs::gif::GifEncoder::new(&mut gif_bytes);
+            let frame = image::Frame::from_parts(
+                image::RgbaImage::from_pixel(16, 16, image::Rgba([90, 180, 40, 255])),
+                0,
+                0,
+                image::Delay::from_numer_denom_ms(100, 1),
+            );
+            enc.encode_frame(frame).unwrap();
+        }
+        let converted = crate::backend::local_gif::convert_bytes_to_mp4(
+            &gif_bytes,
+            dir.path(),
+            &std::sync::atomic::AtomicBool::new(false),
+            None,
+        )
+        .unwrap();
+        let mp4 = dir.path().join("sample.mp4");
+        std::fs::write(&mp4, &converted.mp4_bytes).unwrap();
+        assert!(Pending::is_video_file(&mp4));
+        assert!(Pending::is_view_once_media_file(&mp4));
+        let poster = crate::animation::poster_from_file(&mp4).expect("poster from MP4 stream");
+        assert!(poster.h264);
+        assert!(poster.picture.is_some());
+
+        let png = dir.path().join("pic.png");
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 200, 0, 255]));
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(
+                &mut std::fs::File::create(&png).unwrap(),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        let bad = dir.path().join("broken.jpg");
+        std::fs::write(&bad, b"corrupt-jpeg").unwrap();
+        let doc = dir.path().join("notes.pdf");
+        std::fs::write(&doc, b"%PDF-1.4\n").unwrap();
+
+        let (mut app, _) = App::headless(AppDirs::under(dir.path()), Settings::default());
+        let chat = "fixture@s.whatsapp.net";
+        app.chats.push(Chat::new(chat.into(), "Fixture".into()));
+        app.open_chat(chat.into());
+
+        // Photos & videos picker validates content: stages valid PNG, rejects corrupt JPEG & PDF.
+        app.apply_backend_event(
+            Event::Picked {
+                chat: chat.into(),
+                paths: vec![png.clone(), bad.clone(), doc.clone()],
+                documents: false,
+            },
+            true,
+        );
+        assert_eq!(app.pending.len(), 1);
+        assert!(matches!(&app.pending[0].item, Pending::File(p) if *p == png));
+        assert!(!error_toasts(&app).is_empty());
+
+        let ctx = egui::Context::default();
+        app.apply(Action::ClearPending, &ctx);
+        assert!(app.pending.is_empty());
+        assert!(!app.pending_view_once);
+
+        // Staging an MP4 supports View Once, explicit Send as document toggle, and cleanup.
+        app.stage_files(vec![mp4.clone()]);
+        assert!(app.pending_supports_view_once());
+        let staged_id = app.pending[0].id;
+        app.apply(Action::SetPendingViewOnce(true), &ctx);
+        assert!(app.pending_view_once);
+
+        // Switching to Document clears View Once immediately and sends with documents: true.
+        app.apply(
+            Action::SetPendingDocument {
+                id: staged_id,
+                document: true,
+            },
+            &ctx,
+        );
+        assert!(!app.pending_view_once);
+        assert!(!app.pending_supports_view_once());
+        assert!(matches!(app.pending[0].item, Pending::Document(_)));
+
+        // Switching back to media restores photo/video staging with View Once off by default.
+        app.apply(
+            Action::SetPendingDocument {
+                id: staged_id,
+                document: false,
+            },
+            &ctx,
+        );
+        assert!(!app.pending_view_once);
+        assert!(app.pending_supports_view_once());
+
+        // Toggle View Once on, start preview playback, then send via Action::SendPending.
+        app.apply(Action::SetPendingViewOnce(true), &ctx);
+        app.apply(
+            Action::ToggleStagedVideo {
+                id: staged_id,
+                path: mp4.clone(),
+            },
+            &ctx,
+        );
+        assert_eq!(
+            app.video.message(),
+            Some(crate::ui::attachment_preview::staged_video_key(staged_id).as_str())
+        );
+
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let account = app.account().id.clone();
+        app.apply(
+            Action::SendPending {
+                account: account.clone(),
+                chat: chat.into(),
+                caption: "Secret video".into(),
+                mentions: Vec::new(),
+            },
+            &ctx,
+        );
+        assert!(app.pending.is_empty());
+        assert!(!app.pending_view_once);
+        assert!(
+            app.video.message().is_none(),
+            "staged preview player stopped after send"
+        );
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok()).any(|cmd| matches!(
+                cmd,
+                Command::SendFiles {
+                    paths,
+                    documents: false,
+                    view_once: true,
+                    caption: Some(ref cap),
+                    ..
+                } if paths == [mp4.clone()] && cap == "Secret video"
+            ))
+        );
+
+        // Duplicate SendPending sends nothing.
+        app.apply(
+            Action::SendPending {
+                account,
+                chat: chat.into(),
+                caption: "Secret video".into(),
+                mentions: Vec::new(),
+            },
+            &ctx,
+        );
+        assert!(commands.try_recv().is_err());
     }
 
     /// Checks that an unsent recording remains scoped to its destination and retains its quote.

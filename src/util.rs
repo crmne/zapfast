@@ -871,6 +871,34 @@ pub fn format_upload_failure(
     }
 }
 
+/// Formats a user-facing error for unsupported or damaged photo/video content.
+pub fn format_unsupported_media_error(
+    locale: Locale,
+    file_name: Option<&str>,
+    reason: crate::upload_limits::MediaRejectionReason,
+) -> String {
+    let headline = match reason {
+        crate::upload_limits::MediaRejectionReason::InvalidImage => crate::i18n::gettext(
+            locale,
+            "This image could not be decoded as a supported photo (JPEG, PNG, WebP, GIF, BMP, TIFF).",
+        ),
+        crate::upload_limits::MediaRejectionReason::InvalidVideo => crate::i18n::gettext(
+            locale,
+            "This video is unreadable or not a valid MP4 video. Use Document to send other files unchanged.",
+        ),
+        crate::upload_limits::MediaRejectionReason::EmptyOrUnreadable
+        | crate::upload_limits::MediaRejectionReason::UnsupportedFormat => crate::i18n::gettext(
+            locale,
+            "Unsupported media format. Choose a valid photo or MP4 video, or use Document to send other files unchanged.",
+        ),
+    };
+    if let Some(name) = file_name {
+        format!("{name}: {headline}")
+    } else {
+        headline.into_owned()
+    }
+}
+
 /// Up to two initials for a fallback avatar.
 pub fn initials(name: &str) -> String {
     let mut words = name

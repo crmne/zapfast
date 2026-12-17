@@ -777,39 +777,62 @@ pub(crate) struct Poster {
     pub width: u32,
     pub height: u32,
     pub seconds: u32,
+    pub h264: bool,
 }
 
 /// Reads the size, length, and a poster frame of the MP4 in `bytes`.
 pub(crate) fn poster(bytes: &[u8]) -> Option<Poster> {
-    let size = bytes.len() as u64;
-    let mp4 = mp4::Mp4Reader::read_header(std::io::Cursor::new(bytes), size).ok()?;
+    poster_from_reader(std::io::Cursor::new(bytes), bytes.len() as u64)
+}
+
+/// Streams only header boxes and initial samples of an MP4 file on disk for its poster frame.
+pub(crate) fn poster_from_file(path: &Path) -> Option<Poster> {
+    let file = std::fs::File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    poster_from_reader(std::io::BufReader::new(file), size)
+}
+
+fn poster_from_reader<R: std::io::Read + std::io::Seek>(
+    mut reader: R,
+    size: u64,
+) -> Option<Poster> {
+    let mp4 = mp4::Mp4Reader::read_header(&mut reader, size).ok()?;
     let track = mp4
         .tracks()
         .values()
         .find(|track| track.track_type().ok() == Some(mp4::TrackType::Video))?;
     let (width, height) = (u32::from(track.width()), u32::from(track.height()));
+    if width == 0 || height == 0 {
+        return None;
+    }
     let seconds = mp4.duration().as_secs_f64().round() as u32;
-    // A second in, within what a sixty-frame clip costs to decode.
+    let h264 = track.media_type().ok() == Some(mp4::MediaType::H264);
     let frames = (track.frame_rate().round() as usize).clamp(1, 60);
-    let picture = decode_mp4_from(std::io::Cursor::new(bytes), size, frames)
-        .and_then(|decoded| decoded.frames.into_iter().last())
-        .and_then(|(frame, _)| {
-            let [frame_width, frame_height] = frame.resolution();
-            let rgb = frame
-                .pixels()
-                .iter()
-                .flat_map(|pixel| {
-                    let [r, g, b, _] = pixel.to_srgba_unmultiplied();
-                    [r, g, b]
-                })
-                .collect();
-            image::RgbImage::from_raw(frame_width as u32, frame_height as u32, rgb)
-        });
-    (width > 0 && height > 0).then_some(Poster {
+    let _ = reader.seek(std::io::SeekFrom::Start(0));
+    let picture = if h264 {
+        decode_mp4_from(reader, size, frames)
+            .and_then(|decoded| decoded.frames.into_iter().last())
+            .and_then(|(frame, _)| {
+                let [frame_width, frame_height] = frame.resolution();
+                let rgb = frame
+                    .pixels()
+                    .iter()
+                    .flat_map(|pixel| {
+                        let [r, g, b, _] = pixel.to_srgba_unmultiplied();
+                        [r, g, b]
+                    })
+                    .collect();
+                image::RgbImage::from_raw(frame_width as u32, frame_height as u32, rgb)
+            })
+    } else {
+        None
+    };
+    Some(Poster {
         picture,
         width,
         height,
         seconds,
+        h264,
     })
 }
 

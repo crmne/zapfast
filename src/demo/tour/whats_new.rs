@@ -159,7 +159,7 @@ pub(super) fn script() -> Vec<Cue> {
     // The rounded composer and its plus menu.
     add(0.8, Move(Stop(Control::Attach)));
     add(1.2, Click(left));
-    add(2.4, Move(Label("Create poll")));
+    add(2.4, Move(Label("Poll")));
     add(2.8, Click(left));
     add(5.0, esc("Esc · Cancel the poll"));
 

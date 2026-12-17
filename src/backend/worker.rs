@@ -353,7 +353,7 @@ fn refusal_error_text(locale: crate::i18n::Locale, reason: Refusal) -> String {
         .into_owned(),
         Refusal::UnsupportedViewOnce => crate::i18n::gettext(
             locale,
-            "Not sent: view-once mode is available for one photo at a time.",
+            "Not sent: view-once mode is available for one photo or video at a time.",
         )
         .into_owned(),
     }
@@ -392,8 +392,8 @@ fn failure_text(locale: crate::i18n::Locale, failure: &str) -> String {
         "Clipboard image data is invalid" => {
             crate::i18n::gettext(locale, "Clipboard image data is invalid")
         }
-        "View once is only available for photos" => {
-            crate::i18n::gettext(locale, "View once is only available for photos")
+        "View once is only available for photos and videos" => {
+            crate::i18n::gettext(locale, "View once is only available for photos and videos")
         }
         "Could not attach the reply context" => {
             crate::i18n::gettext(locale, "Could not attach the reply context")
@@ -8693,10 +8693,22 @@ impl Worker {
                 let locale = self.locale;
 
                 tokio::task::spawn_blocking(move || {
-                    let paths = rfd::FileDialog::new()
-                        .set_title(crate::i18n::gettext(locale, "Send to WhatsApp"))
-                        .pick_files()
-                        .unwrap_or_default();
+                    let mut dialog = rfd::FileDialog::new();
+                    if documents {
+                        dialog =
+                            dialog.set_title(crate::i18n::gettext(locale, "Choose a document"));
+                    } else {
+                        dialog = dialog
+                            .set_title(crate::i18n::gettext(locale, "Choose photos and videos"))
+                            .add_filter(
+                                crate::i18n::gettext(locale, "Photos & videos"),
+                                &[
+                                    "jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff",
+                                    "mp4", "m4v",
+                                ],
+                            );
+                    }
+                    let paths = dialog.pick_files().unwrap_or_default();
                     let _ = commands.send(Command::Picked {
                         chat,
                         paths,
@@ -13306,13 +13318,7 @@ impl Worker {
             view_once,
             caption,
         };
-        if view_once
-            && (documents
-                || paths.len() != 1
-                || !paths
-                    .first()
-                    .is_some_and(|path| crate::app::Pending::is_view_once_photo_file(path)))
-        {
+        if view_once && (documents || paths.len() != 1) {
             self.refuse(
                 chat,
                 quoting,
@@ -13332,6 +13338,19 @@ impl Worker {
             }
         }
         if valid_paths.is_empty() {
+            return;
+        }
+        if view_once
+            && !valid_paths
+                .first()
+                .is_some_and(|path| crate::app::Pending::is_view_once_media_file(path))
+        {
+            self.refuse(
+                chat,
+                quoting,
+                unsent(valid_paths, caption),
+                Refusal::UnsupportedViewOnce,
+            );
             return;
         }
         let mut quote = match self.quote_target(&chat, quoting.as_ref()) {
@@ -13420,7 +13439,7 @@ impl Worker {
                         .await?
                     };
                     if view_once {
-                        mark_view_once_photo(&mut prepared).map_err(UploadTaskError::from)?;
+                        mark_view_once(&mut prepared).map_err(UploadTaskError::from)?;
                     }
                     if uploading.cancelled() {
                         return Err(UploadTaskError::from(UPLOAD_CANCELLED.to_owned()));
@@ -13432,6 +13451,9 @@ impl Worker {
                     .map_err(UploadTaskError::from)
                 }
                 .await;
+                if view_once && path.starts_with(dir.join("edited")) {
+                    let _ = tokio::fs::remove_file(&path).await;
+                }
                 // Files go out in the order they were picked, whichever was
                 // ready first.
                 if let Some(previous) = previous {
@@ -13554,7 +13576,7 @@ impl Worker {
                 )
                 .await?;
                 if view_once {
-                    mark_view_once_photo(&mut prepared).map_err(UploadTaskError::from)?;
+                    mark_view_once(&mut prepared).map_err(UploadTaskError::from)?;
                 }
                 if uploading.cancelled() {
                     return Err(UploadTaskError::from(UPLOAD_CANCELLED.to_owned()));
@@ -16118,7 +16140,8 @@ fn local_gif_error_text(
     }
 }
 
-/// Uploads a file and builds its message. Images are encoded as JPEG.
+/// Uploads a file and builds its message, classifying media by actual content
+/// headers rather than trusting filename extensions alone.
 async fn prepare_media(
     client: &Client,
     bytes: Vec<u8>,
@@ -16128,148 +16151,175 @@ async fn prepare_media(
     uploading: Option<&Uploading>,
     gif_context: Option<(&Path, crate::i18n::Locale)>,
 ) -> Result<Prepared, UploadTaskError> {
-    let is_picture = matches!(
-        mime,
-        "image/jpeg" | "image/png" | "image/webp" | "image/bmp" | "image/tiff"
-    );
-    if is_picture {
-        let decoded = tokio::task::spawn_blocking({
-            let bytes = bytes.clone();
-            move || image::load_from_memory(&bytes).map_err(|error| error.to_string())
-        })
-        .await
-        .map_err(|error| UploadTaskError::from(error.to_string()))?
-        .map_err(UploadTaskError::from)?;
-        let (width, height) = (decoded.width(), decoded.height());
-        let jpeg = if mime == "image/jpeg" {
-            bytes
-        } else {
-            encode_jpeg(&decoded, 88).map_err(UploadTaskError::from)?
-        };
-        let thumbnail = thumbnail_jpeg(&decoded);
-        let upload = upload_media(client, jpeg.clone(), MediaType::Image, uploading).await?;
-        let mut message = image_message(upload, {
-            let mut options = ImageOptions::default().with_mimetype("image/jpeg");
-            options.jpeg_thumbnail = thumbnail.clone();
-            options
-        });
-        if let Some(image) = message.image_message.as_option_mut() {
-            image.width = Some(width);
-            image.height = Some(height);
+    let locale = gif_context.map(|(_, loc)| loc).unwrap_or_default();
+    let sniffed = crate::upload_limits::sniff_media_bytes(&bytes, mime);
+    match sniffed {
+        crate::upload_limits::SniffedMedia::InvalidMedia(reason) => Err(UploadTaskError::from(
+            crate::util::format_unsupported_media_error(locale, file_name, reason),
+        )),
+        crate::upload_limits::SniffedMedia::Image {
+            mime: actual_mime, ..
+        } => {
+            let decoded = tokio::task::spawn_blocking({
+                let bytes = bytes.clone();
+                move || image::load_from_memory(&bytes).map_err(|error| error.to_string())
+            })
+            .await
+            .map_err(|error| UploadTaskError::from(error.to_string()))?
+            .map_err(UploadTaskError::from)?;
+            let (width, height) = (decoded.width(), decoded.height());
+            let jpeg = if actual_mime == "image/jpeg" {
+                bytes
+            } else {
+                encode_jpeg(&decoded, 88).map_err(UploadTaskError::from)?
+            };
+            let thumbnail = thumbnail_jpeg(&decoded);
+            let upload = upload_media(client, jpeg.clone(), MediaType::Image, uploading).await?;
+            let mut message = image_message(upload, {
+                let mut options = ImageOptions::default().with_mimetype("image/jpeg");
+                options.jpeg_thumbnail = thumbnail.clone();
+                options
+            });
+            if let Some(image) = message.image_message.as_option_mut() {
+                image.width = Some(width);
+                image.height = Some(height);
+            }
+            Ok(Prepared {
+                message,
+                content: Content::Image {
+                    motion: None,
+                    caption: None,
+                    media: media(
+                        Some(&"image/jpeg".to_owned()),
+                        Some(jpeg.len() as u64),
+                        Some(width),
+                        Some(height),
+                    ),
+                },
+                thumbnail,
+                bytes: jpeg,
+                mime: "image/jpeg".to_owned(),
+                file_name: None,
+            })
         }
-        return Ok(Prepared {
-            message,
-            content: Content::Image {
-                motion: None,
-                caption: None,
-                media: media(
-                    Some(&"image/jpeg".to_owned()),
-                    Some(jpeg.len() as u64),
-                    Some(width),
-                    Some(height),
-                ),
-            },
-            thumbnail,
-            bytes: jpeg,
-            mime: "image/jpeg".to_owned(),
-            file_name: None,
-        });
-    }
-    let size = bytes.len() as u64;
-    let mime_owned = mime.to_owned();
-    if !whatsapp_video_mime(mime) && (mime == "image/gif" || super::local_gif::is_gif_magic(&bytes))
-    {
-        let (temp_dir, locale) = gif_context
-            .map(|(dir, loc)| (dir.to_path_buf(), loc))
-            .unwrap_or_else(|| (std::env::temp_dir(), crate::i18n::Locale::default()));
-        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let deadline = Instant::now() + super::local_gif::CONVERSION_TIMEOUT;
-        let converted = tokio::task::spawn_blocking(move || {
-            super::local_gif::convert_bytes_to_mp4(&bytes, &temp_dir, &cancel, Some(deadline))
-        })
-        .await
-        .map_err(|error| UploadTaskError::from(error.to_string()))?
-        .map_err(|error| {
-            let synthetic = PathBuf::from(file_name.unwrap_or("animation.gif"));
-            UploadTaskError::from_local_gif(locale, &synthetic, &error)
-        })?;
-        return prepare_converted_gif(client, converted, uploading).await;
-    }
-    if whatsapp_video_mime(mime) {
-        // The picture, size, and length phones show before downloading it.
-        // Reading a second of frames takes a moment, so off the runtime.
-        let poster = {
-            let bytes = bytes.clone();
-            tokio::task::spawn_blocking(move || crate::animation::poster(&bytes))
-                .await
-                .ok()
-                .flatten()
-        };
-        let thumbnail = poster
-            .as_ref()
-            .and_then(|poster| poster.picture.clone())
-            .and_then(|picture| thumbnail_jpeg(&image::DynamicImage::ImageRgb8(picture)));
-        let size_in_pixels = poster.as_ref().map(|poster| (poster.width, poster.height));
-        let seconds = poster.as_ref().map(|poster| poster.seconds);
-        let upload = upload_media(client, bytes.clone(), MediaType::Video, uploading).await?;
-        let mut message = video_message(upload, {
-            let mut options = VideoOptions::default()
-                .with_mimetype(mime_owned.clone())
-                .with_gif_playback(gif);
-            options.jpeg_thumbnail = thumbnail.clone();
-            options.duration_seconds = seconds;
-            options
-        });
-        if let (Some(video), Some((width, height))) =
-            (message.video_message.as_option_mut(), size_in_pixels)
-        {
-            video.width = Some(width);
-            video.height = Some(height);
+        crate::upload_limits::SniffedMedia::Gif => {
+            let temp_dir = gif_context
+                .map(|(dir, _)| dir.to_path_buf())
+                .unwrap_or_else(std::env::temp_dir);
+            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let deadline = Instant::now() + super::local_gif::CONVERSION_TIMEOUT;
+            let converted = tokio::task::spawn_blocking(move || {
+                super::local_gif::convert_bytes_to_mp4(&bytes, &temp_dir, &cancel, Some(deadline))
+            })
+            .await
+            .map_err(|error| UploadTaskError::from(error.to_string()))?
+            .map_err(|error| {
+                let synthetic = PathBuf::from(file_name.unwrap_or("animation.gif"));
+                UploadTaskError::from_local_gif(locale, &synthetic, &error)
+            })?;
+            prepare_converted_gif(client, converted, uploading).await
         }
-        return Ok(Prepared {
-            message,
-            content: Content::Video {
-                caption: None,
-                media: media(
-                    Some(&mime_owned),
-                    Some(size),
-                    size_in_pixels.map(|(width, _)| width),
-                    size_in_pixels.map(|(_, height)| height),
-                ),
-                seconds,
-                gif,
-                note: false,
-            },
-            thumbnail,
-            bytes,
-            mime: mime_owned,
-            file_name: file_name.map(str::to_owned),
-        });
+        crate::upload_limits::SniffedMedia::Video {
+            mime: actual_mime,
+            width,
+            height,
+            seconds,
+            ..
+        } if whatsapp_video_mime(actual_mime) => {
+            let size = bytes.len() as u64;
+            let mime_owned = actual_mime.to_owned();
+            // The picture, size, and length phones show before downloading it.
+            // Reading a second of frames takes a moment, so off the runtime.
+            let poster = {
+                let bytes = bytes.clone();
+                tokio::task::spawn_blocking(move || crate::animation::poster(&bytes))
+                    .await
+                    .ok()
+                    .flatten()
+            };
+            let thumbnail = poster
+                .as_ref()
+                .and_then(|poster| poster.picture.clone())
+                .and_then(|picture| thumbnail_jpeg(&image::DynamicImage::ImageRgb8(picture)));
+            let size_in_pixels = poster
+                .as_ref()
+                .map(|poster| (poster.width, poster.height))
+                .or(Some((width, height)));
+            let seconds = poster
+                .as_ref()
+                .map(|poster| poster.seconds)
+                .or(Some(seconds));
+            let upload = upload_media(client, bytes.clone(), MediaType::Video, uploading).await?;
+            let mut message = video_message(upload, {
+                let mut options = VideoOptions::default()
+                    .with_mimetype(mime_owned.clone())
+                    .with_gif_playback(gif);
+                options.jpeg_thumbnail = thumbnail.clone();
+                options.duration_seconds = seconds;
+                options
+            });
+            if let (Some(video), Some((width, height))) =
+                (message.video_message.as_option_mut(), size_in_pixels)
+            {
+                video.width = Some(width);
+                video.height = Some(height);
+            }
+            Ok(Prepared {
+                message,
+                content: Content::Video {
+                    caption: None,
+                    media: media(
+                        Some(&mime_owned),
+                        Some(size),
+                        size_in_pixels.map(|(width, _)| width),
+                        size_in_pixels.map(|(_, height)| height),
+                    ),
+                    seconds,
+                    gif,
+                    note: false,
+                },
+                thumbnail,
+                bytes,
+                mime: mime_owned,
+                file_name: file_name.map(str::to_owned),
+            })
+        }
+        crate::upload_limits::SniffedMedia::Audio { mime: audio_mime } => {
+            if let Some(supported_audio) = whatsapp_audio_mime(&audio_mime) {
+                let size = bytes.len() as u64;
+                let mime_owned = supported_audio.to_owned();
+                let upload =
+                    upload_media(client, bytes.clone(), MediaType::Audio, uploading).await?;
+                let message = audio_message(
+                    upload,
+                    AudioOptions::default()
+                        .with_mimetype(mime_owned.clone())
+                        .with_ptt(false),
+                );
+                Ok(Prepared {
+                    message,
+                    content: Content::Audio {
+                        media: media(Some(&mime_owned), Some(size), None, None),
+                        seconds: None,
+                        voice_note: false,
+                        waveform: Vec::new(),
+                    },
+                    thumbnail: None,
+                    bytes,
+                    mime: mime_owned,
+                    file_name: file_name.map(str::to_owned),
+                })
+            } else {
+                prepare_document(client, bytes, &audio_mime, file_name, uploading).await
+            }
+        }
+        crate::upload_limits::SniffedMedia::Document { mime: doc_mime } => {
+            prepare_document(client, bytes, &doc_mime, file_name, uploading).await
+        }
+        crate::upload_limits::SniffedMedia::Video {
+            mime: other_mime, ..
+        } => prepare_document(client, bytes, other_mime, file_name, uploading).await,
     }
-    if let Some(audio_mime) = whatsapp_audio_mime(mime) {
-        let mime_owned = audio_mime.to_owned();
-        let upload = upload_media(client, bytes.clone(), MediaType::Audio, uploading).await?;
-        let message = audio_message(
-            upload,
-            AudioOptions::default()
-                .with_mimetype(mime_owned.clone())
-                .with_ptt(false),
-        );
-        return Ok(Prepared {
-            message,
-            content: Content::Audio {
-                media: media(Some(&mime_owned), Some(size), None, None),
-                seconds: None,
-                voice_note: false,
-                waveform: Vec::new(),
-            },
-            thumbnail: None,
-            bytes,
-            mime: mime_owned,
-            file_name: file_name.map(str::to_owned),
-        });
-    }
-    prepare_document(client, bytes, mime, file_name, uploading).await
 }
 
 /// Uploads a file as a document: its own bytes, name and type, whatever it
@@ -16686,24 +16736,39 @@ fn add_mentions(message: &mut wa::Message, mentions: &[String]) {
 
 /// Marks a prepared photo for WhatsApp's view-once send path. The protocol
 /// library recognizes this field when it builds the outgoing stanza metadata.
-fn mark_view_once_photo(prepared: &mut Prepared) -> Result<(), String> {
-    if !matches!(&prepared.content, Content::Image { .. }) {
-        return Err("View once is only available for photos".to_owned());
+fn mark_view_once(prepared: &mut Prepared) -> Result<(), String> {
+    match &prepared.content {
+        Content::Image { .. } => {
+            let Some(image) = prepared.message.image_message.as_option_mut() else {
+                return Err("View once is only available for photos and videos".to_owned());
+            };
+            image.view_once = Some(true);
+            Ok(())
+        }
+        Content::Video {
+            gif: false,
+            note: false,
+            ..
+        } => {
+            let Some(video) = prepared.message.video_message.as_option_mut() else {
+                return Err("View once is only available for photos and videos".to_owned());
+            };
+            video.view_once = Some(true);
+            Ok(())
+        }
+        _ => Err("View once is only available for photos and videos".to_owned()),
     }
-    let Some(image) = prepared.message.image_message.as_option_mut() else {
-        return Err("View once is only available for photos".to_owned());
-    };
-    image.view_once = Some(true);
-    Ok(())
 }
 
-/// Keeps the outgoing photo's thumbnail on the wire, but out of its local archive.
-/// Prepared attachments carry their photo directly in `image_message`.
+/// Keeps the outgoing media's thumbnail on the wire, but out of its local archive.
 fn attachment_archive_raw(message: &wa::Message) -> Vec<u8> {
     if message.is_view_once() {
         let mut archived = message.clone();
         if let Some(image) = archived.image_message.as_option_mut() {
             image.jpeg_thumbnail = None;
+        }
+        if let Some(video) = archived.video_message.as_option_mut() {
+            video.jpeg_thumbnail = None;
         }
         archived.encode_to_vec()
     } else {
@@ -16742,8 +16807,13 @@ pub(super) async fn file_outbound(
     let mut content = prepared.content;
     let thumbnail = if prepared.message.is_view_once() {
         let once = crate::model::OnceMedia::of(&content)
-            .filter(|kind| *kind == crate::model::OnceMedia::Photo)
-            .ok_or_else(|| "View once is only available for photos".to_owned())?;
+            .filter(|kind| {
+                matches!(
+                    kind,
+                    crate::model::OnceMedia::Photo | crate::model::OnceMedia::Video
+                )
+            })
+            .ok_or_else(|| "View once is only available for photos and videos".to_owned())?;
         content = Content::PhoneOnly {
             view_once: true,
             live_location: false,
@@ -21262,7 +21332,7 @@ mod tests {
                 file_name: None,
             };
             if view_once {
-                mark_view_once_photo(&mut prepared).unwrap();
+                mark_view_once(&mut prepared).unwrap();
             }
             let (row, raw) = quoted_outbound(
                 &client,
@@ -21336,6 +21406,199 @@ mod tests {
                 "the message sent to WhatsApp must keep its thumbnail"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn outgoing_view_once_videos_preserve_wire_metadata_and_caption_without_local_cache() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = whatsapp_rust::store::SqliteStore::open(
+            directory.path().join("session.db").to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+        let bot = Bot::builder().with_backend(store).build().await.unwrap();
+        let client = bot.client();
+        let (mut worker, _events, _commands, _wa) = super::receipt_tests::worker();
+        worker.client = Some(client.clone());
+        let quote = Quoted {
+            id: "original".into(),
+            sender: "15551234567@s.whatsapp.net".into(),
+            sender_name: Some("Peer".into()),
+            chat: None,
+            summary: "Original".into(),
+            labelled: Some(false),
+            mentions: vec![],
+        };
+        let mut context = wa::ContextInfo::default();
+        context.stanza_id = Some(quote.id.clone());
+        context.participant = Some(quote.sender.clone());
+        context.quoted_message = MessageField::some(wa::Message::text("Original"));
+
+        for view_once in [false, true] {
+            let cache = directory
+                .path()
+                .join(if view_once { "once" } else { "ordinary" });
+            let mut prepared = Prepared {
+                message: {
+                    let mut message = wa::Message::default();
+                    message.video_message = MessageField::some({
+                        let mut video = wa::message::VideoMessage::default();
+                        video.jpeg_thumbnail = Some(vec![7, 8, 9]);
+                        video.gif_playback = Some(false);
+                        video.seconds = Some(3);
+                        video
+                    });
+                    message
+                },
+                content: Content::Video {
+                    caption: None,
+                    media: media(Some(&"video/mp4".to_owned()), Some(4), Some(16), Some(16)),
+                    seconds: Some(3),
+                    gif: false,
+                    note: false,
+                },
+                thumbnail: Some(vec![7, 8, 9]),
+                bytes: vec![9, 8, 7, 6],
+                mime: "video/mp4".into(),
+                file_name: Some("clip.mp4".into()),
+            };
+            if view_once {
+                mark_view_once(&mut prepared).unwrap();
+            }
+            let (row, raw) = quoted_outbound(
+                &client,
+                "15551234567@s.whatsapp.net",
+                "15550001111@s.whatsapp.net",
+                &cache,
+                prepared,
+                Some("Secret video".into()),
+                vec![],
+                Some((context.clone(), quote.clone())),
+            )
+            .await
+            .unwrap();
+            if view_once {
+                assert_eq!(
+                    row.content,
+                    Content::PhoneOnly {
+                        view_once: true,
+                        live_location: false,
+                        once: Some(crate::model::OnceMedia::Video),
+                    }
+                );
+                assert!(row.thumbnail.is_none());
+                assert!(
+                    !cache.exists(),
+                    "view-once video bytes must not be cached locally"
+                );
+            } else {
+                let path = row.content.media().unwrap().path.as_ref().unwrap();
+                assert_eq!(std::fs::read(path).unwrap(), [9, 8, 7, 6]);
+                assert_eq!(row.thumbnail, Some(vec![7, 8, 9]));
+            }
+            let decoded = wa::Message::decode_from_slice(&raw).unwrap();
+            assert_eq!(decoded.is_view_once(), view_once);
+            let video = decoded.video_message.as_option().unwrap();
+            assert_eq!(video.view_once, view_once.then_some(true));
+            assert_eq!(video.caption.as_deref(), Some("Secret video"));
+
+            let id = row.id.clone();
+            worker.outbound(
+                row.chat.clone(),
+                row,
+                decoded.encode_to_vec(),
+                None,
+                None,
+                0,
+            );
+            let archived = wa::Message::decode_from_slice(
+                &worker
+                    .archive
+                    .raw("15551234567@s.whatsapp.net", &id)
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+            let mut expected = decoded.clone();
+            if view_once {
+                expected
+                    .video_message
+                    .as_option_mut()
+                    .unwrap()
+                    .jpeg_thumbnail = None;
+            }
+            assert_eq!(archived, expected);
+            assert_eq!(
+                decoded.video_message.as_option().unwrap().jpeg_thumbnail,
+                Some(vec![7, 8, 9])
+            );
+        }
+
+        // GIFs and documents must never be accepted by mark_view_once.
+        let mut gif_prepared = Prepared {
+            message: wa::Message::default(),
+            content: Content::Video {
+                caption: None,
+                media: media(Some(&"video/mp4".to_owned()), Some(4), Some(16), Some(16)),
+                seconds: Some(1),
+                gif: true,
+                note: false,
+            },
+            thumbnail: None,
+            bytes: vec![1],
+            mime: "video/mp4".into(),
+            file_name: None,
+        };
+        assert!(mark_view_once(&mut gif_prepared).is_err());
+
+        let mut doc_prepared = Prepared {
+            message: wa::Message::default(),
+            content: Content::Document {
+                caption: None,
+                file_name: "clip.mp4".into(),
+                pages: None,
+                media: media(Some(&"application/pdf".to_owned()), Some(4), None, None),
+            },
+            thumbnail: None,
+            bytes: vec![1],
+            mime: "application/pdf".into(),
+            file_name: Some("clip.mp4".into()),
+        };
+        assert!(mark_view_once(&mut doc_prepared).is_err());
+    }
+
+    #[tokio::test]
+    async fn oversized_view_once_video_is_rejected_without_normal_media_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = dir.path().join("huge.mp4");
+        let file = std::fs::File::create(&big).unwrap();
+        file.set_len(180_000_001).unwrap();
+        drop(file);
+
+        let (mut worker, events, _commands, _wa) = super::receipt_tests::worker();
+        worker
+            .handle_command(Command::SendFiles {
+                chat: super::receipt_tests::PEER.into(),
+                paths: vec![big],
+                documents: false,
+                view_once: true,
+                caption: Some("Never fallback".into()),
+                mentions: vec![],
+                quoting: None,
+            })
+            .await;
+
+        let mut saw_size_error = false;
+        while let Ok(event) = events.try_recv() {
+            match event {
+                Event::Error(msg) if msg.contains("180 MB") => saw_size_error = true,
+                Event::Messages { .. } | Event::ProvisionalStage { .. } => {
+                    panic!("oversized view-once video must not emit any fallback message");
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_size_error, "expected 180 MB limit rejection toast");
     }
 
     #[test]
@@ -27987,10 +28250,21 @@ mod receipt_tests {
                 Refusal::UnsupportedViewOnce,
             ),
             (
-                vec![PathBuf::from("clip.mp4")],
+                vec![PathBuf::from("clip.mkv")],
                 false,
                 Refusal::UnsupportedViewOnce,
             ),
+            (
+                vec![PathBuf::from("clip.gif")],
+                false,
+                Refusal::UnsupportedViewOnce,
+            ),
+            (
+                vec![PathBuf::from("song.mp3")],
+                false,
+                Refusal::UnsupportedViewOnce,
+            ),
+            (vec![PathBuf::from("clip.mp4")], false, Refusal::Offline),
             (
                 vec![PathBuf::from("photo.bmp")],
                 false,

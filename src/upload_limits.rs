@@ -435,6 +435,234 @@ pub fn classify_upload_error_str(
     }
 }
 
+/// Why content inspection rejected a file or buffer claiming to be media.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaRejectionReason {
+    EmptyOrUnreadable,
+    InvalidImage,
+    InvalidVideo,
+    UnsupportedFormat,
+}
+
+/// Result of inspecting actual file or buffer headers instead of trusting extensions alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SniffedMedia {
+    Image {
+        mime: &'static str,
+        width: u32,
+        height: u32,
+        view_once_supported: bool,
+    },
+    Gif,
+    Video {
+        mime: &'static str,
+        width: u32,
+        height: u32,
+        seconds: u32,
+        h264: bool,
+    },
+    Audio {
+        mime: String,
+    },
+    Document {
+        mime: String,
+    },
+    InvalidMedia(MediaRejectionReason),
+}
+
+impl SniffedMedia {
+    /// Whether this sniffed media can be sent through the WhatsApp View Once flow.
+    pub const fn supports_view_once(&self) -> bool {
+        match self {
+            Self::Image {
+                view_once_supported,
+                ..
+            } => *view_once_supported,
+            Self::Video { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// Whether this sniffed file is an eligible image, GIF, or MP4 video for "Photos & videos".
+    pub const fn is_photo_or_video(&self) -> bool {
+        matches!(self, Self::Image { .. } | Self::Gif | Self::Video { .. })
+    }
+}
+
+fn has_mp4_ftyp(head: &[u8]) -> bool {
+    head.len() >= 12
+        && &head[4..8] == b"ftyp"
+        && matches!(
+            &head[8..12],
+            b"isom"
+                | b"iso2"
+                | b"mp41"
+                | b"mp42"
+                | b"avc1"
+                | b"M4V "
+                | b"M4VH"
+                | b"M4VP"
+                | b"dash"
+                | b"f4v "
+        )
+}
+
+fn sniff_mp4_reader<R: std::io::Read + std::io::Seek>(reader: R, size: u64) -> SniffedMedia {
+    let Ok(mp4) = mp4::Mp4Reader::read_header(reader, size) else {
+        return SniffedMedia::InvalidMedia(MediaRejectionReason::InvalidVideo);
+    };
+    let Some(track) = mp4
+        .tracks()
+        .values()
+        .find(|track| track.track_type().ok() == Some(mp4::TrackType::Video))
+    else {
+        return SniffedMedia::InvalidMedia(MediaRejectionReason::InvalidVideo);
+    };
+    let (width, height) = (u32::from(track.width()), u32::from(track.height()));
+    if width == 0 || height == 0 {
+        return SniffedMedia::InvalidMedia(MediaRejectionReason::InvalidVideo);
+    }
+    let seconds = mp4.duration().as_secs_f64().round() as u32;
+    let h264 = track.media_type().ok() == Some(mp4::MediaType::H264);
+    SniffedMedia::Video {
+        mime: "video/mp4",
+        width,
+        height,
+        seconds,
+        h264,
+    }
+}
+
+fn map_image_format(format: image::ImageFormat) -> Option<(&'static str, bool)> {
+    match format {
+        image::ImageFormat::Jpeg => Some(("image/jpeg", true)),
+        image::ImageFormat::Png => Some(("image/png", true)),
+        image::ImageFormat::WebP => Some(("image/webp", true)),
+        image::ImageFormat::Bmp => Some(("image/bmp", false)),
+        image::ImageFormat::Tiff => Some(("image/tiff", false)),
+        _ => None,
+    }
+}
+
+/// Inspects a file on disk using container/header bytes without reading full files into memory.
+///
+/// Returns `None` when `path` cannot be opened on disk (for example synthetic non-existent test
+/// paths), allowing callers to fall back to extension heuristics only when no file exists.
+pub fn sniff_media_file(path: &Path) -> Option<SniffedMedia> {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return None;
+    };
+    let len = file.metadata().ok()?.len();
+    if len == 0 {
+        return Some(SniffedMedia::InvalidMedia(
+            MediaRejectionReason::EmptyOrUnreadable,
+        ));
+    }
+    let mut head = [0u8; 4096];
+    let n = file.read(&mut head).ok()?;
+    let head = &head[..n];
+
+    if crate::backend::local_gif::is_gif_magic(head) {
+        return Some(SniffedMedia::Gif);
+    }
+    if let Ok(format) = image::guess_format(head) {
+        if format == image::ImageFormat::Gif {
+            return Some(SniffedMedia::Gif);
+        }
+        if let Some((mime, view_once_supported)) = map_image_format(format) {
+            let Ok(reopened) = std::fs::File::open(path) else {
+                return None;
+            };
+            let reader = image::ImageReader::with_format(std::io::BufReader::new(reopened), format);
+            return match reader.into_dimensions() {
+                Ok((width, height)) if width > 0 && height > 0 => Some(SniffedMedia::Image {
+                    mime,
+                    width,
+                    height,
+                    view_once_supported,
+                }),
+                _ => Some(SniffedMedia::InvalidMedia(
+                    MediaRejectionReason::InvalidImage,
+                )),
+            };
+        }
+    }
+    if has_mp4_ftyp(head) {
+        let Ok(reopened) = std::fs::File::open(path) else {
+            return None;
+        };
+        return Some(sniff_mp4_reader(std::io::BufReader::new(reopened), len));
+    }
+
+    let guessed = mime_guess2::from_path(path)
+        .first_or_octet_stream()
+        .to_string();
+    if matches!(
+        guessed.as_str(),
+        "image/jpeg" | "image/png" | "image/webp" | "image/bmp" | "image/tiff" | "image/gif"
+    ) {
+        return Some(SniffedMedia::InvalidMedia(
+            MediaRejectionReason::InvalidImage,
+        ));
+    }
+    if matches!(guessed.as_str(), "video/mp4" | "video/x-m4v") {
+        return Some(SniffedMedia::InvalidMedia(
+            MediaRejectionReason::InvalidVideo,
+        ));
+    }
+    if guessed.starts_with("audio/") {
+        return Some(SniffedMedia::Audio { mime: guessed });
+    }
+    Some(SniffedMedia::Document { mime: guessed })
+}
+
+/// Inspects an already-loaded media buffer by actual content rather than extension alone.
+pub fn sniff_media_bytes(bytes: &[u8], fallback_mime: &str) -> SniffedMedia {
+    if bytes.is_empty() {
+        return SniffedMedia::InvalidMedia(MediaRejectionReason::EmptyOrUnreadable);
+    }
+    if crate::backend::local_gif::is_gif_magic(bytes) {
+        return SniffedMedia::Gif;
+    }
+    if let Ok(format) = image::guess_format(bytes) {
+        if format == image::ImageFormat::Gif {
+            return SniffedMedia::Gif;
+        }
+        if let Some((mime, view_once_supported)) = map_image_format(format) {
+            let reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+            return match reader.into_dimensions() {
+                Ok((width, height)) if width > 0 && height > 0 => SniffedMedia::Image {
+                    mime,
+                    width,
+                    height,
+                    view_once_supported,
+                },
+                _ => SniffedMedia::InvalidMedia(MediaRejectionReason::InvalidImage),
+            };
+        }
+    }
+    if has_mp4_ftyp(bytes) {
+        return sniff_mp4_reader(std::io::Cursor::new(bytes), bytes.len() as u64);
+    }
+    if matches!(
+        fallback_mime,
+        "image/jpeg" | "image/png" | "image/webp" | "image/bmp" | "image/tiff" | "image/gif"
+    ) {
+        return SniffedMedia::InvalidMedia(MediaRejectionReason::InvalidImage);
+    }
+    if matches!(fallback_mime, "video/mp4" | "video/x-m4v") {
+        return SniffedMedia::InvalidMedia(MediaRejectionReason::InvalidVideo);
+    }
+    if fallback_mime.starts_with("audio/") {
+        return SniffedMedia::Audio {
+            mime: fallback_mime.to_owned(),
+        };
+    }
+    SniffedMedia::Document {
+        mime: fallback_mime.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -559,6 +787,102 @@ mod tests {
                 .unwrap_err()
                 .actual_bytes,
             180_000_001
+        );
+    }
+
+    #[test]
+    fn sniff_media_validates_content_rejects_corrupt_and_keeps_quicktime_document() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Valid PNG saved with ambiguous `.dat` extension sniffs as view-once Image.
+        let png_path = dir.path().join("renamed.dat");
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]));
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(
+                &mut std::fs::File::create(&png_path).unwrap(),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        let sniffed_png = sniff_media_file(&png_path).expect("png exists");
+        assert!(matches!(
+            sniffed_png,
+            SniffedMedia::Image {
+                mime: "image/png",
+                width: 4,
+                height: 4,
+                view_once_supported: true
+            }
+        ));
+        assert!(sniffed_png.supports_view_once());
+
+        // 2. Real synthetic H.264 MP4 (converted from a tiny GIF) sniffs as Video { h264: true }.
+        let mut gif_bytes = Vec::new();
+        {
+            let mut enc = image::codecs::gif::GifEncoder::new(&mut gif_bytes);
+            let frame = image::Frame::from_parts(
+                image::RgbaImage::from_pixel(16, 16, image::Rgba([180, 90, 40, 255])),
+                0,
+                0,
+                image::Delay::from_numer_denom_ms(100, 1),
+            );
+            enc.encode_frame(frame).unwrap();
+        }
+        let converted = crate::backend::local_gif::convert_bytes_to_mp4(
+            &gif_bytes,
+            dir.path(),
+            &std::sync::atomic::AtomicBool::new(false),
+            None,
+        )
+        .unwrap();
+        let mp4_path = dir.path().join("clip.mp4");
+        std::fs::write(&mp4_path, &converted.mp4_bytes).unwrap();
+        let sniffed_mp4 = sniff_media_file(&mp4_path).expect("mp4 exists");
+        assert!(matches!(
+            sniffed_mp4,
+            SniffedMedia::Video {
+                mime: "video/mp4",
+                width: 16,
+                height: 16,
+                h264: true,
+                ..
+            }
+        ));
+        assert!(sniffed_mp4.supports_view_once());
+
+        // 3. GIF sniffs as Gif and is photo-or-video eligible, NOT View Once.
+        let gif_path = dir.path().join("loop.gif");
+        std::fs::write(&gif_path, &gif_bytes).unwrap();
+        let sniffed_gif = sniff_media_file(&gif_path).expect("gif exists");
+        assert_eq!(sniffed_gif, SniffedMedia::Gif);
+        assert!(sniffed_gif.is_photo_or_video());
+        assert!(!sniffed_gif.supports_view_once());
+
+        // 4. QuickTime `.mov` (`ftypqt  `) stays Document, NOT MP4 Video (#553).
+        let mov_path = dir.path().join("clip.mov");
+        let mut mov_head = b"\x00\x00\x00\x14ftypqt  \x00\x00\x02\x00qt  ".to_vec();
+        mov_head.resize(64, 0);
+        std::fs::write(&mov_path, &mov_head).unwrap();
+        let sniffed_mov = sniff_media_file(&mov_path).expect("mov exists");
+        assert!(matches!(sniffed_mov, SniffedMedia::Document { .. }));
+        assert!(!sniffed_mov.is_photo_or_video());
+        assert!(!sniffed_mov.supports_view_once());
+
+        // 5. Corrupt image & empty file fail validation cleanly.
+        let bad_jpg = dir.path().join("broken.jpg");
+        std::fs::write(&bad_jpg, b"not-a-jpeg").unwrap();
+        assert_eq!(
+            sniff_media_file(&bad_jpg),
+            Some(SniffedMedia::InvalidMedia(
+                MediaRejectionReason::InvalidImage
+            ))
+        );
+        let empty = dir.path().join("empty.mp4");
+        std::fs::write(&empty, b"").unwrap();
+        assert_eq!(
+            sniff_media_file(&empty),
+            Some(SniffedMedia::InvalidMedia(
+                MediaRejectionReason::EmptyOrUnreadable
+            ))
         );
     }
 }

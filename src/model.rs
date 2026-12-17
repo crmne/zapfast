@@ -3901,7 +3901,17 @@ pub enum Action {
     },
     /// Removes one pending attachment.
     RemovePending(usize),
-    /// Sends the one eligible staged photo as a WhatsApp view-once message.
+    /// Plays or pauses a staged MP4 video inside the attachment preview panel.
+    ToggleStagedVideo {
+        id: crate::app::AttachmentId,
+        path: PathBuf,
+    },
+    /// Switches a staged attachment between Photo/Video media and untouched Document mode.
+    SetPendingDocument {
+        id: crate::app::AttachmentId,
+        document: bool,
+    },
+    /// Sends the one eligible staged photo or video as a WhatsApp view-once message.
     SetPendingViewOnce(bool),
     /// Opens the cropper on a staged picture.
     EditPicture(crate::app::AttachmentId),
