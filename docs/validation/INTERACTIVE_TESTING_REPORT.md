@@ -1,14 +1,14 @@
-# Interactive testing report (Phases 17–24B — running document)
+# Interactive testing report (Phases 17–24C — running document)
 
-Current branch for Phase 24B maintainer-reported fixes: `fix/call-transitions-and-wallpaper` (branched from Phase 24A `fix/manual-testing-issues` at `d24cbe2`; implementation commit `d3871d1`).
+Current branch for Phase 24C maintainer-reported fixes: `fix/attachment-size-validation` (branched from Phase 24B `fix/call-transitions-and-wallpaper` at `064972c`; implementation commit `0f9a021`).
 This file is the running issue list for maintainer-led testing: findings are appended as the maintainer reports them, each with reproduction, root cause, fix commit, and re-verification status. Untested sections of `docs/validation/LIVE_ACCOUNT_CHECKLIST.md` remain **PENDING** until the maintainer confirms them directly.
 
-## Ready for live maintainer launch (Phase 24B release executable)
+## Ready for live maintainer launch (Phase 24C release executable)
 
 | Item | Value |
 |---|---|
-| Executable | `/home/chandan/Desktop/whatsappRust/target/release/whatsappRust` (non-demo release build from `fix/call-transitions-and-wallpaper`; implementation commit `d3871d1`) |
-| Version / revision | `whatsappRust 0.22.1` (branch `fix/call-transitions-and-wallpaper`, implementation commit `d3871d1`) |
+| Executable | `/home/chandan/Desktop/whatsappRust/target/release/whatsappRust` (non-demo release build from `fix/attachment-size-validation`; implementation commit `0f9a021`) |
+| Version / revision | `whatsappRust 0.22.1` (branch `fix/attachment-size-validation`, implementation commit `0f9a021`) |
 | Previous instance status | No live `whatsappRust` process active during Phase 24A validation |
 | Profile root | `~/.local/share/whatsappRust-test-profile/default/` (existing session & archive preserved untouched) |
 | Config / state / cache / runtime | `…/default/{config,data,state,cache,runtime}/whatsapprust` (accounts under `…/state/whatsapprust/accounts/1/`) |
@@ -73,14 +73,16 @@ REPRODUCED → FIXED (commit) → VERIFIED-BY-MAINTAINER.
 | 24B-1 | Voice/video mid-call switching incomplete (missing `Accept`/`Decline`, stuck wait, downgrade mixed with camera pause) | FIXED (`d3871d1`, Phase 24B; `CALL_TRANSITIONS_AND_ADAPTIVE_SHARING_REPORT.md`) — full `VideoUpgradeState` lifecycle, 5 s timeout polling, `Accept`/`Decline` UI, `Switch to voice`, camera-failure preservation (wire `reject_video` awaits upstream API); **PENDING** maintainer live verify |
 | 24B-2 | Preset color / `Theme` selection ignored while a custom wallpaper image exists, plus `Solid` doodles | FIXED (`d3871d1`, Phase 24B) — `Image` scoped exclusively to `ChatBackground::Image`, `SetWallpaperColor` switches to `Theme` preserving saved image file (`UseSavedWallpaperImage` / `Remove image`), doodles allowed on `Solid`; **PENDING** maintainer live verify |
 | 24B-3 | Fixed `720p15` screen sharing instead of resource-aware adaptive quality | FIXED (`d3871d1`, Phase 24B) — `AdaptiveScreenPolicy::auto` (`720p15..45`, `1080p15` ceiling verified vs encoder budget, `540p15`/`480p10` fallback), `ScreenContentRealTime` + `Complexity::Low`, `FrameClock::respace`, live `width × height · fps` UI indicator; **PENDING** maintainer live verify |
+| 24C-1 | Large file upload fails late with raw HTTP `413` `BAD_FILE_SIZE` JSON | FIXED (`0f9a021`, Phase 24C; `ATTACHMENT_SIZE_VALIDATION_REPORT.md`) — centralized `180 MB` (`180,000,000` B) cap + preserved `16 MiB` inline GIF limit, early metadata & bounded read checks across picker/drop/clipboard/backend, non-retryable `413`/`BAD_FILE_SIZE` classification hiding `Retry` without leaking raw JSON; **PENDING** maintainer live verify |
 
-## Consolidated Live Verification Checklist (Phases 23–24B)
+## Consolidated Live Verification Checklist (Phases 23–24C)
 
-Full audits: `docs/validation/FINAL_RESOURCE_AND_UI_REPORT.md`, `docs/validation/MANUAL_TESTING_FIXES_REPORT.md`, and `docs/validation/CALL_TRANSITIONS_AND_ADAPTIVE_SHARING_REPORT.md`.
+Full audits: `docs/validation/FINAL_RESOURCE_AND_UI_REPORT.md`, `docs/validation/MANUAL_TESTING_FIXES_REPORT.md`, `docs/validation/CALL_TRANSITIONS_AND_ADAPTIVE_SHARING_REPORT.md`, and `docs/validation/ATTACHMENT_SIZE_VALIDATION_REPORT.md`.
 
 | Check | Status |
 |---|---|
 | Launch isolated test profile (`scripts/run-test-profile.sh`) & verify prior QR/history/video sync | DONE (isolated profile preserved; relaunch ready) |
+| Oversized file (`> 180 MB`) & mixed multi-file attachment rejection, plus `16 MiB` inline GIF vs document fallback & clean `File too large` error (no raw JSON) | PENDING maintainer |
 | Voice↔video mid-call upgrade (`Waiting`/`Cancel`, incoming `Accept`/`Decline`, glare, `Switch to voice`) | PENDING maintainer |
 | Wallpaper preset color / `Theme` / `Solid` / `Dots` / custom `Image` / `Use saved image` / `Add doodles` switching & restart persistence | PENDING maintainer |
 | Global Settings (`All chats` only) vs Chat Info -> `Chat appearance` (`This chat only`) | PENDING maintainer |
@@ -103,7 +105,7 @@ Full audits: `docs/validation/FINAL_RESOURCE_AND_UI_REPORT.md`, `docs/validation
   (keyring entry: service `io.github.chandan0000001.whatsappRust`,
   credential = hash of the test state folder — disjoint from any
   daily profile). The script itself never deletes anything.
-- To launch Phase 24B release build on the preserved session:
+- To launch Phase 24C release build on the preserved session:
   `scripts/run-test-profile.sh`.
 - If quitting from terminal while running:
   `whatsappRust quit` or `kill <PID>` (graceful SIGTERM; archive batches commit on shutdown).
