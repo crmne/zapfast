@@ -25,17 +25,31 @@ fn rgba(color: Color32) -> [u8; 3] {
     [color.r(), color.g(), color.b()]
 }
 
-/// Whether the controls edit the open chat alone. Kept in egui temp
-/// data, like other one-off settings state, so no App field is needed.
-fn scope_is_chat(ui: &Ui) -> bool {
-    ui.ctx()
-        .data(|data| data.get_temp::<bool>(egui::Id::unique("chat-appearance-chat-scope")))
-        .unwrap_or(false)
+/// Explicit scope for chat appearance controls: Global Settings edits only
+/// the account-wide `All chats` defaults; conversation info allows toggling
+/// between `All chats` and `This chat only` for the named conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppearanceScope<'a> {
+    Global,
+    Conversation { id: &'a str, title: &'a str },
 }
 
-fn set_scope(ui: &Ui, value: bool) {
+fn scope_id(chat: &str) -> egui::Id {
+    egui::Id::unique(("chat-appearance-chat-scope", chat))
+}
+
+/// Whether the controls edit the target conversation alone. Defaults to `true`
+/// when opened from a conversation's info panel, keyed per chat id so switching
+/// conversations never silently leaks scope onto a previous chat.
+fn scope_is_chat(ui: &Ui, chat: &str) -> bool {
     ui.ctx()
-        .data_mut(|data| data.insert_temp(egui::Id::unique("chat-appearance-chat-scope"), value));
+        .data(|data| data.get_temp::<bool>(scope_id(chat)))
+        .unwrap_or(true)
+}
+
+fn set_scope(ui: &Ui, chat: &str, value: bool) {
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(scope_id(chat), value));
 }
 
 /// The appearance being edited: the open chat's override seeded from the
@@ -99,49 +113,22 @@ fn color_row(
 }
 
 /// A miniature conversation painted with the resolved appearance: the
-/// background look, one incoming and one outgoing bubble.
+/// background look (matching conversation rendering), one incoming and one
+/// outgoing bubble reflecting corners, colours, font size and density.
 fn preview(app: &mut App, ui: &mut Ui, resolved: &Resolved) {
     let palette = &resolved.palette;
-    let height = 104.0;
+    let look = app.wallpaper_look_for(resolved);
+    let pad = (6.0 + f32::from(resolved.density.vertical_delta())).max(2.0);
+    let bubble_h = (20.0 + pad * 2.0).round();
+    let gap = (resolved.density.message_gap() + resolved.density.group_gap()).round();
+    let edge = 12.0 + pad * 0.5;
+    let height = edge * 2.0 + bubble_h * 2.0 + gap;
     let (rect, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
-    let look = match &resolved.background {
-        ChatBackground::Theme | ChatBackground::Pattern(_) | ChatBackground::Solid(_) => {
-            crate::wallpaper::Look {
-                color: palette.chat,
-                doodles: false,
-                image: None,
-                pattern: match &resolved.background {
-                    ChatBackground::Pattern(pattern) => Some(*pattern),
-                    _ => None,
-                },
-            }
-        }
-        ChatBackground::Image(_) => {
-            // The shared decoder, synced for the open chat in the
-            // background frame; until ready the chat colour shows.
-            crate::wallpaper::Look {
-                color: palette.chat,
-                doodles: false,
-                image: app.wallpaper_image.ready(),
-                pattern: None,
-            }
-        }
-    };
-    if let ChatBackground::Solid(c) = &resolved.background {
-        crate::wallpaper::paint_rect(
-            ui,
-            rect,
-            &crate::wallpaper::Look {
-                color: rgb(*c),
-                ..look
-            },
-        );
-    } else {
-        crate::wallpaper::paint_rect(ui, rect, &look);
-    }
+    crate::wallpaper::paint_preview(ui, rect, &look);
     let painter = ui.painter();
     let radius = resolved.radius;
+    let text_size = (12.5 * resolved.font_scale).clamp(10.0, 17.0);
     let sample = |painter: &egui::Painter,
                   x: f32,
                   y: f32,
@@ -149,48 +136,53 @@ fn preview(app: &mut App, ui: &mut Ui, resolved: &Resolved) {
                   on: &crate::theme::Palette,
                   text: &str| {
         let w = 118.0;
-        let h = 30.0;
-        let bubble = egui::Rect::from_min_size(pos2(x, y), vec2(w, h));
+        let bubble = egui::Rect::from_min_size(pos2(x, y), vec2(w, bubble_h));
         painter.rect_filled(bubble, radius, fill);
         painter.text(
             bubble.center(),
             egui::Align2::CENTER_CENTER,
             text,
-            theme::regular(12.5),
+            theme::regular(text_size),
             on.text,
         );
     };
     let incoming = palette.on_bubble(false);
     let outgoing = palette.on_bubble(true);
+    let y1 = rect.top() + edge;
+    let y2 = y1 + bubble_h + gap;
     sample(
         painter,
         rect.left() + 14.0,
-        rect.top() + 14.0,
+        y1,
         palette.bubble_in,
         &incoming,
         "Hello!",
     );
     sample(
         painter,
-        rect.right() - 118.0 - 14.0,
-        rect.top() + 54.0,
+        (rect.right() - 118.0 - 14.0).max(rect.left() + 14.0),
+        y2,
         palette.bubble_out,
         &outgoing,
         "Hi there",
     );
 }
 
-/// The whole Chat appearance block: scope, theme, colours, shape, type,
-/// density, background, preview, accessibility warnings, reset and
-/// JSON import/export.
+/// Global settings Chat appearance block: always edits `All chats` defaults.
 pub fn controls(app: &mut App, ui: &mut Ui) {
+    controls_with_scope(app, ui, AppearanceScope::Global);
+}
+
+/// Conversation-aware Chat appearance block: edits `All chats` defaults in
+/// Global Settings, or offers `All chats` / `This chat only` inside a specific
+/// conversation's appearance view.
+pub fn controls_with_scope(app: &mut App, ui: &mut Ui, scope: AppearanceScope<'_>) {
     let palette = app.palette;
     let locale = app.locale;
-    let open_chat = app.current_chat().map(|chat| chat.id.clone());
-    let chat_scope = if scope_is_chat(ui) {
-        open_chat.as_deref()
-    } else {
-        None
+    let chat_scope = match scope {
+        AppearanceScope::Global => None,
+        AppearanceScope::Conversation { id, .. } if scope_is_chat(ui, id) => Some(id),
+        AppearanceScope::Conversation { .. } => None,
     };
     let mut edit = editing(app, chat_scope);
     let resolved = Resolved::resolve(
@@ -201,13 +193,18 @@ pub fn controls(app: &mut App, ui: &mut Ui) {
     let effective = edit.clone().sanitized();
     let mut changed = false;
 
-    // Scope: every chat, or only the open one.
-    if open_chat.is_some() {
+    // Scope selector is only offered inside a specific conversation context.
+    if let AppearanceScope::Conversation { id, title } = scope {
+        let subtitle = if chat_scope.is_some() {
+            crate::i18n::gettext(locale, "Editing for {name}").replace("{name}", title)
+        } else {
+            crate::i18n::gettext(locale, "Editing defaults for all chats").into_owned()
+        };
         widgets::setting_row(
             ui,
             &palette,
             &crate::i18n::gettext(locale, "Applies to"),
-            "",
+            &subtitle,
             |ui| {
                 ui.horizontal(|ui| {
                     let all = theme::soft_button(
@@ -218,7 +215,7 @@ pub fn controls(app: &mut App, ui: &mut Ui) {
                         chat_scope.is_none(),
                     );
                     if all.clicked() {
-                        set_scope(ui, false);
+                        set_scope(ui, id, false);
                     }
                     let this = theme::soft_button(
                         ui,
@@ -228,7 +225,7 @@ pub fn controls(app: &mut App, ui: &mut Ui) {
                         chat_scope.is_some(),
                     );
                     if this.clicked() {
-                        set_scope(ui, true);
+                        set_scope(ui, id, true);
                     }
                 });
             },
@@ -418,7 +415,13 @@ pub fn controls(app: &mut App, ui: &mut Ui) {
                         .selectable_label(matches!(effective.background, ChatBackground::Image(_)), "Image")
                         .clicked()
                     {
-                        edit.background = ChatBackground::Image(Default::default());
+                        edit.background = ChatBackground::Image(
+                            app.account()
+                                .settings
+                                .wallpaper_image
+                                .clone()
+                                .unwrap_or_default(),
+                        );
                         changed = true;
                     }
                 });
@@ -428,6 +431,33 @@ pub fn controls(app: &mut App, ui: &mut Ui) {
                     edit.background = ChatBackground::Solid(rgba(color));
                     changed = true;
                 }
+            }
+            if matches!(effective.background, ChatBackground::Image(_)) {
+                ui.horizontal(|ui| {
+                    if theme::soft_button(
+                        ui,
+                        &palette,
+                        None,
+                        &crate::i18n::gettext(locale, "Choose image…"),
+                        false,
+                    )
+                    .clicked()
+                    {
+                        app.actions.push(Action::PickWallpaperImage);
+                    }
+                    if app.account().settings.wallpaper_image.is_some()
+                        && theme::soft_button(
+                            ui,
+                            &palette,
+                            None,
+                            &crate::i18n::gettext(locale, "Remove image"),
+                            false,
+                        )
+                        .clicked()
+                    {
+                        app.actions.push(Action::RemoveWallpaperImage);
+                    }
+                });
             }
         },
     );
@@ -523,5 +553,121 @@ pub fn controls(app: &mut App, ui: &mut Ui) {
     });
     if let Some(problem) = &error {
         theme::text(ui, problem, theme::regular(12.5), palette.danger);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn accesskit_labels(mut output: egui::FullOutput) -> Vec<String> {
+        output.textures_delta.clear();
+        let mut labels = output
+            .platform_output
+            .accesskit_update
+            .map(|tree| {
+                tree.nodes
+                    .into_iter()
+                    .filter_map(|(_, node)| node.label().map(str::to_owned))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        labels.sort();
+        labels.dedup();
+        labels
+    }
+
+    fn drawn_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(list) => list.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn global_settings_hides_per_chat_scope_even_when_chat_is_open() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = crate::app::App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        );
+        app.account_mut().settings.chat_appearance.density = ChatDensity::Spacious;
+        let chat_id: crate::model::ChatId = "15550001234@s.whatsapp.net".into();
+        let chat = crate::model::Chat::new(chat_id.clone(), "Ada Lovelace".into());
+        app.account_mut().chats.push(chat);
+        app.account_mut().open_chat = Some(chat_id.clone());
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        let global_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            controls_with_scope(&mut app, ui, AppearanceScope::Global);
+        });
+        let global_labels = accesskit_labels(global_out);
+        assert!(
+            !global_labels
+                .iter()
+                .any(|l| l == "This chat only" || l == "All chats"),
+            "global settings must not offer per-chat scope selector: {global_labels:?}"
+        );
+
+        let per_chat_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            controls_with_scope(
+                &mut app,
+                ui,
+                AppearanceScope::Conversation {
+                    id: &chat_id,
+                    title: "Ada Lovelace",
+                },
+            );
+        });
+        let per_chat_texts = drawn_texts(&per_chat_out.shapes);
+        let per_chat_labels = accesskit_labels(per_chat_out);
+        assert!(
+            per_chat_labels.iter().any(|l| l == "This chat only")
+                && per_chat_labels.iter().any(|l| l == "All chats"),
+            "conversation appearance must offer All chats / This chat only: {per_chat_labels:?}"
+        );
+        assert!(
+            per_chat_texts
+                .iter()
+                .any(|t| t.contains("Editing for Ada Lovelace")),
+            "conversation appearance should display target chat name: {per_chat_texts:?}"
+        );
+    }
+
+    #[test]
+    fn preview_renders_distinct_density_and_background_without_panic() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = crate::app::App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        );
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+
+        for density in ChatDensity::ALL {
+            app.account_mut().settings.chat_appearance.density = density;
+            let resolved =
+                Resolved::resolve(&app.palette, &app.account().settings.chat_appearance, None);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let before = ui.cursor().top();
+                preview(&mut app, ui, &resolved);
+                let after = ui.cursor().top();
+                assert!(
+                    after > before,
+                    "preview must consume height for {density:?}"
+                );
+            });
+            out.textures_delta.clear();
+        }
     }
 }

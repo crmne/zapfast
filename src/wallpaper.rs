@@ -77,13 +77,23 @@ impl Default for Look {
 
 /// Paint the wallpaper over the conversation panel.
 pub fn paint(ui: &egui::Ui, look: &Look) {
-    paint_rect(ui, ui.max_rect(), look);
+    paint_rect_with_options(ui, ui.max_rect(), look, true);
 }
 
 /// Paint the wallpaper into a bounded rectangle: the image cover-fitted if
 /// there is one, otherwise the colour with the SVG's intrinsic 374 x 666
 /// logical-pixel doodle tile repeated in both axes.
 pub fn paint_rect(ui: &egui::Ui, rect: Rect, look: &Look) {
+    paint_rect_with_options(ui, rect, look, true);
+}
+
+/// Paint a miniature wallpaper preview without dropping a live image texture
+/// held by the active conversation.
+pub fn paint_preview(ui: &egui::Ui, rect: Rect, look: &Look) {
+    paint_rect_with_options(ui, rect, look, false);
+}
+
+fn paint_rect_with_options(ui: &egui::Ui, rect: Rect, look: &Look, forget_when_none: bool) {
     let painter = ui.painter().with_clip_rect(rect);
     painter.rect_filled(rect, 0.0, look.color);
 
@@ -94,7 +104,8 @@ pub fn paint_rect(ui: &egui::Ui, rect: Rect, look: &Look) {
             painter.image(texture.id(), rect, uv, Color32::WHITE);
             return;
         }
-        None => forget_image(ui.ctx()),
+        None if forget_when_none => forget_image(ui.ctx()),
+        None => {}
     }
 
     if let Some(pattern) = look.pattern {
@@ -385,6 +396,18 @@ impl CustomImage {
     /// copied over the old one's name.
     pub fn reload(&mut self) {
         self.path = None;
+        self.image = None;
+        self.pending = None;
+    }
+
+    /// Clears the loaded wallpaper image immediately when removed.
+    pub fn clear(&mut self) {
+        if self.path.is_some() || self.image.is_some() || self.pending.is_some() {
+            self.path = None;
+            self.generation += 1;
+            self.image = None;
+            self.pending = None;
+        }
     }
 
     /// The decoded image, if one is ready, with its generation.
@@ -392,6 +415,15 @@ impl CustomImage {
         self.image
             .as_ref()
             .map(|image| (self.generation, Arc::clone(image)))
+    }
+
+    /// The decoded image only when it matches `wanted`, so a stale image
+    /// from another chat or a cleared wallpaper is never painted.
+    pub fn ready_for(&self, wanted: Option<&Path>) -> Option<(u64, Arc<ColorImage>)> {
+        let wanted = wanted?;
+        (self.path.as_deref() == Some(wanted))
+            .then(|| self.ready())
+            .flatten()
     }
 
     /// Shows `image` for `path` at once, for demos and layout tests.
@@ -693,5 +725,29 @@ mod tests {
         assert!(custom.ready().is_none_or(|(next, _)| next > generation));
         custom.sync(None, &waker);
         assert!(custom.ready().is_none());
+    }
+
+    #[test]
+    fn custom_image_clear_and_ready_for_respect_requested_path() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first.png");
+        let second = root.path().join("second.png");
+        write_image(&first, 24, 16);
+        write_image(&second, 12, 12);
+        let waker = crate::backend::Waker::default();
+        let mut custom = CustomImage::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        custom.sync(Some(&first), &waker);
+        while custom.ready_for(Some(&first)).is_none() && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+            custom.sync(Some(&first), &waker);
+        }
+        assert!(custom.ready_for(Some(&first)).is_some());
+        assert!(custom.ready_for(Some(&second)).is_none());
+        assert!(custom.ready_for(None).is_none());
+        custom.clear();
+        assert!(custom.ready().is_none());
+        assert!(custom.ready_for(Some(&first)).is_none());
+        assert!(custom.pending.is_none());
     }
 }

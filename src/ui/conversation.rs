@@ -30,8 +30,7 @@ const BODY_SIZE: f32 = widgets::MESSAGE_TEXT_SIZE;
 /// list's 3 points between rows, runs stand 8 points apart and a run's
 /// bubbles 3, Messages' own spacing on the Mac
 /// (`CKUIBehaviorMac.balloonNonContiguousSpace` and
-/// `balloonContiguousSpace`).
-const RUN_GAP: f32 = 5.0;
+/// `balloonContiguousSpace`) in Comfortable density.
 /// How much of the transcript's width a bubble may take in the Messages
 /// style (`CKUIBehaviorMac.balloonMaxWidthPercent`), and in WhatsApp's.
 const MESSAGES_WIDTH_SHARE: f32 = 0.65;
@@ -3771,7 +3770,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                             .with_min_x(row_left)
                             .with_max_x(row_left + row_width)
                     };
-                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.spacing_mut().item_spacing.y = view.density.message_gap();
                     if under > 0.0 {
                         ui.add_space(under);
                     }
@@ -3992,7 +3991,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                     first_in_run
                                 };
                                 if first_in_run && !new_day && previous.is_some() {
-                                    ui.add_space(RUN_GAP);
+                                    ui.add_space(view.density.group_gap());
                                 }
                                 let flash = jump
                                     .as_ref()
@@ -6347,11 +6346,12 @@ fn bubble_margin(
     if bare_picture(palette, message) {
         Margin::ZERO
     } else if over_picture && palette.bubbles != theme::BubbleStyle::Messages {
+        let vertical = (6 + density.vertical_delta()).max(2);
         Margin {
             left: 10,
             right: 10,
-            top: 6,
-            bottom: 6,
+            top: vertical,
+            bottom: vertical,
         }
     } else {
         text_margin(palette, density)
@@ -16167,6 +16167,95 @@ mod reaction_tests {
         let labels = message_menu_labels(crate::i18n::Locale::German);
         assert!(labels.iter().any(|label| label == "Markierung entfernen"));
         assert!(labels.iter().any(|label| label == "Markieren"));
+    }
+
+    #[test]
+    fn rendered_density_increases_vertical_spacing_across_modes() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = crate::app::App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        );
+        let chat_id: ChatId = "15550004444@s.whatsapp.net".into();
+        let chat = crate::model::Chat::new(chat_id.clone(), "Grace Hopper".into());
+        app.account_mut().chats.push(chat);
+        app.account_mut().open_chat = Some(chat_id.clone());
+
+        let mut messages = Vec::new();
+        for i in 0..24 {
+            let from_me = i % 3 == 0;
+            messages.push(crate::model::Message {
+                id: format!("m-{i}"),
+                chat: chat_id.clone(),
+                sender: if from_me {
+                    "me@s.whatsapp.net".into()
+                } else {
+                    chat_id.clone()
+                },
+                sender_name: (!from_me).then(|| "Grace Hopper".into()),
+                from_me,
+                timestamp: 1_700_000_000 + i as i64 * 10,
+                history_order: None,
+                content: Content::Text {
+                    text: format!("Density line {i}"),
+                    preview: None,
+                },
+                status: crate::model::Delivery::Sent,
+                delivered_at: None,
+                read_at: None,
+                quoted: None,
+                reactions: vec![],
+                edited: false,
+                mentions: vec![],
+                forwarded: false,
+                thumbnail: None,
+            });
+        }
+        app.account_mut().conversations.insert(
+            chat_id.clone(),
+            crate::app::Conversation {
+                messages,
+                complete: true,
+                ..Default::default()
+            },
+        );
+
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let measure = |app: &mut App, density: crate::chat_theme::ChatDensity| -> f32 {
+            app.account_mut().settings.chat_appearance.density = density;
+            if let Some(conv) = app.account_mut().conversations.get_mut(&chat_id) {
+                conv.rows.clear();
+            }
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(960.0, 520.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        app.frame_ui(ui);
+                    },
+                );
+                out.textures_delta.clear();
+            }
+            ctx.data(|data| {
+                data.get_temp::<(egui::Id, f32)>(scroll_metrics_id(&chat_id).with("bounds"))
+                    .expect("scroll bounds recorded")
+                    .1
+            })
+        };
+
+        let compact = measure(&mut app, crate::chat_theme::ChatDensity::Compact);
+        let comfortable = measure(&mut app, crate::chat_theme::ChatDensity::Comfortable);
+        let spacious = measure(&mut app, crate::chat_theme::ChatDensity::Spacious);
+        assert!(
+            compact < comfortable && comfortable < spacious,
+            "expected strictly increasing scrollable height across densities: compact={compact}, comfortable={comfortable}, spacious={spacious}"
+        );
     }
 }
 

@@ -259,9 +259,27 @@ impl ChatDensity {
     /// top/bottom margin, in points per side.
     pub fn vertical_delta(self) -> i8 {
         match self {
-            Self::Compact => -2,
+            Self::Compact => -3,
             Self::Comfortable => 0,
-            Self::Spacious => 4,
+            Self::Spacious => 5,
+        }
+    }
+
+    /// Vertical gap between consecutive messages inside one run.
+    pub fn message_gap(self) -> f32 {
+        match self {
+            Self::Compact => 1.5,
+            Self::Comfortable => 3.0,
+            Self::Spacious => 6.0,
+        }
+    }
+
+    /// Extra space above the first message of a run from another sender/side.
+    pub fn group_gap(self) -> f32 {
+        match self {
+            Self::Compact => 3.0,
+            Self::Comfortable => 5.0,
+            Self::Spacious => 9.0,
         }
     }
 }
@@ -602,5 +620,31 @@ mod tests {
         };
         let resolved = Resolved::resolve(&base, &global, None);
         assert!(!resolved.contrast_warnings().is_empty());
+    }
+
+    #[test]
+    fn density_metrics_increase_monotonically_and_preserve_comfortable_baseline() {
+        assert_eq!(ChatDensity::Comfortable.vertical_delta(), 0);
+        assert_eq!(ChatDensity::Comfortable.message_gap(), 3.0);
+        assert_eq!(ChatDensity::Comfortable.group_gap(), 5.0);
+
+        assert!(ChatDensity::Compact.vertical_delta() < ChatDensity::Comfortable.vertical_delta());
+        assert!(ChatDensity::Comfortable.vertical_delta() < ChatDensity::Spacious.vertical_delta());
+        assert!(ChatDensity::Compact.message_gap() < ChatDensity::Comfortable.message_gap());
+        assert!(ChatDensity::Comfortable.message_gap() < ChatDensity::Spacious.message_gap());
+        assert!(ChatDensity::Compact.group_gap() < ChatDensity::Comfortable.group_gap());
+        assert!(ChatDensity::Comfortable.group_gap() < ChatDensity::Spacious.group_gap());
+
+        for density in ChatDensity::ALL {
+            let appearance = ChatAppearance {
+                density,
+                ..Default::default()
+            };
+            let json = appearance.to_json().expect("serializes");
+            assert_eq!(
+                ChatAppearance::from_json(&json).expect("parses").density,
+                density
+            );
+        }
     }
 }

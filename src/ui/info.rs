@@ -46,6 +46,7 @@ const TAB_STOP: u8 = 20;
 const LEAVE_STOP: u8 = 30;
 const RETRY_STOP: u8 = 31;
 const TIMER_STOP: u8 = 32;
+const APPEARANCE_STOP: u8 = 33;
 const GROUPS_STOP: u8 = 40;
 /// The members the overview lists before View all opens the Members page.
 const MEMBERS_SHOWN: usize = 10;
@@ -174,6 +175,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, overlay: bool) {
             overview(app, ui, &chat, overlay);
         }
         InfoView::Members => members_view(app, ui, &chat),
+        InfoView::Appearance => appearance_view(app, ui, &chat),
     }
 }
 
@@ -803,6 +805,14 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
     if shown.group && shown.members > 0 {
         ui.add_space(8.0);
         members(app, ui, shown);
+    }
+    if shown.has_chat {
+        ui.add_space(4.0);
+        let label = crate::i18n::gettext(app.locale, "Chat appearance");
+        let response = nav_row(app, ui, Icon::Image, &label, APPEARANCE_STOP);
+        if response.clicked() {
+            app.actions.push(Action::ShowInfo(InfoView::Appearance));
+        }
     }
     if shown.can_leave {
         ui.add_space(8.0);
@@ -2217,6 +2227,44 @@ fn member_menu_item(
             crate::i18n::gettext(locale, "Remove from group").into_owned(),
         ),
     }
+}
+
+/// Per-chat and default appearance controls inside a conversation's info pane.
+fn appearance_view(app: &mut App, ui: &mut egui::Ui, chat: &str) {
+    let locale = app.locale;
+    let back = crate::i18n::gettext(locale, "Back");
+    let title = crate::i18n::gettext(locale, "Chat appearance");
+    let focus_back = app.info_focus == Some(InfoFocus::Back);
+    if focus_back {
+        app.info_focus = None;
+    }
+    header(
+        app,
+        ui,
+        Icon::ChevronLeft,
+        &back,
+        &title,
+        Action::ShowInfo(InfoView::Overview),
+        focus_back,
+    );
+    let chat_title = app.chat_title_of(chat);
+    egui::ScrollArea::vertical()
+        .id_salt(("chat-appearance-view", chat))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            Frame::new()
+                .inner_margin(Margin::symmetric(MARGIN as i8, 12))
+                .show(ui, |ui| {
+                    super::chat_appearance::controls_with_scope(
+                        app,
+                        ui,
+                        super::chat_appearance::AppearanceScope::Conversation {
+                            id: chat,
+                            title: &chat_title,
+                        },
+                    );
+                });
+        });
 }
 
 /// The group's permissions, for its admins: what members may do, as

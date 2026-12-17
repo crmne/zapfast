@@ -1409,6 +1409,29 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
                                             }
                                         },
                                     );
+                                    if app.account().settings.wallpaper_image.is_some() {
+                                        ui.add_space(4.0);
+                                        theme::text(
+                                            ui,
+                                            crate::i18n::gettext(
+                                                app.locale,
+                                                "Doodles show once the custom image is removed.",
+                                            ),
+                                            theme::regular(12.0),
+                                            palette.secondary,
+                                        );
+                                    } else if app.palette.bubbles == theme::BubbleStyle::Messages {
+                                        ui.add_space(4.0);
+                                        theme::text(
+                                            ui,
+                                            crate::i18n::gettext(
+                                                app.locale,
+                                                "The Messages theme uses a plain background.",
+                                            ),
+                                            theme::regular(12.0),
+                                            palette.secondary,
+                                        );
+                                    }
                                     ui.add_space(12.0);
                                     image_buttons(app, ui, palette_width);
                                     ui.add_space(18.0);
@@ -1467,8 +1490,8 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
                         header.left_bottom(),
                         vec2(preview_width, (body_height - HEADER_HEIGHT).max(0.0)),
                     );
-                    // The same look the chat draws, image and theme colour included.
-                    wallpaper::paint_rect(ui, preview, &app.wallpaper());
+                    // The global default look, image and theme colour included.
+                    wallpaper::paint_rect(ui, preview, &app.wallpaper_for(None));
                 },
             );
             ui.painter().line_segment(

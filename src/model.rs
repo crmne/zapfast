@@ -2752,6 +2752,8 @@ pub enum InfoView {
     Permissions,
     /// Every member of a group, with a search over them.
     Members,
+    /// Per-chat and default conversation appearance settings.
+    Appearance,
 }
 
 /// The info panel beside the conversation. It can show a member of the open

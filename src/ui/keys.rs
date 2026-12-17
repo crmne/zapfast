@@ -343,11 +343,11 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             // After what the composer was in the middle of: the media view
             // and the members page go back to the overview, and the
             // overview closes the panel.
-            let media = matches!(
+            let subview = matches!(
                 app.info.as_ref().map(|info| info.view),
-                Some(InfoView::Media(_) | InfoView::Members)
+                Some(InfoView::Media(_) | InfoView::Members | InfoView::Appearance)
             );
-            actions.push(if media {
+            actions.push(if subview {
                 Action::ShowInfo(InfoView::Overview)
             } else {
                 Action::CloseInfo
