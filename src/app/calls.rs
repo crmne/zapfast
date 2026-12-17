@@ -57,6 +57,53 @@ impl App {
             && !self.call_surface_hidden
     }
 
+    /// Whether a call (or its farewell after ending compact) is currently
+    /// stepped away into the compact floating call window. Locked chats and
+    /// locked app screens stay behind the discreet bottom strip instead.
+    pub fn call_floating(&self) -> bool {
+        self.call
+            .as_ref()
+            .is_some_and(|call| call.phase != CallPhase::Incoming)
+            && self.call_surface_hidden
+            && !self.call_is_private()
+            && !self.app_lock.is_locked()
+    }
+
+    /// Whether a call window should be open on screen: any live or farewell call
+    /// whose chat is not locked behind an unopened folder and whose app is not
+    /// locked.
+    pub fn call_window_open(&self) -> bool {
+        self.call.is_some() && !self.call_is_private() && !self.app_lock.is_locked()
+    }
+
+    /// The window level the call window wants right now: always-on-top while
+    /// ringing or when pinned (which compact mini mode sets automatically),
+    /// normal otherwise.
+    pub fn call_window_level(&self) -> egui::viewport::WindowLevel {
+        let incoming = self
+            .call
+            .as_ref()
+            .is_some_and(|call| call.phase == CallPhase::Incoming);
+        if incoming || self.call_window_pinned {
+            egui::viewport::WindowLevel::AlwaysOnTop
+        } else {
+            egui::viewport::WindowLevel::Normal
+        }
+    }
+
+    /// Clears a finished call snapshot immediately (e.g. when closing the call
+    /// window during its farewell).
+    pub(crate) fn clear_finished_call(&mut self) {
+        self.call = None;
+        self.call_account = None;
+        self.call_surface_until = None;
+        self.call_placed = None;
+        self.call_rings = None;
+        self.call_window_pinned = false;
+        self.drop_call_frames();
+        self.sync_call_tone();
+    }
+
     /// Whether this chat of the account on screen has the live call, which is
     /// what the chat header's call button reflects. A finished call keeps its
     /// snapshot for the farewell, but that is no call to hang up.
@@ -82,6 +129,23 @@ impl App {
         result
     }
 
+    /// Whether the active call belongs to a locked chat, regardless of whether
+    /// its locked folder is currently open.
+    pub(crate) fn call_chat_is_locked(&self) -> bool {
+        let (Some(call), Some(account)) = (&self.call, &self.call_account) else {
+            return false;
+        };
+        self.accounts
+            .iter()
+            .find(|owner| &owner.id == account)
+            .is_some_and(|owner| {
+                owner
+                    .chats
+                    .iter()
+                    .any(|chat| chat.id == call.chat && chat.locked)
+            })
+    }
+
     /// Whether the call belongs to a chat the lock is hiding right now: a
     /// locked chat says nothing until its folder is open, and a folder is only
     /// ever open for the account on screen.
@@ -98,6 +162,48 @@ impl App {
             .any(|chat| chat.id == call.chat && chat.locked);
         let on_screen = !self.events_hidden && owner.id == self.account().id;
         locked && !(on_screen && self.locked_folder_open())
+    }
+
+    /// The window title for the floating call window (contact or chat name,
+    /// or `"ZapFast call"` when no peer name is known).
+    pub fn floating_call_title(&self) -> String {
+        let Some(call) = self.call.as_ref() else {
+            return crate::i18n::gettext(self.locale, "ZapFast call").into_owned();
+        };
+        if self.call_is_private() {
+            return crate::i18n::gettext(self.locale, "ZapFast call").into_owned();
+        }
+        if call.group.as_ref().is_some_and(|group| group.link) {
+            return crate::i18n::gettext(self.locale, "Call link").into_owned();
+        }
+        let Some(owner) = self
+            .call_account
+            .as_ref()
+            .and_then(|id| self.accounts.iter().find(|account| &account.id == id))
+        else {
+            return crate::i18n::gettext(self.locale, "ZapFast call").into_owned();
+        };
+        let contact = owner.contacts.get(&call.chat);
+        let name = owner
+            .chats
+            .iter()
+            .find(|chat| chat.id == call.chat)
+            .map(|chat| chat.name.as_str())
+            .filter(|name| !name.is_empty())
+            .or_else(|| {
+                contact
+                    .and_then(|contact| contact.full_name.as_deref())
+                    .filter(|name| !name.is_empty())
+            })
+            .or_else(|| {
+                contact
+                    .and_then(|contact| contact.push_name.as_deref())
+                    .filter(|name| !name.is_empty())
+            });
+        match name {
+            Some(name) => name.to_owned(),
+            None => crate::i18n::gettext(self.locale, "ZapFast call").into_owned(),
+        }
     }
 
     /// The name the call shows for the other side: the chat's own title (a
@@ -213,7 +319,9 @@ impl App {
     fn set_call_fullscreen(&mut self, ctx: &egui::Context, fullscreen: bool) {
         if self.call_fullscreen != fullscreen {
             self.call_fullscreen = fullscreen;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
+            if ctx.embed_viewports() || self.window_kind == super::WindowKind::Call {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
+            }
         }
     }
 
@@ -353,15 +461,17 @@ impl App {
             }
             self.call_surface_until = Some(Instant::now() + CALL_FAREWELL);
             self.drop_call_frames();
-            // How a call ended is the reason the surface lingers, but a locked
-            // chat still says nothing: its farewell stays behind the bar.
-            self.call_surface_hidden = self.call_is_private();
+            // How a call ended is the reason the surface lingers, keeping compact
+            // mode if already compact so it does not pop into a full window, and
+            // keeping locked chats behind the bottom strip.
+            self.call_surface_hidden = self.call_is_private() || self.call_surface_hidden;
         } else {
             self.call_surface_until = None;
             // A call that has just begun takes the screen, unless its chat is
             // locked: then it waits in the bar under the folder's name.
             if !was_live {
                 self.call_surface_hidden = self.call_is_private();
+                self.call_window_pinned = false;
             }
         }
         if finished || incoming {
@@ -455,6 +565,7 @@ impl App {
         self.call_surface_until = None;
         self.call_placed = None;
         self.call_rings = None;
+        self.call_window_pinned = false;
         self.drop_call_frames();
         self.sync_call_tone();
         self.request_call_repaint();
@@ -649,7 +760,11 @@ impl App {
             self.call_surface_until = None;
             self.call = None;
             self.call_account = None;
+            self.call_window_pinned = false;
             self.drop_call_frames();
+        }
+        if self.call_is_private() && !self.call_surface_hidden {
+            self.hide_private_call();
         }
         if let Some(placed) = self.call_placed
             && now.duration_since(placed) >= PLACING_TIMEOUT
@@ -727,12 +842,19 @@ impl App {
             Action::SetCallSpeaker(device) => {
                 self.send_call_command(Command::SetCallSpeaker(device));
             }
-            Action::LeaveCallSurface => self.call_surface_hidden = true,
+            Action::LeaveCallSurface => {
+                self.call_surface_hidden = true;
+                self.call_window_pinned = true;
+                if self.call_fullscreen {
+                    self.set_call_fullscreen(ctx, false);
+                }
+            }
             // Returning to a locked chat's call cannot lift the lock on its
             // own: it asks for the code instead.
             Action::ReturnToCall if self.call.is_some() => {
                 if !self.call_is_private() {
                     self.call_surface_hidden = false;
+                    self.call_window_pinned = false;
                 } else if self.call_account.as_ref() == Some(&self.account().id) {
                     self.apply(Action::OpenLockedFolder, ctx);
                 }
@@ -742,6 +864,29 @@ impl App {
                 if self.call.is_some() {
                     let fullscreen = !self.call_fullscreen;
                     self.set_call_fullscreen(ctx, fullscreen);
+                }
+            }
+            Action::ToggleCallPin => {
+                if self.call.is_some() {
+                    self.call_window_pinned = !self.call_window_pinned;
+                }
+            }
+            Action::DismissCallFarewell => {
+                if self.call.as_ref().is_some_and(|call| !call.phase.is_live()) {
+                    self.clear_finished_call();
+                    self.request_call_repaint();
+                }
+            }
+            Action::UpdateCallGeometry { compact, size, pos } => {
+                if compact {
+                    self.call_floating_size = size.max(crate::ui::call::FLOATING_MIN);
+                } else if !self.call_fullscreen {
+                    self.call_window_size = size.max(crate::ui::call::CALL_WINDOW_MIN);
+                }
+                if !self.call_fullscreen
+                    && let Some(pos) = pos
+                {
+                    self.call_floating_pos = Some(pos);
                 }
             }
             other => return Some(other),
@@ -759,6 +904,7 @@ impl App {
             self.call_rings = None;
             self.call_cancel = None;
             self.call_placed = None;
+            self.call_window_pinned = false;
             self.drop_call_frames();
             self.sync_call_tone();
         }
@@ -876,8 +1022,8 @@ mod tests {
         app.apply(Action::LeaveCallSurface, &ctx);
         app.handle_call_update(ended(1, CallOutcome::Answered));
         assert!(
-            !app.call_surface_hidden,
-            "a call that ended is never left behind the strip"
+            app.call_surface_hidden && app.call_floating(),
+            "a call that ended while compact stays in the compact window for its farewell"
         );
         assert!(app.call.is_some(), "the farewell is on screen");
         assert!(!app.call_live_here(ADA), "but the header offers a new call");
@@ -1563,5 +1709,389 @@ mod tests {
         app.chats[0].muted_until = Some(crate::util::now() + 3600);
         app.handle_call_update(update(1, CallPhase::Incoming));
         assert_eq!(app.call_tone(), None, "a muted chat does not ring");
+    }
+
+    #[test]
+    fn leaving_call_surface_floats_voice_and_video_calls_only_when_unlocked() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = app(directory.path());
+        let ctx = egui::Context::default();
+
+        // Incoming call never floats.
+        app.handle_call_update(update(1, CallPhase::Incoming));
+        app.apply(Action::LeaveCallSurface, &ctx);
+        assert!(!app.call_floating());
+
+        // Active voice call floats.
+        app.handle_call_update(update(1, CallPhase::Active));
+        assert!(app.call_floating());
+
+        // Active video call floats too.
+        let mut video = update(1, CallPhase::Active);
+        video.video = true;
+        app.handle_call_update(video);
+        assert!(app.call_floating());
+
+        // Returning to the full call screen stops floating without hanging up.
+        app.apply(Action::ReturnToCall, &ctx);
+        assert!(!app.call_floating());
+        assert!(app.call_surface_open());
+
+        // Ending a call while compact stays compact during the farewell, and
+        // dismissing the farewell stops floating.
+        app.apply(Action::LeaveCallSurface, &ctx);
+        app.handle_call_update(ended(1, CallOutcome::Answered));
+        assert!(app.call_floating());
+        app.apply(Action::DismissCallFarewell, &ctx);
+        assert!(!app.call_floating());
+    }
+
+    #[test]
+    fn closing_main_window_during_floating_call_moves_to_standalone_call_window() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = app(directory.path());
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        app.handle_call_update(update(1, CallPhase::Active));
+        app.apply(Action::LeaveCallSurface, &ctx);
+        assert!(app.call_floating());
+
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(egui::ViewportEvent::Close);
+        let mut output = ctx.run_ui(input, |_| {
+            app.window_logic(&ctx);
+        });
+        output.textures_delta.clear();
+        assert_eq!(app.window_kind, crate::app::WindowKind::Main);
+        assert_eq!(app.pending_window_kind, crate::app::WindowKind::Call);
+        assert!(app.reopen);
+        assert!(app.call_live(), "call stays active across window switch");
+        app.attach(&ctx);
+        assert_eq!(app.window_kind, crate::app::WindowKind::Call);
+    }
+
+    #[test]
+    fn closing_standalone_call_window_hangs_up_call() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut commands) = app(directory.path());
+        let ctx = egui::Context::default();
+        app.handle_call_update(update(1, CallPhase::Active));
+        app.call_surface_hidden = true;
+        app.window_kind = crate::app::WindowKind::Call;
+        app.pending_window_kind = crate::app::WindowKind::Call;
+
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(egui::ViewportEvent::Close);
+        let mut output = ctx.run_ui(input, |_| {
+            app.window_logic(&ctx);
+        });
+        output.textures_delta.clear();
+        assert_eq!(app.pending_window_kind, crate::app::WindowKind::Main);
+        assert!(app.reopen);
+        assert!(app.call.is_none(), "closing the call window hangs up");
+        assert!(
+            sent(&mut commands)
+                .iter()
+                .any(|cmd| matches!(cmd, Command::HangupCall)),
+            "must send HangupCall"
+        );
+        app.attach(&ctx);
+        assert_eq!(app.window_kind, crate::app::WindowKind::Main);
+    }
+
+    #[test]
+    fn return_to_call_and_show_window_in_call_window_behavior() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = app(directory.path());
+        let ctx = egui::Context::default();
+        app.handle_call_update(update(1, CallPhase::Active));
+        app.call_surface_hidden = true;
+        app.window_kind = crate::app::WindowKind::Call;
+        app.pending_window_kind = crate::app::WindowKind::Call;
+
+        // ShowWindow brings back the chat window while keeping the call compact.
+        app.apply(Action::ShowWindow, &ctx);
+        assert_eq!(app.pending_window_kind, crate::app::WindowKind::Main);
+        assert!(app.call_surface_hidden);
+        assert!(app.reopen);
+        app.attach(&ctx);
+        assert_eq!(app.window_kind, crate::app::WindowKind::Main);
+
+        // ReturnToCall in standalone Call window expands back to the full call
+        // view inside the Call window and clears the pin.
+        app.window_kind = crate::app::WindowKind::Call;
+        app.pending_window_kind = crate::app::WindowKind::Call;
+        app.call_window_pinned = true;
+        app.reopen = false;
+        app.apply(Action::ReturnToCall, &ctx);
+        assert_eq!(app.window_kind, crate::app::WindowKind::Call);
+        assert!(!app.call_surface_hidden);
+        assert!(!app.call_window_pinned);
+        assert!(!app.reopen);
+    }
+
+    #[test]
+    fn pin_button_and_compact_mode_control_always_on_top() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = app(directory.path());
+        let ctx = egui::Context::default();
+
+        // Incoming calls stay on top until answered.
+        app.handle_call_update(update(1, CallPhase::Incoming));
+        assert_eq!(
+            app.call_window_level(),
+            egui::viewport::WindowLevel::AlwaysOnTop
+        );
+
+        // Active full call window starts normal (unpinned), can be pinned.
+        app.handle_call_update(update(1, CallPhase::Active));
+        assert!(!app.call_window_pinned);
+        assert_eq!(app.call_window_level(), egui::viewport::WindowLevel::Normal);
+
+        app.apply(Action::ToggleCallPin, &ctx);
+        assert!(app.call_window_pinned);
+        assert_eq!(
+            app.call_window_level(),
+            egui::viewport::WindowLevel::AlwaysOnTop
+        );
+
+        app.apply(Action::ToggleCallPin, &ctx);
+        assert!(!app.call_window_pinned);
+        assert_eq!(app.call_window_level(), egui::viewport::WindowLevel::Normal);
+
+        // Minimizing to compact floating mode pins automatically, and ToggleCallPin can unpin it.
+        app.apply(Action::LeaveCallSurface, &ctx);
+        assert!(app.call_floating());
+        assert!(app.call_window_pinned);
+        assert_eq!(
+            app.call_window_level(),
+            egui::viewport::WindowLevel::AlwaysOnTop
+        );
+        app.apply(Action::ToggleCallPin, &ctx);
+        assert!(!app.call_window_pinned);
+        assert_eq!(app.call_window_level(), egui::viewport::WindowLevel::Normal);
+    }
+
+    #[test]
+    fn minimizing_standalone_call_window_enters_compact_mode() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut commands) = app(directory.path());
+        let ctx = egui::Context::default();
+        app.handle_call_update(update(1, CallPhase::Active));
+        app.window_kind = crate::app::WindowKind::Call;
+        app.pending_window_kind = crate::app::WindowKind::Call;
+
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .minimized = Some(true);
+        let mut output = ctx.run_ui(input, |_| {
+            app.window_logic(&ctx);
+        });
+        output.textures_delta.clear();
+
+        assert!(app.call_surface_hidden);
+        assert!(app.call_window_pinned);
+        assert!(app.call_floating());
+        assert!(
+            sent(&mut commands).is_empty(),
+            "minimizing must not hang up"
+        );
+        assert!(
+            output
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|vp| vp
+                    .commands
+                    .contains(&egui::ViewportCommand::Decorations(false))
+                    && vp
+                        .commands
+                        .contains(&egui::ViewportCommand::Minimized(false)))
+        );
+    }
+
+    #[test]
+    fn ending_call_in_standalone_call_window_hides_to_tray_or_reopens_main() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = app(directory.path());
+        let ctx = egui::Context::default();
+        app.test_tray_shown = Some(true);
+        app.settings.keep_running_in_background = true;
+        app.handle_call_update(update(1, CallPhase::Active));
+        app.call_surface_hidden = true;
+        app.window_kind = crate::app::WindowKind::Call;
+        app.pending_window_kind = crate::app::WindowKind::Call;
+
+        app.handle_call_update(ended(1, CallOutcome::Answered));
+        // Farewell lingers briefly while call_window_open() is true, then tick_call
+        // clears the call once the farewell expires and window_logic closes the window.
+        app.window_logic(&ctx);
+        assert_eq!(app.pending_window_kind, crate::app::WindowKind::Call);
+        app.clear_finished_call();
+        app.window_logic(&ctx);
+        assert_eq!(app.pending_window_kind, crate::app::WindowKind::Main);
+        assert!(app.hide_intent);
+        app.window_gone();
+        assert_eq!(app.window_kind, crate::app::WindowKind::Main);
+
+        // Without background/tray, ending the call reopens the main window
+        // instead of quitting the process.
+        app.test_tray_shown = Some(false);
+        app.settings.keep_running_in_background = false;
+        app.hide_intent = false;
+        app.reopen = false;
+        app.ignore_window_close = false;
+        app.handle_call_update(update(2, CallPhase::Active));
+        app.call_surface_hidden = true;
+        app.window_kind = crate::app::WindowKind::Call;
+        app.pending_window_kind = crate::app::WindowKind::Call;
+        app.handle_call_update(ended(2, CallOutcome::Answered));
+        app.clear_finished_call();
+        app.window_logic(&ctx);
+        assert_eq!(app.pending_window_kind, crate::app::WindowKind::Main);
+        assert!(app.reopen);
+        assert!(!app.hide_intent);
+    }
+
+    #[test]
+    fn standalone_call_window_focus_does_not_mark_chat_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut commands) = app(directory.path());
+        let ctx = egui::Context::default();
+        app.window_kind = crate::app::WindowKind::Call;
+        app.pending_window_kind = crate::app::WindowKind::Call;
+        app.attach(&ctx);
+        app.window_focused = false;
+        app.open_chat = Some(ADA.into());
+        app.chats[0].unread = 3;
+        app.handle_call_update(update(1, CallPhase::Active));
+        app.call_surface_hidden = true;
+        let _ = sent(&mut commands);
+
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .focused = Some(true);
+        let mut output = ctx.run_ui(input, |ui| {
+            app.frame_ui(ui);
+        });
+        output.textures_delta.clear();
+
+        assert!(!app.window_focused);
+        assert_eq!(app.chats[0].unread, 3);
+        let drained = sent(&mut commands);
+        assert!(
+            !drained
+                .iter()
+                .any(|cmd| matches!(cmd, Command::MarkRead { .. })),
+            "focusing the standalone call window must not send MarkRead"
+        );
+        assert!(
+            drained
+                .iter()
+                .any(|cmd| matches!(cmd, Command::SetOnline(true))),
+            "call presence must still stay online"
+        );
+    }
+
+    #[test]
+    fn locking_call_chat_mid_call_hides_call_to_bottom_strip() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = app(directory.path());
+        let ctx = egui::Context::default();
+        app.settings.set_chat_lock_code(Some("test-code"));
+        app.handle_call_update(update(1, CallPhase::Active));
+        assert!(app.call_window_open());
+        assert!(!app.call_surface_hidden);
+
+        app.apply(Action::SetLocked(ADA.into(), true), &ctx);
+        assert!(app.call_is_private());
+        assert!(app.call_surface_hidden);
+        assert!(!app.call_window_open());
+        assert!(!app.call_floating());
+    }
+
+    #[test]
+    fn mode_switch_preserves_saved_sizes_and_saves_wayland_and_skips_maximized() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = app(directory.path());
+        let ctx = egui::Context::default();
+        app.window_kind = crate::app::WindowKind::Call;
+        app.pending_window_kind = crate::app::WindowKind::Call;
+        app.handle_call_update(update(1, CallPhase::Active));
+
+        let pass = |app: &mut crate::app::App,
+                    inner: Option<egui::Vec2>,
+                    screen: egui::Vec2,
+                    maximized: bool| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
+                ..Default::default()
+            };
+            let vp = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            vp.inner_rect = inner.map(|s| egui::Rect::from_min_size(egui::Pos2::ZERO, s));
+            vp.maximized = Some(maximized);
+            let mut output = ctx.run_ui(input, |_| {
+                app.window_logic(&ctx);
+            });
+            output.textures_delta.clear();
+            output
+        };
+
+        // Initial pass applies full mode without touching sizes yet; second pass
+        // saves a user-resized full window (900x650).
+        let full_resized = egui::vec2(900.0, 650.0);
+        pass(&mut app, Some(full_resized), full_resized, false);
+        pass(&mut app, Some(full_resized), full_resized, false);
+        assert_eq!(app.call_window_size, full_resized);
+        assert_eq!(app.call_floating_size, crate::ui::call::FLOATING_DEFAULT);
+
+        // Switching to compact while the OS still reports the previous 900x650
+        // rect must not overwrite call_floating_size and must ask for FLOATING_DEFAULT.
+        app.apply(Action::LeaveCallSurface, &ctx);
+        let out = pass(&mut app, Some(full_resized), full_resized, false);
+        assert_eq!(app.call_floating_size, crate::ui::call::FLOATING_DEFAULT);
+        assert!(
+            out.viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|vp| vp.commands.contains(&egui::ViewportCommand::InnerSize(
+                    crate::ui::call::FLOATING_DEFAULT
+                )))
+        );
+        // A deferred frame still reporting 900x650 stays ignored too.
+        pass(&mut app, Some(full_resized), full_resized, false);
+        assert_eq!(app.call_floating_size, crate::ui::call::FLOATING_DEFAULT);
+
+        // Wayland omits inner_rect (None) and only updates content_rect/screen_rect.
+        let compact_resized = egui::vec2(400.0, 260.0);
+        pass(&mut app, None, compact_resized, false);
+        assert_eq!(app.call_floating_size, compact_resized);
+
+        // Expanding back preserves the resized full call window (900x650) and
+        // ignores maximized frames (1920x1040).
+        app.apply(Action::ReturnToCall, &ctx);
+        pass(&mut app, None, compact_resized, false);
+        assert_eq!(app.call_window_size, full_resized);
+        pass(
+            &mut app,
+            Some(egui::vec2(1920.0, 1040.0)),
+            egui::vec2(1920.0, 1040.0),
+            true,
+        );
+        assert_eq!(app.call_window_size, full_resized);
     }
 }
