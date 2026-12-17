@@ -810,17 +810,20 @@ fn preview_keys(app: &mut App, ctx: &egui::Context) {
         if input.consume_key(Modifiers::NONE, Key::Escape) {
             actions.push(Action::CloseImagePreview);
         }
-        let copy_shortcut = input.consume_key(Modifiers::COMMAND, Key::C)
-            || input.consume_key(Modifiers::CTRL, Key::C);
-        if copy_shortcut
+        if input.events.iter().any(is_copy_event)
             && let Some(preview) = &app.image_preview
-            && let Some(path) = preview.path()
-        {
-            actions.push(if preview.shows_video(&app.viewer_media) {
-                Action::CopyFile(path.to_owned())
+            && let Some(action) = if preview.shows_video(&app.viewer_media) {
+                preview
+                    .clip_path()
+                    .map(|path| Action::CopyFile(path.to_owned()))
             } else {
-                Action::CopyImage(path.to_owned())
-            });
+                preview
+                    .path()
+                    .map(|path| Action::CopyImage(path.to_owned()))
+            }
+        {
+            input.events.retain(|event| !is_copy_event(event));
+            actions.push(action);
         }
         let mut event_actions = Vec::new();
         for event in &input.events {
@@ -1931,11 +1934,11 @@ mod tests {
         );
     }
 
-    /// Copy is for a picture. The header leaves the action out while a clip is
-    /// on screen, and the shortcut follows the same rule rather than decoding a
-    /// video as an image and failing.
+    /// Ctrl+C / Cmd+C (both Key::C and native egui::Event::Copy) copies images
+    /// as image data and copies videos (including playing motion photo clips)
+    /// as files via `clip_path`.
     #[test]
-    fn ctrl_c_does_not_copy_a_clip_from_the_viewer() {
+    fn ctrl_c_copies_images_and_videos_from_the_viewer() {
         let root = tempfile::tempdir().unwrap();
         let mut app = App::headless(
             crate::paths::AppDirs::under(root.path()),
@@ -1943,21 +1946,24 @@ mod tests {
         )
         .0;
         let ctx = egui::Context::default();
-        let copy = |app: &mut App, ctx: &egui::Context| {
+        let send_events = |app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
-                    events: vec![egui::Event::Key {
-                        key: Key::C,
-                        physical_key: None,
-                        pressed: true,
-                        repeat: false,
-                        modifiers: Modifiers::CTRL,
-                    }],
+                    events,
                     ..Default::default()
                 },
                 |ui| handle(app, ui.ctx()),
             );
             output.textures_delta.clear();
+        };
+        let key_copy = || {
+            vec![egui::Event::Key {
+                key: Key::C,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::CTRL,
+            }]
         };
         let showing = |path: &str, message: &str| {
             Some(crate::image_preview::PreviewState::new(
@@ -1967,12 +1973,48 @@ mod tests {
             ))
         };
         app.image_preview = showing("/cache/photo.png", "m1");
-        copy(&mut app, &ctx);
-        assert!(matches!(app.actions.as_slice(), [Action::CopyImage(_)]));
+        send_events(&mut app, &ctx, key_copy());
+        assert_eq!(
+            app.actions.as_slice(),
+            [Action::CopyImage(std::path::PathBuf::from(
+                "/cache/photo.png"
+            ))]
+        );
+
         app.actions.clear();
         app.image_preview = showing("/cache/clip.mp4", "m2");
-        copy(&mut app, &ctx);
-        assert!(matches!(app.actions.as_slice(), [Action::CopyFile(_)]));
+        send_events(&mut app, &ctx, key_copy());
+        assert_eq!(
+            app.actions.as_slice(),
+            [Action::CopyFile(std::path::PathBuf::from(
+                "/cache/clip.mp4"
+            ))]
+        );
+
+        app.actions.clear();
+        send_events(&mut app, &ctx, vec![egui::Event::Copy]);
+        assert_eq!(
+            app.actions.as_slice(),
+            [Action::CopyFile(std::path::PathBuf::from(
+                "/cache/clip.mp4"
+            ))]
+        );
+
+        app.actions.clear();
+        let mut motion = crate::image_preview::PreviewState::new(
+            Some(std::path::PathBuf::from("/cache/motion.jpg")),
+            "fixture".into(),
+            "m3".into(),
+        );
+        motion.play_motion(std::path::PathBuf::from("/cache/motion.mp4"));
+        app.image_preview = Some(motion);
+        send_events(&mut app, &ctx, vec![egui::Event::Copy]);
+        assert_eq!(
+            app.actions.as_slice(),
+            [Action::CopyFile(std::path::PathBuf::from(
+                "/cache/motion.mp4"
+            ))]
+        );
     }
 
     /// Under the cropper, Enter on a focused button the reader can reach

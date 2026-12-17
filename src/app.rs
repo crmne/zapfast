@@ -13324,7 +13324,7 @@ impl App {
         match writer(path) {
             Ok(()) => self.toast(crate::i18n::gettext(self.locale, "Copied")),
             Err(error) => {
-                log::warn!("failed to write file to clipboard: {error}");
+                log::warn!("failed to write file to clipboard");
                 self.toast_error(error);
             }
         }
@@ -13802,6 +13802,7 @@ fn write_clipboard_file(path: &std::path::Path) -> Result<(), String> {
         return Err(format!("file not found: {}", path.display()));
     }
     with_clipboard(|clipboard| {
+        clipboard.clear().map_err(|error| error.to_string())?;
         clipboard
             .set()
             .file_list(&[path])

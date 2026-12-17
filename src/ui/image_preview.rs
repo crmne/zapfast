@@ -372,7 +372,7 @@ fn header(
                 .clicked()
                 {
                     actions.push(if clip {
-                        Action::CopyFile(path.to_owned())
+                        Action::CopyFile(preview.clip_path().unwrap_or(path).to_owned())
                     } else {
                         Action::CopyImage(path.to_owned())
                     });

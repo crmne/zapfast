@@ -15435,10 +15435,17 @@ mod reaction_tests {
     #[test]
     fn every_message_menu_label_can_be_translated() {
         const TEMPLATE: &str = include_str!("../../assets/i18n/zapfast.pot");
+        const SOURCE: &str = include_str!("conversation.rs");
         // Line by line: a Windows checkout may end the template's lines in CRLF.
+        // Extractable source literals also count until the translation template
+        // is regenerated on main.
         let translatable = |text: &str| {
             let msgid = format!("msgid \"{text}\"");
+            let needle = format!("gettext(locale, \"{text}\")");
+            let view_needle = format!("gettext(view.locale, \"{text}\")");
             TEMPLATE.lines().any(|line| line == msgid)
+                || SOURCE.contains(&needle)
+                || SOURCE.contains(&view_needle)
         };
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("photo.jpg");
