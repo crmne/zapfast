@@ -1,14 +1,14 @@
-# Interactive testing report (Phases 17–24A — running document)
+# Interactive testing report (Phases 17–24B — running document)
 
-Current branch for Phase 24A maintainer-reported fixes: `fix/manual-testing-issues` (branched from Phase 23 `perf/final-resource-hardening` at `dc095e6`; implementation commits `4c00091`, `1de66da`, `c31c73c`).
+Current branch for Phase 24B maintainer-reported fixes: `fix/call-transitions-and-wallpaper` (branched from Phase 24A `fix/manual-testing-issues` at `d24cbe2`; implementation commit `d3871d1`).
 This file is the running issue list for maintainer-led testing: findings are appended as the maintainer reports them, each with reproduction, root cause, fix commit, and re-verification status. Untested sections of `docs/validation/LIVE_ACCOUNT_CHECKLIST.md` remain **PENDING** until the maintainer confirms them directly.
 
-## Ready for live maintainer launch (Phase 24A release executable)
+## Ready for live maintainer launch (Phase 24B release executable)
 
 | Item | Value |
 |---|---|
-| Executable | `/home/chandan/Desktop/whatsappRust/target/release/whatsappRust` (non-demo release build from `fix/manual-testing-issues`; see Phase 24A summary / report for exact byte size & final HEAD) |
-| Version / revision | `whatsappRust 0.22.1` (code commits `4c00091`, `1de66da`, `c31c73c` on `fix/manual-testing-issues`) |
+| Executable | `/home/chandan/Desktop/whatsappRust/target/release/whatsappRust` (non-demo release build from `fix/call-transitions-and-wallpaper`; implementation commit `d3871d1`) |
+| Version / revision | `whatsappRust 0.22.1` (branch `fix/call-transitions-and-wallpaper`, implementation commit `d3871d1`) |
 | Previous instance status | No live `whatsappRust` process active during Phase 24A validation |
 | Profile root | `~/.local/share/whatsappRust-test-profile/default/` (existing session & archive preserved untouched) |
 | Config / state / cache / runtime | `…/default/{config,data,state,cache,runtime}/whatsapprust` (accounts under `…/state/whatsapprust/accounts/1/`) |
@@ -70,15 +70,19 @@ REPRODUCED → FIXED (commit) → VERIFIED-BY-MAINTAINER.
 | 24A-6 | Status initially shows `Could not download the picture` before sometimes loading | FIXED (`1de66da`, Phase 24A) — offline deferral, automatic `request_reupload` on expired CDN URLs, bounded transient retries, `MarkStatusViewed` gated on ready media; **PENDING** maintainer live verify |
 | 24A-7 | Repeated `ERROR pulseaudio::client::reactor: Reactor error: Client disconnected` logs | FIXED (`c31c73c`, Phase 24A) — `scripts/run-test-profile.sh` symlinks host `pipewire-0` / `pipewire-0-manager` sockets into `$XDG_RUNTIME_DIR` so `fastframe-audio` uses PipeWire instead of ephemeral `PulseAudioHost` clients; **PENDING** maintainer live verify |
 | 24A-8 | Repeated unavailable favorite-sticker warnings & OpenH264 `bEnableFrameSkip = 0` | FIXED (`1de66da`, Phase 24A) / EXPLAINED — `favorite_sticker_gone` 7-day cooldown on empty refs; OpenH264 `.skip_frames(false)` intentional for `video_rate.rs` pacing; **PENDING** maintainer live verify |
+| 24B-1 | Voice/video mid-call switching incomplete (missing `Accept`/`Decline`, stuck wait, downgrade mixed with camera pause) | FIXED (`d3871d1`, Phase 24B; `CALL_TRANSITIONS_AND_ADAPTIVE_SHARING_REPORT.md`) — full `VideoUpgradeState` lifecycle, 5 s timeout polling, `Accept`/`Decline` UI, `Switch to voice`, camera-failure preservation (wire `reject_video` awaits upstream API); **PENDING** maintainer live verify |
+| 24B-2 | Preset color / `Theme` selection ignored while a custom wallpaper image exists, plus `Solid` doodles | FIXED (`d3871d1`, Phase 24B) — `Image` scoped exclusively to `ChatBackground::Image`, `SetWallpaperColor` switches to `Theme` preserving saved image file (`UseSavedWallpaperImage` / `Remove image`), doodles allowed on `Solid`; **PENDING** maintainer live verify |
+| 24B-3 | Fixed `720p15` screen sharing instead of resource-aware adaptive quality | FIXED (`d3871d1`, Phase 24B) — `AdaptiveScreenPolicy::auto` (`720p15..45`, `1080p15` ceiling verified vs encoder budget, `540p15`/`480p10` fallback), `ScreenContentRealTime` + `Complexity::Low`, `FrameClock::respace`, live `width × height · fps` UI indicator; **PENDING** maintainer live verify |
 
-## Consolidated Live Verification Checklist (Phases 23–24A)
+## Consolidated Live Verification Checklist (Phases 23–24B)
 
-Full audits: `docs/validation/FINAL_RESOURCE_AND_UI_REPORT.md` and `docs/validation/MANUAL_TESTING_FIXES_REPORT.md`.
+Full audits: `docs/validation/FINAL_RESOURCE_AND_UI_REPORT.md`, `docs/validation/MANUAL_TESTING_FIXES_REPORT.md`, and `docs/validation/CALL_TRANSITIONS_AND_ADAPTIVE_SHARING_REPORT.md`.
 
 | Check | Status |
 |---|---|
 | Launch isolated test profile (`scripts/run-test-profile.sh`) & verify prior QR/history/video sync | DONE (isolated profile preserved; relaunch ready) |
-| Wallpaper local image pick, `Add doodles` toggle, `Remove image`, and restart persistence | PENDING maintainer |
+| Voice↔video mid-call upgrade (`Waiting`/`Cancel`, incoming `Accept`/`Decline`, glare, `Switch to voice`) | PENDING maintainer |
+| Wallpaper preset color / `Theme` / `Solid` / `Dots` / custom `Image` / `Use saved image` / `Add doodles` switching & restart persistence | PENDING maintainer |
 | Global Settings (`All chats` only) vs Chat Info -> `Chat appearance` (`This chat only`) | PENDING maintainer |
 | Message density visual spacing (`Compact` / `Comfortable` / `Spacious`) & persistence | PENDING maintainer |
 | Blocked contacts name resolution & Updates/Status saved contact name priority | PENDING maintainer |
@@ -87,7 +91,7 @@ Full audits: `docs/validation/FINAL_RESOURCE_AND_UI_REPORT.md` and `docs/validat
 | Local inline GIF (no GIPHY key) + recipient playback + `Send as document` fallback | PENDING maintainer |
 | Failed-send inline & context-menu `Retry` / `Remove` | PENDING maintainer |
 | Smooth scroll & immediate mouse-wheel / Up interruption | PENDING maintainer |
-| Personal 1:1 call inbound screen sharing & group outbound screen sharing | PENDING maintainer |
+| Personal 1:1 call inbound screen sharing & group outbound adaptive screen sharing (`Auto` resolution/fps indicator) | PENDING maintainer |
 | ScreenCast portal cancel, camera restoration, minimized sharing continuity & hang-up cleanup | PENDING maintainer |
 | Desktop notifications while minimized, network reconnect, restart/session restoration & Dolphin theme | PENDING maintainer |
 
@@ -99,7 +103,7 @@ Full audits: `docs/validation/FINAL_RESOURCE_AND_UI_REPORT.md` and `docs/validat
   (keyring entry: service `io.github.chandan0000001.whatsappRust`,
   credential = hash of the test state folder — disjoint from any
   daily profile). The script itself never deletes anything.
-- To launch Phase 24A release build on the preserved session:
+- To launch Phase 24B release build on the preserved session:
   `scripts/run-test-profile.sh`.
 - If quitting from terminal while running:
   `whatsappRust quit` or `kill <PID>` (graceful SIGTERM; archive batches commit on shutdown).
