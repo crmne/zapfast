@@ -1826,8 +1826,21 @@ fn statuses_sample(app: &mut App) {
     let dir = app.dirs.media_cache_dir();
     let _ = std::fs::create_dir_all(&dir);
     let dusk = stock::save_photo(&dir, stock::DUSK);
+    // One contact is saved by a different name than the one on their posts.
+    let ada = &SAMPLES[0];
+    app.contacts.insert(
+        ada.id.into(),
+        Contact {
+            id: ada.id.into(),
+            full_name: Some(ada.name.into()),
+            push_name: Some("Countess of Lovelace".into()),
+            saved: true,
+            ..Contact::default()
+        },
+    );
     let status = |id: &str, sample: usize, minutes: i64, content: Content, viewed: bool| {
         let (sender, name) = match SAMPLES.get(sample) {
+            Some(sample) if sample.id == ada.id => (sample.id, Some("Countess of Lovelace".into())),
             Some(sample) => (sample.id, Some(sample.name.to_owned())),
             None => (ME, None),
         };
@@ -12585,6 +12598,15 @@ mod tests {
         // Ours come first, as "My status".
         let mine = find("My status");
         assert!(mine.top() < name.top());
+    }
+
+    #[test]
+    fn the_updates_list_and_viewer_show_the_saved_contact_name() {
+        let (_ctx, drawn) = painted_texts("updates-viewer");
+        let visible = |wanted: &str| drawn.iter().filter(|(text, _)| text == wanted).count();
+        // The row and the viewer's header use the same name.
+        assert_eq!(visible(SAMPLES[0].name), 2);
+        assert_eq!(visible("Countess of Lovelace"), 0);
     }
 
     /// #1409: an Arabic text status, and an Arabic caption under a picture,
