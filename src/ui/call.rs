@@ -50,7 +50,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     // The whole window, minus the strip macOS keeps for the traffic lights.
     let screen = ctx.content_rect();
     let screen = screen.with_min_y(screen.top() + theme::titlebar_inset(ctx));
-    egui::Area::new(egui::Id::unique(SURFACE))
+    let response = egui::Area::new(egui::Id::unique(SURFACE))
         .order(egui::Order::Foreground)
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
@@ -94,6 +94,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 }
             });
         });
+    ctx.move_to_top(response.response.layer_id);
 }
 
 /// The strip a call keeps at the bottom of the window while the reader is
@@ -108,54 +109,135 @@ pub fn strip(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let peer = app.call_name();
     let status = status(app.locale, &call);
+    let locale = app.locale;
     egui::Panel::bottom("call-strip")
         .show_separator_line(false)
         .frame(
             Frame::new()
                 .fill(palette.accent)
-                .inner_margin(Margin::symmetric(14, 6)),
+                .inner_margin(Margin::symmetric(14, 8)),
         )
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let icon = if call.video { Icon::Video } else { Icon::Phone };
-                theme::icon(ui, icon, 15.0, palette.on_accent);
-                theme::text(ui, peer, theme::semibold(13.0), palette.on_accent);
-                theme::text(ui, status, theme::medium(13.0), palette.on_accent);
-                if !call.phase.is_live() {
-                    return;
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let locale = app.locale;
-                    let hang_up = gettext(locale, "Hang up").into_owned();
-                    if theme::icon_button(
-                        ui,
-                        Icon::PhoneOff,
-                        16.0,
-                        palette.on_accent,
-                        palette.on_accent,
-                        &hang_up,
-                    )
-                    .clicked()
-                    {
-                        app.actions.push(Action::HangupCall);
-                    }
-                    let back = gettext(locale, "Return to the call").into_owned();
-                    let response = ui.add(
-                        egui::Button::new(
-                            egui::RichText::new(&back)
-                                .font(theme::semibold(13.0))
-                                .color(palette.on_accent),
+            let (strip_rect, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 26.0), egui::Sense::hover());
+            let mut hangup_clicked = false;
+            let mut return_clicked = false;
+            let mut hangup_rect = Rect::NOTHING;
+            let mut left_max_x = strip_rect.right();
+            if call.phase.is_live() {
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(strip_rect)
+                        .layout(Layout::right_to_left(Align::Center)),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        let hang_up = gettext(locale, "Hang up").into_owned();
+                        let hangup_response = theme::icon_button(
+                            ui,
+                            Icon::PhoneOff,
+                            16.0,
+                            palette.on_accent,
+                            palette.on_accent,
+                            &hang_up,
+                        );
+                        hangup_rect = hangup_response.rect;
+                        if hangup_response.clicked() {
+                            hangup_clicked = true;
+                        }
+                        let back = gettext(locale, "Return to the call").into_owned();
+                        let pill_id = ui.scope_id().with("return-to-call-pill");
+                        let hovered = ui
+                            .ctx()
+                            .data(|data| data.get_temp::<bool>(pill_id))
+                            .unwrap_or(false);
+                        let pill_fill = if hovered {
+                            palette.on_accent.gamma_multiply(0.24)
+                        } else {
+                            palette.on_accent.gamma_multiply(0.16)
+                        };
+                        let response = ui.add(
+                            egui::Button::new(
+                                egui::RichText::new(&back)
+                                    .font(theme::semibold(13.0))
+                                    .color(palette.on_accent),
+                            )
+                            .fill(pill_fill)
+                            .stroke(egui::Stroke::NONE)
+                            .corner_radius(CornerRadius::same(12))
+                            .min_size(vec2(0.0, 24.0)),
+                        );
+                        ui.ctx()
+                            .data_mut(|data| data.insert_temp(pill_id, response.hovered()));
+                        left_max_x = (response.rect.left() - 12.0).max(strip_rect.left());
+                        if response
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            return_clicked = true;
+                        }
+                    },
+                );
+            }
+            let left_rect =
+                Rect::from_min_max(strip_rect.min, egui::pos2(left_max_x, strip_rect.bottom()));
+            if left_rect.width() > 20.0 {
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(left_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                    |ui| {
+                        ui.set_clip_rect(left_rect);
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let icon = if call.video { Icon::Video } else { Icon::Phone };
+                        theme::icon(ui, icon, 15.0, palette.on_accent);
+                        let status_galley = ui.painter().layout_no_wrap(
+                            status.clone(),
+                            theme::medium(13.0),
+                            palette.on_accent,
+                        );
+                        let status_w = status_galley.size().x + 8.0;
+                        let peer_max = (ui.available_width() - status_w).max(0.0);
+                        if peer_max > 12.0 {
+                            ui.allocate_ui(vec2(peer_max, left_rect.height()), |ui| {
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    theme::text(ui, peer, theme::semibold(13.0), palette.on_accent);
+                                });
+                            });
+                        }
+                        theme::text(ui, status, theme::medium(13.0), palette.on_accent);
+                    },
+                );
+            }
+            if call.phase.is_live() && !hangup_clicked && !return_clicked {
+                let banner_left = Rect::from_min_max(
+                    strip_rect.min,
+                    egui::pos2(
+                        if hangup_rect.is_positive() {
+                            hangup_rect.left() - 4.0
+                        } else {
+                            strip_rect.right()
+                        },
+                        strip_rect.bottom(),
+                    ),
+                );
+                if banner_left.is_positive() {
+                    let strip_response = ui
+                        .interact(
+                            banner_left,
+                            ui.scope_id().with("call-strip-banner"),
+                            egui::Sense::click(),
                         )
-                        .frame(false),
-                    );
-                    if response
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        app.actions.push(Action::ReturnToCall);
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if strip_response.clicked() {
+                        return_clicked = true;
                     }
-                });
-            });
+                }
+            }
+            if hangup_clicked {
+                app.actions.push(Action::HangupCall);
+            } else if return_clicked {
+                app.actions.push(Action::ReturnToCall);
+            }
         });
 }
 
