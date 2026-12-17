@@ -617,9 +617,8 @@ pub struct App {
     info_media_request: u64,
     /// Whether the worker could not make the listing asked for last.
     pub info_media_failed: bool,
-    /// The shown group's members in display order, sorted once per change
-    /// rather than every frame.
-    pub(crate) info_members: Option<(ChatId, Vec<(String, String)>)>,
+    /// The shown group's members and the current search's matching rows.
+    pub(crate) info_members: Option<crate::ui::info::MemberList>,
     /// What the Members page's search holds. It starts empty each time the
     /// page opens.
     pub(crate) info_member_search: String,
@@ -17168,8 +17167,8 @@ mod tests {
         let (mut app, _commands) = two_accounts(directory.path());
         let ctx = egui::Context::default();
         let group = "120363000000000001@g.us";
-        app.info_members = Some((
-            group.to_owned(),
+        app.info_members = Some(crate::ui::info::MemberList::new(
+            group,
             vec![("1@s.whatsapp.net".to_owned(), "You".to_owned())],
         ));
         app.apply(
