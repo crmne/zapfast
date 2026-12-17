@@ -107,6 +107,11 @@ if [ -n "$orig_runtime" ] && [ "$orig_runtime" != "$XDG_RUNTIME_DIR" ]; then
       && [ -e "$orig_runtime/$WAYLAND_DISPLAY" ]; then
     ln -sf "$orig_runtime/$WAYLAND_DISPLAY" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
   fi
+  for pw_sock in pipewire-0 pipewire-0-manager; do
+    if [ -e "$orig_runtime/$pw_sock" ]; then
+      ln -sf "$orig_runtime/$pw_sock" "$XDG_RUNTIME_DIR/$pw_sock"
+    fi
+  done
   if [ -e "$orig_runtime/pulse/native" ]; then
     mkdir -p "$XDG_RUNTIME_DIR/pulse"
     ln -sf "$orig_runtime/pulse/native" "$XDG_RUNTIME_DIR/pulse/native"
