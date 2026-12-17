@@ -271,12 +271,82 @@ mod tests {
             wa_events::UnavailableType::Bot,
             wa_events::DecryptFailMode::Show,
         );
+        worker.ingest_undecryptable(
+            &bot_chunk("EDIT-C", Some("REPLY-A"), 106),
+            wa_events::UnavailableType::Bot,
+            wa_events::DecryptFailMode::Show,
+        );
 
         let rows = worker.archive.messages(BOT, None, 10).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].id, "REPLY-A");
         assert_eq!(rows[1].id, "EDIT-B");
         assert!(matches!(rows[1].content, Content::PhoneOnly { .. }));
+        assert_eq!(
+            worker.archive.receipt_target(BOT, "EDIT-C").unwrap(),
+            "EDIT-B"
+        );
+        assert_eq!(worker.archive.chat(BOT).unwrap().unwrap().unread, 1);
+        worker.on_receipt(&read_self("EDIT-C"));
+        assert_eq!(worker.archive.chat(BOT).unwrap().unwrap().unread, 0);
+    }
+
+    #[test]
+    fn redelivered_failed_chunk_after_target_becomes_readable_clears_stale_alias() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        worker.ingest_undecryptable(
+            &bot_chunk("EDIT-X", Some("REPLY-R"), 100),
+            wa_events::UnavailableType::Bot,
+            wa_events::DecryptFailMode::Show,
+        );
+        assert_eq!(
+            worker.archive.receipt_target(BOT, "EDIT-X").unwrap(),
+            "REPLY-R"
+        );
+
+        worker
+            .archive
+            .insert_message(
+                &Message {
+                    id: "REPLY-R".into(),
+                    chat: BOT.into(),
+                    sender: BOT.into(),
+                    sender_name: Some("Meta AI".into()),
+                    from_me: false,
+                    timestamp: 100,
+                    content: Content::text("Decrypted"),
+                    status: Delivery::None,
+                    delivered_at: None,
+                    read_at: None,
+                    quoted: None,
+                    reactions: Vec::new(),
+                    history_order: None,
+                    edited: false,
+                    mentions: Vec::new(),
+                    forwarded: false,
+                    thumbnail: None,
+                },
+                None,
+            )
+            .unwrap();
+
+        worker.ingest_undecryptable(
+            &bot_chunk("EDIT-X", Some("REPLY-R"), 110),
+            wa_events::UnavailableType::Bot,
+            wa_events::DecryptFailMode::Show,
+        );
+
+        let rows = worker.archive.messages(BOT, None, 10).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "REPLY-R");
+        assert_eq!(rows[1].id, "EDIT-X");
+        assert_eq!(
+            worker.archive.receipt_target(BOT, "EDIT-X").unwrap(),
+            "EDIT-X"
+        );
+        assert!(worker.archive.chat(BOT).unwrap().unwrap().unread > 0);
+        worker.on_receipt(&read_self("EDIT-X"));
+        assert_eq!(worker.archive.chat(BOT).unwrap().unwrap().unread, 0);
     }
 
     #[test]

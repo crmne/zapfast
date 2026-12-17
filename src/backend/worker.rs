@@ -1458,6 +1458,7 @@ pub async fn run(
         wasa_roots_recovering: false,
         wasa_bot_failure_resynced: false,
         wasa_bot_failure_pending: false,
+        bot_edit_placeholders: HashMap::new(),
         downloads: HashSet::new(),
         status_downloads: HashSet::new(),
         read_sync: ReadSync::default(),
@@ -2134,6 +2135,9 @@ struct Worker {
     /// True when an undecryptable bot reply arrived while connecting or while
     /// another WASA replay was already in flight.
     wasa_bot_failure_pending: bool,
+    /// Failure-notice placeholder row id for a readable bot reply that later
+    /// received undecryptable edit chunks, keyed by `(chat, target_id)`.
+    bot_edit_placeholders: HashMap<(ChatId, String), String>,
     /// Active attachment downloads by chat, message id, and carousel card.
     downloads: HashSet<(ChatId, String, Option<usize>)>,
     /// Status pictures downloading now, by status id.
@@ -5490,6 +5494,7 @@ impl Worker {
         self.wasa_roots_recovering = false;
         self.wasa_bot_failure_resynced = false;
         self.wasa_bot_failure_pending = false;
+        self.bot_edit_placeholders.clear();
         self.message_removals_in_flight.clear();
         self.send_turns.clear();
         // End any call the old account was on before its data is cleared. A runtime left standing
@@ -6728,37 +6733,58 @@ impl Worker {
         } else {
             None
         };
+        let mut readable_edit_target = None;
         let row_id = match edit_target {
             Some(target) => match self.archive.message(&chat, target).ok().flatten() {
-                // Keep a notice when a failed edit targets an already-decrypted reply.
+                // Keep one failure notice when failed edits target an
+                // already-decrypted reply.
                 Some(existing) if !matches!(existing.content, Content::PhoneOnly { .. }) => {
-                    info.id.as_str()
+                    readable_edit_target = Some(target);
+                    self.bot_edit_placeholders
+                        .get(&(chat.clone(), target.to_owned()))
+                        .filter(|notice_id| {
+                            self.archive
+                                .message(&chat, notice_id.as_str())
+                                .ok()
+                                .flatten()
+                                .is_some_and(|row| matches!(row.content, Content::PhoneOnly { .. }))
+                        })
+                        .cloned()
+                        .unwrap_or_else(|| info.id.to_string())
                 }
-                _ => target,
+                _ => target.to_owned(),
             },
-            None => info.id.as_str(),
+            None => info.id.to_string(),
         };
-        if row_id != info.id.as_str() {
-            self.record_edit_id(&chat, &info.id, row_id);
+        if row_id.as_str() != info.id.as_str() {
+            self.record_edit_id(&chat, &info.id, &row_id);
             if let Some(played) = self.early.take_read(&chat, &info.id) {
                 if self
                     .archive
-                    .message(&chat, row_id)
+                    .message(&chat, &row_id)
                     .ok()
                     .flatten()
                     .is_some_and(|message| !message.from_me)
                 {
-                    let _ = self.archive.mark_read_to(&chat, row_id);
+                    let _ = self.archive.mark_read_to(&chat, &row_id);
                     if played {
-                        self.store_played(&chat, row_id);
+                        self.store_played(&chat, &row_id);
                     }
                     self.emit_chat(&chat);
                 } else {
-                    self.early.wait_read(&chat, row_id, played);
+                    self.early.wait_read(&chat, &row_id, played);
                 }
             }
+        } else if let Err(error) = self.archive.remove_edit_id(&chat, &info.id) {
+            log::warn!("could not clear stale edit id alias: {error}");
         }
-        if self.archive.message(&chat, row_id).ok().flatten().is_some() {
+        if let Some(existing) = self.archive.message(&chat, &row_id).ok().flatten() {
+            if let Some(target) = readable_edit_target
+                && matches!(existing.content, Content::PhoneOnly { .. })
+            {
+                self.bot_edit_placeholders
+                    .insert((chat, target.to_owned()), row_id);
+            }
             return;
         }
         let push_name = (!info.push_name.is_empty()).then(|| info.push_name.clone());
@@ -6772,11 +6798,11 @@ impl Worker {
             self.canonical(&info.source.sender)
         };
         let live_location = info.media_type == Some(EncMediaType::LiveLocation);
-        if live_location && self.absorb_masked_live_location(&chat, &sender, row_id, info) {
+        if live_location && self.absorb_masked_live_location(&chat, &sender, &row_id, info) {
             return;
         }
         let row = Message {
-            id: row_id.to_owned(),
+            id: row_id,
             chat,
             sender,
             sender_name: if from_me {
@@ -6830,6 +6856,17 @@ impl Worker {
         let id = row.id.clone();
         let chat = row.chat.clone();
         self.archive_list_message(list, row, None, push_name.as_deref(), false);
+        if let Some(target) = readable_edit_target
+            && self
+                .archive
+                .message(&chat, &id)
+                .ok()
+                .flatten()
+                .is_some_and(|stored| matches!(stored.content, Content::PhoneOnly { .. }))
+        {
+            self.bot_edit_placeholders
+                .insert((chat.clone(), target.to_owned()), id.clone());
+        }
         if from_me {
             self.settle_early_receipts(&chat, &id);
         }
@@ -22973,6 +23010,7 @@ mod receipt_tests {
             wasa_roots_recovering: false,
             wasa_bot_failure_resynced: false,
             wasa_bot_failure_pending: false,
+            bot_edit_placeholders: HashMap::new(),
             downloads: HashSet::new(),
             status_downloads: HashSet::new(),
             read_sync: ReadSync::default(),
