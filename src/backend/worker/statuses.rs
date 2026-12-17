@@ -64,6 +64,34 @@ impl StatusMedia {
             Self::Video(_) => u64::MAX,
         }
     }
+
+    fn media_key(&self) -> &[u8] {
+        match self {
+            Self::Image(image) => image.media_key.as_deref().unwrap_or_default(),
+            Self::Video(video) => video.media_key.as_deref().unwrap_or_default(),
+        }
+    }
+
+    fn set_direct_path(&mut self, path: String) {
+        match self {
+            Self::Image(image) => image.direct_path = Some(path),
+            Self::Video(video) => video.direct_path = Some(path),
+        }
+    }
+}
+
+/// Bounded backoff schedule (in seconds) for transient status media download errors.
+const STATUS_RETRY_DELAYS: [u64; 3] = [2, 6, 15];
+
+fn is_permanent_status_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    error == ATTACHMENT_LIMIT_ERROR
+        || error.contains("No longer available on WhatsApp's servers")
+        || lower.contains("decrypt")
+        || lower.contains("hmac")
+        || lower.contains("mac mismatch")
+        || lower.contains("bad mac")
+        || lower.contains("invalid media key")
 }
 
 /// The people a status goes to for one known audience mode: a restricted
@@ -116,6 +144,9 @@ impl Worker {
             log::warn!("could not prune old statuses: {error}");
         }
         let statuses = self.archive.statuses().unwrap_or_default();
+        let live: HashSet<String> = statuses.iter().map(|s| s.id.clone()).collect();
+        self.status_retries.retain(|id, _| live.contains(id));
+        self.status_deferred.retain(|id| live.contains(id));
         self.emit(Event::Statuses(statuses));
     }
 
@@ -133,6 +164,8 @@ impl Worker {
             if protocol.r#type == Some(wa::message::protocol_message::Type::REVOKE)
                 && let Some(target) = protocol.key.as_option().and_then(|key| key.id.clone())
             {
+                self.status_retries.remove(&target);
+                self.status_deferred.remove(&target);
                 let _ = self.archive.remove_status(&target);
                 self.emit_statuses();
             }
@@ -165,8 +198,15 @@ impl Worker {
             .flatten()
             .and_then(|stored| stored.content.media().and_then(|media| media.path.clone()))
             .is_some();
-        let sender_name = (!info.push_name.is_empty())
-            .then(|| info.push_name.to_string())
+        if !from_me && !info.push_name.is_empty() {
+            self.remember_push_name(&sender, &info.push_name);
+        }
+        let push = (!info.push_name.is_empty()).then(|| info.push_name.to_string());
+        let sender_name = self
+            .contacts
+            .get(&sender)
+            .and_then(|c| c.full_name.clone().filter(|n| !n.is_empty()))
+            .or(push)
             .or_else(|| self.name_for(&sender));
         let status = StatusUpdate {
             id: info.id.to_string(),
@@ -193,48 +233,105 @@ impl Worker {
         // video waits until the viewer reaches it: clips are larger, and most
         // are never opened.
         if !already_downloaded && let Some(image) = base.image_message.as_option() {
-            self.download_status_media(&status.id, &sender, StatusMedia::Image(image.clone()));
+            self.download_status_media(
+                &status.id,
+                &sender,
+                from_me,
+                StatusMedia::Image(image.clone()),
+            );
         }
         self.emit_statuses();
     }
 
     /// Downloads a status picture or video into the media cache, once at a
-    /// time per status.
-    fn download_status_media(&mut self, id: &str, sender: &str, media: StatusMedia) {
-        if !self.status_downloads.insert(id.to_owned()) {
+    /// time per status, refreshing expired CDN paths when the server rejects
+    /// the original URL.
+    fn download_status_media(
+        &mut self,
+        id: &str,
+        sender: &str,
+        from_me: bool,
+        mut media: StatusMedia,
+    ) {
+        if self.status_downloads.contains(id) {
             return;
         }
-        let Some(client) = self.client.clone() else {
-            // Offline: the viewer offers Try again, as for a failed download.
-            self.status_downloads.remove(id);
-            let _ = self.archive.set_status_download_failed(id, true);
-            self.emit_statuses();
+        let Some(client) = self.connected_client() else {
+            // Offline or still connecting: keep in loading state and fetch once connected.
+            self.status_deferred.insert(id.to_owned());
+            let _ = self.archive.set_status_download_failed(id, false);
             return;
         };
+        self.status_downloads.insert(id.to_owned());
+        self.status_deferred.remove(id);
         let dir = self.dirs.media_cache_dir();
         let commands = self.commands.clone();
         let id = id.to_owned();
-        let sender = sender.to_owned();
+        let sender_str = sender.to_owned();
+        let sender_jid = Self::jid_of(sender);
+        let status_jid = Self::jid_of("status@broadcast");
         let session = self.account_session;
         tokio::spawn(async move {
-            let path = media_path(&dir, &sender, &id, &media.mime(), None);
-            let result = with_attachment_deadline(
-                attachment_deadline(media.downloadable().file_length()),
-                download_attachment(&client, media.downloadable(), &dir, &path, media.limit()),
-            )
+            let path = media_path(&dir, &sender_str, &id, &media.mime(), None);
+            let deadline = attachment_deadline(media.downloadable().file_length());
+            let result = with_attachment_deadline(deadline, async {
+                let first =
+                    download_attachment(&client, media.downloadable(), &dir, &path, media.limit())
+                        .await;
+                let err = match first {
+                    Ok(path) => return Ok(path),
+                    Err(err) => err,
+                };
+                let media_key = media.media_key().to_vec();
+                let Some(chat) = status_jid.as_ref() else {
+                    return Err(err);
+                };
+                match request_reupload(
+                    &client,
+                    chat,
+                    &id,
+                    sender_jid.as_ref(),
+                    from_me,
+                    &media_key,
+                    err,
+                )
+                .await
+                {
+                    Ok(fresh_path) => {
+                        media.set_direct_path(fresh_path);
+                        download_attachment(
+                            &client,
+                            media.downloadable(),
+                            &dir,
+                            &path,
+                            media.limit(),
+                        )
+                        .await
+                    }
+                    Err(reupload_err) => Err(reupload_err),
+                }
+            })
             .await;
+            let permanent = match &result {
+                Ok(_) => false,
+                Err(err) => is_permanent_status_error(err),
+            };
             let _ = commands.send(Command::StatusDownloaded {
                 session,
                 id,
                 result,
+                permanent,
             });
         });
     }
 
     /// Downloads a status's picture or video from the post's stored
     /// protobuf: a video once the viewer shows it, and either one again after
-    /// a failed download or one the media cache has lost.
+    /// a failed download or one the media cache has lost. User-triggered fetches
+    /// bypass pending backoff timers.
     pub(super) fn fetch_status_media(&mut self, id: String) {
+        self.status_retries.remove(&id);
+        self.status_deferred.remove(&id);
         let Some(status) = self.archive.status(&id).ok().flatten() else {
             return;
         };
@@ -252,26 +349,107 @@ impl Worker {
             self.emit_statuses();
             return;
         };
+        let _ = self.archive.set_status_download_failed(&id, false);
         let sender = status.sender.clone();
-        self.download_status_media(&id, &sender, media);
+        self.download_status_media(&id, &sender, status.from_me, media);
+        self.emit_statuses();
     }
 
-    /// Files a downloaded status picture or video, or records that it failed.
-    pub(super) fn status_downloaded(&mut self, id: String, result: Result<PathBuf, String>) {
+    /// Files a downloaded status picture or video, schedules a bounded retry for
+    /// transient failures, or marks the post failed for permanent unavailability.
+    pub(super) fn status_downloaded(
+        &mut self,
+        id: String,
+        result: Result<PathBuf, String>,
+        permanent: bool,
+    ) {
         self.status_downloads.remove(&id);
         match result {
             Ok(path) => {
+                self.status_retries.remove(&id);
+                self.status_deferred.remove(&id);
                 // A file the archive does not name is not downloaded: the viewer
                 // would wait on it forever, so it offers Try again instead.
                 let filed = self.archive.set_status_media_path(&id, &path).is_ok();
                 let _ = self.archive.set_status_download_failed(&id, !filed);
             }
             Err(error) => {
-                log::debug!("status media not downloaded: {error}");
-                let _ = self.archive.set_status_download_failed(&id, true);
+                log::debug!("status media not downloaded (permanent={permanent}): {error}");
+                let attempts = self
+                    .status_retries
+                    .get(&id)
+                    .map(|(attempts, _)| *attempts)
+                    .unwrap_or(0);
+                let live = self
+                    .archive
+                    .status(&id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|s| s.is_live(crate::util::now()));
+                if !permanent
+                    && live
+                    && let Some(&delay) = STATUS_RETRY_DELAYS.get(attempts as usize)
+                {
+                    self.status_retries.insert(
+                        id.clone(),
+                        (attempts + 1, Instant::now() + Duration::from_secs(delay)),
+                    );
+                    let _ = self.archive.set_status_download_failed(&id, false);
+                } else {
+                    self.status_retries.remove(&id);
+                    let _ = self.archive.set_status_download_failed(&id, true);
+                }
             }
         }
         self.emit_statuses();
+    }
+
+    /// Starts deferred status downloads (from startup/offline) and due bounded
+    /// retries once connected.
+    pub(super) fn pump_status_downloads(&mut self) {
+        if self.connected_client().is_none() {
+            return;
+        }
+        let now = Instant::now();
+        let mut due: Vec<String> = Vec::new();
+        for id in self.status_deferred.iter() {
+            if !self.status_downloads.contains(id) {
+                due.push(id.clone());
+            }
+        }
+        for (id, (_, next_at)) in &self.status_retries {
+            if *next_at <= now && !self.status_downloads.contains(id) && !due.contains(id) {
+                due.push(id.clone());
+            }
+        }
+        for id in due {
+            self.status_deferred.remove(&id);
+            let Some(status) = self
+                .archive
+                .status(&id)
+                .ok()
+                .flatten()
+                .filter(|s| s.is_live(crate::util::now()))
+            else {
+                self.status_retries.remove(&id);
+                continue;
+            };
+            let media = self
+                .archive
+                .status_raw(&id)
+                .ok()
+                .flatten()
+                .and_then(|raw| wa::Message::decode_from_slice(&raw).ok())
+                .and_then(|message| StatusMedia::of(message.get_base_message()));
+            if let Some(media) = media {
+                let sender = status.sender.clone();
+                self.download_status_media(&id, &sender, status.from_me, media);
+            } else {
+                self.status_retries.remove(&id);
+                let _ = self.archive.set_status_download_failed(&id, true);
+                self.emit_statuses();
+            }
+        }
     }
 
     /// The saved contacts a status goes to, from the phone's audience
@@ -693,5 +871,111 @@ mod tests {
             status_audience(Mode::DENY_LIST, &saved, &excluded, &[], unmapped),
             Err(NoAudience::Unmatched)
         );
+    }
+
+    #[test]
+    fn offline_status_fetch_defers_without_permanent_failure() {
+        let (mut worker, events, _commands, _wa) = super::super::receipt_tests::worker();
+        let mut image = wa::message::ImageMessage::default();
+        image.mimetype = Some("image/jpeg".into());
+        image.url = Some("https://mmg.whatsapp.net/status.enc".into());
+        image.media_key = Some(vec![7; 32]);
+        let mut proto = wa::Message::default();
+        proto.image_message = MessageField::some(image);
+        let status = StatusUpdate {
+            id: "offline-img".into(),
+            sender: "1@s.whatsapp.net".into(),
+            sender_name: None,
+            timestamp: crate::util::now(),
+            from_me: false,
+            content: crate::model::Content::Image {
+                caption: None,
+                media: crate::model::Media {
+                    mime: "image/jpeg".into(),
+                    size: 100,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path: None,
+                    state: Default::default(),
+                },
+                motion: None,
+            },
+            background: None,
+            viewed: false,
+            download_failed: false,
+        };
+        let raw = proto.encode_to_vec();
+        worker.archive.put_status(&status).expect("stored");
+        worker
+            .archive
+            .set_status_raw("offline-img", &raw)
+            .expect("raw stored");
+
+        // Disconnected client defers instead of flipping download_failed.
+        worker.fetch_status_media("offline-img".into());
+        let stored = worker.archive.status("offline-img").unwrap().unwrap();
+        assert!(
+            !stored.download_failed,
+            "offline fetch must keep loading state rather than showing error"
+        );
+        assert!(worker.status_deferred.contains("offline-img"));
+        assert!(!events.try_iter().any(|e| matches!(
+            e,
+            Event::Statuses(list) if list.iter().any(|s| s.id == "offline-img" && s.download_failed)
+        )));
+    }
+
+    #[test]
+    fn transient_status_failure_schedules_bounded_retry_while_permanent_marks_failed() {
+        let (mut worker, _events, _commands, _wa) = super::super::receipt_tests::worker();
+        let status = StatusUpdate {
+            id: "retry-img".into(),
+            sender: "1@s.whatsapp.net".into(),
+            sender_name: None,
+            timestamp: crate::util::now(),
+            from_me: false,
+            content: crate::model::Content::Image {
+                caption: None,
+                media: crate::model::Media {
+                    mime: "image/jpeg".into(),
+                    size: 100,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path: None,
+                    state: Default::default(),
+                },
+                motion: None,
+            },
+            background: None,
+            viewed: false,
+            download_failed: false,
+        };
+        worker.archive.put_status(&status).expect("stored");
+
+        // First transient failure stays loading and schedules attempt 1.
+        worker.status_downloaded("retry-img".into(), Err("timeout".into()), false);
+        assert!(
+            !worker
+                .archive
+                .status("retry-img")
+                .unwrap()
+                .unwrap()
+                .download_failed
+        );
+        assert_eq!(worker.status_retries.get("retry-img").map(|r| r.0), Some(1));
+
+        // Permanent failure immediately marks download_failed and clears retry state.
+        worker.status_downloaded("retry-img".into(), Err("HTTP 410 Gone".into()), true);
+        assert!(
+            worker
+                .archive
+                .status("retry-img")
+                .unwrap()
+                .unwrap()
+                .download_failed
+        );
+        assert!(!worker.status_retries.contains_key("retry-img"));
     }
 }

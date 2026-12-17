@@ -1690,6 +1690,19 @@ impl Archive {
             "UPDATE statuses SET sender = ?2 WHERE sender = ?1",
             params![lid_chat, phone_chat],
         )?;
+        // Contacts metadata (saved names, push/business names) moves from
+        // the privacy id to the phone number without overwriting saved names.
+        transaction.execute(
+            "INSERT INTO contacts (id, full_name, first_name, push_name, saved)
+             SELECT ?2, full_name, first_name, push_name, saved FROM contacts WHERE id = ?1
+             ON CONFLICT(id) DO UPDATE SET
+                full_name = COALESCE(NULLIF(contacts.full_name, ''), NULLIF(excluded.full_name, '')),
+                first_name = COALESCE(NULLIF(contacts.first_name, ''), NULLIF(excluded.first_name, '')),
+                push_name = COALESCE(NULLIF(contacts.push_name, ''), NULLIF(excluded.push_name, '')),
+                saved = MAX(contacts.saved, excluded.saved)",
+            params![lid_chat, phone_chat],
+        )?;
+        transaction.execute("DELETE FROM contacts WHERE id = ?1", params![lid_chat])?;
         let removed = self.connection.execute(
             "DELETE FROM messages WHERE chat IN (?1, ?2) AND id IN
              (SELECT id FROM message_removals WHERE chat = ?1

@@ -103,6 +103,40 @@ impl Group {
 /// then the rest by their newest post, each run oldest first so the viewer
 /// plays them in order.
 pub fn grouped(statuses: &[StatusUpdate]) -> Vec<Group> {
+    grouped_with(statuses, |status| status.display_name())
+}
+
+/// [`grouped`] resolving each poster through `app`'s contact/address-book
+/// lookup (saved contact name first, then profile/push name, then phone).
+pub fn grouped_for(app: &App) -> Vec<Group> {
+    grouped_with(&app.statuses, |status| {
+        if let Some(saved) = app
+            .contacts
+            .get(&status.sender)
+            .and_then(|c| c.full_name.as_deref())
+            .filter(|n| !n.is_empty())
+        {
+            return saved.to_owned();
+        }
+        if let Some(chat) = app.chat(&status.sender)
+            && !chat.name.is_empty()
+            && !crate::model::is_number_only(&chat.name)
+            && app
+                .contacts
+                .get(&status.sender)
+                .and_then(|c| c.push_name.as_deref())
+                .is_none_or(str::is_empty)
+        {
+            return app.chat_title(chat);
+        }
+        app.display_name_or(&status.sender, status.sender_name.as_deref())
+    })
+}
+
+fn grouped_with(
+    statuses: &[StatusUpdate],
+    name_of: impl Fn(&StatusUpdate) -> String,
+) -> Vec<Group> {
     let now = crate::util::now();
     let mut groups: Vec<Group> = Vec::new();
     for status in statuses.iter().filter(|status| status.is_live(now)) {
@@ -113,7 +147,7 @@ pub fn grouped(statuses: &[StatusUpdate]) -> Vec<Group> {
             Some(group) => group.statuses.push(status.clone()),
             None => groups.push(Group {
                 sender: status.sender.clone(),
-                name: status.display_name(),
+                name: name_of(status),
                 statuses: vec![status.clone()],
             }),
         }
@@ -139,7 +173,7 @@ pub fn row_id(sender: &str) -> egui::Id {
 pub fn list(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     schedule_expiry(ui.ctx(), &app.statuses);
-    let groups = grouped(&app.statuses);
+    let groups = grouped_for(app);
     let mut actions = Vec::new();
     // The rows start right under the header, as the chat header's line.
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -454,7 +488,7 @@ pub(crate) fn card_rect_id() -> egui::Id {
 fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
     let palette = app.palette;
     let locale = app.locale;
-    let groups = grouped(&app.statuses);
+    let groups = grouped_for(app);
     let Some(group) = groups
         .into_iter()
         .find(|group| group.sender == sender && !group.statuses.is_empty())
@@ -468,13 +502,6 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
     // normalized where actions are applied.
     let index = app.status_index.min(group.statuses.len() - 1);
     let status = group.statuses[index].clone();
-    // What is drawn is seen: the app marks it, when the window shows it.
-    if !status.viewed {
-        app.actions.push(Action::MarkStatusViewed {
-            id: status.id.clone(),
-            sender: group.sender.clone(),
-        });
-    }
     let stamp = crate::util::chat_stamp(locale, status.timestamp);
     let title = group.title(locale);
     if header(
@@ -487,13 +514,14 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
         app.actions.push(Action::CloseStatusViewer);
     }
     let mut actions = Vec::new();
+    let mut media_ready = false;
     body(&palette, ui, |ui| {
         progress(ui, &palette, group.statuses.len(), index);
         ui.add_space(GAP);
         let (card, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         ui.ctx()
             .data_mut(|data| data.insert_temp(card_rect_id(), card));
-        post(app, ui, card, &status, &mut actions);
+        media_ready = post(app, ui, card, &status, &mut actions);
         // Previous and Next ride on the card's edges, as on the phone.
         let arrow = |ui: &mut egui::Ui, center: egui::Pos2, icon: Icon, label: &str| {
             let rect = Rect::from_center_size(center, Vec2::splat(ARROW));
@@ -546,6 +574,25 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
             actions.push(Action::PreviousStatus);
         }
     }
+    // Only mark seen once the status's media has actually loaded & rendered,
+    // and optionally prefetch at most one next status image in the run.
+    if media_ready {
+        if !status.viewed {
+            actions.push(Action::MarkStatusViewed {
+                id: status.id.clone(),
+                sender: group.sender.clone(),
+            });
+        }
+        if let Some(next) = group.statuses.get(index + 1)
+            && let Content::Image { media, .. } = &next.content
+            && !next.download_failed
+            && media.path.as_deref().is_none_or(|p| !p.is_file())
+        {
+            actions.push(Action::FetchStatusVideo {
+                id: next.id.clone(),
+            });
+        }
+    }
     app.actions.extend(actions);
 }
 
@@ -561,7 +608,7 @@ fn post(
     card: Rect,
     status: &StatusUpdate,
     actions: &mut Vec<Action>,
-) {
+) -> bool {
     let palette = app.palette;
     let locale = app.locale;
     let radius = egui::CornerRadius::same(CARD_RADIUS);
@@ -573,8 +620,10 @@ fn post(
             .layout(Layout::top_down(Align::Center)),
     );
     let ui = &mut child;
+    let mut ready = false;
     match &status.content {
         Content::Text { text, .. } => {
+            ready = true;
             ui.painter().rect_filled(
                 card,
                 radius,
@@ -625,24 +674,59 @@ fn post(
                 Rect::from_center_size(pos2(inner.center().x, top + picture.y / 2.0), picture);
             match path {
                 Some(path) => {
-                    ui.put(
+                    let image = widgets::file_image(ui, path);
+                    match image.load_for_size(ui.ctx(), picture_area.size()) {
+                        Ok(egui::load::TexturePoll::Ready { .. }) => {
+                            ui.put(
+                                picture_area,
+                                widgets::file_image(ui, path)
+                                    .fit_to_exact_size(picture_area.size()),
+                            );
+                            ready = true;
+                        }
+                        Ok(egui::load::TexturePoll::Pending { .. }) => {
+                            let disc =
+                                Rect::from_center_size(picture_area.center(), Vec2::splat(48.0));
+                            theme::paint_spinner(ui, disc, 24.0, palette.accent);
+                        }
+                        Err(_) => {
+                            missing(
+                                ui,
+                                &palette,
+                                picture_area,
+                                MissingMedia {
+                                    failed: true,
+                                    downloading: gettext(locale, "Downloading the picture…"),
+                                    could_not: gettext(locale, "Could not display the picture"),
+                                    try_again: gettext(locale, "Try again"),
+                                },
+                                &status.id,
+                                actions,
+                            );
+                        }
+                    }
+                }
+                None => {
+                    let failed = status.download_failed;
+                    if !failed {
+                        actions.push(Action::FetchStatusVideo {
+                            id: status.id.clone(),
+                        });
+                    }
+                    missing(
+                        ui,
+                        &palette,
                         picture_area,
-                        widgets::file_image(ui, path).fit_to_exact_size(picture_area.size()),
+                        MissingMedia {
+                            failed,
+                            downloading: gettext(locale, "Downloading the picture…"),
+                            could_not: gettext(locale, "Could not download the picture"),
+                            try_again: gettext(locale, "Try again"),
+                        },
+                        &status.id,
+                        actions,
                     );
                 }
-                None => missing(
-                    ui,
-                    &palette,
-                    picture_area,
-                    MissingMedia {
-                        failed: media.path.is_some() || status.download_failed,
-                        downloading: gettext(locale, "Downloading the picture…"),
-                        could_not: gettext(locale, "Could not download the picture"),
-                        try_again: gettext(locale, "Try again"),
-                    },
-                    &status.id,
-                    actions,
-                ),
             }
             if let Some(caption) = caption {
                 caption_below(ui, &palette, inner, picture_area, caption);
@@ -676,20 +760,23 @@ fn post(
             let picture_area =
                 Rect::from_center_size(pos2(inner.center().x, top + picture.y / 2.0), picture);
             match path {
-                Some(path) => clip(
-                    app,
-                    ui,
-                    ClipArea {
-                        picture: picture_area,
-                        controls: controls_area(picture_area, inner),
-                    },
-                    status,
-                    path,
-                    playing,
-                    actions,
-                ),
+                Some(path) => {
+                    ready = true;
+                    clip(
+                        app,
+                        ui,
+                        ClipArea {
+                            picture: picture_area,
+                            controls: controls_area(picture_area, inner),
+                        },
+                        status,
+                        path,
+                        playing,
+                        actions,
+                    );
+                }
                 None => {
-                    let failed = media.path.is_some() || status.download_failed;
+                    let failed = status.download_failed;
                     // A clip downloads once its post is on screen.
                     if !failed {
                         actions.push(Action::FetchStatusVideo {
@@ -716,6 +803,7 @@ fn post(
             }
         }
         other => {
+            ready = true;
             ui.painter().rect_filled(card, radius, palette.surface);
             ui.add_space(((inner.height() - 20.0) / 2.0).max(0.0));
             theme::text(
@@ -726,6 +814,7 @@ fn post(
             );
         }
     }
+    ready
 }
 
 /// A caption laid out as a message body is, so right-to-left text reads in
@@ -1191,5 +1280,83 @@ mod tests {
         let groups = grouped(&statuses);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].statuses[0].id, "fresh");
+    }
+
+    #[test]
+    fn grouped_for_prefers_saved_contact_name_over_status_push_name() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = crate::app::App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        );
+        let now = crate::util::now();
+        let sender = "15550009999@s.whatsapp.net";
+        let mut s = status("s1", sender, now - 30, false);
+        s.sender_name = Some("Push Profile Name".into());
+        app.account_mut().statuses.push(s);
+
+        // Before contact exists, falls back to push name (rendered with push-name tilde).
+        let before = grouped_for(&app);
+        assert_eq!(before[0].name, "~Push Profile Name");
+
+        // Saved contact name must override WhatsApp push/profile name.
+        app.account_mut().contacts.insert(
+            sender.into(),
+            crate::model::Contact {
+                id: sender.into(),
+                full_name: Some("Saved Contact Name".into()),
+                first_name: Some("Saved".into()),
+                push_name: Some("Push Profile Name".into()),
+                saved: true,
+            },
+        );
+        let after = grouped_for(&app);
+        assert_eq!(after[0].name, "Saved Contact Name");
+    }
+
+    #[test]
+    fn viewer_does_not_mark_image_status_viewed_before_media_ready() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = crate::app::App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        );
+        let now = crate::util::now();
+        let sender = "15550009999@s.whatsapp.net";
+        app.account_mut().statuses.push(StatusUpdate {
+            id: "pending-img".into(),
+            sender: sender.into(),
+            sender_name: Some("Alice".into()),
+            timestamp: now - 10,
+            from_me: false,
+            content: crate::model::Content::Image {
+                caption: None,
+                media: crate::model::Media {
+                    mime: "image/jpeg".into(),
+                    size: 1234,
+                    width: Some(800),
+                    height: Some(600),
+                    album: None,
+                    path: None,
+                    state: Default::default(),
+                },
+                motion: None,
+            },
+            background: None,
+            viewed: false,
+            download_failed: false,
+        });
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            viewer(&mut app, ui, sender);
+        });
+        out.textures_delta.clear();
+        assert!(
+            !app.actions
+                .iter()
+                .any(|a| matches!(a, Action::MarkStatusViewed { .. })),
+            "viewer must not mark status viewed while image is still downloading"
+        );
     }
 }

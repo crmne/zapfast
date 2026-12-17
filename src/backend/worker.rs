@@ -1465,6 +1465,9 @@ pub async fn run(
         stars_recovering: false,
         downloads: HashSet::new(),
         status_downloads: HashSet::new(),
+        status_retries: HashMap::new(),
+        status_deferred: HashSet::new(),
+        blocklist_names_asked: HashSet::new(),
         read_sync: ReadSync::default(),
         favorite_chats: Default::default(),
         poll_decrypting: 0,
@@ -1606,6 +1609,7 @@ pub async fn run(
                 worker.refresh_legacy_preferences();
                 worker.expire_older_requests();
                 worker.retry_avatars();
+                worker.pump_status_downloads();
                 worker.pump_group_info();
                 worker.pump_favorite_stickers();
                 worker.resume_sticker_fetches();
@@ -2148,6 +2152,12 @@ struct Worker {
     downloads: HashSet<(ChatId, String, Option<usize>)>,
     /// Status pictures downloading now, by status id.
     status_downloads: HashSet<String>,
+    /// Transient status-media download retries `(attempts, earliest_next_try)`.
+    status_retries: HashMap<String, (u8, Instant)>,
+    /// Status image downloads deferred while offline or connecting.
+    status_deferred: HashSet<String>,
+    /// Blocked JIDs already queried via `get_user_info` during this session.
+    blocklist_names_asked: HashSet<String>,
     /// Serial forward in flight. The next send waits for the running one.
     forward_queue: Option<ForwardQueue<ForwardJob>>,
     call: Option<calls::CallRuntime>,
@@ -4207,6 +4217,35 @@ impl Worker {
         self.lid_to_pn.insert(lid.to_owned(), pn.to_owned());
         let chat = format!("{pn}@s.whatsapp.net");
         let lid_chat = format!("{lid}@lid");
+        if let Some(old) = self.contacts.remove(&lid_chat) {
+            let merged = match self.contacts.get(&chat) {
+                Some(existing) => Contact {
+                    id: chat.clone(),
+                    full_name: existing
+                        .full_name
+                        .clone()
+                        .filter(|n| !n.is_empty())
+                        .or(old.full_name.filter(|n| !n.is_empty())),
+                    first_name: existing
+                        .first_name
+                        .clone()
+                        .filter(|n| !n.is_empty())
+                        .or(old.first_name.filter(|n| !n.is_empty())),
+                    push_name: existing
+                        .push_name
+                        .clone()
+                        .filter(|n| !n.is_empty())
+                        .or(old.push_name.filter(|n| !n.is_empty())),
+                    saved: existing.saved || old.saved,
+                },
+                None => Contact {
+                    id: chat.clone(),
+                    ..old
+                },
+            };
+            self.contacts.insert(chat.clone(), merged.clone());
+            self.emit(Event::Contacts(vec![merged]));
+        }
         let blocks_changed = self.blocklist.ids.as_mut().is_some_and(|ids| {
             let removed = ids.remove(&lid_chat);
             if removed {
@@ -4914,6 +4953,7 @@ impl Worker {
                 self.older_warned.clear();
                 self.refresh_legacy_preferences();
                 self.retry_avatars();
+                self.pump_status_downloads();
                 self.pump_read_sync();
                 self.pump_favorite_chats();
                 self.poll_history.reconnect(Instant::now());
@@ -5587,6 +5627,9 @@ impl Worker {
         self.early.clear();
         // Downloads still running belong to the account that went away.
         self.status_downloads.clear();
+        self.status_retries.clear();
+        self.status_deferred.clear();
+        self.blocklist_names_asked.clear();
         self.privacy_reveal_at = None;
         self.privacy_attempts = 0;
         self.privacy_warned = false;
@@ -8242,6 +8285,11 @@ impl Worker {
             Command::BlocklistFetched { generation, result } => {
                 self.blocklist_fetched(generation, result).await
             }
+            Command::BlocklistUserInfo { session, entries } => {
+                if session == self.account_session {
+                    self.blocklist_user_info(entries);
+                }
+            }
             Command::BlockedSet {
                 generation,
                 chat,
@@ -8309,9 +8357,10 @@ impl Worker {
                 session,
                 id,
                 result,
+                permanent,
             } => {
                 if session == self.account_session {
-                    self.status_downloaded(id, result);
+                    self.status_downloaded(id, result, permanent);
                 }
             }
             Command::StatusFailed {
@@ -23435,6 +23484,9 @@ mod receipt_tests {
             stars_recovering: false,
             downloads: HashSet::new(),
             status_downloads: HashSet::new(),
+            status_retries: HashMap::new(),
+            status_deferred: HashSet::new(),
+            blocklist_names_asked: HashSet::new(),
             read_sync: ReadSync::default(),
             favorite_chats: Default::default(),
             poll_decrypting: 0,

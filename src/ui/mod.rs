@@ -3,7 +3,7 @@
 pub mod about;
 pub mod accounts;
 mod attachment_preview;
-mod blocking;
+pub(crate) mod blocking;
 pub mod call;
 pub mod calls;
 pub mod chat_appearance;

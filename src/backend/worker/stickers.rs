@@ -676,6 +676,11 @@ impl Worker {
         {
             log::warn!("could not record a favorite sticker: {error}");
         }
+        if favorite && action.is_some() {
+            let _ = self
+                .archive
+                .set_meta(&format!("favorite_sticker_gone:{hash}"), "0");
+        }
         log::info!(
             "favorite sticker {} on the {source}",
             if favorite { "added" } else { "removed" }
@@ -725,8 +730,12 @@ impl Worker {
             })
             .collect();
         if candidates.is_empty() {
-            log::warn!(
-                "could not fetch a favorite sticker: no download references and no local copy"
+            log::info!(
+                "favorite sticker has no download references or local copy; pausing retries for a week"
+            );
+            let _ = self.archive.set_meta(
+                &format!("favorite_sticker_gone:{hash}"),
+                &crate::util::now().to_string(),
             );
             return;
         }
@@ -1980,5 +1989,43 @@ mod tests {
             redacted("HTTP 410 for https://mmg.whatsapp.net/v/t62/x?oh=1"),
             "HTTP 410 for <link>"
         );
+    }
+
+    #[test]
+    fn unfetchable_favorite_sticker_enters_cooldown_until_fresh_reference() {
+        let (mut worker, _root, _events, _commands) = sticker_worker();
+        let bytes = sticker_bytes("gone-sticker");
+        let mut update = phone_favorite(&bytes, true, now_millis());
+        let hash = hash_of_filehash(&update.filehash).expect("hash");
+
+        // First sync carries no CDN references at all.
+        let mut empty_action = (*update.action).clone();
+        empty_action.url = None;
+        empty_action.direct_path = None;
+        empty_action.media_key = None;
+        update = wa_events::FavoriteStickerUpdate::builder()
+            .filehash(update.filehash.clone())
+            .timestamp(update.timestamp)
+            .action(Box::new(empty_action))
+            .from_full_sync(false)
+            .build();
+        worker.favorite_sticker_update(&update);
+        worker.fetch_favorite(hash.clone());
+        worker.fetch_missing_favorites();
+
+        let key = format!("favorite_sticker_gone:{hash}");
+        assert!(worker.favorite_recently_gone(&hash));
+
+        // Subsequent update with valid CDN references clears cooldown marker immediately.
+        worker.favorite_sticker_update(&phone_favorite(&bytes, true, now_millis() + 1000));
+        assert!(!worker.favorite_recently_gone(&hash));
+        let cleared: i64 = worker
+            .archive
+            .meta(&key)
+            .unwrap()
+            .expect("setting exists")
+            .parse()
+            .unwrap();
+        assert_eq!(cleared, 0);
     }
 }

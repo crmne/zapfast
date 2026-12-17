@@ -62,11 +62,16 @@ fn hidden(app: &App, chat: &str) -> bool {
     app.chat(chat).is_some_and(|chat| chat.locked) && !app.locked_folder_open()
 }
 
-fn name(app: &App, chat: &str) -> String {
+pub(crate) fn name(app: &App, chat: &str) -> String {
     if hidden(app, chat) {
         gettext(app.locale, "Locked chat").into_owned()
     } else {
-        app.chat_title_of(chat)
+        let resolved = app.chat_title_of(chat);
+        if crate::model::phone_of(chat).is_none() && resolved == gettext(app.locale, "Unknown") {
+            gettext(app.locale, "Unknown contact").into_owned()
+        } else {
+            resolved
+        }
     }
 }
 

@@ -63,6 +63,98 @@ impl Worker {
         }
         self.blocklist.loading = false;
         self.publish_blocklist(None);
+        self.resolve_unknown_blocklist_contacts();
+    }
+
+    /// Queries authorized user metadata (`pn_jid`, verified `business_name`) for
+    /// blocked contacts that still resolve as unresolved `@lid`s or lack cached names.
+    /// Bounded in batches of 32 and deduplicated per session so unavailable
+    /// metadata is never repeatedly polled.
+    pub(super) fn resolve_unknown_blocklist_contacts(&mut self) {
+        let Some(client) = self.connected_client() else {
+            return;
+        };
+        let Some(ids) = self.blocklist.ids.as_ref() else {
+            return;
+        };
+        let unresolved: Vec<Jid> = ids
+            .iter()
+            .filter(|id| {
+                let has_name = self
+                    .contacts
+                    .get(*id)
+                    .and_then(|c| c.display_name())
+                    .is_some();
+                let is_lid = id.ends_with("@lid");
+                (!has_name || is_lid) && !self.blocklist_names_asked.contains(*id)
+            })
+            .filter_map(|id| Self::jid_of(id))
+            .take(64)
+            .collect();
+        if unresolved.is_empty() {
+            return;
+        }
+        for jid in &unresolved {
+            self.blocklist_names_asked.insert(jid.to_non_ad_string());
+        }
+        let commands = self.commands.clone();
+        let session = self.account_session;
+        tokio::spawn(async move {
+            let mut entries = Vec::new();
+            for chunk in unresolved.chunks(32) {
+                match client.contacts().get_user_info(chunk).await {
+                    Ok(info) => {
+                        for (jid, user) in info {
+                            let pn = user
+                                .pn_jid
+                                .filter(|pn| pn.is_pn())
+                                .map(|pn| pn.user_base().to_owned());
+                            let business = user
+                                .verified_name
+                                .and_then(|v| v.name)
+                                .filter(|name| !name.is_empty());
+                            entries.push((jid.to_non_ad_string(), pn, business));
+                        }
+                    }
+                    Err(error) => {
+                        log::debug!("blocked contacts metadata lookup failed: {error}");
+                        break;
+                    }
+                }
+            }
+            if !entries.is_empty() {
+                let _ = commands.send(Command::BlocklistUserInfo { session, entries });
+            }
+        });
+    }
+
+    /// Applies authorized `get_user_info` metadata learned for blocked JIDs.
+    pub(super) fn blocklist_user_info(
+        &mut self,
+        entries: Vec<(ChatId, Option<String>, Option<String>)>,
+    ) {
+        let mut any = false;
+        for (queried_id, pn_digits, business_name) in entries {
+            if let (Some(pn), Some(jid)) = (pn_digits, Self::jid_of(&queried_id))
+                && jid.is_lid()
+            {
+                self.learn_lid(jid.user_base(), &pn);
+            }
+            let canonical = self.canonical_str(&queried_id);
+            if let Some(business) = business_name.filter(|name| !name.is_empty())
+                && self
+                    .contacts
+                    .get(&canonical)
+                    .and_then(|c| c.display_name())
+                    .is_none()
+            {
+                self.remember_push_name(&canonical, &business);
+                any = true;
+            }
+        }
+        if any {
+            self.publish_blocklist(None);
+        }
     }
 
     pub(super) fn set_blocked(&mut self, chat: ChatId, blocked: bool) {
@@ -541,5 +633,79 @@ mod tests {
                 .try_iter()
                 .any(|e| matches!(e, Event::Blocklist { error: Some(_), .. }))
         );
+    }
+
+    #[test]
+    fn blocked_contact_name_priority_and_lid_resolution_never_guesses_phone() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = crate::app::App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        );
+        let lid = "200000000000099@lid";
+        // No saved contact, no profile name, no phone -> never fabricates a phone from the LID.
+        assert_eq!(crate::ui::blocking::name(&app, lid), "Unknown contact");
+
+        // Adding WhatsApp profile / verified business name promotes it above phone/Unknown.
+        app.account_mut().contacts.insert(
+            lid.into(),
+            crate::model::Contact {
+                id: lid.into(),
+                full_name: None,
+                first_name: None,
+                push_name: Some("Verified Biz".into()),
+                saved: false,
+            },
+        );
+        assert_eq!(crate::ui::blocking::name(&app, lid), "~Verified Biz");
+
+        // Saved contact name takes highest priority over profile/push names.
+        app.account_mut().contacts.insert(
+            lid.into(),
+            crate::model::Contact {
+                id: lid.into(),
+                full_name: Some("Saved Alice".into()),
+                first_name: Some("Saved".into()),
+                push_name: Some("Profile Name".into()),
+                saved: true,
+            },
+        );
+        assert_eq!(crate::ui::blocking::name(&app, lid), "Saved Alice");
+
+        // Known phone number falls back ahead of Unknown contact when no name exists.
+        let phone = "15550008888@s.whatsapp.net";
+        assert_eq!(crate::ui::blocking::name(&app, phone), "+1 555 000 8888");
+    }
+
+    #[tokio::test]
+    async fn learn_lid_migrates_contact_names_and_blocklist_lookup_deduplicates() {
+        let (mut worker, _events, _commands, _wa) = super::super::receipt_tests::worker();
+        let lid = "200000000000077@lid";
+        let phone = "15550007777@s.whatsapp.net";
+        let contact = crate::model::Contact {
+            id: lid.into(),
+            full_name: Some("Saved Blocked".into()),
+            first_name: Some("Saved".into()),
+            push_name: Some("Push".into()),
+            saved: true,
+        };
+        worker.archive.upsert_contact(&contact).unwrap();
+        worker.contacts.insert(lid.into(), contact);
+
+        worker.learn_lid("200000000000077", "15550007777");
+        let contacts = worker.archive.contacts().unwrap();
+        assert!(contacts.iter().all(|c| c.id != lid));
+        let merged = contacts.iter().find(|c| c.id == phone).expect("migrated");
+        assert_eq!(merged.full_name.as_deref(), Some("Saved Blocked"));
+        assert_eq!(merged.first_name.as_deref(), Some("Saved"));
+        assert_eq!(merged.push_name.as_deref(), Some("Push"));
+        assert!(merged.saved);
+
+        // Blocklist lookup tracks asked JIDs per session so repeated updates don't spam IQ lookups.
+        let unresolved = "200000000000088@lid";
+        worker.blocklist.ids = Some([unresolved.into()].into());
+        worker.blocklist_names_asked.insert(unresolved.into());
+        worker.resolve_unknown_blocklist_contacts();
+        assert_eq!(worker.blocklist_names_asked.len(), 1);
     }
 }

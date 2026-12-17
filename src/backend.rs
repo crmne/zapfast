@@ -177,6 +177,11 @@ pub enum Command {
         generation: u64,
         result: Result<Vec<ChatId>, ()>,
     },
+    /// Resolved contact/business metadata for unresolved blocked entries.
+    BlocklistUserInfo {
+        session: u64,
+        entries: Vec<(ChatId, Option<String>, Option<String>)>,
+    },
     BlockedSet {
         generation: u64,
         chat: ChatId,
@@ -641,11 +646,13 @@ pub enum Command {
         background: Option<u32>,
     },
     /// Internal: a status picture or video finished downloading, or failed,
-    /// under `session`.
+    /// under `session`. `permanent` distinguishes unrecoverable errors from
+    /// transient failures eligible for bounded retry.
     StatusDownloaded {
         session: u64,
         id: String,
         result: Result<PathBuf, String>,
+        permanent: bool,
     },
     /// Internal: posting a status failed, under `session`.
     StatusFailed {
