@@ -1,162 +1,100 @@
-> **whatsappRust** — an independent fork of ZapFast, maintained by
-> [chandan0000001](https://github.com/chandan0000001/whatsappRust).
-> Based on ZapFast by Carmine Paolino (@crmne), MIT licensed; see
-> `docs/IDENTITY.md` for the identity/isolation audit and `UPSTREAM.md`
-> for how upstream changes are tracked. The text below is the original
-> ZapFast README, retained for upstream compatibility.
+# whatsappRust
 
-<p align="center">
-  <img src="docs/assets/images/logo.svg" alt="ZapFast logo" width="88" height="88">
-</p>
+**whatsappRust** is a native Linux, macOS, and Windows desktop WhatsApp companion client written in Rust with [egui](https://www.egui.rs) and [fastframe](https://github.com/crmne/fastframe), using [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust) for the WhatsApp protocol and SQLCipher for encrypted local archives. It runs without a browser engine, Electron, telemetry, external backends, or message automation.
 
-<h1 align="center">ZapFast</h1>
+This project is an independent fork of [ZapFast](https://github.com/crmne/zapfast) by Carmine Paolino (@crmne), maintained by Chandan (`chandan0000001`).
 
-<p align="center"><strong>WhatsApp, native and fast.</strong><br>A lightweight WhatsApp app for Linux, macOS, and Windows.</p>
+## Why this fork exists and what differs from ZapFast
 
-<p align="center">
-  <a href="https://zapfast.rocks/download/"><strong>Download</strong></a> ·
-  <a href="https://zapfast.rocks/getting-started/">Getting started</a> ·
-  <a href="https://zapfast.rocks/using-zapfast/">User guide</a> ·
-  <a href="CONTRIBUTING.md">Contribute</a>
-</p>
+whatsappRust keeps ZapFast's core Rust/egui architecture while adding isolated application identity and several UI, media, and memory improvements:
 
-<p align="center">
-  <a href="Cargo.toml"><img src="https://img.shields.io/badge/Built_with-Rust-00a884" alt="Built with Rust"></a>
-  <a href="https://zapfast.rocks/download/"><img src="https://img.shields.io/badge/Linux_%C2%B7_macOS_%C2%B7_Windows-24292f" alt="Linux, macOS, and Windows"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-00a884" alt="MIT license"></a>
-</p>
+- **Isolated app identity**: Separate executable name (`whatsappRust`), application ID (`io.github.chandan0000001.whatsappRust`), XDG data/config/cache directories, single-instance lock, and OS keyring service so it can run side by side with ZapFast without sharing databases or credentials.
+- **Chat appearance and theme refinements**: Per-chat appearance scope separated from global defaults, reliable custom wallpaper/preset/doodle precedence, configurable message density (`Compact`, `Comfortable`, `Spacious`), and Linux desktop/Dolphin environment isolation fixes in external openers and test launchers.
+- **Optimistic media sending and local GIF support**: Immediate provisional bubbles for stickers and GIFs with bounded animation and frame cleanup, plus native local GIF-to-MP4 conversion using `gif` + `openh264` so local GIFs send inline without requiring a GIPHY API key.
+- **Attachments, previews, and View Once media**: Separated **Document**, **Photos & videos**, **Camera**, **Location**, and **Poll** actions; header/container content sniffing; streaming MP4 poster extraction with inline Play/Pause preview and explicit **Send as document** switching; early 180 MB upload validation (`16 MiB` cap for inline GIFs) with clean HTTP `413` / `BAD_FILE_SIZE` errors; and protocol-level View Once support for photos, camera captures, and MP4 videos.
+- **Voice and video calling improvements**: Mid-call voice-to-video and video-to-voice switching (`Accept`/`Decline`/timeout handling), plus restored active-call banner return navigation.
+- **Memory and idle bounds**: Bidirectional bounded conversation history windows, lower transient audio/image decode spikes, and reduced idle background repainting.
 
-ZapFast is a WhatsApp client written in Rust with
-[egui](https://www.egui.rs) and [fastframe](https://fastframe.dev), the
-framework behind a family of native desktop apps. It links to your phone as a
-companion device through
-[whatsapp-rust](https://github.com/oxidezap/whatsapp-rust) and has no browser
-engine. In our Linux test it opens in under a second and uses about 200 MB of
-idle RAM, against 1.13 GB for WhatsApp Web.
-[See the measurements](https://zapfast.rocks/benchmarks/).
+## Current status and known limitations
 
-The interface is available in English, Chinese (Simplified and Traditional),
-Dutch, French, German, Indonesian, Italian, Javanese, Polish, Portuguese
-(Brazil and Portugal), Russian, Spanish, Sundanese, and Turkish.
+### Verified working features (maintainer tested)
 
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshot-light.png">
-  <img src="docs/screenshot.png" alt="ZapFast showing a conversation with an attachment, voice messages, reactions, a quoted reply, and a link preview">
-</picture>
+- Linking and chat history synchronization on an isolated profile
+- Encrypted local chat storage, custom themes, and navigation
+- Voice calling, video calling, voice-to-video switching, and video-to-voice switching
 
+### Implemented fixes awaiting live re-verification
+
+- Returning to an active call via the bottom active-call banner (automated pointer and state-preservation tests pass; awaiting maintainer re-test on the live binary)
+- Native MP4 attachment previews, View Once photo/video receipt on official mobile clients, wallpaper/density refinements, status/blocked-contact resolution, and early `> 180 MB` file rejection
+
+### Deferred and experimental features
+
+- **Screen sharing is experimental and deferred**: Outbound Linux Wayland (`xdg-desktop-portal` + PipeWire) capture with adaptive bitrate/FPS scaling is implemented for group video calls, but has **not** been confirmed working in live multi-party testing. Outbound 1:1 personal screen sharing is blocked by the pinned protocol library (`whatsapp-rust` `8d17998`), inbound screen sharing compatibility requires live verification, and simultaneous camera + screen streaming and system audio sharing are not implemented. Do not rely on screen sharing as production-ready.
+- **GIPHY search**: Requires a user-configured GIPHY API key. Local GIF selection (`Open local GIF`), drag-and-drop, stickers, and emoji remain usable without one.
+- **Updates**: Fork auto-updates are disabled by default (`UPDATES_ENABLED = false`) until a signed release channel is established.
+
+## Measured resource and build notes
+
+Published numbers are specific to their measured build and test profile configurations, not universal guarantees:
+
+- Non-demo release binary (`cargo build --release --locked`): `~83 MiB` (`target/release/whatsappRust`).
+- Idle / hidden-window CPU and RSS benchmarks were measured under synthetic hidden/demo profiles rather than heavy live multimedia workloads.
+- Full heavy-workload RSS and CPU benchmarks covering sustained live video calls, large concurrent media processing, and active screen sharing have **not** been completed. See [INTERACTIVE_TESTING_REPORT.md](docs/validation/INTERACTIVE_TESTING_REPORT.md) and `docs/validation/` for detailed historical engineering reports and test scopes.
+
+## Supported platforms and building from source
+
+whatsappRust targets **Linux**, **macOS**, and **Windows** using stable Rust (`Cargo.toml` pins all dependencies via `Cargo.lock`).
+
+On Linux, development headers for PipeWire, clang/libclang (for PipeWire bindings), SQLCipher/OpenSSL build tooling, and Wayland/X11 libraries are required.
+
+```sh
+# Check compilation and run full test suite
+cargo test --locked --all-targets --all-features
+
+# Build the optimized non-demo release binary
+cargo build --release --locked
+
+# Explore the UI offline using synthetic demo fixtures (no WhatsApp account needed)
+cargo run --locked --features demo -- --demo
+```
+
+To run the built binary against an isolated local test profile without touching system or daily folders:
+
+```sh
+scripts/run-test-profile.sh
+```
+
+See [UPSTREAM.md](UPSTREAM.md) for how upstream `crmne/zapfast` commits are tracked and [CONTRIBUTING.md](CONTRIBUTING.md) for general project rules.
+
+## Privacy and unofficial-client notice
+
+- All chats, contacts, session keys, and media caches remain on your machine; message archives use SQLCipher with keys stored in your OS keyring.
+- whatsappRust is an **unofficial client** and is not affiliated with WhatsApp or Meta. Using any unofficial client may violate WhatsApp's terms of service and carries a risk of account suspension. Use it at your own risk, and never enable automated or bulk messaging.
+
+## Planned next work
+
+- Complete live maintainer verification for active-call return navigation, View Once photo/video receipt on official mobile clients, and real-call screen sharing.
+- Track upstream releases from `crmne/zapfast` and `oxidezap/whatsapp-rust` cleanly, including protocol-level 1:1 screen-sharing support when available upstream.
+- Submit standalone, non-fork-specific bug fixes upstream to ZapFast for review.
+
+## Attribution and license
+
+Developed and maintained by **Chandan**  
+GitHub: https://github.com/chandan0000001  
+Telegram: https://t.me/coder_chandan
+
+Based on **ZapFast** by Carmine Paolino (@crmne) and contributors.  
+Original project: https://github.com/crmne/zapfast
+
+Licensed under the [MIT License](LICENSE). Third-party licenses and notices—including `whatsapp-rust`, `egui`, `fastframe`, the Inter typeface, Noto Color Emoji, Lucide icons, and Pidgin GPL-2.0 notification sounds (`assets/sounds/`)—are preserved in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+<!-- Retain references to upstream visual assets tracked under docs/ -->
 <details>
-<summary><strong>Watch ZapFast in action</strong></summary>
+<summary>Interface previews</summary>
 
-https://github.com/user-attachments/assets/2bf86b54-45fc-4add-8de7-c426c3cdad9b
+- ![whatsappRust desktop logo](docs/assets/images/logo.svg)
+- ![Conversation view (dark)](docs/screenshot.png)
+- ![Conversation view (light)](docs/screenshot-light.png)
 
 </details>
-
-[Features](#your-chats-on-your-desktop) · [Install](#install) · [Link your phone](#link-your-phone) · [Help](#guides-and-help)
-
-## Your chats, on your desktop
-
-| Feature | What you can do |
-|---|---|
-| **Messages** | Send formatted text, replies, edits, reactions, forwards, pictures, files, stickers, GIFs, polls, and voice messages. |
-| **Media in the chat** | Play voice messages, videos, round video messages, GIFs, and animated stickers in place. |
-| **Your history** | Keep your chats in an encrypted archive on this computer, fetch older messages from your phone as you scroll, and export locally saved chat history as text or a ZIP with downloaded attachments. |
-| **Several numbers** | Link more than one WhatsApp number and switch between them in one window. |
-| **Desktop controls** | Use keyboard shortcuts, select and copy text across messages, and stay linked in the tray with notifications. |
-| **Themes** | Choose light, dark, system appearance, or custom colours. On Omarchy, follow your desktop theme. |
-| **Privacy** | Hide locked chats behind a code, or the whole window behind an app lock. Nothing goes to a server of ours. |
-
-## Install
-
-On Linux and macOS, run:
-
-```sh
-curl -fsSL https://zapfast.rocks/install | sh
-```
-
-On Linux it adds Plenty's signed package repository and installs ZapFast,
-so it updates with your system; on a Mac it uses Homebrew. On Windows, run
-the installer from the [Download page](https://zapfast.rocks/download/#windows).
-If none of that fits, the Download page has
-[every other way to install](https://zapfast.rocks/download/#if-the-installer-doesnt-work),
-and [Getting started](https://zapfast.rocks/getting-started/) shows how to
-build from source.
-
-## Link your phone
-
-1. Open ZapFast. It shows a QR code.
-2. On your phone, open WhatsApp, then **Settings**, **Linked devices**,
-   **Link a device**, and scan the code. Or click **Link with phone number**
-   and enter the eight-character code on your phone.
-3. Your recent chats arrive from the phone. Older messages follow as you
-   scroll up.
-
-The link survives restarts, and your phone does not need to stay online to
-read what ZapFast has already stored. See
-[Getting started](https://zapfast.rocks/getting-started/) for the full
-walkthrough and [How it links](https://zapfast.rocks/how-it-links/) for the
-details.
-
-## Guides and help
-
-The complete guide lives at **[zapfast.rocks](https://zapfast.rocks/)**.
-
-| You want to… | Read |
-|---|---|
-| Know what ZapFast does and does not do yet | [What is ZapFast?](https://zapfast.rocks/what-is-zapfast/) |
-| Link your phone or build from source | [Getting started](https://zapfast.rocks/getting-started/) |
-| Learn messages, stickers, polls, and shortcuts | [Using ZapFast](https://zapfast.rocks/using-zapfast/) |
-| Find settings, stored files, encryption, the app lock, and updates | [Settings and files](https://zapfast.rocks/settings-and-files/) |
-| Make your own theme | [Making a theme](https://zapfast.rocks/themes/) |
-| Understand what stays on this computer | [How it links](https://zapfast.rocks/how-it-links/) |
-| Understand account risk | [Account safety](https://zapfast.rocks/what-is-zapfast/#account-safety) |
-| Report a bug or propose a feature | Read [Contributing](CONTRIBUTING.md), then use the [issue forms](https://github.com/crmne/zapfast/issues/new/choose). |
-
-## Contributing
-
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening an issue or pull
-request. To look at the interface without a WhatsApp account, run:
-
-```sh
-cargo run --features demo -- --demo
-```
-
-[AGENTS.md](AGENTS.md) describes the architecture, [DEMO.md](DEMO.md) the
-demo pages, screenshots, and recorded tours, and
-[PACKAGING.md](PACKAGING.md) releases and packages.
-
-Native notifications use Fastframe on Linux, macOS and Windows. ZapFast keeps
-its account/chat routing, privacy settings, notification limits and sound
-previews. Clicks open the announced message; reading a chat withdraws its
-tracked notifications. OS permissions and notification presentation still apply.
-
-
-## More native apps
-
-**Want Spotify just as fast and native?** [Spotifast](https://spotifast.rocks)
-is ZapFast's sibling. Both are built on
-[fastframe](https://fastframe.dev).
-
-## Acknowledgements
-
-ZapFast uses [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust),
-[egui](https://www.egui.rs), [fastframe](https://fastframe.dev), the
-[Inter](https://rsms.me/inter/) typeface and Noto Color Emoji (OFL), and
-[Lucide](https://lucide.dev) icons (ISC), also used for the chat wallpaper
-doodles. The notification sounds are [Pidgin](https://pidgin.im)'s, under the
-GPL-2.0 (see `assets/sounds/`).
-
-ZapFast is an unofficial client and is not affiliated with WhatsApp or Meta.
-Using an unofficial client may be against WhatsApp's terms of service and
-could get an account suspended. Use it at your own risk. WhatsApp is a
-trademark of WhatsApp LLC.
-
-Licensed under the [MIT License](LICENSE).
-
-## Star history
-
-<a href="https://www.star-history.com/?repos=crmne%2Fzapfast&amp;type=date">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=crmne/zapfast&amp;type=date&amp;theme=dark">
-    <img alt="ZapFast GitHub stars over time" src="https://api.star-history.com/chart?repos=crmne/zapfast&amp;type=date">
-  </picture>
-</a>
