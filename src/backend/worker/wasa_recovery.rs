@@ -21,28 +21,36 @@ pub(super) const WASA_ROOTS_RECOVERED: &str = "wasa_roots_recovered_v1";
 
 impl Worker {
     /// Replays `regular_high` once for an upgraded archive so any existing
-    /// WASA root secret reaches `session.db` before incoming bot replies fail.
+    /// WASA root secret reaches `session.db` before incoming bot replies fail,
+    /// or fulfills a bot-failure replay that was deferred while connecting.
     pub(super) fn recover_wasa_roots(&mut self) {
-        if self.wasa_roots_recovered
-            || self.wasa_roots_recovering
-            || !matches!(self.status, LinkStatus::Connected)
-        {
+        if self.wasa_roots_recovering || !matches!(self.status, LinkStatus::Connected) {
             return;
         }
-        self.spawn_wasa_roots_resync();
+        if !self.wasa_roots_recovered {
+            self.spawn_wasa_roots_resync();
+        } else if self.wasa_bot_failure_pending {
+            self.recover_wasa_roots_on_bot_failure();
+        }
     }
 
     /// Replays `regular_high` at most once per connection when an incoming bot
     /// reply fails decryption, in case a WASA root secret was added or rotated
-    /// outside our incremental sync window.
+    /// outside our incremental sync window. If the link is still connecting or
+    /// another replay is already running, the request stays pending until it
+    /// can run.
     pub(super) fn recover_wasa_roots_on_bot_failure(&mut self) {
+        if self.wasa_bot_failure_resynced {
+            return;
+        }
         if self.wasa_roots_recovering
-            || self.wasa_bot_failure_resynced
             || !matches!(self.status, LinkStatus::Connected)
             || self.client.is_none()
         {
+            self.wasa_bot_failure_pending = true;
             return;
         }
+        self.wasa_bot_failure_pending = false;
         self.wasa_bot_failure_resynced = true;
         self.spawn_wasa_roots_resync();
     }
@@ -85,10 +93,14 @@ impl Worker {
         self.wasa_roots_recovering = false;
         if !complete {
             log::warn!("Muse/WASA bot keys not recovered yet; retrying on the next connection");
+            if self.wasa_bot_failure_pending && !self.wasa_bot_failure_resynced {
+                self.recover_wasa_roots_on_bot_failure();
+            }
             return;
         }
         log::info!("Muse/WASA bot keys synced from the phone");
         self.wasa_roots_recovered = true;
+        self.wasa_bot_failure_pending = false;
         if let Err(error) = self.archive.set_meta(WASA_ROOTS_RECOVERED, "complete") {
             log::warn!("could not record the WASA root replay: {error}");
         }
@@ -126,6 +138,23 @@ mod tests {
             }));
         }
         info
+    }
+
+    fn read_self(id: &str) -> wa_events::Receipt {
+        let bot: Jid = BOT.parse().unwrap();
+        wa_events::Receipt::builder()
+            .source(MessageSource {
+                chat: bot.clone(),
+                sender: bot,
+                is_from_me: true,
+                is_group: false,
+                ..Default::default()
+            })
+            .message_ids(vec![id.into()])
+            .timestamp(whatsapp_rust::wacore::time::from_secs(300).unwrap())
+            .r#type(ReceiptType::ReadSelf)
+            .offline(false)
+            .build()
     }
 
     #[test]
@@ -209,17 +238,102 @@ mod tests {
     }
 
     #[test]
-    fn bot_failure_resync_waits_for_connected_client() {
+    fn undecryptable_edit_targeting_decrypted_reply_keeps_its_own_placeholder() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        worker
+            .archive
+            .insert_message(
+                &Message {
+                    id: "REPLY-A".into(),
+                    chat: BOT.into(),
+                    sender: BOT.into(),
+                    sender_name: Some("Meta AI".into()),
+                    from_me: false,
+                    timestamp: 100,
+                    content: Content::text("Hello"),
+                    status: Delivery::None,
+                    delivered_at: None,
+                    read_at: None,
+                    quoted: None,
+                    reactions: Vec::new(),
+                    history_order: None,
+                    edited: false,
+                    mentions: Vec::new(),
+                    forwarded: false,
+                    thumbnail: None,
+                },
+                None,
+            )
+            .unwrap();
+
+        worker.ingest_undecryptable(
+            &bot_chunk("EDIT-B", Some("REPLY-A"), 105),
+            wa_events::UnavailableType::Bot,
+            wa_events::DecryptFailMode::Show,
+        );
+
+        let rows = worker.archive.messages(BOT, None, 10).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "REPLY-A");
+        assert_eq!(rows[1].id, "EDIT-B");
+        assert!(matches!(rows[1].content, Content::PhoneOnly { .. }));
+    }
+
+    #[test]
+    fn phone_read_receipts_clear_collapsed_bot_placeholders_for_live_and_early_reads() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        // Live ReadSelf naming a suppressed streaming chunk clears the placeholder.
+        worker.ingest_undecryptable(
+            &bot_chunk("CHUNK-1", Some("ROOT-1"), 100),
+            wa_events::UnavailableType::Bot,
+            wa_events::DecryptFailMode::Show,
+        );
+        worker.ingest_undecryptable(
+            &bot_chunk("CHUNK-2", Some("ROOT-1"), 101),
+            wa_events::UnavailableType::Bot,
+            wa_events::DecryptFailMode::Show,
+        );
+        assert_eq!(worker.archive.chat(BOT).unwrap().unwrap().unread, 1);
+        worker.on_receipt(&read_self("CHUNK-2"));
+        assert_eq!(worker.archive.chat(BOT).unwrap().unwrap().unread, 0);
+
+        // Early ReadSelf arriving before the chunk also clears the placeholder once filed.
+        worker.on_receipt(&read_self("CHUNK-3"));
+        worker.ingest_undecryptable(
+            &bot_chunk("CHUNK-3", Some("ROOT-2"), 200),
+            wa_events::UnavailableType::Bot,
+            wa_events::DecryptFailMode::Show,
+        );
+        assert_eq!(worker.archive.chat(BOT).unwrap().unwrap().unread, 0);
+    }
+
+    #[test]
+    fn bot_failure_while_connecting_or_replaying_stays_pending() {
         let (mut worker, _events, _inbox, _wa) = worker();
         worker.status = LinkStatus::Connecting;
         worker.recover_wasa_roots_on_bot_failure();
+        assert!(worker.wasa_bot_failure_pending);
         assert!(!worker.wasa_bot_failure_resynced);
         assert!(!worker.wasa_roots_recovering);
 
+        // A failure received while a connect-time replay is running stays pending
+        // and clears once a replay succeeds.
         worker.status = LinkStatus::Connected;
-        // Without a live client handle, the claim stays unspent.
+        worker.wasa_roots_recovering = true;
+        worker.wasa_bot_failure_pending = false;
         worker.recover_wasa_roots_on_bot_failure();
+        assert!(worker.wasa_bot_failure_pending);
         assert!(!worker.wasa_bot_failure_resynced);
+
+        worker.wasa_roots_recovered(worker.privacy_generation, false);
+        // Without a live client handle the pending flag stays set so the next
+        // connection can fulfill it.
+        assert!(worker.wasa_bot_failure_pending);
         assert!(!worker.wasa_roots_recovering);
+
+        worker.wasa_roots_recovering = true;
+        worker.wasa_roots_recovered(worker.privacy_generation, true);
+        assert!(!worker.wasa_bot_failure_pending);
+        assert!(worker.wasa_roots_recovered);
     }
 }

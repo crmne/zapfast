@@ -1457,6 +1457,7 @@ pub async fn run(
         wasa_roots_recovered,
         wasa_roots_recovering: false,
         wasa_bot_failure_resynced: false,
+        wasa_bot_failure_pending: false,
         downloads: HashSet::new(),
         status_downloads: HashSet::new(),
         read_sync: ReadSync::default(),
@@ -2130,6 +2131,9 @@ struct Worker {
     /// True once an undecryptable bot reply triggered a fallback snapshot
     /// replay on this connection.
     wasa_bot_failure_resynced: bool,
+    /// True when an undecryptable bot reply arrived while connecting or while
+    /// another WASA replay was already in flight.
+    wasa_bot_failure_pending: bool,
     /// Active attachment downloads by chat, message id, and carousel card.
     downloads: HashSet<(ChatId, String, Option<usize>)>,
     /// Status pictures downloading now, by status id.
@@ -5485,6 +5489,7 @@ impl Worker {
         self.wasa_roots_recovered = true;
         self.wasa_roots_recovering = false;
         self.wasa_bot_failure_resynced = false;
+        self.wasa_bot_failure_pending = false;
         self.message_removals_in_flight.clear();
         self.send_turns.clear();
         // End any call the old account was on before its data is cleared. A runtime left standing
@@ -5668,17 +5673,21 @@ impl Worker {
                     } else {
                         chat.clone()
                     };
-                    match self.archive.message(&chat, id) {
+                    let target = self
+                        .archive
+                        .receipt_target(&chat, id)
+                        .unwrap_or_else(|_| id.to_string());
+                    match self.archive.message(&chat, &target) {
                         Ok(Some(message)) if !message.from_me => {
-                            let _ = self.archive.mark_read_to(&chat, id);
+                            let _ = self.archive.mark_read_to(&chat, &target);
                             if played {
-                                self.store_played(&chat, id);
+                                self.store_played(&chat, &target);
                             }
                         }
                         // Offline, messages are filed in batches after their
                         // receipts: the read applies once the message is.
                         Ok(None) if !receipt.source.chat.is_status_broadcast() => {
-                            self.early.wait_read(&chat, id, played);
+                            self.early.wait_read(&chat, &target, played);
                         }
                         _ => {}
                     }
@@ -6711,14 +6720,44 @@ impl Worker {
             log::debug!("an unreadable broadcast-list message without its sender was not filed");
             return;
         };
-        let row_id = if info.source.chat.is_bot() && !from_me {
+        let edit_target = if info.source.chat.is_bot() && !from_me {
             info.bot_info
                 .as_deref()
                 .and_then(|bot| bot.edit_target_id.as_deref())
-                .unwrap_or(&info.id)
+                .filter(|id| !id.is_empty())
         } else {
-            &info.id
+            None
         };
+        let row_id = match edit_target {
+            Some(target) => match self.archive.message(&chat, target).ok().flatten() {
+                // Keep a notice when a failed edit targets an already-decrypted reply.
+                Some(existing) if !matches!(existing.content, Content::PhoneOnly { .. }) => {
+                    info.id.as_str()
+                }
+                _ => target,
+            },
+            None => info.id.as_str(),
+        };
+        if row_id != info.id.as_str() {
+            self.record_edit_id(&chat, &info.id, row_id);
+            if let Some(played) = self.early.take_read(&chat, &info.id) {
+                if self
+                    .archive
+                    .message(&chat, row_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|message| !message.from_me)
+                {
+                    let _ = self.archive.mark_read_to(&chat, row_id);
+                    if played {
+                        self.store_played(&chat, row_id);
+                    }
+                    self.emit_chat(&chat);
+                } else {
+                    self.early.wait_read(&chat, row_id, played);
+                }
+            }
+        }
         if self.archive.message(&chat, row_id).ok().flatten().is_some() {
             return;
         }
@@ -22933,6 +22972,7 @@ mod receipt_tests {
             wasa_roots_recovered: true,
             wasa_roots_recovering: false,
             wasa_bot_failure_resynced: false,
+            wasa_bot_failure_pending: false,
             downloads: HashSet::new(),
             status_downloads: HashSet::new(),
             read_sync: ReadSync::default(),
