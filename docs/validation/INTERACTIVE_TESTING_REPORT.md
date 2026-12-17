@@ -1,15 +1,15 @@
-# Interactive testing report (Phases 17–23 — running document)
+# Interactive testing report (Phases 17–24A — running document)
 
-Current branch for Phase 23 resource hardening, screen-sharing reliability & UI polish: `perf/final-resource-hardening` (branched from Phase 22 `0d1cb1a`; implementation commits `991557e`, `46a2a2f`, `5d56084`).
+Current branch for Phase 24A maintainer-reported fixes: `fix/manual-testing-issues` (branched from Phase 23 `perf/final-resource-hardening` at `dc095e6`; implementation commits `4c00091`, `1de66da`, `c31c73c`).
 This file is the running issue list for maintainer-led testing: findings are appended as the maintainer reports them, each with reproduction, root cause, fix commit, and re-verification status. Untested sections of `docs/validation/LIVE_ACCOUNT_CHECKLIST.md` remain **PENDING** until the maintainer confirms them directly.
 
-## Ready for live maintainer launch (Phase 23 release executable)
+## Ready for live maintainer launch (Phase 24A release executable)
 
 | Item | Value |
 |---|---|
-| Executable | `/home/chandan/Desktop/whatsappRust/target/release/whatsappRust` (`86,906,176` bytes / ~`82.88 MiB`, non-demo release build at validated code commit `5d56084`) |
-| Version / revision | `whatsappRust 0.22.1` (code commit `5d56084` on `perf/final-resource-hardening`) |
-| Previous instance status | No live `whatsappRust` process active during Phase 23 validation |
+| Executable | `/home/chandan/Desktop/whatsappRust/target/release/whatsappRust` (non-demo release build from `fix/manual-testing-issues`; see Phase 24A summary / report for exact byte size & final HEAD) |
+| Version / revision | `whatsappRust 0.22.1` (code commits `4c00091`, `1de66da`, `c31c73c` on `fix/manual-testing-issues`) |
+| Previous instance status | No live `whatsappRust` process active during Phase 24A validation |
 | Profile root | `~/.local/share/whatsappRust-test-profile/default/` (existing session & archive preserved untouched) |
 | Config / state / cache / runtime | `…/default/{config,data,state,cache,runtime}/whatsapprust` (accounts under `…/state/whatsapprust/accounts/1/`) |
 | App log | `~/.local/share/whatsappRust-test-profile/default/state/whatsapprust/whatsappRust.log` |
@@ -62,14 +62,27 @@ REPRODUCED → FIXED (commit) → VERIFIED-BY-MAINTAINER.
 | D | Message, sticker, and GIF sending felt visually abrupt | FIXED (`d9de0f6`, Phase 19; `ce91802`, Phase 20; `8f83b3c`, Phase 21; `5d56084`, Phase 23) — optimistic provisional bubbles, fail-closed archive persistence gate, inline & context-menu `Retry`/`Remove` on failed bubbles, narrow picker clamping, interruptible smooth scroll, bounded autoplay; **PENDING** maintainer re-verify |
 | E | About screen label/value alignment inconsistency | FIXED (`7384804`, Phase 18; `fd18fe8`, Phase 19; verified in Phase 23 audit) |
 | F | Settings title-bar toggle still referred to "ZapFast's own title bar" | FIXED (`5fb7f1e`, Phase 18) |
+| 24A-1 | Wallpaper image & `Add doodles` toggle appear ineffective / overridden by `Dots` | FIXED (`4c00091`, Phase 24A; `MANUAL_TESTING_FIXES_REPORT.md`) — unified `wallpaper_look_for`, `Image` overrides `Dots`, `RemoveWallpaperImage` resets to `Theme` + clears `CustomImage`, `Page::Wallpaper` uses `wallpaper_for(None)`; **PENDING** maintainer live verify |
+| 24A-2 | Global Settings shows `This chat only` when no conversation is open | FIXED (`4c00091`, Phase 24A) — Global Settings uses `AppearanceScope::Global`; per-chat overrides moved to Chat Info -> `Chat appearance` (`InfoView::Appearance`) showing target chat name; **PENDING** maintainer live verify |
+| 24A-3 | Message density (`Compact` / `Comfortable` / `Spacious`) barely distinguishable | FIXED (`4c00091`, Phase 24A) — wired `vertical_delta`, `message_gap`, `group_gap`, `over_picture`, and preview scaling; **PENDING** maintainer live verify |
+| 24A-4 | Blocked contacts display `Unknown` despite having profile pictures | FIXED (`1de66da`, Phase 24A) — `put_lid` / `learn_lid` merge `contacts` rows, bounded `get_user_info` lookup for unresolved blocked JIDs (`blocklist_names_asked`), `saved > ~profile > phone > Unknown contact` without guessing LID phones; **PENDING** maintainer live verify |
+| 24A-5 | Updates/Status displays WhatsApp profile names instead of saved contact names | FIXED (`1de66da`, Phase 24A) — `updates::grouped_for(app)` resolves saved contact name first across list & viewer; **PENDING** maintainer live verify |
+| 24A-6 | Status initially shows `Could not download the picture` before sometimes loading | FIXED (`1de66da`, Phase 24A) — offline deferral, automatic `request_reupload` on expired CDN URLs, bounded transient retries, `MarkStatusViewed` gated on ready media; **PENDING** maintainer live verify |
+| 24A-7 | Repeated `ERROR pulseaudio::client::reactor: Reactor error: Client disconnected` logs | FIXED (`c31c73c`, Phase 24A) — `scripts/run-test-profile.sh` symlinks host `pipewire-0` / `pipewire-0-manager` sockets into `$XDG_RUNTIME_DIR` so `fastframe-audio` uses PipeWire instead of ephemeral `PulseAudioHost` clients; **PENDING** maintainer live verify |
+| 24A-8 | Repeated unavailable favorite-sticker warnings & OpenH264 `bEnableFrameSkip = 0` | FIXED (`1de66da`, Phase 24A) / EXPLAINED — `favorite_sticker_gone` 7-day cooldown on empty refs; OpenH264 `.skip_frames(false)` intentional for `video_rate.rs` pacing; **PENDING** maintainer live verify |
 
-## Consolidated Live Verification Checklist (Phase 23)
+## Consolidated Live Verification Checklist (Phases 23–24A)
 
-Full audit report: `docs/validation/FINAL_RESOURCE_AND_UI_REPORT.md` (supersedes prior duplicated checklists across Phases 19–22).
+Full audits: `docs/validation/FINAL_RESOURCE_AND_UI_REPORT.md` and `docs/validation/MANUAL_TESTING_FIXES_REPORT.md`.
 
 | Check | Status |
 |---|---|
 | Launch isolated test profile (`scripts/run-test-profile.sh`) & verify prior QR/history/video sync | DONE (isolated profile preserved; relaunch ready) |
+| Wallpaper local image pick, `Add doodles` toggle, `Remove image`, and restart persistence | PENDING maintainer |
+| Global Settings (`All chats` only) vs Chat Info -> `Chat appearance` (`This chat only`) | PENDING maintainer |
+| Message density visual spacing (`Compact` / `Comfortable` / `Spacious`) & persistence | PENDING maintainer |
+| Blocked contacts name resolution & Updates/Status saved contact name priority | PENDING maintainer |
+| Status picture loading spinner, retry recovery, and clean terminal audio logs (no PulseAudio disconnect spam) | PENDING maintainer |
 | Text + static/animated sticker sending & optimistic smoothness | PENDING maintainer |
 | Local inline GIF (no GIPHY key) + recipient playback + `Send as document` fallback | PENDING maintainer |
 | Failed-send inline & context-menu `Retry` / `Remove` | PENDING maintainer |
@@ -86,7 +99,7 @@ Full audit report: `docs/validation/FINAL_RESOURCE_AND_UI_REPORT.md` (supersedes
   (keyring entry: service `io.github.chandan0000001.whatsappRust`,
   credential = hash of the test state folder — disjoint from any
   daily profile). The script itself never deletes anything.
-- To launch Phase 23 release build on the preserved session:
+- To launch Phase 24A release build on the preserved session:
   `scripts/run-test-profile.sh`.
 - If quitting from terminal while running:
   `whatsappRust quit` or `kill <PID>` (graceful SIGTERM; archive batches commit on shutdown).
