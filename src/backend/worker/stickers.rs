@@ -82,9 +82,17 @@ async fn prepare_sticker_pack(
     };
     let mut stickers = Vec::new();
     for path in files.into_iter().take(PACK_LIMIT) {
-        let bytes = tokio::fs::read(&path)
-            .await
-            .map_err(|error| error.to_string())?;
+        let bytes = crate::upload_limits::read_file_bounded_async(
+            &path,
+            crate::upload_limits::UploadLimit::Attachment,
+        )
+        .await
+        .map_err(|error| match error {
+            crate::upload_limits::ReadBoundedError::TooLarge(rejection) => {
+                crate::util::format_upload_limit_rejection(locale, &rejection)
+            }
+            crate::upload_limits::ReadBoundedError::Io(detail) => detail,
+        })?;
         let emojis = crate::sticker_meta::emojis(&bytes);
         stickers.push((bytes, emojis));
     }
@@ -110,6 +118,16 @@ async fn prepare_sticker_pack(
         .collect();
     let zip =
         create_sticker_pack_zip(&pack_id, &inputs, &cover).map_err(|error| error.to_string())?;
+    let zip_len = zip.zip_bytes.len() as u64;
+    if let Err(rejection) = crate::upload_limits::validate_len(
+        zip_len,
+        None,
+        crate::upload_limits::UploadLimit::Attachment,
+    ) {
+        return Err(crate::util::format_upload_limit_rejection(
+            locale, &rejection,
+        ));
+    }
     // The zip and its thumbnail share one media key, so upload both together.
     let key: [u8; 32] = rand::random();
     let (zip_upload, thumbnail_upload) = tokio::try_join!(
@@ -124,7 +142,10 @@ async fn prepare_sticker_pack(
             UploadOptions::new().with_media_key(key),
         ),
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| {
+        let failure = crate::upload_limits::classify_client_upload_error(&error, Some(zip_len));
+        crate::util::format_upload_failure(locale, &failure).0
+    })?;
     let metadata = StickerPackMetadata::new(pack_id, name, publisher);
     let message =
         build_sticker_pack_message(&zip, &zip_upload.into(), &thumbnail_upload.into(), metadata)
@@ -265,9 +286,21 @@ async fn push_favorite(client: &Client, push: FavoritePush) -> Result<Vec<u8>, S
     let filehash = filehash_of_hash(&push.hash).ok_or("not a sticker hash")?;
     let mut action = push.action.unwrap_or_default();
     if push.favorite && action.direct_path.is_none() {
-        let bytes = tokio::fs::read(&push.file)
-            .await
-            .map_err(|error| error.to_string())?;
+        let bytes = crate::upload_limits::read_file_bounded_async(
+            &push.file,
+            crate::upload_limits::UploadLimit::Attachment,
+        )
+        .await
+        .map_err(|error| match error {
+            crate::upload_limits::ReadBoundedError::TooLarge(rejection) => {
+                crate::util::format_upload_limit_rejection(
+                    crate::i18n::Locale::default(),
+                    &rejection,
+                )
+            }
+            crate::upload_limits::ReadBoundedError::Io(detail) => detail,
+        })?;
+        let byte_len = bytes.len() as u64;
         let size = image::ImageReader::new(std::io::Cursor::new(&bytes))
             .with_guessed_format()
             .ok()
@@ -275,7 +308,11 @@ async fn push_favorite(client: &Client, push: FavoritePush) -> Result<Vec<u8>, S
         let upload = client
             .upload(bytes, MediaType::Sticker, UploadOptions::default())
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| {
+                let failure =
+                    crate::upload_limits::classify_client_upload_error(&error, Some(byte_len));
+                crate::util::format_upload_failure(crate::i18n::Locale::default(), &failure).0
+            })?;
         action = {
             let mut proto = wa::sync_action_value::StickerAction::default();
             proto.url = Some(upload.url);

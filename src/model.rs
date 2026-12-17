@@ -2741,6 +2741,8 @@ pub struct ProvisionalSend {
     /// Cached poster path when `Gif::animated` is unavailable locally.
     pub poster: Option<PathBuf>,
     pub stage: ProvisionalStage,
+    /// Whether retrying this send can succeed (false for 413 / `BAD_FILE_SIZE` / size-limit rejections).
+    pub retryable: bool,
 }
 
 /// The tab open in the info panel's media view.

@@ -185,7 +185,10 @@ impl Worker {
         let _ = self.archive.touch_activity(&chat, group.created_at);
         self.emit_chat(&chat);
         if let Some(path) = picture {
-            match std::fs::read(&path) {
+            match crate::upload_limits::read_file_bounded_sync(
+                &path,
+                crate::upload_limits::UploadLimit::Attachment,
+            ) {
                 Ok(jpeg) => self.set_group_picture(chat.clone(), Some(jpeg)),
                 Err(_) => log::warn!("could not read a new group's photo"),
             }

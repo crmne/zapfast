@@ -89,9 +89,20 @@ pub fn write(
     dir: &Path,
 ) -> Result<PathBuf, String> {
     let picture = match source {
-        PictureSource::File(path) => std::fs::read(path)
-            .map_err(|error| error.to_string())
-            .and_then(|bytes| edit(&bytes, crop, turns)),
+        PictureSource::File(path) => crate::upload_limits::read_file_bounded_sync(
+            path,
+            crate::upload_limits::UploadLimit::Attachment,
+        )
+        .map_err(|error| match error {
+            crate::upload_limits::ReadBoundedError::TooLarge(rejection) => {
+                crate::util::format_upload_limit_rejection(
+                    crate::i18n::Locale::default(),
+                    &rejection,
+                )
+            }
+            crate::upload_limits::ReadBoundedError::Io(detail) => detail,
+        })
+        .and_then(|bytes| edit(&bytes, crop, turns)),
         PictureSource::Pasted(rgba) => edit_pasted(rgba, width, height, crop, turns),
     }?;
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;

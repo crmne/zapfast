@@ -6915,6 +6915,7 @@ impl Worker {
                     attempt,
                     error: crate::i18n::gettext(self.locale, "Could not save message.")
                         .into_owned(),
+                    retryable: true,
                 });
             }
             return false;
@@ -6946,6 +6947,7 @@ impl Worker {
                     pending_id,
                     attempt,
                     error: error.to_string(),
+                    retryable: true,
                 });
             }
             return false;
@@ -8791,6 +8793,7 @@ impl Worker {
                 pending_id,
                 attempt,
                 error,
+                retryable,
             } => {
                 self.local_gif_cancellations
                     .remove(&(pending_id.clone(), attempt));
@@ -8799,6 +8802,7 @@ impl Worker {
                     pending_id,
                     attempt,
                     error,
+                    retryable,
                 });
             }
             Command::CancelProvisional {
@@ -9272,18 +9276,27 @@ impl Worker {
             Command::PrepareClipboardImage(path) => {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
+                let locale = self.locale;
                 tokio::task::spawn_blocking(move || {
-                    let result = image::open(&path)
-                        .map_err(|error| error.to_string())
-                        .map(|img| {
-                            let rgba = img.to_rgba8();
-                            let (width, height) = rgba.dimensions();
-                            crate::model::DecodedImage {
-                                width: width as usize,
-                                height: height as usize,
-                                bytes: rgba.into_raw(),
-                            }
-                        });
+                    let result = match crate::upload_limits::validate_existing_path_limit(
+                        &path,
+                        crate::upload_limits::UploadLimit::Attachment,
+                    ) {
+                        Err(rejection) => Err(crate::util::format_upload_limit_rejection(
+                            locale, &rejection,
+                        )),
+                        Ok(_) => image::open(&path)
+                            .map_err(|error| error.to_string())
+                            .map(|img| {
+                                let rgba = img.to_rgba8();
+                                let (width, height) = rgba.dimensions();
+                                crate::model::DecodedImage {
+                                    width: width as usize,
+                                    height: height as usize,
+                                    bytes: rgba.into_raw(),
+                                }
+                            }),
+                    };
                     let _ = events.send(Event::ClipboardImage(result));
                     waker.wake();
                 });
@@ -9301,10 +9314,18 @@ impl Worker {
                         )
                         .pick_file()
                     {
-                        Some(path) => std::fs::read(&path)
-                            .map_err(|error| error.to_string())
-                            .and_then(|bytes| super::sticker_maker::inspect(&bytes))
-                            .map(|(width, height, transparent)| (path, width, height, transparent)),
+                        Some(path) => crate::upload_limits::read_file_bounded_sync(
+                            &path,
+                            crate::upload_limits::UploadLimit::Attachment,
+                        )
+                        .map_err(|error| match error {
+                            crate::upload_limits::ReadBoundedError::TooLarge(rejection) => {
+                                crate::util::format_upload_limit_rejection(locale, &rejection)
+                            }
+                            crate::upload_limits::ReadBoundedError::Io(detail) => detail,
+                        })
+                        .and_then(|bytes| super::sticker_maker::inspect(&bytes))
+                        .map(|(width, height, transparent)| (path, width, height, transparent)),
                         // Ignore file-picker cancellation.
                         None => Err(String::new()),
                     };
@@ -9331,19 +9352,28 @@ impl Worker {
             } => {
                 let commands = self.commands.clone();
                 let dir = self.dirs.sticker_cache_dir().join("made");
+                let locale = self.locale;
                 tokio::task::spawn_blocking(move || {
-                    let result = std::fs::read(&source)
-                        .map_err(|error| error.to_string())
-                        .and_then(|bytes| {
-                            super::sticker_maker::make(&bytes, crop, transparent, &emojis)
-                        })
-                        .and_then(|sticker| {
-                            std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-                            let hash = super::sticker_store::content_hash(&sticker);
-                            let path = dir.join(format!("{hash}.webp"));
-                            std::fs::write(&path, sticker).map_err(|error| error.to_string())?;
-                            Ok(path)
-                        });
+                    let result = crate::upload_limits::read_file_bounded_sync(
+                        &source,
+                        crate::upload_limits::UploadLimit::Attachment,
+                    )
+                    .map_err(|error| match error {
+                        crate::upload_limits::ReadBoundedError::TooLarge(rejection) => {
+                            crate::util::format_upload_limit_rejection(locale, &rejection)
+                        }
+                        crate::upload_limits::ReadBoundedError::Io(detail) => detail,
+                    })
+                    .and_then(|bytes| {
+                        super::sticker_maker::make(&bytes, crop, transparent, &emojis)
+                    })
+                    .and_then(|sticker| {
+                        std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+                        let hash = super::sticker_store::content_hash(&sticker);
+                        let path = dir.join(format!("{hash}.webp"));
+                        std::fs::write(&path, sticker).map_err(|error| error.to_string())?;
+                        Ok(path)
+                    });
                     let _ = commands.send(Command::StickerMade {
                         result,
                         chat,
@@ -9385,10 +9415,19 @@ impl Worker {
             }
             Command::InspectPicture { target, path } => {
                 let commands = self.commands.clone();
+                let locale = self.locale;
                 tokio::task::spawn_blocking(move || {
-                    let result = std::fs::read(&path)
-                        .map_err(|error| error.to_string())
-                        .and_then(|bytes| super::picture_edit::inspect(&bytes));
+                    let result = crate::upload_limits::read_file_bounded_sync(
+                        &path,
+                        crate::upload_limits::UploadLimit::Attachment,
+                    )
+                    .map_err(|error| match error {
+                        crate::upload_limits::ReadBoundedError::TooLarge(rejection) => {
+                            crate::util::format_upload_limit_rejection(locale, &rejection)
+                        }
+                        crate::upload_limits::ReadBoundedError::Io(detail) => detail,
+                    })
+                    .and_then(|bytes| super::picture_edit::inspect(&bytes));
                     let _ = commands.send(Command::PictureInspected { target, result });
                 });
             }
@@ -13282,15 +13321,33 @@ impl Worker {
             );
             return;
         }
+        let mut valid_paths = Vec::with_capacity(paths.len());
+        for path in paths {
+            match crate::upload_limits::validate_existing_file(&path, documents) {
+                Ok(_) => valid_paths.push(path),
+                Err(rejection) => {
+                    let error = crate::util::format_upload_limit_rejection(self.locale, &rejection);
+                    self.emit(Event::Error(error));
+                }
+            }
+        }
+        if valid_paths.is_empty() {
+            return;
+        }
         let mut quote = match self.quote_target(&chat, quoting.as_ref()) {
             Ok(quote) => quote,
             Err(reason) => {
-                self.refuse(chat, quoting, unsent(paths, caption), reason);
+                self.refuse(chat, quoting, unsent(valid_paths, caption), reason);
                 return;
             }
         };
         let Some(client) = self.connected_client() else {
-            self.refuse(chat, quoting, unsent(paths, caption), Refusal::Offline);
+            self.refuse(
+                chat,
+                quoting,
+                unsent(valid_paths, caption),
+                Refusal::Offline,
+            );
             return;
         };
         let mut mentions = mentions;
@@ -13300,7 +13357,7 @@ impl Worker {
         {
             crate::mentions::push_everyone_id(&mut mentions);
         }
-        for (index, path) in paths.into_iter().enumerate() {
+        for (index, path) in valid_paths.into_iter().enumerate() {
             let client = client.clone();
             // Like the caption, the reply belongs to the first file.
             let quote = quote.take();
@@ -13331,9 +13388,10 @@ impl Worker {
 
             tokio::spawn(async move {
                 let outcome = async {
-                    let bytes = tokio::fs::read(&path)
+                    let limit = crate::upload_limits::effective_limit_for_path(&path, documents);
+                    let bytes = crate::upload_limits::read_file_bounded_async(&path, limit)
                         .await
-                        .map_err(|error| format!("{}: {error}", path.display()))?;
+                        .map_err(UploadTaskError::from_read)?;
                     let mime = mime_guess2::from_path(&path)
                         .first_or_octet_stream()
                         .to_string();
@@ -13362,15 +13420,16 @@ impl Worker {
                         .await?
                     };
                     if view_once {
-                        mark_view_once_photo(&mut prepared)?;
+                        mark_view_once_photo(&mut prepared).map_err(UploadTaskError::from)?;
                     }
                     if uploading.cancelled() {
-                        return Err(UPLOAD_CANCELLED.to_owned());
+                        return Err(UploadTaskError::from(UPLOAD_CANCELLED.to_owned()));
                     }
                     quoted_outbound(
                         &client, &chat, &me, &dir, prepared, caption, mentions, quote,
                     )
                     .await
+                    .map_err(UploadTaskError::from)
                 }
                 .await;
                 // Files go out in the order they were picked, whichever was
@@ -13394,13 +13453,18 @@ impl Worker {
                     // Cancelled on purpose: nothing to tell.
                     Err(_) if uploading.cancelled() => {}
                     Err(error) => {
+                        let too_large = error.0.is_too_large();
+                        let (localized, _retryable) = error.into_localized(locale);
+                        let error_message = if too_large {
+                            localized
+                        } else {
+                            crate::i18n::gettext(locale, "Could not send the file: {error}")
+                                .replace("{error}", &localized)
+                        };
                         let _ = commands.send(Command::Sent {
                             chat,
                             id: String::new(),
-                            error: Some(
-                                crate::i18n::gettext(locale, "Could not send the file: {error}")
-                                    .replace("{error}", &failure_text(locale, &error.to_string())),
-                            ),
+                            error: Some(error_message),
                         });
                     }
                 }
@@ -13468,7 +13532,17 @@ impl Worker {
                     encode_jpeg(&image::DynamicImage::ImageRgba8(image), 88)
                 })
                 .await
-                .map_err(|error| error.to_string())??;
+                .map_err(|error| UploadTaskError::from(error.to_string()))?
+                .map_err(UploadTaskError::from)?;
+                if let Err(rejection) = crate::upload_limits::validate_len(
+                    encoded.len() as u64,
+                    None,
+                    crate::upload_limits::UploadLimit::Attachment,
+                ) {
+                    return Err(UploadTaskError(
+                        crate::upload_limits::UploadFailure::LocalTooLarge(rejection),
+                    ));
+                }
                 let mut prepared = prepare_media(
                     &client,
                     encoded,
@@ -13480,15 +13554,16 @@ impl Worker {
                 )
                 .await?;
                 if view_once {
-                    mark_view_once_photo(&mut prepared)?;
+                    mark_view_once_photo(&mut prepared).map_err(UploadTaskError::from)?;
                 }
                 if uploading.cancelled() {
-                    return Err(UPLOAD_CANCELLED.to_owned());
+                    return Err(UploadTaskError::from(UPLOAD_CANCELLED.to_owned()));
                 }
                 quoted_outbound(
                     &client, &chat, &me, &dir, prepared, caption, mentions, quote,
                 )
                 .await
+                .map_err(UploadTaskError::from)
             }
             .await;
             // Pictures go out in the order they were staged.
@@ -13510,13 +13585,18 @@ impl Worker {
                 }
                 Err(_) if uploading.cancelled() => {}
                 Err(error) => {
+                    let too_large = error.0.is_too_large();
+                    let (localized, _retryable) = error.into_localized(locale);
+                    let error_message = if too_large {
+                        localized
+                    } else {
+                        crate::i18n::gettext(locale, "Could not send the picture: {error}")
+                            .replace("{error}", &localized)
+                    };
                     let _ = commands.send(Command::Sent {
                         chat,
                         id: String::new(),
-                        error: Some(
-                            crate::i18n::gettext(locale, "Could not send the picture: {error}")
-                                .replace("{error}", &failure_text(locale, &error.to_string())),
-                        ),
+                        error: Some(error_message),
                     });
                 }
             }
@@ -13644,6 +13724,7 @@ impl Worker {
                         pending_id,
                         attempt,
                         error: refusal_error_text(self.locale, reason),
+                        retryable: true,
                     });
                 } else {
                     self.refuse(chat, quoting, Unsent::Sticker, reason);
@@ -13651,6 +13732,24 @@ impl Worker {
                 return;
             }
         };
+        if let Err(rejection) = crate::upload_limits::validate_existing_path_limit(
+            &path,
+            crate::upload_limits::UploadLimit::Attachment,
+        ) {
+            let error = crate::util::format_upload_limit_rejection(self.locale, &rejection);
+            if let Some(pending_id) = pending_id {
+                self.emit(Event::ProvisionalFailed {
+                    chat,
+                    pending_id,
+                    attempt,
+                    error,
+                    retryable: false,
+                });
+            } else {
+                self.emit(Event::Error(error));
+            }
+            return;
+        }
         let Some(client) = self.connected_client() else {
             if let Some(pending_id) = pending_id {
                 self.emit(Event::ProvisionalFailed {
@@ -13658,6 +13757,7 @@ impl Worker {
                     pending_id,
                     attempt,
                     error: refusal_error_text(self.locale, Refusal::Offline),
+                    retryable: true,
                 });
             } else {
                 self.refuse(chat, quoting, Unsent::Sticker, Refusal::Offline);
@@ -13671,9 +13771,12 @@ impl Worker {
 
         tokio::spawn(async move {
             let outcome = async {
-                let bytes = tokio::fs::read(&path)
-                    .await
-                    .map_err(|error| error.to_string())?;
+                let bytes = crate::upload_limits::read_file_bounded_async(
+                    &path,
+                    crate::upload_limits::UploadLimit::Attachment,
+                )
+                .await
+                .map_err(UploadTaskError::from_read)?;
                 if let Some(pid) = &pending_id {
                     let _ = commands.send(Command::ProvisionalStage {
                         chat: chat.clone(),
@@ -13683,7 +13786,9 @@ impl Worker {
                     });
                 }
                 let prepared = prepare_sticker(&client, bytes).await?;
-                quoted_outbound(&client, &chat, &me, &dir, prepared, None, Vec::new(), quote).await
+                quoted_outbound(&client, &chat, &me, &dir, prepared, None, Vec::new(), quote)
+                    .await
+                    .map_err(UploadTaskError::from)
             }
             .await;
             match outcome {
@@ -13698,15 +13803,21 @@ impl Worker {
                     });
                 }
                 Err(error) => {
-                    let message =
+                    let too_large = error.0.is_too_large();
+                    let (localized, retryable) = error.into_localized(locale);
+                    let message = if too_large {
+                        localized
+                    } else {
                         crate::i18n::gettext(locale, "Could not send the sticker: {error}")
-                            .replace("{error}", &failure_text(locale, &error.to_string()));
+                            .replace("{error}", &localized)
+                    };
                     if let Some(pending_id) = pending_id {
                         let _ = commands.send(Command::ProvisionalFailed {
                             chat,
                             pending_id,
                             attempt,
                             error: message,
+                            retryable,
                         });
                     } else {
                         let _ = commands.send(Command::Sent {
@@ -13738,6 +13849,7 @@ impl Worker {
                         pending_id,
                         attempt,
                         error: refusal_error_text(self.locale, reason),
+                        retryable: true,
                     });
                 } else {
                     self.refuse(chat, quoting, Unsent::Gif, reason);
@@ -13752,6 +13864,7 @@ impl Worker {
                     pending_id,
                     attempt,
                     error: refusal_error_text(self.locale, Refusal::Offline),
+                    retryable: true,
                 });
             } else {
                 self.refuse(chat, quoting, Unsent::Gif, Refusal::Offline);
@@ -13767,14 +13880,20 @@ impl Worker {
             let outcome = async {
                 let url = gif.mp4.clone();
                 let bytes = tokio::task::spawn_blocking(move || {
-                    crate::proxy::agent()
+                    let mut response = crate::proxy::agent()
                         .get(&url)
                         .call()
-                        .and_then(|mut response| response.body_mut().read_to_vec())
-                        .map_err(|error| error.to_string())
+                        .map_err(|error| UploadTaskError::from(error.to_string()))?;
+                    crate::upload_limits::read_reader_bounded(
+                        response.body_mut().as_reader(),
+                        crate::upload_limits::UploadLimit::Attachment,
+                        None,
+                        None,
+                    )
+                    .map_err(UploadTaskError::from_read)
                 })
                 .await
-                .map_err(|error| error.to_string())??;
+                .map_err(|error| UploadTaskError::from(error.to_string()))??;
                 if let Some(pid) = &pending_id {
                     let _ = commands.send(Command::ProvisionalStage {
                         chat: chat.clone(),
@@ -13793,7 +13912,9 @@ impl Worker {
                     video.width = Some(gif.width);
                     video.height = Some(gif.height);
                 }
-                quoted_outbound(&client, &chat, &me, &dir, prepared, None, Vec::new(), quote).await
+                quoted_outbound(&client, &chat, &me, &dir, prepared, None, Vec::new(), quote)
+                    .await
+                    .map_err(UploadTaskError::from)
             }
             .await;
             match outcome {
@@ -13808,14 +13929,21 @@ impl Worker {
                     });
                 }
                 Err(error) => {
-                    let message = crate::i18n::gettext(locale, "Could not send the GIF: {error}")
-                        .replace("{error}", &failure_text(locale, &error.to_string()));
+                    let too_large = error.0.is_too_large();
+                    let (localized, retryable) = error.into_localized(locale);
+                    let message = if too_large {
+                        localized
+                    } else {
+                        crate::i18n::gettext(locale, "Could not send the GIF: {error}")
+                            .replace("{error}", &localized)
+                    };
                     if let Some(pending_id) = pending_id {
                         let _ = commands.send(Command::ProvisionalFailed {
                             chat,
                             pending_id,
                             attempt,
                             error: message,
+                            retryable,
                         });
                     } else {
                         let _ = commands.send(Command::Sent {
@@ -13852,6 +13980,7 @@ impl Worker {
                         pending_id,
                         attempt,
                         error: refusal_error_text(self.locale, reason),
+                        retryable: true,
                     });
                 } else {
                     self.refuse(chat, quoting, Unsent::Gif, reason);
@@ -13859,6 +13988,21 @@ impl Worker {
                 return;
             }
         };
+        if let Err(rejection) = crate::upload_limits::validate_existing_file(&path, false) {
+            let error = crate::util::format_upload_limit_rejection(self.locale, &rejection);
+            if let Some(pending_id) = pending_id {
+                self.emit(Event::ProvisionalFailed {
+                    chat,
+                    pending_id,
+                    attempt,
+                    error,
+                    retryable: false,
+                });
+            } else {
+                self.emit(Event::Error(error));
+            }
+            return;
+        }
         let Some(client) = self.connected_client() else {
             if let Some(pending_id) = pending_id {
                 self.emit(Event::ProvisionalFailed {
@@ -13866,6 +14010,7 @@ impl Worker {
                     pending_id,
                     attempt,
                     error: refusal_error_text(self.locale, Refusal::Offline),
+                    retryable: true,
                 });
             } else {
                 self.refuse(chat, quoting, Unsent::Gif, Refusal::Offline);
@@ -13886,7 +14031,7 @@ impl Worker {
             let outcome = async {
                 let converted = super::local_gif::convert_file_to_mp4(&path, &dir, cancel)
                     .await
-                    .map_err(|error| local_gif_error_text(locale, &error))?;
+                    .map_err(|error| UploadTaskError::from_local_gif(locale, &path, &error))?;
                 if let Some(pid) = &pending_id {
                     let _ = commands.send(Command::ProvisionalStage {
                         chat: chat.clone(),
@@ -13900,6 +14045,7 @@ impl Worker {
                     &client, &chat, &me, &dir, prepared, caption, mentions, quote,
                 )
                 .await
+                .map_err(UploadTaskError::from)
             }
             .await;
             match outcome {
@@ -13914,14 +14060,21 @@ impl Worker {
                     });
                 }
                 Err(error) => {
-                    let message = crate::i18n::gettext(locale, "Could not send the GIF: {error}")
-                        .replace("{error}", &failure_text(locale, &error));
+                    let too_large = error.0.is_too_large();
+                    let (localized, retryable) = error.into_localized(locale);
+                    let message = if too_large {
+                        localized
+                    } else {
+                        crate::i18n::gettext(locale, "Could not send the GIF: {error}")
+                            .replace("{error}", &localized)
+                    };
                     if let Some(pending_id) = pending_id {
                         let _ = commands.send(Command::ProvisionalFailed {
                             chat,
                             pending_id,
                             attempt,
                             error: message,
+                            retryable,
                         });
                     } else {
                         let _ = commands.send(Command::Sent {
@@ -13969,6 +14122,7 @@ impl Worker {
                     attempt,
                     error: crate::i18n::gettext(self.locale, "Not connected to WhatsApp")
                         .into_owned(),
+                    retryable: true,
                 });
             } else {
                 self.emit(Event::Error(
@@ -13985,6 +14139,7 @@ impl Worker {
                     attempt,
                     error: crate::i18n::gettext(self.locale, "Could not encode the attachment")
                         .into_owned(),
+                    retryable: true,
                 });
             } else {
                 self.emit(Event::Error(
@@ -15672,31 +15827,131 @@ impl io::Read for CountedReader {
 /// Why a cancelled upload stopped; it never reaches the reader.
 const UPLOAD_CANCELLED: &str = "Upload cancelled";
 
-/// Uploads like `Client::upload`, telling `uploading` how much has gone out.
+/// Typed error preserved across media preparation & CDN upload so size rejections remain
+/// non-retryable and never leak raw server JSON into normal UI.
+#[derive(Clone, Debug)]
+struct UploadTaskError(crate::upload_limits::UploadFailure);
+
+impl UploadTaskError {
+    fn from_client(
+        error: &whatsapp_rust::upload::ClientUploadError,
+        selected_bytes: Option<u64>,
+    ) -> Self {
+        Self(crate::upload_limits::classify_client_upload_error(
+            error,
+            selected_bytes,
+        ))
+    }
+
+    fn from_read(error: crate::upload_limits::ReadBoundedError) -> Self {
+        match error {
+            crate::upload_limits::ReadBoundedError::TooLarge(rejection) => Self(
+                crate::upload_limits::UploadFailure::LocalTooLarge(rejection),
+            ),
+            crate::upload_limits::ReadBoundedError::Io(message) => Self::from(message),
+        }
+    }
+
+    fn from_local_gif(
+        locale: crate::i18n::Locale,
+        path: &Path,
+        error: &super::local_gif::LocalGifError,
+    ) -> Self {
+        match error {
+            super::local_gif::LocalGifError::FileTooLarge
+            | super::local_gif::LocalGifError::OutputTooLarge => {
+                let actual_bytes = std::fs::metadata(path)
+                    .map_or(super::local_gif::MAX_INPUT_BYTES + 1, |m| m.len());
+                Self(crate::upload_limits::UploadFailure::LocalTooLarge(
+                    crate::upload_limits::UploadLimitRejection {
+                        limit: crate::upload_limits::UploadLimit::InlineGif,
+                        file_name: crate::upload_limits::safe_file_name(path),
+                        actual_bytes,
+                        max_bytes: crate::upload_limits::UploadLimit::InlineGif.max_bytes(),
+                    },
+                ))
+            }
+            other => Self(crate::upload_limits::UploadFailure::Other {
+                message: local_gif_error_text(locale, other),
+                retryable: !matches!(
+                    other,
+                    super::local_gif::LocalGifError::NotGif
+                        | super::local_gif::LocalGifError::DimensionsTooLarge
+                        | super::local_gif::LocalGifError::TooManyFrames
+                        | super::local_gif::LocalGifError::DurationTooLong
+                ),
+            }),
+        }
+    }
+
+    fn into_localized(self, locale: crate::i18n::Locale) -> (String, bool) {
+        let too_large = self.0.is_too_large();
+        let (msg, retryable) = crate::util::format_upload_failure(locale, &self.0);
+        let msg = if too_large {
+            msg
+        } else {
+            failure_text(locale, &msg)
+        };
+        (msg, retryable)
+    }
+}
+
+impl From<String> for UploadTaskError {
+    fn from(message: String) -> Self {
+        Self(crate::upload_limits::classify_upload_error_str(
+            &message, None, None,
+        ))
+    }
+}
+
+/// Uploads like `Client::upload`, telling `uploading` how much has gone out and classifying
+/// server HTTP 413 / `BAD_FILE_SIZE` rejections safely.
 async fn upload_media(
     client: &Client,
     bytes: Vec<u8>,
     media_type: MediaType,
     uploading: Option<&Uploading>,
-) -> Result<whatsapp_rust::upload::UploadResponse, String> {
+) -> Result<whatsapp_rust::upload::UploadResponse, UploadTaskError> {
+    let file_length = bytes.len() as u64;
+    if let Err(rejection) = crate::upload_limits::validate_len(
+        file_length,
+        None,
+        crate::upload_limits::UploadLimit::Attachment,
+    ) {
+        return Err(UploadTaskError(
+            crate::upload_limits::UploadFailure::LocalTooLarge(rejection),
+        ));
+    }
     let Some(uploading) = uploading else {
         return client
             .upload(bytes, media_type, UploadOptions::default())
             .await
-            .map_err(|error| error.to_string());
+            .map_err(|error| UploadTaskError::from_client(&error, Some(file_length)));
     };
     if uploading.cancelled() {
-        return Err(UPLOAD_CANCELLED.to_owned());
+        return Err(UploadTaskError::from(UPLOAD_CANCELLED.to_owned()));
     }
-    let file_length = bytes.len() as u64;
     let encrypted = tokio::task::spawn_blocking(move || {
         whatsapp_rust::wacore::upload::encrypt_media_with_key_and_sidecar(
             &bytes, media_type, None, None,
         )
     })
     .await
-    .map_err(|error| error.to_string())?
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| UploadTaskError::from(error.to_string()))?
+    .map_err(|error| UploadTaskError::from(error.to_string()))?;
+    if encrypted.data_to_upload.len() as u64 > crate::upload_limits::MAX_ENCRYPTED_ATTACHMENT_BYTES
+    {
+        return Err(UploadTaskError(
+            crate::upload_limits::UploadFailure::LocalTooLarge(
+                crate::upload_limits::UploadLimitRejection {
+                    limit: crate::upload_limits::UploadLimit::Attachment,
+                    file_name: None,
+                    actual_bytes: file_length,
+                    max_bytes: crate::upload_limits::MAX_ATTACHMENT_BYTES,
+                },
+            ),
+        ));
+    }
     let info = whatsapp_rust::wacore::upload::EncryptedMediaInfo {
         media_key: encrypted.media_key,
         file_sha256: encrypted.file_sha256,
@@ -15712,7 +15967,7 @@ async fn upload_media(
     client
         .upload_stream(source, info, media_type)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| UploadTaskError::from_client(&error, Some(file_length)))
 }
 
 /// Uploads a recording and builds a push-to-talk message with waveform.
@@ -15781,7 +16036,7 @@ async fn prepare_converted_gif(
     client: &Client,
     converted: super::local_gif::ConvertedGif,
     uploading: Option<&Uploading>,
-) -> Result<Prepared, String> {
+) -> Result<Prepared, UploadTaskError> {
     let size = converted.mp4_bytes.len() as u64;
     let mime_owned = "video/mp4".to_owned();
     let thumbnail = converted.poster_jpeg;
@@ -15872,7 +16127,7 @@ async fn prepare_media(
     gif: bool,
     uploading: Option<&Uploading>,
     gif_context: Option<(&Path, crate::i18n::Locale)>,
-) -> Result<Prepared, String> {
+) -> Result<Prepared, UploadTaskError> {
     let is_picture = matches!(
         mime,
         "image/jpeg" | "image/png" | "image/webp" | "image/bmp" | "image/tiff"
@@ -15883,12 +16138,13 @@ async fn prepare_media(
             move || image::load_from_memory(&bytes).map_err(|error| error.to_string())
         })
         .await
-        .map_err(|error| error.to_string())??;
+        .map_err(|error| UploadTaskError::from(error.to_string()))?
+        .map_err(UploadTaskError::from)?;
         let (width, height) = (decoded.width(), decoded.height());
         let jpeg = if mime == "image/jpeg" {
             bytes
         } else {
-            encode_jpeg(&decoded, 88)?
+            encode_jpeg(&decoded, 88).map_err(UploadTaskError::from)?
         };
         let thumbnail = thumbnail_jpeg(&decoded);
         let upload = upload_media(client, jpeg.clone(), MediaType::Image, uploading).await?;
@@ -15932,8 +16188,11 @@ async fn prepare_media(
             super::local_gif::convert_bytes_to_mp4(&bytes, &temp_dir, &cancel, Some(deadline))
         })
         .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| local_gif_error_text(locale, &error))?;
+        .map_err(|error| UploadTaskError::from(error.to_string()))?
+        .map_err(|error| {
+            let synthetic = PathBuf::from(file_name.unwrap_or("animation.gif"));
+            UploadTaskError::from_local_gif(locale, &synthetic, &error)
+        })?;
         return prepare_converted_gif(client, converted, uploading).await;
     }
     if whatsapp_video_mime(mime) {
@@ -16021,7 +16280,7 @@ async fn prepare_document(
     mime: &str,
     file_name: Option<&str>,
     uploading: Option<&Uploading>,
-) -> Result<Prepared, String> {
+) -> Result<Prepared, UploadTaskError> {
     let size = bytes.len() as u64;
     let mime_owned = mime.to_owned();
     let upload = upload_media(client, bytes.clone(), MediaType::Document, uploading).await?;
@@ -16049,7 +16308,17 @@ async fn prepare_document(
 }
 
 /// Uploads a WebP sticker and builds its message without a library builder.
-async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, String> {
+async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, UploadTaskError> {
+    let file_length = bytes.len() as u64;
+    if let Err(rejection) = crate::upload_limits::validate_len(
+        file_length,
+        None,
+        crate::upload_limits::UploadLimit::Attachment,
+    ) {
+        return Err(UploadTaskError(
+            crate::upload_limits::UploadFailure::LocalTooLarge(rejection),
+        ));
+    }
     let (animated, width, height) = tokio::task::spawn_blocking({
         let bytes = bytes.clone();
         move || {
@@ -16061,11 +16330,12 @@ async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, St
         }
     })
     .await
-    .map_err(|error| error.to_string())??;
+    .map_err(|error| UploadTaskError::from(error.to_string()))?
+    .map_err(UploadTaskError::from)?;
     let upload = client
         .upload(bytes.clone(), MediaType::Sticker, UploadOptions::default())
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| UploadTaskError::from_client(&error, Some(file_length)))?;
     let message = {
         let mut proto = wa::Message::default();
         proto.sticker_message = MessageField::some({
@@ -28207,6 +28477,95 @@ mod receipt_tests {
         }
         // Dropping Worker sets remaining active conversion cancellation flags.
         assert!(flag2.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn worker_rejects_oversized_and_classifies_413_bad_file_size() {
+        let (mut worker, events, _commands, _) = worker();
+        let dir = tempfile::tempdir().unwrap();
+        worker.archive.ensure_chat(PEER, "Peer").unwrap();
+
+        let big_bin = dir.path().join("huge.bin");
+        let f_big = std::fs::File::create(&big_bin).unwrap();
+        f_big.set_len(200_000_000).unwrap();
+        drop(f_big);
+
+        let big_gif = dir.path().join("big-inline.gif");
+        let f_gif = std::fs::File::create(&big_gif).unwrap();
+        f_gif.set_len(20 * 1024 * 1024).unwrap();
+        drop(f_gif);
+
+        // Connected worker rejects 200 MB SendFiles immediately before progress/archive writes.
+        worker.send_files(
+            PEER.into(),
+            vec![big_bin.clone()],
+            FileSendOptions {
+                documents: true,
+                view_once: false,
+            },
+            None,
+            Vec::new(),
+            None,
+        );
+        let emitted: Vec<_> = events.try_iter().collect();
+        assert!(
+            emitted.iter().any(|e| matches!(
+                e,
+                Event::Error(msg)
+                    if msg.contains("File too large")
+                    && msg.contains("The selected file exceeds the 180 MB upload limit.")
+            )),
+            "expected File too large toast, got {emitted:?}"
+        );
+        assert!(
+            !emitted
+                .iter()
+                .any(|e| matches!(e, Event::UploadProgress { .. })),
+            "oversized file must never start an upload strip"
+        );
+        assert!(worker.archive.messages(PEER, None, 50).unwrap().is_empty());
+
+        // Connected worker rejects 20 MiB local GIF immediately with non-retryable ProvisionalFailed.
+        worker.send_local_gif(
+            PEER.into(),
+            big_gif,
+            None,
+            Vec::new(),
+            None,
+            Some("local-pending-gif-size".into()),
+            1,
+        );
+        let gif_events: Vec<_> = events.try_iter().collect();
+        assert!(
+            gif_events.iter().any(|e| matches!(
+                e,
+                Event::ProvisionalFailed {
+                    pending_id,
+                    retryable: false,
+                    error,
+                    ..
+                } if pending_id == "local-pending-gif-size"
+                    && error.contains("File too large")
+                    && error.contains("16 MiB")
+            )),
+            "expected non-retryable 16 MiB ProvisionalFailed, got {gif_events:?}"
+        );
+
+        // Typed HTTP 413 + BAD_FILE_SIZE mapping strips raw JSON and marks failure non-retryable.
+        let server_err = whatsapp_rust::upload::ClientUploadError::Status {
+            context: r#"Upload failed 413 body={"debug_info":{"retriable":false,"type":"BAD_FILE_SIZE","message":"File size too large"}}"#.into(),
+            status: whatsapp_rust::http::HttpStatusError { status: 413 },
+        };
+        let (ui_msg, retryable) = UploadTaskError::from_client(&server_err, Some(179_000_000))
+            .into_localized(worker.locale);
+        assert!(!retryable);
+        assert!(ui_msg.contains("File too large"), "{ui_msg}");
+        assert!(ui_msg.contains("179 MB"), "{ui_msg}");
+        assert!(!ui_msg.contains('{'), "raw JSON leaked: {ui_msg}");
+        assert!(
+            !ui_msg.contains("BAD_FILE_SIZE"),
+            "raw server code leaked: {ui_msg}"
+        );
     }
 
     /// A forced lookup waiting for the connection asks WhatsApp when the

@@ -5737,6 +5737,7 @@ impl App {
                 pending_id,
                 attempt,
                 error,
+                retryable,
             } => {
                 let matched = if let Some(pending) =
                     self.account_mut().provisional_sends.get_mut(&pending_id)
@@ -5744,6 +5745,7 @@ impl App {
                     && pending.attempt == attempt
                 {
                     pending.stage = crate::model::ProvisionalStage::Failed(error.clone());
+                    pending.retryable = retryable;
                     true
                 } else {
                     false
@@ -8211,6 +8213,16 @@ impl App {
         path: PathBuf,
         quoting: Option<crate::model::ReplyTarget>,
     ) -> bool {
+        if let Err(rejection) = crate::upload_limits::validate_existing_path_limit(
+            &path,
+            crate::upload_limits::UploadLimit::Attachment,
+        ) {
+            self.toast_error(crate::util::format_upload_limit_rejection(
+                self.locale,
+                &rejection,
+            ));
+            return false;
+        }
         if !self.admit_provisional_send(&chat, false) {
             return false;
         }
@@ -8259,6 +8271,7 @@ impl App {
                 quoting: quoting.clone(),
                 poster: None,
                 stage: crate::model::ProvisionalStage::Uploading,
+                retryable: true,
             },
         );
         account
@@ -8351,6 +8364,7 @@ impl App {
                 quoting: quoting.clone(),
                 poster,
                 stage: crate::model::ProvisionalStage::Preparing,
+                retryable: true,
             },
         );
         account
@@ -8384,6 +8398,13 @@ impl App {
         mentions: Vec<String>,
         quoting: Option<crate::model::ReplyTarget>,
     ) -> bool {
+        if let Err(rejection) = crate::upload_limits::validate_existing_file(&path, false) {
+            self.toast_error(crate::util::format_upload_limit_rejection(
+                self.locale,
+                &rejection,
+            ));
+            return false;
+        }
         if !self.admit_provisional_send(&chat, false) {
             return false;
         }
@@ -8439,6 +8460,7 @@ impl App {
                 quoting: quoting.clone(),
                 poster: None,
                 stage: crate::model::ProvisionalStage::Preparing,
+                retryable: true,
             },
         );
         account
@@ -8527,6 +8549,7 @@ impl App {
             .get(pending_id)
             .is_some_and(|pending| {
                 &pending.chat == chat
+                    && pending.retryable
                     && matches!(pending.stage, crate::model::ProvisionalStage::Failed(_))
             });
         if !eligible || !self.admit_provisional_send(chat, true) {
@@ -8797,10 +8820,31 @@ impl App {
             self.toast_error(crate::i18n::gettext(self.locale, "Open a chat first"));
             return;
         }
+        let mut rejections = Vec::new();
+        let mut staged_any = false;
         for item in items {
-            self.stage(item);
+            let check = match &item {
+                Pending::Picture { .. } => Ok(None),
+                Pending::File(path) => crate::upload_limits::validate_existing_file(path, false),
+                Pending::Document(path) => crate::upload_limits::validate_existing_file(path, true),
+            };
+            match check {
+                Ok(_) => {
+                    self.stage(item);
+                    staged_any = true;
+                }
+                Err(rejection) => rejections.push(rejection),
+            }
         }
-        self.focus_composer = true;
+        if staged_any {
+            self.focus_composer = true;
+        }
+        if !rejections.is_empty() {
+            self.toast_error(crate::util::format_upload_rejections(
+                self.locale,
+                &rejections,
+            ));
+        }
     }
 
     /// Sends pending files, attaching the caption to the first.
@@ -8837,6 +8881,35 @@ impl App {
             return;
         }
         if self.pending.is_empty() {
+            return;
+        }
+        // Revalidate staged paths immediately before clearing or reading: files may have grown
+        // after initial selection. Keep valid items staged and remove only oversized ones.
+        let mut post_rejections = Vec::new();
+        let mut keep = Vec::with_capacity(self.pending.len());
+        for staged in std::mem::take(&mut self.pending) {
+            let check = match &staged.item {
+                Pending::Picture { .. } => Ok(None),
+                Pending::File(path) => crate::upload_limits::validate_existing_file(path, false),
+                Pending::Document(path) => crate::upload_limits::validate_existing_file(path, true),
+            };
+            match check {
+                Ok(_) => keep.push(staged),
+                Err(rejection) => post_rejections.push(rejection),
+            }
+        }
+        self.pending = keep;
+        if !post_rejections.is_empty() {
+            self.pending_view_once &= !self.pending.is_empty();
+            let restore_mentions = self.composer.trim().is_empty() && self.editing.is_none();
+            self.restore_text(&chat, caption);
+            if restore_mentions {
+                self.composer_mentions = selected;
+            }
+            self.toast_error(crate::util::format_upload_rejections(
+                self.locale,
+                &post_rejections,
+            ));
             return;
         }
         if self.pending_view_once && !self.pending_supports_view_once() {
@@ -32904,6 +32977,7 @@ mod optimistic_motion_tests {
                 pending_id: pending_id.clone(),
                 attempt: 1,
                 error: "Network timeout".into(),
+                retryable: true,
             },
             true,
         );
@@ -32945,6 +33019,7 @@ mod optimistic_motion_tests {
                 pending_id: pending_id.clone(),
                 attempt: 2,
                 error: "Still failing".into(),
+                retryable: true,
             },
             true,
         );
@@ -33085,6 +33160,7 @@ mod optimistic_motion_tests {
                 quoting: None,
                 poster: None,
                 stage: crate::model::ProvisionalStage::Uploading,
+                retryable: true,
             },
         );
         account2
@@ -33635,6 +33711,7 @@ mod optimistic_motion_tests {
                 pending_id: pending_id.clone(),
                 attempt: 1,
                 error: "Attempt 1 timeout".into(),
+                retryable: true,
             },
             true,
         );
@@ -33668,6 +33745,7 @@ mod optimistic_motion_tests {
                 pending_id: pending_id.clone(),
                 attempt: 1,
                 error: "Stale attempt 1 failure".into(),
+                retryable: true,
             },
             true,
         );
@@ -33688,6 +33766,7 @@ mod optimistic_motion_tests {
                 pending_id: pending_id.clone(),
                 attempt: 2,
                 error: "Attempt 2 failure".into(),
+                retryable: true,
             },
             true,
         );
@@ -33706,6 +33785,7 @@ mod optimistic_motion_tests {
                 pending_id: pending_id.clone(),
                 attempt: 2,
                 error: "Late failure after dismiss".into(),
+                retryable: true,
             },
             true,
         );
@@ -33802,6 +33882,7 @@ mod optimistic_motion_tests {
                         pending_id,
                         attempt,
                         error: err.into(),
+                        retryable: true,
                     },
                     true,
                 );
@@ -33940,6 +34021,7 @@ mod optimistic_motion_tests {
                         pending_id,
                         attempt,
                         error: "synthetic failure".into(),
+                        retryable: true,
                     },
                     true,
                 );
@@ -34183,6 +34265,7 @@ mod optimistic_motion_tests {
                 pending_id: pending_id.clone(),
                 attempt: 1,
                 error: "GIF conversion error".into(),
+                retryable: true,
             },
             true,
         );
@@ -34373,5 +34456,229 @@ mod optimistic_motion_tests {
             app.wallpaper_for(None).doodles,
             "global preview keeps Theme + doodles"
         );
+    }
+
+    #[test]
+    fn attachment_upload_size_boundaries_mixed_growth_and_non_retryable_413() {
+        let root = tempfile::tempdir().unwrap();
+        let make_sparse = |name: &str, len: u64| {
+            let path = root.path().join(name);
+            let file = std::fs::File::create(&path).unwrap();
+            file.set_len(len).unwrap();
+            path
+        };
+
+        let p179 = make_sparse("clip-179mb.mp4", 179_000_000);
+        let p180 = make_sparse("clip-180mb.mp4", 180_000_000);
+        let p180_plus_1 = make_sparse("clip-180mb+1.mp4", 180_000_001);
+        let p200 = make_sparse("clip-200mb.bin", 200_000_000);
+        let gif_20m = make_sparse("large.gif", 20 * 1024 * 1024);
+
+        let (mut app, _events) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let chat: ChatId = "15550003333@s.whatsapp.net".into();
+        app.chats.push(Chat::new(chat.clone(), "Peer".to_string()));
+        app.open_chat = Some(chat.clone());
+
+        // 1. 179 MB and exact 180 MB stage cleanly; 180 MB + 1 B and 200 MB are rejected early.
+        app.stage_files(vec![p179.clone(), p180.clone()]);
+        assert_eq!(app.pending.len(), 2);
+        assert!(app.toasts.is_empty());
+        app.pending.clear();
+
+        app.stage_files(vec![p180_plus_1.clone()]);
+        assert!(app.pending.is_empty(), "180 MB + 1 B must never stage");
+        assert!(app.toasts.last().is_some_and(|t| {
+            t.message.contains("File too large")
+                && t.message
+                    .contains("The selected file exceeds the 180 MB upload limit.")
+                && t.message.contains("180,000,001")
+                && t.message.contains("180 MB")
+        }));
+
+        app.toasts.clear();
+        app.apply_backend_event(
+            Event::Picked {
+                chat: chat.clone(),
+                paths: vec![p200.clone()],
+                documents: true,
+            },
+            true,
+        );
+        assert!(app.pending.is_empty(), "200 MB document must never stage");
+        assert!(
+            app.toasts
+                .last()
+                .is_some_and(|t| t.message.contains("File too large")
+                    && t.message.contains("200 MB")
+                    && t.message.contains("180 MB"))
+        );
+
+        // 2. Preserves stricter 16 MiB inline GIF limit while allowing >16 MiB GIF as document.
+        app.toasts.clear();
+        app.stage_files(vec![gif_20m.clone()]);
+        assert!(app.pending.is_empty());
+        assert!(
+            app.toasts.last().is_some_and(
+                |t| t.message.contains("File too large") && t.message.contains("16 MiB")
+            )
+        );
+        app.toasts.clear();
+        app.apply_backend_event(
+            Event::Picked {
+                chat: chat.clone(),
+                paths: vec![gif_20m.clone()],
+                documents: true,
+            },
+            true,
+        );
+        assert_eq!(app.pending.len(), 1);
+        app.pending.clear();
+
+        // 3. Multiple attachments with mixed valid & oversized files preserve valid selections.
+        app.toasts.clear();
+        app.apply(
+            Action::SendFiles(vec![
+                p179.clone(),
+                p200.clone(),
+                p180.clone(),
+                p180_plus_1.clone(),
+            ]),
+            &ctx,
+        );
+        assert_eq!(app.pending.len(), 2, "valid files preserved intact");
+        assert!(app.pending.iter().all(|s| match &s.item {
+            Pending::File(p) => p == &p179 || p == &p180,
+            _ => false,
+        }));
+        let multi_toast = &app.toasts.last().unwrap().message;
+        assert!(multi_toast.contains("clip-200mb.bin"));
+        assert!(multi_toast.contains("clip-180mb+1.mp4"));
+
+        // 4. File size growing after initial staging is caught cleanly at send_pending before upload.
+        app.pending.clear();
+        app.toasts.clear();
+        let growing = make_sparse("grows.bin", 10_000_000);
+        app.stage_files(vec![p179.clone(), growing.clone()]);
+        assert_eq!(app.pending.len(), 2);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&growing)
+            .unwrap()
+            .set_len(185_000_000)
+            .unwrap();
+        app.apply(
+            Action::SendPending {
+                account: app.account().id.clone(),
+                chat: chat.clone(),
+                caption: "keep this caption".into(),
+                mentions: Vec::new(),
+            },
+            &ctx,
+        );
+        let dispatched: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+        assert!(
+            !dispatched.iter().any(|c| matches!(
+                c,
+                Command::SendFiles { .. }
+                    | Command::SendLocalGif { .. }
+                    | Command::SendImage { .. }
+            )),
+            "no oversized send dispatched: {dispatched:?}"
+        );
+        assert_eq!(app.composer, "keep this caption");
+        assert_eq!(app.pending.len(), 1, "still-valid staged file preserved");
+        assert!(matches!(&app.pending[0].item, Pending::File(p) if p == &p179));
+        assert!(app.toasts.last().is_some_and(
+            |t| t.message.contains("File too large") && t.message.contains("grows.bin")
+        ));
+
+        // 5. Server HTTP 413 / BAD_FILE_SIZE is non-retryable and strips raw JSON; network failure stays retryable.
+        app.pending.clear();
+        app.toasts.clear();
+        let small_sticker = make_sparse("sticker.webp", 2_048);
+        app.apply(Action::SendSticker(small_sticker.clone()), &ctx);
+        let sticker_cmd = commands.try_recv().unwrap();
+        let pending_413 = match sticker_cmd {
+            Command::SendSticker {
+                pending_id: Some(id),
+                ..
+            } => id,
+            other => panic!("{other:?}"),
+        };
+        let err_413 = crate::util::format_server_too_large_error(app.locale, Some(2_048));
+        app.apply_backend_event(
+            Event::ProvisionalFailed {
+                chat: chat.clone(),
+                pending_id: pending_413.clone(),
+                attempt: 1,
+                error: err_413,
+                retryable: false,
+            },
+            true,
+        );
+        let failed_413 = app.provisional(&pending_413).unwrap();
+        assert!(!failed_413.retryable);
+        assert!(
+            app.toasts
+                .last()
+                .is_some_and(|t| t.message.contains("File too large")
+                    && !t.message.contains("debug_info")
+                    && !t.message.contains('{'))
+        );
+        app.apply(
+            Action::RetryProvisional {
+                chat: chat.clone(),
+                pending_id: pending_413.clone(),
+            },
+            &ctx,
+        );
+        assert!(
+            commands.try_recv().is_err(),
+            "non-retryable 413 failure must not retransmit"
+        );
+        app.apply(
+            Action::DismissProvisional {
+                chat: chat.clone(),
+                pending_id: pending_413.clone(),
+            },
+            &ctx,
+        );
+        assert!(!app.is_provisional(&pending_413));
+
+        // Temporary network failure stays retryable cleanly.
+        app.apply(Action::SendSticker(small_sticker), &ctx);
+        let pending_net = match commands.try_recv().unwrap() {
+            Command::SendSticker {
+                pending_id: Some(id),
+                ..
+            } => id,
+            other => panic!("{other:?}"),
+        };
+        app.apply_backend_event(
+            Event::ProvisionalFailed {
+                chat: chat.clone(),
+                pending_id: pending_net.clone(),
+                attempt: 1,
+                error: "Temporary network timeout".into(),
+                retryable: true,
+            },
+            true,
+        );
+        assert!(app.provisional(&pending_net).unwrap().retryable);
+        app.apply(
+            Action::RetryProvisional {
+                chat,
+                pending_id: pending_net.clone(),
+            },
+            &ctx,
+        );
+        assert!(matches!(
+            commands.try_recv().unwrap(),
+            Command::SendSticker { pending_id: Some(id), attempt: 2, .. } if id == pending_net
+        ));
     }
 }

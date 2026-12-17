@@ -598,21 +598,46 @@ impl Worker {
         let options = whatsapp_rust::StatusSendOptions::default().with_privacy(privacy);
         let session = self.account_session;
         let commands = self.commands.clone();
+        let locale = self.locale;
         tokio::spawn(async move {
             let send = async {
-                let data = tokio::fs::read(&path)
-                    .await
-                    .map_err(|error| error.to_string())?;
+                let data = crate::upload_limits::read_file_bounded_async(
+                    &path,
+                    crate::upload_limits::UploadLimit::Attachment,
+                )
+                .await
+                .map_err(|error| match error {
+                    crate::upload_limits::ReadBoundedError::TooLarge(rejection) => {
+                        crate::util::format_upload_limit_rejection(locale, &rejection)
+                    }
+                    crate::upload_limits::ReadBoundedError::Io(detail) => detail,
+                })?;
                 let picture = image::load_from_memory(&data).map_err(|error| error.to_string())?;
                 let thumbnail = encode_jpeg(&picture.thumbnail(320, 320), 70)?;
                 // The wire declares image/jpeg, so the upload is a JPEG
                 // whatever the picked file was.
                 let jpeg = encode_jpeg(&picture, 90)?;
+                let jpeg_len = jpeg.len() as u64;
+                if let Err(rejection) = crate::upload_limits::validate_len(
+                    jpeg_len,
+                    None,
+                    crate::upload_limits::UploadLimit::Attachment,
+                ) {
+                    return Err(crate::util::format_upload_limit_rejection(
+                        locale, &rejection,
+                    ));
+                }
                 let (width, height) = (picture.width(), picture.height());
                 let upload = client
                     .upload(jpeg, MediaType::Image, UploadOptions::default())
                     .await
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| {
+                        let failure = crate::upload_limits::classify_client_upload_error(
+                            &error,
+                            Some(jpeg_len),
+                        );
+                        crate::util::format_upload_failure(locale, &failure).0
+                    })?;
                 let sent = client
                     .status()
                     .send_image(upload, thumbnail, caption.as_deref(), &recipients, options)

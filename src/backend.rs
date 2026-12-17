@@ -1275,6 +1275,7 @@ pub enum Command {
         pending_id: String,
         attempt: u64,
         error: String,
+        retryable: bool,
     },
     /// Phone numbers a group's metadata named, as (privacy id, number).
     LearnNumbers(Vec<(String, String)>),
@@ -1717,6 +1718,7 @@ pub enum Event {
         pending_id: String,
         attempt: u64,
         error: String,
+        retryable: bool,
     },
     /// Atomically replaces a provisional UI-only bubble with its archived row.
     ProvisionalReconciled {

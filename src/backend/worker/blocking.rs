@@ -346,6 +346,7 @@ impl Worker {
                 pending_id,
                 attempt,
                 error: "Unblock this contact to send messages.".into(),
+                retryable: true,
             });
             return;
         }

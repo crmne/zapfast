@@ -5940,7 +5940,9 @@ fn provisional_menu(
     let palette = view.palette;
     let chat = &view.chat.id;
     let mut first: Option<egui::Id> = None;
-    if matches!(provisional.stage, crate::model::ProvisionalStage::Failed(_)) {
+    if matches!(provisional.stage, crate::model::ProvisionalStage::Failed(_))
+        && provisional.retryable
+    {
         let label = crate::i18n::gettext(view.locale, "Retry");
         let row = widgets::menu_item_focusable(
             ui,
@@ -5988,6 +5990,7 @@ fn provisional_failure_actions(
     view: &View<'_>,
     message_id: &str,
     reason: &str,
+    retryable: bool,
     actions: &mut Vec<Action>,
 ) {
     let palette = view.palette;
@@ -5996,32 +5999,34 @@ fn provisional_failure_actions(
     let remove_label = crate::i18n::gettext(view.locale, "Remove");
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        let retry = ui
-            .add(
-                egui::Button::new(
-                    egui::RichText::new(retry_label.as_ref())
-                        .font(theme::medium(12.0))
-                        .color(palette.on_accent),
+        if retryable {
+            let retry = ui
+                .add(
+                    egui::Button::new(
+                        egui::RichText::new(retry_label.as_ref())
+                            .font(theme::medium(12.0))
+                            .color(palette.on_accent),
+                    )
+                    .fill(palette.accent)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(12))
+                    .min_size(vec2(0.0, 24.0)),
                 )
-                .fill(palette.accent)
-                .stroke(Stroke::NONE)
-                .corner_radius(CornerRadius::same(12))
-                .min_size(vec2(0.0, 24.0)),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        ui.ctx().data_mut(|data| {
-            data.insert_temp(bubble_id(chat, message_id).with("retry"), retry.rect);
-        });
-        let retry = if reason.is_empty() {
-            retry
-        } else {
-            retry.on_hover_text(reason)
-        };
-        if retry.clicked() {
-            actions.push(Action::RetryProvisional {
-                chat: chat.clone(),
-                pending_id: message_id.to_owned(),
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(bubble_id(chat, message_id).with("retry"), retry.rect);
             });
+            let retry = if reason.is_empty() {
+                retry
+            } else {
+                retry.on_hover_text(reason)
+            };
+            if retry.clicked() {
+                actions.push(Action::RetryProvisional {
+                    chat: chat.clone(),
+                    pending_id: message_id.to_owned(),
+                });
+            }
         }
         let remove = ui
             .add(
@@ -6039,6 +6044,11 @@ fn provisional_failure_actions(
         ui.ctx().data_mut(|data| {
             data.insert_temp(bubble_id(chat, message_id).with("remove"), remove.rect);
         });
+        let remove = if !retryable && !reason.is_empty() {
+            remove.on_hover_text(reason)
+        } else {
+            remove
+        };
         if remove.clicked() {
             actions.push(Action::DismissProvisional {
                 chat: chat.clone(),
@@ -6593,7 +6603,14 @@ fn bubble_frame(
         if let Some(provisional) = view.provisional(&message.id)
             && let crate::model::ProvisionalStage::Failed(reason) = &provisional.stage
         {
-            provisional_failure_actions(ui, view, &message.id, reason, actions);
+            provisional_failure_actions(
+                ui,
+                view,
+                &message.id,
+                reason,
+                provisional.retryable,
+                actions,
+            );
         }
         if let Some((reserved, galley)) = forwarded {
             let at = pos2(ui.min_rect().left(), reserved.top());
@@ -15571,6 +15588,7 @@ END:VCARD"
                     },
                     quoting: None,
                     poster: None,
+                    retryable: true,
                 },
             );
             let view = View {
@@ -15671,6 +15689,7 @@ END:VCARD"
                     },
                     quoting: None,
                     poster: None,
+                    retryable: true,
                 },
             );
             let view = View {
@@ -15695,6 +15714,97 @@ END:VCARD"
             assert!(labels.contains(&"Remove"), "{labels:?}");
             assert!(!labels.contains(&"Reply"), "{labels:?}");
             assert!(!labels.contains(&"Delete for me"), "{labels:?}");
+        });
+    }
+
+    #[test]
+    fn non_retryable_provisional_failure_hides_retry_and_keeps_remove() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        with_still_view(|base| {
+            let mut message =
+                crate::archive::tests::message("1@s.whatsapp.net", "pending-413", 0, true);
+            message.status = crate::model::Delivery::Failed;
+            let mut provisionals = HashMap::new();
+            provisionals.insert(
+                "pending-413".to_owned(),
+                crate::model::ProvisionalSend {
+                    id: "pending-413".to_owned(),
+                    chat: "1@s.whatsapp.net".to_owned(),
+                    attempt: 1,
+                    stage: crate::model::ProvisionalStage::Failed(
+                        "File too large\nThe selected file exceeds the server upload limit."
+                            .to_owned(),
+                    ),
+                    payload: crate::model::ProvisionalPayload::Sticker {
+                        path: PathBuf::from("/tmp/missing.webp"),
+                    },
+                    quoting: None,
+                    poster: None,
+                    retryable: false,
+                },
+            );
+            let view = View {
+                provisional: Some(&provisionals),
+                ..*base
+            };
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(480.0, 240.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    bubble_frame(
+                        ui,
+                        &view,
+                        &view.palette,
+                        &message,
+                        None,
+                        false,
+                        false,
+                        320.0,
+                        &mut actions,
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            assert!(
+                ctx.data(|data| {
+                    data.get_temp::<Rect>(
+                        bubble_id("1@s.whatsapp.net", "pending-413").with("retry"),
+                    )
+                })
+                .is_none(),
+                "non-retryable 413 bubble must not offer Retry"
+            );
+            assert!(
+                ctx.data(|data| {
+                    data.get_temp::<Rect>(
+                        bubble_id("1@s.whatsapp.net", "pending-413").with("remove"),
+                    )
+                })
+                .is_some(),
+                "non-retryable 413 bubble must keep Remove"
+            );
+
+            let mut menu_actions = Vec::new();
+            let mut menu_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                context_menu(ui, &view, &message, MenuOrigin::Chat, &mut menu_actions);
+            });
+            menu_out.textures_delta.clear();
+            let tree = menu_out
+                .platform_output
+                .accesskit_update
+                .expect("accessibility tree");
+            let labels: Vec<_> = tree
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label())
+                .collect();
+            assert!(!labels.contains(&"Retry"), "{labels:?}");
+            assert!(labels.contains(&"Remove"), "{labels:?}");
         });
     }
 }

@@ -740,6 +740,137 @@ pub fn bytes(size: u64) -> String {
     }
 }
 
+/// Formats one local file-size limit rejection for UI display without exposing directory paths.
+pub fn format_upload_limit_rejection(
+    locale: Locale,
+    rejection: &crate::upload_limits::UploadLimitRejection,
+) -> String {
+    let title = crate::i18n::gettext(locale, "File too large");
+    let headline = match rejection.limit {
+        crate::upload_limits::UploadLimit::Attachment => {
+            crate::i18n::gettext(locale, "The selected file exceeds the 180 MB upload limit.")
+        }
+        crate::upload_limits::UploadLimit::InlineGif => crate::i18n::gettext(
+            locale,
+            "The selected file exceeds the 16 MiB inline GIF upload limit.",
+        ),
+    };
+    let actual = rejection.formatted_actual();
+    let max = rejection.formatted_max();
+    let detail = match (&rejection.file_name, rejection.limit) {
+        (Some(name), crate::upload_limits::UploadLimit::InlineGif) => crate::i18n::gettext(
+            locale,
+            "{name}: {actual} (maximum {max} for inline GIFs; send as a document instead)",
+        )
+        .replace("{name}", name)
+        .replace("{actual}", &actual)
+        .replace("{max}", max),
+        (Some(name), crate::upload_limits::UploadLimit::Attachment) => {
+            crate::i18n::gettext(locale, "{name}: {actual} (maximum {max})")
+                .replace("{name}", name)
+                .replace("{actual}", &actual)
+                .replace("{max}", max)
+        }
+        (None, crate::upload_limits::UploadLimit::InlineGif) => crate::i18n::gettext(
+            locale,
+            "Selected: {actual} (maximum {max} for inline GIFs; send as a document instead)",
+        )
+        .replace("{actual}", &actual)
+        .replace("{max}", max),
+        (None, crate::upload_limits::UploadLimit::Attachment) => {
+            crate::i18n::gettext(locale, "Selected: {actual} (maximum {max})")
+                .replace("{actual}", &actual)
+                .replace("{max}", max)
+        }
+    };
+    format!("{title}\n{headline}\n{detail}")
+}
+
+/// Formats one or more oversized-file rejections while preserving valid attachments.
+pub fn format_upload_rejections(
+    locale: Locale,
+    rejections: &[crate::upload_limits::UploadLimitRejection],
+) -> String {
+    if let [single] = rejections {
+        return format_upload_limit_rejection(locale, single);
+    }
+    let title = crate::i18n::gettext(locale, "File too large");
+    let any_general = rejections
+        .iter()
+        .any(|r| r.limit == crate::upload_limits::UploadLimit::Attachment);
+    let headline = if any_general {
+        crate::i18n::gettext(locale, "The selected file exceeds the 180 MB upload limit.")
+    } else {
+        crate::i18n::gettext(
+            locale,
+            "The selected file exceeds the 16 MiB inline GIF upload limit.",
+        )
+    };
+    let listed: Vec<String> = rejections
+        .iter()
+        .take(5)
+        .map(|r| {
+            let name = r.file_name.as_deref().unwrap_or("file");
+            format!(
+                "{name} ({}, max {})",
+                r.formatted_actual(),
+                r.formatted_max()
+            )
+        })
+        .collect();
+    let more = rejections.len().saturating_sub(listed.len());
+    let summary = if more > 0 {
+        format!("{}, +{more}", listed.join(", "))
+    } else {
+        listed.join(", ")
+    };
+    let skipped = crate::i18n::gettext(locale, "Skipped: {files}").replace("{files}", &summary);
+    format!("{title}\n{headline}\n{skipped}")
+}
+
+/// Formats an HTTP 413 / `BAD_FILE_SIZE` server rejection safely without raw server JSON.
+pub fn format_server_too_large_error(locale: Locale, selected_bytes: Option<u64>) -> String {
+    let title = crate::i18n::gettext(locale, "File too large");
+    let headline = crate::i18n::gettext(
+        locale,
+        "The selected file exceeds the server upload limit (up to 180 MB allowed in whatsappRust). Remove it or choose a smaller file.",
+    );
+    if let Some(size) = selected_bytes {
+        let selected = crate::upload_limits::format_size_for_limit(
+            size,
+            crate::upload_limits::UploadLimit::Attachment,
+        );
+        let detail = crate::i18n::gettext(locale, "Selected: {actual} (whatsappRust limit: {max})")
+            .replace("{actual}", &selected)
+            .replace(
+                "{max}",
+                crate::upload_limits::UploadLimit::Attachment.limit_label(),
+            );
+        format!("{title}\n{headline}\n{detail}")
+    } else {
+        format!("{title}\n{headline}")
+    }
+}
+
+/// Translates a typed [`crate::upload_limits::UploadFailure`] into `(user_message, retryable)`.
+pub fn format_upload_failure(
+    locale: Locale,
+    failure: &crate::upload_limits::UploadFailure,
+) -> (String, bool) {
+    match failure {
+        crate::upload_limits::UploadFailure::LocalTooLarge(rejection) => {
+            (format_upload_limit_rejection(locale, rejection), false)
+        }
+        crate::upload_limits::UploadFailure::ServerTooLarge { selected_bytes, .. } => (
+            format_server_too_large_error(locale, *selected_bytes),
+            false,
+        ),
+        crate::upload_limits::UploadFailure::Other { message, retryable } => {
+            (message.clone(), *retryable)
+        }
+    }
+}
+
 /// Up to two initials for a fallback avatar.
 pub fn initials(name: &str) -> String {
     let mut words = name

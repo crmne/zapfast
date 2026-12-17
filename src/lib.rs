@@ -65,6 +65,7 @@ pub mod transcript;
 pub mod transport;
 pub mod ui;
 pub mod updates;
+pub mod upload_limits;
 pub mod util;
 pub mod video;
 pub mod video_rate;
