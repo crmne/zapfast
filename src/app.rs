@@ -13798,14 +13798,15 @@ fn write_clipboard_image(image: &crate::model::DecodedImage) -> Result<(), Strin
 
 /// Writes a file path to the system clipboard's file list.
 fn write_clipboard_file(path: &std::path::Path) -> Result<(), String> {
-    if !path.is_file() {
+    let resolved = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
+    if !resolved.is_file() {
         return Err(format!("file not found: {}", path.display()));
     }
     with_clipboard(|clipboard| {
         clipboard.clear().map_err(|error| error.to_string())?;
         clipboard
             .set()
-            .file_list(&[path])
+            .file_list(&[resolved.as_path()])
             .map_err(|error| error.to_string())
     })
 }
