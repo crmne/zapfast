@@ -458,6 +458,18 @@ pub fn controls_with_scope(app: &mut App, ui: &mut Ui, scope: AppearanceScope<'_
                         app.actions.push(Action::RemoveWallpaperImage);
                     }
                 });
+                if app.settings.show_wallpaper {
+                    ui.add_space(4.0);
+                    theme::text(
+                        ui,
+                        crate::i18n::gettext(
+                            locale,
+                            "Doodles are unavailable while a custom image is active.",
+                        ),
+                        theme::regular(12.0),
+                        palette.secondary,
+                    );
+                }
             }
         },
     );

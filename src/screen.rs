@@ -43,6 +43,51 @@ pub const PROFILE_720P15: ScreenProfile = ScreenProfile {
     max_bitrate: 1_500_000,
 };
 
+pub const PROFILE_540P15: ScreenProfile = ScreenProfile {
+    name: "540p15",
+    long_side: 960,
+    short_side: 540,
+    fps: 15,
+    bitrate: 750_000,
+    max_bitrate: 1_100_000,
+};
+
+pub const PROFILE_720P24: ScreenProfile = ScreenProfile {
+    name: "720p24",
+    long_side: 1280,
+    short_side: 720,
+    fps: 24,
+    bitrate: 1_200_000,
+    max_bitrate: 1_650_000,
+};
+
+pub const PROFILE_720P30: ScreenProfile = ScreenProfile {
+    name: "720p30",
+    long_side: 1280,
+    short_side: 720,
+    fps: 30,
+    bitrate: 1_450_000,
+    max_bitrate: 1_900_000,
+};
+
+pub const PROFILE_720P45: ScreenProfile = ScreenProfile {
+    name: "720p45",
+    long_side: 1280,
+    short_side: 720,
+    fps: 45,
+    bitrate: 1_750_000,
+    max_bitrate: 2_300_000,
+};
+
+pub const PROFILE_1080P15: ScreenProfile = ScreenProfile {
+    name: "1080p15",
+    long_side: 1920,
+    short_side: 1080,
+    fps: 15,
+    bitrate: 1_800_000,
+    max_bitrate: 2_500_000,
+};
+
 pub const PROFILE_1080P30: ScreenProfile = ScreenProfile {
     name: "1080p30",
     long_side: 1920,
@@ -52,8 +97,264 @@ pub const PROFILE_1080P30: ScreenProfile = ScreenProfile {
     max_bitrate: 2_500_000,
 };
 
+/// Ordered Auto screen-share tiers from emergency floor up to 1080p@15.
+/// Default starting index is [`AUTO_START_INDEX`] (`PROFILE_720P15`).
+pub const AUTO_LEVELS: [ScreenProfile; 7] = [
+    PROFILE_480P10,
+    PROFILE_540P15,
+    PROFILE_720P15,
+    PROFILE_720P24,
+    PROFILE_720P30,
+    PROFILE_720P45,
+    PROFILE_1080P15,
+];
+
+pub const AUTO_START_INDEX: usize = 2;
+/// Maximum PipeWire stream FPS requested in Auto mode so upward FPS transitions
+/// up to 45 fps never require reopening PipeWire streams.
+pub const AUTO_MAX_FPS: u32 = 45;
+
 /// Default balanced screen profile within WhatsApp's 720p call budget.
 pub const DEFAULT_PROFILE: ScreenProfile = PROFILE_720P15;
+
+/// Active screen-sharing encoded dimensions and target FPS for UI diagnostics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScreenShareStats {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+}
+
+/// Snapshot fed into [`AdaptiveScreenPolicy::observe`] after each captured/encoded frame.
+#[derive(Clone, Copy, Debug)]
+pub struct AdaptiveScreenInput {
+    pub now: Instant,
+    /// Network path bitrate from `video_rate::RateControl` (bps).
+    pub network_bitrate: u32,
+    /// Recent congestion flag (packet loss, REMB cap, queue delay, or relay drops).
+    pub recent_congestion: bool,
+    /// Whether the relay send queue rejected or dropped the latest frame.
+    pub queue_full: bool,
+    /// Latest cumulative capture-slot overwrites (`LatestFrameSlot::dropped_frames()`).
+    pub capture_dropped_frames: u64,
+    /// Captured desktop source dimensions `(width, height)`.
+    pub source_size: (usize, usize),
+    /// Measured conversion + H.264 encoding time of this frame in milliseconds.
+    pub frame_proc_ms: f64,
+}
+
+/// Resource-aware Auto screen-sharing quality controller.
+///
+/// Starts at `720p15`, drops quickly to `540p15` or `480p10` on network or
+/// encoder saturation, and probes conservatively upward (`720p24` -> `720p30` ->
+/// `720p45`, or `1080p15` only when captured dimensions >= 1080p and measured
+/// conversion + H.264 throughput keeps headroom) with hysteresis and cooldowns.
+#[derive(Debug)]
+pub struct AdaptiveScreenPolicy {
+    fixed: Option<ScreenProfile>,
+    level: usize,
+    source_size: (usize, usize),
+    proc_ewma_ms: f64,
+    proc_samples: u32,
+    last_capture_dropped: u64,
+    saturated_streak: u8,
+    clean_since: Option<Instant>,
+    last_step_down: Option<Instant>,
+    hold_duration: Duration,
+    cooldown_until: [Option<Instant>; AUTO_LEVELS.len()],
+}
+
+const AUTO_MIN_HOLD: Duration = Duration::from_secs(6);
+const AUTO_MAX_HOLD: Duration = Duration::from_secs(60);
+const AUTO_UP_HYSTERESIS_BPS: u32 = 120_000;
+const AUTO_SATURATION_LOAD: f64 = 0.85;
+const AUTO_PROMOTE_HEADROOM: f64 = 0.72;
+const AUTO_SATURATED_STREAK: u8 = 4;
+
+impl AdaptiveScreenPolicy {
+    /// Creates an adaptive Auto policy starting at `720p15`.
+    pub fn auto() -> Self {
+        Self {
+            fixed: None,
+            level: AUTO_START_INDEX,
+            source_size: (0, 0),
+            proc_ewma_ms: 0.0,
+            proc_samples: 0,
+            last_capture_dropped: 0,
+            saturated_streak: 0,
+            clean_since: None,
+            last_step_down: None,
+            hold_duration: AUTO_MIN_HOLD,
+            cooldown_until: [None; AUTO_LEVELS.len()],
+        }
+    }
+
+    /// Creates a policy locked to a specific fixed profile (for isolated benchmarks/tests).
+    pub fn fixed(profile: ScreenProfile) -> Self {
+        Self {
+            fixed: Some(profile),
+            level: AUTO_START_INDEX,
+            source_size: (0, 0),
+            proc_ewma_ms: 0.0,
+            proc_samples: 0,
+            last_capture_dropped: 0,
+            saturated_streak: 0,
+            clean_since: None,
+            last_step_down: None,
+            hold_duration: AUTO_MIN_HOLD,
+            cooldown_until: [None; AUTO_LEVELS.len()],
+        }
+    }
+
+    pub fn current(&self) -> ScreenProfile {
+        self.fixed.unwrap_or(AUTO_LEVELS[self.level])
+    }
+
+    pub fn is_auto(&self) -> bool {
+        self.fixed.is_none()
+    }
+
+    pub fn level_index(&self) -> usize {
+        self.level
+    }
+
+    pub fn proc_ewma_ms(&self) -> f64 {
+        self.proc_ewma_ms
+    }
+
+    pub fn observe(
+        &mut self,
+        input: AdaptiveScreenInput,
+    ) -> Option<(ScreenProfile, ScreenProfile)> {
+        if self.fixed.is_some() {
+            return None;
+        }
+        if input.source_size.0 > 0 && input.source_size.1 > 0 {
+            self.source_size = input.source_size;
+        }
+        if input.frame_proc_ms.is_finite() && input.frame_proc_ms >= 0.0 {
+            if self.proc_samples == 0 {
+                self.proc_ewma_ms = input.frame_proc_ms;
+            } else {
+                self.proc_ewma_ms = self.proc_ewma_ms * 0.8 + input.frame_proc_ms * 0.2;
+            }
+            self.proc_samples = self.proc_samples.saturating_add(1);
+        }
+        let new_capture_drops = input
+            .capture_dropped_frames
+            .saturating_sub(self.last_capture_dropped);
+        self.last_capture_dropped = input.capture_dropped_frames;
+
+        let current = AUTO_LEVELS[self.level];
+        let frame_budget_ms = 1000.0 / f64::from(current.fps.max(1));
+        let encoder_saturated =
+            self.proc_samples >= 4 && self.proc_ewma_ms > frame_budget_ms * AUTO_SATURATION_LOAD;
+        if encoder_saturated || new_capture_drops > 2 {
+            self.saturated_streak = self.saturated_streak.saturating_add(1);
+        } else {
+            self.saturated_streak = 0;
+        }
+
+        let network_starved =
+            input.recent_congestion && input.network_bitrate < (current.bitrate * 4 / 5);
+
+        // 1. Fast downward emergency / saturation step-down.
+        if (input.queue_full || network_starved || self.saturated_streak >= AUTO_SATURATED_STREAK)
+            && self.level > 0
+        {
+            let target = if input.queue_full && self.level >= 2 {
+                self.level.saturating_sub(2)
+            } else if self.saturated_streak >= AUTO_SATURATED_STREAK
+                && self.level > AUTO_START_INDEX
+            {
+                // Return directly from higher FPS/1080p probe back to safe 720p base.
+                (self.level - 1).min(AUTO_START_INDEX)
+            } else {
+                self.level - 1
+            };
+            let prev = current;
+            let until = input.now + self.hold_duration;
+            self.cooldown_until[self.level] = Some(until);
+            self.hold_duration = (self.hold_duration * 2).min(AUTO_MAX_HOLD);
+            self.level = target;
+            self.clean_since = None;
+            self.last_step_down = Some(input.now);
+            self.saturated_streak = 0;
+            return Some((prev, AUTO_LEVELS[self.level]));
+        }
+
+        // Also clamp down if source resolution shrank below 1080p while at 1080p.
+        if self.level == AUTO_LEVELS.len() - 1 && !Self::source_allows(current, self.source_size) {
+            let prev = current;
+            self.level = AUTO_START_INDEX;
+            self.clean_since = None;
+            return Some((prev, AUTO_LEVELS[self.level]));
+        }
+
+        // 2. Conservative upward promotion with hysteresis and encoder headroom.
+        let next_idx = self.level + 1;
+        if next_idx >= AUTO_LEVELS.len() {
+            return None;
+        }
+        let next = AUTO_LEVELS[next_idx];
+        let cooled = self.cooldown_until[next_idx].is_none_or(|until| input.now >= until);
+        let settled = self
+            .last_step_down
+            .is_none_or(|at| input.now.duration_since(at) >= Duration::from_secs(4));
+        let headroom_ok = self.proc_samples >= 4 && self.encoder_can_sustain(current, next);
+        let clean_for_next = !input.recent_congestion
+            && !input.queue_full
+            && Self::source_allows(next, self.source_size)
+            && input.network_bitrate >= next.bitrate.saturating_add(AUTO_UP_HYSTERESIS_BPS)
+            && cooled
+            && settled
+            && headroom_ok;
+
+        if !clean_for_next {
+            self.clean_since = None;
+            return None;
+        }
+
+        let since = *self.clean_since.get_or_insert(input.now);
+        if input.now.duration_since(since) >= self.hold_duration {
+            let prev = current;
+            self.level = next_idx;
+            self.clean_since = None;
+            self.saturated_streak = 0;
+            // Reset hold backoff smoothly once cleanly advancing inside 720p.
+            if next_idx <= AUTO_START_INDEX {
+                self.hold_duration = AUTO_MIN_HOLD;
+            }
+            return Some((prev, AUTO_LEVELS[self.level]));
+        }
+
+        None
+    }
+
+    fn source_allows(profile: ScreenProfile, source: (usize, usize)) -> bool {
+        if profile.long_side <= 1280 {
+            return true;
+        }
+        let (long, short) = if source.0 >= source.1 {
+            (source.0, source.1)
+        } else {
+            (source.1, source.0)
+        };
+        long >= profile.long_side && short >= profile.short_side
+    }
+
+    fn encoder_can_sustain(&self, current: ScreenProfile, next: ScreenProfile) -> bool {
+        let cur_px = (current.long_side * current.short_side).max(1) as f64;
+        let next_px = (next.long_side * next.short_side).max(1) as f64;
+        let projected_ms = if next_px > cur_px {
+            self.proc_ewma_ms * (next_px / cur_px)
+        } else {
+            self.proc_ewma_ms
+        };
+        let next_budget_ms = 1000.0 / f64::from(next.fps.max(1));
+        projected_ms <= next_budget_ms * AUTO_PROMOTE_HEADROOM
+    }
+}
 
 /// Whether native desktop capture is implemented on the current platform.
 pub const fn platform_supported() -> bool {
@@ -500,6 +801,11 @@ impl ScreenSource {
         }
     }
 
+    /// Last output dimensions observed from captured frames, if any.
+    pub fn last_size(&self) -> Option<(usize, usize)> {
+        self.last_size
+    }
+
     pub fn stop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
         self.slot.close(None);
@@ -928,5 +1234,106 @@ mod tests {
             }
             other => panic!("unexpected: {other:?}"),
         }
+    }
+
+    #[test]
+    fn adaptive_screen_policy_starts_at_720p15_handles_congestion_saturation_and_headroom() {
+        let t0 = Instant::now();
+        let mut policy = AdaptiveScreenPolicy::auto();
+        assert_eq!(policy.current(), PROFILE_720P15);
+
+        // Warm up with 4 healthy frames at 720p15 (`proc_ms = 11ms`, clean 1080p desktop, 1.9 Mbps).
+        let mut now = t0;
+        for _ in 0..4 {
+            now += Duration::from_millis(66);
+            assert!(
+                policy
+                    .observe(AdaptiveScreenInput {
+                        now,
+                        network_bitrate: 1_900_000,
+                        recent_congestion: false,
+                        queue_full: false,
+                        capture_dropped_frames: 0,
+                        source_size: (1920, 1080),
+                        frame_proc_ms: 11.0,
+                    })
+                    .is_none()
+            );
+        }
+
+        // Hold cleanly for >6s -> promotes conservatively to 720p24 (level 3), not jumping straight to 1080p.
+        now += Duration::from_secs(7);
+        let step1 = policy
+            .observe(AdaptiveScreenInput {
+                now,
+                network_bitrate: 1_900_000,
+                recent_congestion: false,
+                queue_full: false,
+                capture_dropped_frames: 0,
+                source_size: (1920, 1080),
+                frame_proc_ms: 11.0,
+            })
+            .expect("clean hold promotes 720p15 -> 720p24");
+        assert_eq!(step1, (PROFILE_720P15, PROFILE_720P24));
+
+        // Relay send queue saturation -> immediate emergency step down 2 tiers (to 540p15).
+        now += Duration::from_millis(50);
+        let drop = policy
+            .observe(AdaptiveScreenInput {
+                now,
+                network_bitrate: 900_000,
+                recent_congestion: true,
+                queue_full: true,
+                capture_dropped_frames: 0,
+                source_size: (1920, 1080),
+                frame_proc_ms: 12.0,
+            })
+            .expect("queue_full steps down immediately");
+        assert_eq!(drop, (PROFILE_720P24, PROFILE_540P15));
+
+        // Encoder saturation on 1080p or 720p45 refuses promotion when proc_ms lacks headroom:
+        let mut heavy = AdaptiveScreenPolicy::auto();
+        let mut t = t0;
+        for _ in 0..8 {
+            t += Duration::from_secs(2);
+            // 29 ms per 720p frame fits 720p15 (66ms), exceeds 720p24 72% headroom (30ms) & 1080p (~65ms).
+            heavy.observe(AdaptiveScreenInput {
+                now: t,
+                network_bitrate: 2_200_000,
+                recent_congestion: false,
+                queue_full: false,
+                capture_dropped_frames: 0,
+                source_size: (1920, 1080),
+                frame_proc_ms: 32.0,
+            });
+        }
+        assert_eq!(
+            heavy.current(),
+            PROFILE_720P15,
+            "unsaturated network never promotes into unsustainable FPS/resolution"
+        );
+    }
+
+    #[test]
+    fn adaptive_screen_policy_never_upscales_720p_source_to_1080p() {
+        let mut policy = AdaptiveScreenPolicy::auto();
+        let mut now = Instant::now();
+        for _ in 0..20 {
+            now += Duration::from_secs(8);
+            policy.observe(AdaptiveScreenInput {
+                now,
+                network_bitrate: 2_500_000,
+                recent_congestion: false,
+                queue_full: false,
+                capture_dropped_frames: 0,
+                source_size: (1280, 720),
+                frame_proc_ms: 8.0,
+            });
+        }
+        assert_eq!(
+            policy.current(),
+            PROFILE_720P45,
+            "720p capture stops at 720p45 instead of upscaling to 1080p"
+        );
     }
 }

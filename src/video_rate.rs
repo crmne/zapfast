@@ -147,6 +147,7 @@ pub struct RateShare {
     video_share: AtomicU32,
     queue_drops: AtomicU32,
     sent_bytes: AtomicU64,
+    congested: std::sync::atomic::AtomicBool,
 }
 
 impl Default for RateShare {
@@ -160,6 +161,7 @@ impl Default for RateShare {
             ))),
             queue_drops: AtomicU32::new(0),
             sent_bytes: AtomicU64::new(0),
+            congested: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -220,6 +222,15 @@ impl RateShare {
     /// The bitrate the encoder runs at for `setting`: its rate less what FEC takes on the wire.
     pub fn encoder_bitrate(&self, setting: Setting) -> u32 {
         scale(setting.bitrate, self.video_share())
+    }
+
+    /// Whether the controller recently observed loss, queue delay, or relay drops.
+    pub fn congested(&self) -> bool {
+        self.congested.load(Ordering::Relaxed)
+    }
+
+    fn set_congested(&self, value: bool) {
+        self.congested.store(value, Ordering::Relaxed);
     }
 }
 
@@ -424,6 +435,7 @@ impl RateControl {
             Reason::Loss(loss)
         } else if loss < LOSS_CLEAN && self.may_rise(now) {
             self.raised_at = Some(now);
+            self.share.set_congested(false);
             self.setting.bitrate = self.risen(self.setting.bitrate);
             Reason::Clean
         } else {
@@ -542,6 +554,7 @@ impl RateControl {
     /// A sign of congestion: the rate holds off rising, and a step up still on probation failed.
     fn congested(&mut self, now: Instant) {
         self.congested_at = Some(now);
+        self.share.set_congested(true);
         if let Some(at) = self.stepped_up_at.take()
             && now.duration_since(at) < STEP_UP_PROBATION
         {

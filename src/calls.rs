@@ -191,6 +191,8 @@ pub struct CallUpdate {
     pub screen_sharing: bool,
     /// Whether screen sharing is waiting for the desktop portal's permission/stream selection.
     pub screen_share_pending: bool,
+    /// Active screen sharing encoded dimensions and target FPS (`Auto` policy output).
+    pub screen_share_stats: Option<crate::screen::ScreenShareStats>,
     /// Whether the speaker is muted here.
     pub speaker_muted: bool,
     /// Whether the peer's picture has started arriving.
@@ -199,6 +201,8 @@ pub struct CallUpdate {
     pub remote_screen_sharing: bool,
     /// Whether the peer asked to turn a voice call into a video call and waits for an answer.
     pub video_requested: bool,
+    /// Current state/outcome of an outgoing voice-to-video upgrade request.
+    pub video_upgrade: Option<crate::model::VideoUpgradeState>,
     /// How the call ended, once it has. Worded by the call screen, stored by the call history.
     pub outcome: Option<CallOutcome>,
     /// Set when the engine says the peer's audio is missing, so a silent call says why instead of
@@ -265,10 +269,12 @@ impl CallUpdate {
             camera_on: false,
             screen_sharing: false,
             screen_share_pending: false,
+            screen_share_stats: None,
             speaker_muted: false,
             remote_video: false,
             remote_screen_sharing: false,
             video_requested: false,
+            video_upgrade: None,
             outcome: None,
             peer_audio: None,
             lost_devices: Vec::new(),
@@ -1008,18 +1014,31 @@ impl VideoPipeline {
         Ok(())
     }
 
-    /// Starts screen capture on `line`, stopping any active previous screen source.
+    /// Starts screen capture on `line` with fixed `profile`, stopping any active previous screen source.
     fn start_screen(
         &mut self,
         source: crate::screen::ScreenSource,
         profile: crate::screen::ScreenProfile,
+    ) -> Result<()> {
+        self.start_screen_with_policy(source, crate::screen::AdaptiveScreenPolicy::fixed(profile))
+    }
+
+    /// Starts resource-aware Auto screen capture on `line` (begins at `720p15`).
+    fn start_screen_auto(&mut self, source: crate::screen::ScreenSource) -> Result<()> {
+        self.start_screen_with_policy(source, crate::screen::AdaptiveScreenPolicy::auto())
+    }
+
+    fn start_screen_with_policy(
+        &mut self,
+        source: crate::screen::ScreenSource,
+        policy: crate::screen::AdaptiveScreenPolicy,
     ) -> Result<()> {
         if let Some(mut previous) = self.screen.take() {
             previous.stop();
         }
         let screen = ScreenCapture::start(
             source,
-            profile,
+            policy,
             self.line.clone(),
             self.ticks.clone(),
             Arc::clone(&self.rate_share),
@@ -1027,6 +1046,11 @@ impl VideoPipeline {
         )?;
         self.screen = Some(screen);
         Ok(())
+    }
+
+    /// Current active screen-sharing resolution & target FPS, if capturing.
+    pub fn screen_share_stats(&self) -> Option<crate::screen::ScreenShareStats> {
+        self.screen.as_ref().and_then(ScreenCapture::current_stats)
     }
 
     /// Enables outbound desktop frame publishing once screen-sharing signaling succeeds.
@@ -1093,6 +1117,8 @@ struct ScreenCapture {
     /// Held `false` until `start_screen_share` signaling succeeds so desktop frames cannot reach
     /// remote transport before screen sharing is active.
     publish_gate: Arc<AtomicBool>,
+    /// Packed `(width << 32) | (height << 16) | fps` updated only on resolution/FPS changes.
+    stats: Arc<AtomicU64>,
     finished: std::sync::mpsc::Receiver<()>,
 }
 
@@ -1101,7 +1127,7 @@ const SCREEN_RELEASE: std::time::Duration = std::time::Duration::from_secs(2);
 impl ScreenCapture {
     fn start(
         mut source: crate::screen::ScreenSource,
-        profile: crate::screen::ScreenProfile,
+        policy: crate::screen::AdaptiveScreenPolicy,
         line: FrameLine,
         ticks: async_channel::Sender<VideoTick>,
         rate: Arc<RateShare>,
@@ -1112,12 +1138,14 @@ impl ScreenCapture {
         let cancel = Arc::new(AtomicBool::new(false));
         let keyframe = Arc::new(AtomicBool::new(true));
         let publish_gate = Arc::new(AtomicBool::new(false));
+        let stats = Arc::new(AtomicU64::new(0));
         let (done, finished) = std::sync::mpsc::channel::<()>();
         let alive = CaptureAlive(Arc::clone(&running));
         let stopping = Arc::clone(&running);
         let forced = Arc::clone(&keyframe);
         let cancel_thread = Arc::clone(&cancel);
         let gate_thread = Arc::clone(&publish_gate);
+        let stats_thread = Arc::clone(&stats);
         std::thread::Builder::new()
             .name("whatsapprust-screen-encode".to_owned())
             .spawn(move || {
@@ -1133,11 +1161,12 @@ impl ScreenCapture {
                 };
                 screen_capture_frames(
                     &mut source,
-                    profile,
+                    policy,
                     controls,
                     &ticks,
                     &cancel_thread,
                     &gate_thread,
+                    &stats_thread,
                 );
                 source.stop();
                 let _ = done.send(());
@@ -1148,8 +1177,20 @@ impl ScreenCapture {
             cancel,
             keyframe,
             publish_gate,
+            stats,
             finished,
         })
+    }
+
+    fn current_stats(&self) -> Option<crate::screen::ScreenShareStats> {
+        let packed = self.stats.load(Ordering::Relaxed);
+        if packed == 0 {
+            return None;
+        }
+        let width = ((packed >> 32) & 0xffff) as u32;
+        let height = ((packed >> 16) & 0xffff) as u32;
+        let fps = (packed & 0xffff) as u32;
+        Some(crate::screen::ScreenShareStats { width, height, fps })
     }
 
     fn enable_publishing(&self) {
@@ -1307,6 +1348,19 @@ impl CameraEncoder {
         })
     }
 
+    fn new_screen(
+        fps: f64,
+        max_bitrate: u32,
+        wanted_bitrate: u32,
+    ) -> std::result::Result<Self, openh264::Error> {
+        Ok(Self {
+            encoder: screen_encoder(fps, max_bitrate)?,
+            applied: None,
+            wanted: wanted_bitrate,
+            refused: false,
+        })
+    }
+
     fn set_bitrate(&mut self, bitrate: u32) {
         self.wanted = bitrate;
     }
@@ -1353,11 +1407,37 @@ fn video_encoder(
     bitrate: u32,
 ) -> std::result::Result<openh264::encoder::Encoder, openh264::Error> {
     use openh264::encoder::{
-        BitRate, Encoder, EncoderConfig, FrameRate, IntraFramePeriod, Profile, RateControlMode,
+        BitRate, Complexity, Encoder, EncoderConfig, FrameRate, IntraFramePeriod, Profile,
+        RateControlMode, UsageType,
     };
     let fps = fps.clamp(1.0, 30.0_f64.max(f64::from(VIDEO_FPS)));
     let config = EncoderConfig::new()
         .profile(Profile::Baseline)
+        .usage_type(UsageType::CameraVideoRealTime)
+        .complexity(Complexity::Medium)
+        .bitrate(BitRate::from_bps(bitrate))
+        .rate_control_mode(RateControlMode::Bitrate)
+        .max_frame_rate(FrameRate::from_hz(fps as f32))
+        .intra_frame_period(IntraFramePeriod::from_num_frames(
+            (fps * KEYFRAME_EVERY.as_secs_f64()).round() as u32,
+        ))
+        .skip_frames(false);
+    Encoder::with_api_config(openh264::OpenH264API::from_source(), config)
+}
+
+fn screen_encoder(
+    fps: f64,
+    bitrate: u32,
+) -> std::result::Result<openh264::encoder::Encoder, openh264::Error> {
+    use openh264::encoder::{
+        BitRate, Complexity, Encoder, EncoderConfig, FrameRate, IntraFramePeriod, Profile,
+        RateControlMode, UsageType,
+    };
+    let fps = fps.clamp(1.0, f64::from(crate::screen::AUTO_MAX_FPS));
+    let config = EncoderConfig::new()
+        .profile(Profile::Baseline)
+        .usage_type(UsageType::ScreenContentRealTime)
+        .complexity(Complexity::Low)
         .bitrate(BitRate::from_bps(bitrate))
         .rate_control_mode(RateControlMode::Bitrate)
         .max_frame_rate(FrameRate::from_hz(fps as f32))
@@ -1592,37 +1672,54 @@ impl openh264::formats::YUVSource for Yuv420<'_> {
 /// encoding with `openh264` onto `controls.line` without blocking on transport backpressure.
 fn screen_capture_frames(
     source: &mut crate::screen::ScreenSource,
-    profile: crate::screen::ScreenProfile,
+    mut policy: crate::screen::AdaptiveScreenPolicy,
     controls: CaptureControls<'_>,
     ticks: &async_channel::Sender<VideoTick>,
     cancel: &AtomicBool,
     publish_gate: &AtomicBool,
+    stats: &AtomicU64,
 ) {
-    let min_interval = Duration::from_secs_f64(1.0 / f64::from(profile.fps.max(1)));
+    let initial = policy.current();
     let line = controls.line;
-    let mut clock = FrameClock::new(line.origin, f64::from(profile.fps)).after(controls.carried_us);
+    let mut clock =
+        FrameClock::new(line.origin, f64::from(initial.fps.max(1))).after(controls.carried_us);
     let mut scratch = crate::screen::ScreenConversionScratch::default();
     let mut bytes = Vec::new();
     let mut encoder: Option<(CameraEncoder, (usize, usize), u32)> = None;
     let mut next_due: Option<Instant> = None;
     let mut resync = false;
     let mut resynced_at: Option<Instant> = None;
+    let mut last_fps = initial.fps;
+    let mut last_packed = 0u64;
 
     log::info!(
-        "[CALL] screen sharing capture started profile={}",
-        profile.name
+        "[CALL] screen sharing capture started mode={} profile={}",
+        if policy.is_auto() { "auto" } else { "fixed" },
+        initial.name
     );
     while controls.stopping.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
         if !publish_gate.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(5));
             continue;
         }
+        let active_prof = policy.current();
+        if active_prof.fps != last_fps {
+            last_fps = active_prof.fps;
+            clock.respace(f64::from(active_prof.fps.max(1)));
+            next_due = None;
+        }
+        let min_interval = Duration::from_secs_f64(1.0 / f64::from(active_prof.fps.max(1)));
         let wanted = controls.rate.load();
         let tier = wanted.tier();
-        let budget = (
-            tier.long_side.min(profile.long_side),
-            tier.short_side.min(profile.short_side),
-        );
+        let budget = if policy.is_auto() {
+            (active_prof.long_side, active_prof.short_side)
+        } else {
+            (
+                tier.long_side.min(active_prof.long_side),
+                tier.short_side.min(active_prof.short_side),
+            )
+        };
+        let proc_start = Instant::now();
         let captured = match source.read_due_into(
             budget,
             min_interval,
@@ -1632,9 +1729,9 @@ fn screen_capture_frames(
         ) {
             crate::screen::ScreenRead::Frame {
                 captured,
+                size,
                 converted_size,
-                ..
-            } => (captured, converted_size),
+            } => (captured, size, converted_size),
             crate::screen::ScreenRead::Idle => continue,
             crate::screen::ScreenRead::Ended(reason) => {
                 if let Some(reason) = reason {
@@ -1645,17 +1742,33 @@ fn screen_capture_frames(
                 return;
             }
         };
-        let (captured, out_size) = captured;
+        let (captured, src_size, out_size) = captured;
 
-        let max_bitrate = profile
-            .max_bitrate
-            .min(tier.max_bitrate)
-            .max(crate::video_rate::MIN_BITRATE);
-        let target_bitrate = controls
-            .rate
-            .encoder_bitrate(wanted)
-            .min(profile.max_bitrate)
-            .max(crate::video_rate::MIN_BITRATE);
+        let packed = (u64::from(out_size.0 as u32) << 32)
+            | (u64::from(out_size.1 as u32) << 16)
+            | u64::from(active_prof.fps);
+        if packed != last_packed {
+            last_packed = packed;
+            stats.store(packed, Ordering::Relaxed);
+        }
+
+        let max_bitrate = if policy.is_auto() {
+            active_prof.max_bitrate
+        } else {
+            active_prof.max_bitrate.min(tier.max_bitrate)
+        }
+        .max(crate::video_rate::MIN_BITRATE);
+        let share_bitrate = controls.rate.encoder_bitrate(wanted);
+        let target_bitrate = if policy.is_auto() {
+            share_bitrate
+                .min(active_prof.bitrate)
+                .min(max_bitrate)
+                .max(crate::video_rate::MIN_BITRATE)
+        } else {
+            share_bitrate
+                .min(active_prof.max_bitrate)
+                .max(crate::video_rate::MIN_BITRATE)
+        };
 
         let needs_new_encoder = match &encoder {
             Some((_, current_size, current_max)) => {
@@ -1664,17 +1777,12 @@ fn screen_capture_frames(
             None => true,
         };
         if needs_new_encoder {
-            let synth_plan = SendPlan {
-                full: out_size,
-                camera_fps: f64::from(profile.fps),
-                setting: crate::video_rate::Setting {
-                    tier: wanted.tier,
-                    bitrate: target_bitrate,
-                },
-                size: out_size,
-                every: 1,
+            let max_fps = if policy.is_auto() {
+                f64::from(crate::screen::AUTO_MAX_FPS)
+            } else {
+                f64::from(active_prof.fps)
             };
-            match CameraEncoder::new(&synth_plan) {
+            match CameraEncoder::new_screen(max_fps, max_bitrate, target_bitrate) {
                 Ok(mut fresh) => {
                     fresh.set_bitrate(target_bitrate);
                     encoder = Some((fresh, out_size, max_bitrate));
@@ -1683,7 +1791,7 @@ fn screen_capture_frames(
                         "[CALL] screen encoder configured {}x{} at {} fps ({} kbps)",
                         out_size.0,
                         out_size.1,
-                        profile.fps,
+                        active_prof.fps,
                         target_bitrate / 1000
                     );
                 }
@@ -1721,6 +1829,7 @@ fn screen_capture_frames(
         if resync_due {
             resynced_at = Some(Instant::now());
         }
+        let mut queue_full = false;
         if encode {
             match active_encoder.encode(&planes, keyframe) {
                 Ok(unit) => {
@@ -1738,6 +1847,7 @@ fn screen_capture_frames(
                         Sent::Stopped => break,
                         Sent::Full => {
                             resync = true;
+                            queue_full = true;
                             controls.rate.note_queue_drop();
                         }
                         Sent::Queued => {
@@ -1751,6 +1861,28 @@ fn screen_capture_frames(
                 Err(error) => log::warn!("[CALL] screen frame encode failed: {error}"),
             }
         }
+        let proc_ms = proc_start.elapsed().as_secs_f64() * 1000.0;
+        if let Some((from, to)) = policy.observe(crate::screen::AdaptiveScreenInput {
+            now: Instant::now(),
+            network_bitrate: wanted.bitrate,
+            recent_congestion: controls.rate.congested(),
+            queue_full,
+            capture_dropped_frames: source.dropped_frames(),
+            source_size: src_size,
+            frame_proc_ms: proc_ms,
+        }) {
+            log::info!(
+                "[CALL] adaptive screen sharing {} -> {} (src={}x{}, ewma_proc={:.1}ms, net={}kbps)",
+                from.name,
+                to.name,
+                src_size.0,
+                src_size.1,
+                policy.proc_ewma_ms(),
+                wanted.bitrate / 1000
+            );
+            clock.respace(f64::from(to.fps.max(1)));
+            next_due = None;
+        }
 
         let image = crate::video::rgb_image(
             luma,
@@ -1763,6 +1895,7 @@ fn screen_capture_frames(
         );
         let _ = ticks.try_send(VideoTick::Local(Arc::new(image)));
     }
+    stats.store(0, Ordering::Relaxed);
     log::info!(
         "[CALL] screen sharing capture stopped dropped_capture_frames={}",
         source.dropped_frames()
@@ -2140,9 +2273,16 @@ pub struct Call {
     camera_before_screen: Option<bool>,
     /// Monotonic identifier handed to `CallHandle::start_screen_share`.
     next_screen_share_id: u32,
-    /// The peer's request to turn this voice call into a video call, which turning the camera on
-    /// answers.
+    /// The peer's request to turn this voice call into a video call, awaiting user Accept/Decline.
     peer_video_request: Option<whatsapp_rust::voip::VideoUpgradeToken>,
+    /// Token we explicitly declined so duplicate stanzas for the same offer stay dismissed.
+    declined_video_request: Option<whatsapp_rust::voip::VideoUpgradeToken>,
+    /// Outgoing voice-to-video upgrade request timestamp while awaiting peer response.
+    outgoing_video_upgrade: Option<Instant>,
+    /// Transient video-upgrade feedback (`Rejected`, `TimedOut`, `CameraFailed`).
+    video_upgrade_notice: Option<(crate::model::VideoUpgradeState, Instant)>,
+    /// Explicit local intent to return to voice mode once peer video also stops.
+    voice_downgraded: bool,
     /// When the call was placed or began to ring, Unix seconds: the time its
     /// entry in the chat carries.
     began: i64,
@@ -2489,6 +2629,10 @@ impl Call {
                 camera_before_screen: None,
                 next_screen_share_id: 1,
                 peer_video_request: None,
+                declined_video_request: None,
+                outgoing_video_upgrade: None,
+                video_upgrade_notice: None,
+                voice_downgraded: false,
                 began: crate::util::now(),
                 rang: std::time::Instant::now(),
                 video_pipe,
@@ -2544,6 +2688,10 @@ impl Call {
             camera_before_screen: None,
             next_screen_share_id: 1,
             peer_video_request: None,
+            declined_video_request: None,
+            outgoing_video_upgrade: None,
+            video_upgrade_notice: None,
+            voice_downgraded: false,
             began: crate::util::now(),
             rang: std::time::Instant::now(),
             group,
@@ -2639,6 +2787,10 @@ impl Call {
                 camera_before_screen: None,
                 next_screen_share_id: 1,
                 peer_video_request: None,
+                declined_video_request: None,
+                outgoing_video_upgrade: None,
+                video_upgrade_notice: None,
+                voice_downgraded: false,
                 began: crate::util::now(),
                 rang: std::time::Instant::now(),
                 video_pipe,
@@ -2766,6 +2918,10 @@ impl Call {
                 camera_before_screen: None,
                 next_screen_share_id: 1,
                 peer_video_request: None,
+                declined_video_request: None,
+                outgoing_video_upgrade: None,
+                video_upgrade_notice: None,
+                voice_downgraded: false,
                 began: crate::util::now(),
                 rang: std::time::Instant::now(),
                 video_pipe,
@@ -2898,6 +3054,10 @@ impl Call {
             camera_before_screen: None,
             next_screen_share_id: 1,
             peer_video_request: None,
+            declined_video_request: None,
+            outgoing_video_upgrade: None,
+            video_upgrade_notice: None,
+            voice_downgraded: false,
             began: crate::util::now(),
             rang: std::time::Instant::now(),
             group: None,
@@ -2971,10 +3131,16 @@ impl Call {
                     .is_some_and(VideoPipeline::camera_running),
             screen_sharing: self.screen_sharing,
             screen_share_pending: self.screen_share_pending,
+            screen_share_stats: self
+                .video_pipe
+                .as_ref()
+                .filter(|_| self.screen_sharing)
+                .and_then(VideoPipeline::screen_share_stats),
             speaker_muted: self.speaker.as_ref().is_some_and(AudioOutput::is_muted),
             remote_video: self.remote_video,
             remote_screen_sharing: self.remote_screen_sharing,
             video_requested: self.peer_video_request.is_some(),
+            video_upgrade: self.current_video_upgrade_state(),
             outcome: self.outcome,
             peer_audio: self.peer_audio,
             lost_devices: self.lost_devices.clone(),
@@ -3548,6 +3714,7 @@ impl Call {
                 upgrade_token,
                 ..
             } => {
+                use whatsapp_rust::voip::VideoState;
                 if let Some(roster) = self.group.as_mut() {
                     // One member's camera: their tile goes back to their picture when it stops.
                     // A group's call never turns into a video call, so a request is not asked.
@@ -3556,23 +3723,105 @@ impl Call {
                     }
                     return None;
                 }
-                if state.is_upgrade_request() && !self.video {
-                    // The peer turned their camera on in a voice call: the screen asks, and the
-                    // camera button answers. A request resolved by signaling has no token.
-                    let Some(token) = upgrade_token else {
-                        return None;
-                    };
-                    log::info!("[CALL] the peer asked for video call_id={}", self.call_id);
-                    self.peer_video_request = Some(*token);
-                    return Some(self.update());
-                }
-                if state.is_inactive_for_call_mode() {
-                    let withdrawn = self.peer_video_request.take().is_some();
-                    if self.remote_video_stopped() || withdrawn {
-                        return Some(self.update());
+                match *state {
+                    VideoState::UpgradeRequest | VideoState::UpgradeRequestV2 => {
+                        if let Some(token) = upgrade_token {
+                            if !self.video && self.declined_video_request != Some(*token) {
+                                // Peer asked for video; keep voice mode active and never touch local camera until consent.
+                                self.outgoing_video_upgrade = None;
+                                self.video_upgrade_notice = None;
+                                self.voice_downgraded = false;
+                                log::info!(
+                                    "[CALL] the peer asked for video call_id={}",
+                                    self.call_id
+                                );
+                                self.peer_video_request = Some(*token);
+                                return Some(self.update());
+                            }
+                        } else if self.outgoing_video_upgrade.take().is_some() {
+                            // Simultaneous upgrade glare promoted both directions natively.
+                            self.video = true;
+                            self.voice_downgraded = false;
+                            self.video_upgrade_notice = None;
+                            self.peer_video_request = None;
+                            self.declined_video_request = None;
+                            log::info!(
+                                "[CALL] simultaneous video upgrade accepted call_id={}",
+                                self.call_id
+                            );
+                            return Some(self.update());
+                        }
+                        None
                     }
+                    VideoState::UpgradeAccept | VideoState::Enabled => {
+                        self.peer_video_request = None;
+                        self.declined_video_request = None;
+                        let accepted = self.outgoing_video_upgrade.take().is_some();
+                        if accepted {
+                            self.video = true;
+                            self.voice_downgraded = false;
+                            self.video_upgrade_notice = None;
+                            log::info!("[CALL] video upgrade accepted call_id={}", self.call_id);
+                            return Some(self.update());
+                        }
+                        None
+                    }
+                    VideoState::UpgradeReject
+                    | VideoState::UpgradeRejectByTimeout
+                    | VideoState::UpgradeCancel
+                    | VideoState::UpgradeCancelByTimeout
+                    | VideoState::Disabled
+                    | VideoState::Error => {
+                        let had_outgoing = self.outgoing_video_upgrade.take().is_some();
+                        let had_incoming = self.peer_video_request.take().is_some();
+                        if matches!(
+                            *state,
+                            VideoState::UpgradeCancel | VideoState::UpgradeCancelByTimeout
+                        ) {
+                            self.declined_video_request = None;
+                        }
+                        let stopped_remote = self.remote_video_stopped();
+                        if had_outgoing
+                            || ((stopped_remote || self.voice_downgraded)
+                                && !self.camera_wanted
+                                && self.video
+                                && matches!(*state, VideoState::Disabled | VideoState::Error))
+                        {
+                            self.abandon_video();
+                            if had_outgoing {
+                                let kind = match *state {
+                                    VideoState::UpgradeReject => {
+                                        crate::model::VideoUpgradeState::Rejected
+                                    }
+                                    VideoState::UpgradeRejectByTimeout
+                                    | VideoState::UpgradeCancelByTimeout => {
+                                        crate::model::VideoUpgradeState::TimedOut
+                                    }
+                                    _ => crate::model::VideoUpgradeState::Rejected,
+                                };
+                                self.video_upgrade_notice = Some((kind, Instant::now()));
+                            }
+                            return Some(self.update());
+                        }
+                        if had_incoming || stopped_remote {
+                            return Some(self.update());
+                        }
+                        None
+                    }
+                    VideoState::Stopped | VideoState::Paused | VideoState::UnknownPeer => {
+                        let withdrawn = self.peer_video_request.take().is_some();
+                        let stopped = self.remote_video_stopped();
+                        if self.voice_downgraded && !self.camera_wanted && !self.remote_video {
+                            self.abandon_video();
+                            return Some(self.update());
+                        }
+                        if stopped || withdrawn {
+                            return Some(self.update());
+                        }
+                        None
+                    }
+                    VideoState::Unknown(_) => None,
                 }
-                None
             }
             CallEvent::ScreenShareChanged {
                 participant,
@@ -4093,34 +4342,221 @@ impl Call {
         let Some(handle) = self.handle.clone() else {
             return Err(anyhow!("the call is not up"));
         };
+        if self.is_group() && !self.video {
+            return Err(anyhow!("voice group calls cannot switch to video"));
+        }
+        if self.peer_video_request.is_some() {
+            return self.accept_video_upgrade(camera).await;
+        }
+        if self.outgoing_video_upgrade.is_some() {
+            return Ok(None);
+        }
         self.note_transition("video requested");
         if self.video_pipe.is_none() {
-            let request = self.peer_video_request.take();
+            self.video_upgrade_notice = None;
+            self.voice_downgraded = false;
             let (pipe, frames) = VideoPipeline::start(camera.clone(), &self.call_id).await?;
+            let pipe = self.ensure_upgrade_camera(pipe)?;
+            let (source, sink) = (pipe.source(), pipe.sink());
             self.media_stream_changed();
-            self.camera_wanted = pipe.camera_running();
+            self.camera_wanted = true;
             self.video_pipe = Some(pipe);
             self.camera = camera.clone();
-            self.video = true;
-            let (source, sink) = {
-                let pipe = self.video_pipe.as_ref().expect("just installed");
-                (pipe.source(), pipe.sink())
-            };
-            // A peer who asked for video is answered; otherwise the peer is asked.
-            let started = match request {
-                Some(token) => handle.accept_video(token, source, sink).await,
-                None => handle.start_video(source, sink).await,
+            let peer_already_video = handle
+                .video_states()
+                .is_some_and(|(_, peer)| !peer.is_inactive_for_call_mode());
+            let started = if peer_already_video {
+                handle.resume_video(source, sink).await
+            } else {
+                handle.start_video(source, sink).await
             };
             if let Err(error) = started {
                 self.abandon_video();
                 return Err(anyhow!("the peer could not be asked for video: {error}"));
             }
-            log::info!("[CALL] video upgrade requested call_id={}", self.call_id);
+            if peer_already_video {
+                self.video = true;
+                self.outgoing_video_upgrade = None;
+                log::info!(
+                    "[CALL] resumed video alongside active peer call_id={}",
+                    self.call_id
+                );
+            } else {
+                // Keep `video = false` until the peer accepts (`UpgradeAccept` / `Enabled`).
+                self.video = false;
+                self.outgoing_video_upgrade = Some(Instant::now());
+                log::info!("[CALL] video upgrade requested call_id={}", self.call_id);
+            }
             self.note_transition("video requested ok");
             return Ok(Some(frames));
         }
         self.set_camera(true).await?;
         Ok(None)
+    }
+
+    /// Accepts the peer's pending voice-to-video upgrade request after explicit user consent.
+    pub async fn accept_video_upgrade(
+        &mut self,
+        camera: Option<String>,
+    ) -> Result<Option<async_channel::Receiver<VideoTick>>> {
+        let Some(handle) = self.handle.clone() else {
+            return Err(anyhow!("the call is not up"));
+        };
+        let Some(token) = self.peer_video_request.take() else {
+            return Ok(None);
+        };
+        self.video_upgrade_notice = None;
+        self.voice_downgraded = false;
+        self.declined_video_request = None;
+        if let Some(mut existing) = self.video_pipe.take() {
+            existing.shutdown();
+        }
+        let (pipe, frames) = VideoPipeline::start(camera.clone(), &self.call_id).await?;
+        let pipe = self.ensure_upgrade_camera(pipe)?;
+        let (source, sink) = (pipe.source(), pipe.sink());
+        self.media_stream_changed();
+        self.camera_wanted = true;
+        self.video_pipe = Some(pipe);
+        self.camera = camera;
+        self.video = true;
+        if let Err(error) = handle.accept_video(token, source, sink).await {
+            self.abandon_video();
+            return Err(anyhow!("could not accept video upgrade: {error}"));
+        }
+        self.outgoing_video_upgrade = None;
+        log::info!(
+            "[CALL] incoming video upgrade accepted call_id={}",
+            self.call_id
+        );
+        Ok(Some(frames))
+    }
+
+    fn ensure_upgrade_camera(&mut self, mut pipe: VideoPipeline) -> Result<VideoPipeline> {
+        if pipe.camera_running() {
+            return Ok(pipe);
+        }
+        pipe.shutdown();
+        self.media_stream_changed();
+        self.video = false;
+        self.camera_wanted = false;
+        self.video_upgrade_notice = Some((
+            crate::model::VideoUpgradeState::CameraFailed,
+            Instant::now(),
+        ));
+        Err(anyhow!(
+            "the camera could not be opened; keeping voice call"
+        ))
+    }
+
+    /// Declines/dismisses the peer's pending voice-to-video upgrade locally without activating
+    /// the camera. Note: pinned `whatsapp-rust` (`8d17998`) lacks a `CallHandle::reject_video`
+    /// stanza builder, so the prompt closes locally and the peer's upgrade timer expires cleanly.
+    pub fn decline_video_upgrade(&mut self) -> Option<CallUpdate> {
+        let token = self.peer_video_request.take()?;
+        self.declined_video_request = Some(token);
+        self.video_upgrade_notice = None;
+        log::info!(
+            "[CALL] incoming video upgrade declined locally call_id={}",
+            self.call_id
+        );
+        Some(self.update())
+    }
+
+    /// Cancels an outgoing pending video upgrade locally while keeping the voice call active.
+    pub async fn cancel_video_upgrade(&mut self) -> Result<CallUpdate> {
+        if self.outgoing_video_upgrade.take().is_some() {
+            if let Some(handle) = &self.handle {
+                let _ = handle.stop_video().await;
+            }
+            self.abandon_video();
+            self.video_upgrade_notice = None;
+            log::info!(
+                "[CALL] outgoing video upgrade cancelled call_id={}",
+                self.call_id
+            );
+        }
+        Ok(self.update())
+    }
+
+    /// Downgrades a 1:1 video call back to voice (distinct from simply pausing the camera while
+    /// intending to stay in a video call). Audio stream, mic mute, speaker and timer stay intact.
+    pub async fn downgrade_to_voice(&mut self) -> Result<CallUpdate> {
+        let Some(handle) = self.handle.clone() else {
+            return Err(anyhow!("the call is not up"));
+        };
+        if self.is_group() {
+            return Err(anyhow!("group video calls cannot downgrade to voice"));
+        }
+        if self.screen_sharing {
+            self.camera_before_screen = Some(false);
+            let _ = self.stop_screen_share().await;
+        }
+        self.note_transition("downgrade to voice requested");
+        let notified = handle.stop_video().await;
+        if let Some(pipe) = self.video_pipe.as_mut() {
+            pipe.pause_camera();
+        }
+        self.camera_wanted = false;
+        self.voice_downgraded = true;
+        self.outgoing_video_upgrade = None;
+        self.peer_video_request = None;
+        if !self.remote_video {
+            self.abandon_video();
+        } else {
+            self.media_stream_changed();
+        }
+        if let Err(error) = notified {
+            return Err(anyhow!(
+                "camera stopped for voice mode, but the peer was not told: {error}"
+            ));
+        }
+        log::info!(
+            "[CALL] downgraded video call toward voice call_id={}",
+            self.call_id
+        );
+        Ok(self.update())
+    }
+
+    /// Checks whether `whatsapp-rust`'s internal 5-second video-upgrade timer expired silently
+    /// (resetting handle `video_states()` back to inactive) and cleans up expired transient notes.
+    pub fn poll_video_upgrade(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(started) = self.outgoing_video_upgrade {
+            let timed_out = self
+                .handle
+                .as_ref()
+                .and_then(|h| h.video_states())
+                .is_some_and(|(self_state, _)| {
+                    !self_state.is_upgrade_request() && self_state.is_inactive_for_call_mode()
+                })
+                || started.elapsed() >= Duration::from_secs(6);
+            if timed_out {
+                self.outgoing_video_upgrade = None;
+                self.abandon_video();
+                self.video_upgrade_notice =
+                    Some((crate::model::VideoUpgradeState::TimedOut, Instant::now()));
+                log::info!(
+                    "[CALL] outgoing video upgrade timed out call_id={}",
+                    self.call_id
+                );
+                changed = true;
+            }
+        }
+        if let Some((_, noted_at)) = self.video_upgrade_notice
+            && noted_at.elapsed() >= Duration::from_secs(5)
+        {
+            self.video_upgrade_notice = None;
+            changed = true;
+        }
+        changed
+    }
+
+    fn current_video_upgrade_state(&self) -> Option<crate::model::VideoUpgradeState> {
+        if self.outgoing_video_upgrade.is_some() {
+            return Some(crate::model::VideoUpgradeState::Waiting);
+        }
+        self.video_upgrade_notice
+            .and_then(|(state, at)| (at.elapsed() < Duration::from_secs(5)).then_some(state))
     }
 
     /// Gives back everything an upgrade that the peer refused had built.
@@ -4137,6 +4573,7 @@ impl Call {
         self.video = false;
         self.camera = None;
         self.camera_wanted = false;
+        self.voice_downgraded = false;
         self.media_stream_changed();
         log::warn!("[CALL] video upgrade refused call_id={}", self.call_id);
     }
@@ -4249,14 +4686,33 @@ impl Call {
         true
     }
 
+    /// Switches this call's video plane from camera (or idle) to `source` screen capture using
+    /// resource-aware Auto quality adaptation (starts at `720p15`, steps up to `720p24/30/45` or
+    /// `1080p15` with encoder headroom, drops fast under congestion/saturation).
+    pub async fn activate_screen_share_auto(
+        &mut self,
+        source: crate::screen::ScreenSource,
+    ) -> Result<CallUpdate> {
+        self.activate_screen_share_with_policy(source, None).await
+    }
+
     /// Switches this call's video plane from camera (or idle) to `source` screen capture.
     ///
     /// Rejects non-group or audio-only calls cleanly without inventing 1:1 protocol semantics.
     /// Rolls back local capture and restores any prior camera state if signaling fails.
     pub async fn activate_screen_share(
         &mut self,
-        mut source: crate::screen::ScreenSource,
+        source: crate::screen::ScreenSource,
         profile: crate::screen::ScreenProfile,
+    ) -> Result<CallUpdate> {
+        self.activate_screen_share_with_policy(source, Some(profile))
+            .await
+    }
+
+    async fn activate_screen_share_with_policy(
+        &mut self,
+        mut source: crate::screen::ScreenSource,
+        fixed_profile: Option<crate::screen::ScreenProfile>,
     ) -> Result<CallUpdate> {
         self.screen_share_pending = false;
         let Some(handle) = self.handle.clone() else {
@@ -4286,7 +4742,11 @@ impl Call {
         self.note_transition("screen share start");
         let pipe = self.video_pipe.as_mut().expect("checked above");
         pipe.pause_camera();
-        if let Err(error) = pipe.start_screen(source, profile) {
+        let started_res = match fixed_profile {
+            Some(profile) => pipe.start_screen(source, profile),
+            None => pipe.start_screen_auto(source),
+        };
+        if let Err(error) = started_res {
             if was_camera_on {
                 let _ = pipe.resume_camera(self.camera.clone()).await;
                 pipe.force_keyframe();
@@ -4341,10 +4801,11 @@ impl Call {
             pipe.enable_screen_publishing();
             pipe.force_keyframe();
         }
+        let profile_label = fixed_profile.map_or("auto(720p15)", |p| p.name);
         log::info!(
             "[CALL] screen sharing enabled call_id={} profile={} was_camera_on={}",
             self.call_id,
-            profile.name,
+            profile_label,
             was_camera_on
         );
         self.note_transition("screen share started");
@@ -4962,10 +5423,12 @@ mod tests {
             camera_on,
             screen_sharing: false,
             screen_share_pending: false,
+            screen_share_stats: None,
             speaker_muted: false,
             remote_video: false,
             remote_screen_sharing: false,
             video_requested: false,
+            video_upgrade: None,
             outcome: None,
             peer_audio: None,
             lost_devices: Vec::new(),
@@ -5666,7 +6129,7 @@ mod tests {
     const PEER: &str = "15551234567@s.whatsapp.net";
 
     /// An outgoing call as it looks right after the offer went out, with no engine attached.
-    fn dialing() -> Call {
+    pub(super) fn dialing() -> Call {
         Call {
             generation: 1,
             call_id: CALL_ID.to_owned(),
@@ -5695,6 +6158,10 @@ mod tests {
             camera_before_screen: None,
             next_screen_share_id: 1,
             peer_video_request: None,
+            declined_video_request: None,
+            outgoing_video_upgrade: None,
+            video_upgrade_notice: None,
+            voice_downgraded: false,
             began: crate::util::now(),
             rang: std::time::Instant::now(),
             group: None,
@@ -6792,7 +7259,7 @@ mod screen_share_tests {
         let source = ScreenSource::from_slot(slot, Arc::clone(&cancel));
         let cap = ScreenCapture::start(
             source,
-            PROFILE_720P15,
+            crate::screen::AdaptiveScreenPolicy::fixed(PROFILE_720P15),
             pipe.line.clone(),
             ticks_tx,
             rate_share,
@@ -6893,7 +7360,7 @@ mod screen_share_tests {
             let source = ScreenSource::from_slot(slot.clone(), Arc::clone(&cancel));
             let mut cap = ScreenCapture::start(
                 source,
-                profile,
+                crate::screen::AdaptiveScreenPolicy::fixed(profile),
                 line.clone(),
                 ticks_tx,
                 Arc::clone(&rate_share),
@@ -7031,7 +7498,7 @@ mod screen_share_tests {
             let source = ScreenSource::from_slot(slot.clone(), Arc::clone(&cancel));
             let mut cap = ScreenCapture::start(
                 source,
-                PROFILE_720P15,
+                crate::screen::AdaptiveScreenPolicy::fixed(PROFILE_720P15),
                 line.clone(),
                 ticks_tx,
                 rate_share,
@@ -7056,5 +7523,209 @@ mod screen_share_tests {
             "BENCH_CYCLES cycles=20 before_rss_kib={} after_rss_kib={} before_pd_kib={} after_pd_kib={}",
             baseline.0, after.0, baseline.2, after.2
         );
+
+        // Adaptive Auto policy sustained release check + screen_encoder 720p/1080p throughput:
+        for profile in [
+            crate::screen::PROFILE_720P15,
+            crate::screen::PROFILE_720P30,
+            crate::screen::PROFILE_720P45,
+            crate::screen::PROFILE_1080P15,
+            crate::screen::PROFILE_1080P30,
+        ] {
+            let sz =
+                crate::camera::fit_even((src_w, src_h), (profile.long_side, profile.short_side));
+            let mut yuv = vec![0u8; crate::screen::i420_byte_len(sz)];
+            let raw = crate::screen::RawScreenFrame {
+                format: ScreenFormat::Bgrx,
+                width: src_w,
+                height: src_h,
+                stride: src_w * 4,
+                captured_at: Instant::now(),
+                data: frame_buf.clone(),
+            };
+            let mut sc = crate::screen::ScreenConversionScratch::default();
+            let tc0 = Instant::now();
+            crate::screen::convert_screen_to_i420(&raw, sz, &mut yuv, &mut sc).unwrap();
+            let conv_ms = tc0.elapsed().as_secs_f64() * 1000.0;
+            let mut enc = screen_encoder(f64::from(profile.fps), profile.max_bitrate).unwrap();
+            let luma_len = sz.0 * sz.1;
+            let chroma_len = (sz.0 / 2) * (sz.1 / 2);
+            let planes = Yuv420 {
+                y: &yuv[..luma_len],
+                u: &yuv[luma_len..luma_len + chroma_len],
+                v: &yuv[luma_len + chroma_len..luma_len + 2 * chroma_len],
+                size: sz,
+            };
+            // Warm first frame, then measure 20 encoded frames steady-state.
+            let _ = enc.encode(&planes).unwrap();
+            let te0 = Instant::now();
+            for _ in 0..20 {
+                let _ = enc.encode(&planes).unwrap();
+            }
+            let enc_avg_ms = (te0.elapsed().as_secs_f64() * 1000.0) / 20.0;
+            let budget_ms = 1000.0 / f64::from(profile.fps);
+            println!(
+                "BENCH_SCREEN_ENCODER name={} size={}x{} target_fps={} conv_ms={conv_ms:.2} enc_avg_ms={enc_avg_ms:.2} total_ms={:.2} budget_ms={budget_ms:.2} sustainable={}",
+                profile.name,
+                sz.0,
+                sz.1,
+                profile.fps,
+                conv_ms + enc_avg_ms,
+                (conv_ms + enc_avg_ms) <= budget_ms * 0.85,
+            );
+        }
+    }
+
+    #[test]
+    fn voice_video_upgrade_rejection_timeout_decline_and_downgrade_preserve_voice_call() {
+        use whatsapp_rust::voip::{VideoState, VideoUpgradeToken};
+        let mut call = super::tests::dialing();
+        call.phase = CallPhase::Active;
+        call.video = false;
+
+        // 1. Outgoing upgrade waits with camera running until peer responds; rejection tears down cleanly.
+        let pipe = super::tests::pipeline_with_a_running_camera();
+        call.video_pipe = Some(pipe);
+        call.camera_wanted = true;
+        call.outgoing_video_upgrade = Some(Instant::now());
+        assert_eq!(
+            call.update().video_upgrade,
+            Some(crate::model::VideoUpgradeState::Waiting)
+        );
+        assert!(
+            !call.is_video(),
+            "voice mode stays active until peer accepts"
+        );
+
+        let rejected = CallEvent::PeerVideoStateChanged {
+            source: "peer@s.whatsapp.net".parse().unwrap(),
+            call_creator: "me@s.whatsapp.net".parse().unwrap(),
+            state: VideoState::UpgradeReject,
+            orientation: None,
+            upgrade_token: None,
+        };
+        let up = call.media(&rejected).expect("rejection emits update");
+        assert!(!up.video);
+        assert!(!up.camera_on);
+        assert_eq!(up.phase, CallPhase::Active, "voice call preserved");
+        assert_eq!(
+            up.video_upgrade,
+            Some(crate::model::VideoUpgradeState::Rejected)
+        );
+        assert!(call.video_pipe.is_none());
+
+        // 2. Outgoing timeout (6s) cleans up pipeline even if library timer fired silently.
+        call.video_pipe = Some(super::tests::pipeline_with_a_running_camera());
+        call.camera_wanted = true;
+        call.outgoing_video_upgrade = Some(Instant::now() - std::time::Duration::from_secs(7));
+        assert!(call.poll_video_upgrade());
+        assert_eq!(
+            call.update().video_upgrade,
+            Some(crate::model::VideoUpgradeState::TimedOut)
+        );
+        assert!(call.video_pipe.is_none());
+
+        // 3. Outgoing upgrade accepted -> promotes cleanly to video while preserving active phase.
+        call.video_pipe = Some(super::tests::pipeline_with_a_running_camera());
+        call.camera_wanted = true;
+        call.outgoing_video_upgrade = Some(Instant::now());
+        let accepted = CallEvent::PeerVideoStateChanged {
+            source: "peer@s.whatsapp.net".parse().unwrap(),
+            call_creator: "me@s.whatsapp.net".parse().unwrap(),
+            state: VideoState::UpgradeAccept,
+            orientation: None,
+            upgrade_token: None,
+        };
+        let up = call.media(&accepted).expect("accept emits update");
+        assert!(up.video);
+        assert_eq!(up.video_upgrade, None);
+        assert_eq!(up.phase, CallPhase::Active);
+
+        // 4. Simultaneous glare (`UpgradeRequestV2` without token while waiting) also promotes cleanly.
+        call.video = false;
+        call.outgoing_video_upgrade = Some(Instant::now());
+        let glare = CallEvent::PeerVideoStateChanged {
+            source: "peer@s.whatsapp.net".parse().unwrap(),
+            call_creator: "me@s.whatsapp.net".parse().unwrap(),
+            state: VideoState::UpgradeRequestV2,
+            orientation: None,
+            upgrade_token: None,
+        };
+        let up = call.media(&glare).expect("glare promotes");
+        assert!(up.video);
+        assert_eq!(up.video_upgrade, None);
+
+        // 5. Incoming peer request NEVER starts camera before explicit consent; Decline dismisses duplicate token.
+        call.abandon_video();
+        let token = VideoUpgradeToken::from_parts(call.generation, 4);
+        let req = CallEvent::PeerVideoStateChanged {
+            source: "peer@s.whatsapp.net".parse().unwrap(),
+            call_creator: "me@s.whatsapp.net".parse().unwrap(),
+            state: VideoState::UpgradeRequestV2,
+            orientation: None,
+            upgrade_token: Some(token),
+        };
+        let up = call.media(&req).expect("incoming prompt");
+        assert!(up.video_requested);
+        assert!(!up.camera_on, "incoming request must not turn camera on");
+        let dismissed = call.decline_video_upgrade().expect("declined");
+        assert!(!dismissed.video_requested);
+        // Duplicate same-token stanza remains dismissed.
+        assert!(call.media(&req).is_none());
+        // After peer cancel, a new token surfaces cleanly again.
+        let cancel = CallEvent::PeerVideoStateChanged {
+            source: "peer@s.whatsapp.net".parse().unwrap(),
+            call_creator: "me@s.whatsapp.net".parse().unwrap(),
+            state: VideoState::UpgradeCancelByTimeout,
+            orientation: None,
+            upgrade_token: None,
+        };
+        let _ = call.media(&cancel);
+        let token2 = VideoUpgradeToken::from_parts(call.generation, 5);
+        let req2 = CallEvent::PeerVideoStateChanged {
+            source: "peer@s.whatsapp.net".parse().unwrap(),
+            call_creator: "me@s.whatsapp.net".parse().unwrap(),
+            state: VideoState::UpgradeRequestV2,
+            orientation: None,
+            upgrade_token: Some(token2),
+        };
+        assert!(
+            call.media(&req2)
+                .expect("new request surfaces")
+                .video_requested
+        );
+
+        // 6. Camera initialization failure keeps the call on voice with CameraFailed notice.
+        call.abandon_video();
+        let mut no_cam = super::tests::pipeline_with_a_running_camera();
+        no_cam.camera = None;
+        let err = match call.ensure_upgrade_camera(no_cam) {
+            Ok(_) => panic!("camera init failure should reject upgrade"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("keeping voice call"));
+        assert!(!call.is_video());
+        assert_eq!(
+            call.update().video_upgrade,
+            Some(crate::model::VideoUpgradeState::CameraFailed)
+        );
+
+        // 7. Voice downgrade completes cleanly once both directions stop video, keeping call active.
+        call.video = true;
+        call.video_pipe = Some(super::tests::pipeline_with_a_running_camera());
+        call.camera_wanted = false;
+        call.voice_downgraded = true;
+        call.remote_video = false;
+        let peer_stopped = CallEvent::PeerVideoStateChanged {
+            source: "peer@s.whatsapp.net".parse().unwrap(),
+            call_creator: "me@s.whatsapp.net".parse().unwrap(),
+            state: VideoState::Stopped,
+            orientation: None,
+            upgrade_token: None,
+        };
+        let downgraded = call.media(&peer_stopped).expect("downgrades cleanly");
+        assert!(!downgraded.video);
+        assert!(!downgraded.camera_on);
+        assert_eq!(downgraded.phase, CallPhase::Active);
     }
 }

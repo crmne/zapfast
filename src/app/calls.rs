@@ -705,6 +705,10 @@ impl App {
             Action::StartCall(chat) => self.place_call(chat, false),
             Action::StartVideoCall(chat) => self.place_call(chat, true),
             Action::SetCallCamera(on) => self.send_call_command(Command::SetCallCamera(on)),
+            Action::AcceptVideoUpgrade => self.send_call_command(Command::AcceptVideoUpgrade),
+            Action::DeclineVideoUpgrade => self.send_call_command(Command::DeclineVideoUpgrade),
+            Action::CancelVideoUpgrade => self.send_call_command(Command::CancelVideoUpgrade),
+            Action::DowngradeToVoice => self.send_call_command(Command::DowngradeToVoice),
             Action::SetCallScreenShare(on) => {
                 self.send_call_command(Command::SetCallScreenShare(on));
             }
@@ -838,10 +842,12 @@ mod tests {
             camera_on: false,
             screen_sharing: false,
             screen_share_pending: false,
+            screen_share_stats: None,
             speaker_muted: false,
             remote_video: false,
             remote_screen_sharing: false,
             video_requested: false,
+            video_upgrade: None,
             outcome: None,
             peer_audio: None,
             lost_devices: Vec::new(),

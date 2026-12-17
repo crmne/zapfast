@@ -2286,6 +2286,15 @@ pub enum CallDirection {
     Outgoing,
 }
 
+/// Outgoing voice-to-video upgrade progress/outcome shown in the call UI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoUpgradeState {
+    Waiting,
+    Rejected,
+    TimedOut,
+    CameraFailed,
+}
+
 /// The tabs of the picker above the composer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PickerTab {
@@ -3082,6 +3091,14 @@ pub enum Action {
     SetCallSpeakerMuted(bool),
     /// Turns the current call's camera on or off.
     SetCallCamera(bool),
+    /// Accepts an incoming peer video-upgrade request with user consent.
+    AcceptVideoUpgrade,
+    /// Declines an incoming peer video-upgrade request locally while keeping the voice call active.
+    DeclineVideoUpgrade,
+    /// Cancels our own outgoing pending video-upgrade request while keeping the voice call active.
+    CancelVideoUpgrade,
+    /// Downgrades a 1:1 video call back to voice (separate from pausing local camera).
+    DowngradeToVoice,
     /// Starts or stops desktop screen sharing on the current supported group video call.
     SetCallScreenShare(bool),
     /// Rebinds the current call's microphone; `None` is the system default.
@@ -3737,6 +3754,8 @@ pub enum Action {
     },
     /// Asks for an image to use as the chat wallpaper.
     PickWallpaperImage,
+    /// Reactivates an already-stored custom wallpaper image without re-picking it.
+    UseSavedWallpaperImage,
     /// Goes back to the wallpaper colour and deletes the copied image.
     RemoveWallpaperImage,
     ReloadThemes,

@@ -2426,7 +2426,9 @@ fn wallpaper_image_sample(app: &mut App) {
     let image = egui::ColorImage::new([width, height], pixels);
     let path = app.dirs.wallpaper_file("png");
     app.wallpaper_image.show_now(&path, image);
-    app.account_mut().settings.wallpaper_image = Some(path);
+    app.account_mut().settings.wallpaper_image = Some(path.clone());
+    app.account_mut().settings.chat_appearance.background =
+        crate::chat_theme::ChatBackground::Image(path);
 }
 
 /// Sample stars, and the left panel that lists them. `menu` keeps one row's
@@ -5156,10 +5158,12 @@ pub fn call_sample(app: &mut App, incoming: bool, video: bool) {
         camera_on: video,
         screen_sharing: false,
         screen_share_pending: false,
+        screen_share_stats: None,
         speaker_muted: false,
         remote_video: video && !incoming,
         remote_screen_sharing: false,
         video_requested: false,
+        video_upgrade: None,
         outcome: None,
         peer_audio: None,
         lost_devices: Vec::new(),

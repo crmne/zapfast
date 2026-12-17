@@ -608,25 +608,21 @@ impl Worker {
     }
 
     pub(super) async fn set_call_camera(&mut self, on: bool) {
+        let picked_camera = self
+            .call
+            .as_ref()
+            .and_then(|runtime| runtime.call.selections().2)
+            .or_else(|| self.preferred_devices.camera.clone());
+        let mut lost = calls::lost_camera(&self.call_devices, picked_camera.as_deref());
+        self.preferred_devices.name_lost(lost.as_mut_slice());
+        let resolved_camera = calls::default_camera(&self.call_devices, picked_camera);
         let outcome = match self.call.as_mut() {
             Some(runtime) => {
+                if let Some(lost) = lost {
+                    runtime.call.note_lost_device(lost);
+                }
                 if on && !runtime.call.is_video() {
-                    // A voice call: ask the peer for video, or answer the peer who asked, and start
-                    // draining the frames it brings, from the camera picked on the call screen or
-                    // in Settings, else the first camera the machine reports.
-                    // The one picked on the call screen while it was a voice call comes first.
-                    let picked = runtime
-                        .call
-                        .selections()
-                        .2
-                        .or_else(|| self.preferred_devices.camera.clone());
-                    let mut lost = calls::lost_camera(&self.call_devices, picked.as_deref());
-                    self.preferred_devices.name_lost(lost.as_mut_slice());
-                    let camera = calls::default_camera(&self.call_devices, picked);
-                    if let Some(lost) = lost {
-                        runtime.call.note_lost_device(lost);
-                    }
-                    match runtime.call.upgrade_to_video(camera).await {
+                    match runtime.call.upgrade_to_video(resolved_camera).await {
                         Ok(frames) => {
                             if frames.is_some() {
                                 runtime.frames = frames;
@@ -641,10 +637,84 @@ impl Worker {
             }
             None => return,
         };
+        if let Err(error) = outcome {
+            log::error!("[CALL] the camera could not be toggled: {error}");
+            if let Some(runtime) = self.call.as_ref() {
+                self.emit_call(runtime.call.update());
+            }
+            self.emit(Event::Error(error.to_string()));
+        } else if let Ok(update) = outcome {
+            self.emit_call(update);
+        }
+    }
+
+    pub(super) async fn accept_video_upgrade(&mut self) {
+        let picked_camera = self
+            .call
+            .as_ref()
+            .and_then(|runtime| runtime.call.selections().2)
+            .or_else(|| self.preferred_devices.camera.clone());
+        let mut lost = calls::lost_camera(&self.call_devices, picked_camera.as_deref());
+        self.preferred_devices.name_lost(lost.as_mut_slice());
+        let camera = calls::default_camera(&self.call_devices, picked_camera);
+        let outcome = match self.call.as_mut() {
+            Some(runtime) => {
+                if let Some(lost) = lost {
+                    runtime.call.note_lost_device(lost);
+                }
+                match runtime.call.accept_video_upgrade(camera).await {
+                    Ok(frames) => {
+                        if frames.is_some() {
+                            runtime.frames = frames;
+                        }
+                        Ok(runtime.call.update())
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            None => return,
+        };
         match outcome {
             Ok(update) => self.emit_call(update),
             Err(error) => {
-                log::error!("[CALL] the camera could not be toggled: {error}");
+                if let Some(runtime) = self.call.as_ref() {
+                    self.emit_call(runtime.call.update());
+                }
+                self.emit(Event::Error(error.to_string()));
+            }
+        }
+    }
+
+    pub(super) fn decline_video_upgrade(&mut self) {
+        if let Some(update) = self
+            .call
+            .as_mut()
+            .and_then(|runtime| runtime.call.decline_video_upgrade())
+        {
+            self.emit_call(update);
+        }
+    }
+
+    pub(super) async fn cancel_video_upgrade(&mut self) {
+        if let Some(runtime) = self.call.as_mut() {
+            match runtime.call.cancel_video_upgrade().await {
+                Ok(update) => self.emit_call(update),
+                Err(error) => self.emit(Event::Error(error.to_string())),
+            }
+        }
+    }
+
+    pub(super) async fn downgrade_to_voice(&mut self) {
+        let result = match self.call.as_mut() {
+            Some(runtime) => runtime.call.downgrade_to_voice().await,
+            None => return,
+        };
+        match result {
+            Ok(update) => self.emit_call(update),
+            Err(error) => {
+                if let Some(runtime) = self.call.as_ref() {
+                    self.emit_call(runtime.call.update());
+                }
                 self.emit(Event::Error(error.to_string()));
             }
         }
@@ -686,8 +756,12 @@ impl Worker {
                 let notify_portal = std::sync::Arc::clone(&cancel_notify);
                 let tx = runtime.screen_share_tx.clone();
                 let handle = tokio::spawn(async move {
+                    let capture_profile = crate::screen::ScreenProfile {
+                        fps: crate::screen::AUTO_MAX_FPS,
+                        ..crate::screen::DEFAULT_PROFILE
+                    };
                     let res = crate::screen::ScreenSource::open_interactive_async(
-                        crate::screen::DEFAULT_PROFILE,
+                        capture_profile,
                         cancel_portal,
                         notify_portal,
                     )
@@ -760,20 +834,14 @@ impl Worker {
         runtime.screen_share_task = None;
         runtime.call.set_screen_share_pending(false);
         match result {
-            Ok(source) => {
-                match runtime
-                    .call
-                    .activate_screen_share(source, crate::screen::DEFAULT_PROFILE)
-                    .await
-                {
-                    Ok(update) => self.emit_call(update),
-                    Err(error) => {
-                        let update = runtime.call.update();
-                        self.emit_call(update);
-                        self.emit(Event::Error(error.to_string()));
-                    }
+            Ok(source) => match runtime.call.activate_screen_share_auto(source).await {
+                Ok(update) => self.emit_call(update),
+                Err(error) => {
+                    let update = runtime.call.update();
+                    self.emit_call(update);
+                    self.emit(Event::Error(error.to_string()));
                 }
-            }
+            },
             Err(crate::screen::ScreenError::Cancelled) => {
                 let update = runtime.call.update();
                 self.emit_call(update);
@@ -1182,6 +1250,7 @@ impl Worker {
             self.emit(Event::CallDevices(Box::new(devices.clone())));
         }
         let mut lost = Vec::new();
+        let mut screen_err: Option<String> = None;
         if let Some(runtime) = self.call.as_mut() {
             lost.extend(runtime.call.take_stream_fallbacks());
             lost.extend(runtime.call.verify_devices(&devices).await);
@@ -1194,8 +1263,12 @@ impl Worker {
                 && let Err(error) = runtime.call.stop_screen_share().await
             {
                 log::warn!("[CALL] screen sharing ended unexpectedly: {error}");
-                self.emit(Event::Error(error.to_string()));
+                screen_err = Some(error.to_string());
             }
+            runtime.call.poll_video_upgrade();
+        }
+        if let Some(error) = screen_err {
+            self.emit(Event::Error(error));
         }
         if !lost.is_empty() {
             // Worded by the call screen, which knows the reader's language; the log says it plainly.

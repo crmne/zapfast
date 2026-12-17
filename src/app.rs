@@ -2603,19 +2603,19 @@ impl App {
             color = palette.vibrant_chat(color);
         }
         let account_path = self.account().settings.wallpaper_image.as_deref();
-        let account_image = self.wallpaper_image.ready_for(account_path);
+        let doodles_allowed =
+            self.settings.show_wallpaper && palette.bubbles != crate::theme::BubbleStyle::Messages;
         match &resolved.background {
             ChatBackground::Theme => crate::wallpaper::Look {
                 color,
                 // Messages draws its conversations on a plain background.
-                doodles: self.settings.show_wallpaper
-                    && palette.bubbles != crate::theme::BubbleStyle::Messages,
-                image: account_image,
+                doodles: doodles_allowed,
+                image: None,
                 pattern: None,
             },
             ChatBackground::Solid([r, g, b]) => crate::wallpaper::Look {
                 color: egui::Color32::from_rgb(*r, *g, *b),
-                doodles: false,
+                doodles: doodles_allowed,
                 image: None,
                 pattern: None,
             },
@@ -2667,8 +2667,7 @@ impl App {
             ChatBackground::Image(path) => (!path.as_os_str().is_empty())
                 .then(|| path.clone())
                 .or_else(account_image),
-            ChatBackground::Theme => account_image(),
-            ChatBackground::Solid(_) | ChatBackground::Pattern(_) => None,
+            ChatBackground::Theme | ChatBackground::Solid(_) | ChatBackground::Pattern(_) => None,
         };
         if self.page == Page::Wallpaper || self.page == Page::Settings {
             return resolve_bg(&self.account().settings.chat_appearance.background);
@@ -2676,7 +2675,7 @@ impl App {
         if let Some(chat) = self.current_chat() {
             return resolve_bg(&self.chat_appearance_for(Some(&chat.id)).background);
         }
-        account_image()
+        resolve_bg(&self.account().settings.chat_appearance.background)
     }
 
     /// Whether closing the window keeps ZapFast running, hidden.
@@ -5907,18 +5906,12 @@ impl App {
                 }
             }
             Event::WallpaperImagePicked(Ok(path)) => {
-                // The copy may keep the earlier one's name: decode it anew and
-                // ensure the global chat background uses Image rather than an
-                // older Pattern/Solid override that would hide it.
+                // Always activate the newly picked image on global background
+                // so picking from Theme/Preset/Pattern/Image applies immediately.
                 let account = self.account_mut();
                 account.settings.wallpaper_image = Some(path.clone());
-                if !matches!(
-                    account.settings.chat_appearance.background,
-                    crate::chat_theme::ChatBackground::Theme
-                ) {
-                    account.settings.chat_appearance.background =
-                        crate::chat_theme::ChatBackground::Image(path);
-                }
+                account.settings.chat_appearance.background =
+                    crate::chat_theme::ChatBackground::Image(path);
                 account.mark_settings_dirty();
                 if live {
                     self.wallpaper_image.reload();
@@ -9604,6 +9597,10 @@ impl App {
             | Action::SetCallMuted(_)
             | Action::SetCallSpeakerMuted(_)
             | Action::SetCallCamera(_)
+            | Action::AcceptVideoUpgrade
+            | Action::DeclineVideoUpgrade
+            | Action::CancelVideoUpgrade
+            | Action::DowngradeToVoice
             | Action::SetCallScreenShare(_)
             | Action::SetCallMicrophone(_)
             | Action::SetCallSpeaker(_)
@@ -12081,6 +12078,16 @@ impl App {
                 } else {
                     self.settings.wallpaper_color = color;
                 }
+                // Switch active background to Theme colour while preserving any
+                // saved custom wallpaper image file on disk.
+                let account = self.account_mut();
+                if account.settings.chat_appearance.background
+                    != crate::chat_theme::ChatBackground::Theme
+                {
+                    account.settings.chat_appearance.background =
+                        crate::chat_theme::ChatBackground::Theme;
+                    account.mark_settings_dirty();
+                }
                 self.mark_settings_dirty();
             }
             Action::SetWallpaperDoodles(show) => {
@@ -12089,7 +12096,6 @@ impl App {
                     && matches!(
                         self.account().settings.chat_appearance.background,
                         crate::chat_theme::ChatBackground::Pattern(_)
-                            | crate::chat_theme::ChatBackground::Solid(_)
                     )
                 {
                     self.account_mut().settings.chat_appearance.background =
@@ -12131,6 +12137,14 @@ impl App {
                 account.mark_settings_dirty();
             }
             Action::PickWallpaperImage => self.backend.send(Command::PickWallpaperImage),
+            Action::UseSavedWallpaperImage => {
+                if let Some(path) = self.account().settings.wallpaper_image.clone() {
+                    let account = self.account_mut();
+                    account.settings.chat_appearance.background =
+                        crate::chat_theme::ChatBackground::Image(path);
+                    account.mark_settings_dirty();
+                }
+            }
             Action::RemoveWallpaperImage => {
                 let removed = self.account_mut().settings.wallpaper_image.take();
                 let mut changed = removed.is_some();
@@ -34277,6 +34291,32 @@ mod optimistic_motion_tests {
             "doodles stay off while an image wallpaper is active"
         );
 
+        // Switching to a preset color while a custom image is active immediately activates
+        // that color + doodles and releases decoded texture WITHOUT deleting the saved image file.
+        let chosen_color = crate::settings::WallpaperColor::choices(app.palette.dark)[1];
+        app.apply(Action::SetWallpaperColor(chosen_color), &ctx);
+        assert_eq!(
+            app.account().settings.chat_appearance.background,
+            crate::chat_theme::ChatBackground::Theme
+        );
+        assert_eq!(
+            app.account().settings.wallpaper_image.as_ref(),
+            Some(&picked),
+            "switching color must keep saved custom image intact"
+        );
+        assert_eq!(app.wanted_wallpaper_image(), None);
+        let look_after_color = app.wallpaper_for(None);
+        assert!(look_after_color.image.is_none());
+        assert!(look_after_color.doodles);
+
+        // Reactivating the saved custom image restores look.image cleanly.
+        app.apply(Action::UseSavedWallpaperImage, &ctx);
+        assert_eq!(
+            app.account().settings.chat_appearance.background,
+            crate::chat_theme::ChatBackground::Image(picked.clone())
+        );
+        assert_eq!(app.wanted_wallpaper_image(), Some(picked.clone()));
+
         // Removing the wallpaper image restores Theme + keeps wallpaper_doodles.
         app.apply(Action::RemoveWallpaperImage, &ctx);
         assert_eq!(app.account().settings.wallpaper_image, None);
@@ -34301,22 +34341,37 @@ mod optimistic_motion_tests {
         app.settings.show_wallpaper = true;
         app.account_mut().settings.chat_appearance.background =
             crate::chat_theme::ChatBackground::Theme;
-        let per_chat = crate::chat_theme::ChatAppearance {
+        let per_chat_solid = crate::chat_theme::ChatAppearance {
             background: crate::chat_theme::ChatBackground::Solid([10, 20, 30]),
             ..Default::default()
         };
         app.account_mut()
             .settings
             .chat_appearances
-            .insert(chat.clone(), per_chat);
+            .insert(chat.clone(), per_chat_solid);
 
         assert!(
             app.wallpaper_for(None).doodles,
-            "global preview must ignore per-chat Solid override"
+            "global preview must ignore per-chat override"
         );
+        let solid_look = app.wallpaper_for(Some(&chat));
+        assert_eq!(solid_look.color, egui::Color32::from_rgb(10, 20, 30));
+        assert!(solid_look.doodles, "doodles apply on solid backgrounds");
+
+        let per_chat_dots = crate::chat_theme::ChatAppearance {
+            background: crate::chat_theme::ChatBackground::Pattern(crate::wallpaper::Pattern::Dots),
+            ..Default::default()
+        };
+        app.account_mut()
+            .settings
+            .chat_appearances
+            .insert(chat.clone(), per_chat_dots);
+        let dots_look = app.wallpaper_for(Some(&chat));
+        assert_eq!(dots_look.pattern, Some(crate::wallpaper::Pattern::Dots));
+        assert!(!dots_look.doodles, "dots pattern suppresses doodles");
         assert!(
-            !app.wallpaper_for(Some(&chat)).doodles,
-            "open conversation keeps its own Solid override"
+            app.wallpaper_for(None).doodles,
+            "global preview keeps Theme + doodles"
         );
     }
 }

@@ -592,6 +592,14 @@ pub enum Command {
     SetCallSpeakerMuted(bool),
     /// Turns the current call's camera on or off.
     SetCallCamera(bool),
+    /// Accepts the peer's incoming video upgrade request.
+    AcceptVideoUpgrade,
+    /// Dismisses/declines the peer's incoming video upgrade request locally.
+    DeclineVideoUpgrade,
+    /// Cancels an outgoing pending video upgrade request.
+    CancelVideoUpgrade,
+    /// Downgrades a 1:1 video call back to voice.
+    DowngradeToVoice,
     /// Starts or stops desktop screen sharing on the current supported group video call.
     SetCallScreenShare(bool),
     /// Rebinds the current call's microphone; `None` is the system default.

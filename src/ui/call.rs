@@ -209,17 +209,76 @@ fn live(
                 status_color(call, palette),
             );
             if call.video_requested {
-                // The camera button below answers it.
-                ui.add_space(4.0);
+                ui.add_space(6.0);
                 theme::text(
                     ui,
-                    gettext(
-                        locale,
-                        "Wants to switch to video: turn on your camera to answer",
-                    ),
-                    theme::medium(12.5),
+                    gettext(locale, "{name} wants to switch to a video call")
+                        .replace("{name}", peer),
+                    theme::medium(13.0),
                     palette.accent,
                 );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if theme::pill_button(ui, palette, &gettext(locale, "Accept"), true).clicked() {
+                        app.actions.push(Action::AcceptVideoUpgrade);
+                    }
+                    if theme::soft_button(ui, palette, None, &gettext(locale, "Decline"), false)
+                        .clicked()
+                    {
+                        app.actions.push(Action::DeclineVideoUpgrade);
+                    }
+                });
+            } else if let Some(upgrade) = call.video_upgrade {
+                ui.add_space(6.0);
+                match upgrade {
+                    crate::model::VideoUpgradeState::Waiting => {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            theme::text(
+                                ui,
+                                gettext(locale, "Waiting for peer to accept video…"),
+                                theme::medium(12.5),
+                                palette.accent,
+                            );
+                            if theme::soft_button(
+                                ui,
+                                palette,
+                                None,
+                                &gettext(locale, "Cancel"),
+                                false,
+                            )
+                            .clicked()
+                            {
+                                app.actions.push(Action::CancelVideoUpgrade);
+                            }
+                        });
+                    }
+                    crate::model::VideoUpgradeState::Rejected => {
+                        theme::text(
+                            ui,
+                            gettext(locale, "Peer declined switching to video"),
+                            theme::medium(12.5),
+                            palette.warning,
+                        );
+                    }
+                    crate::model::VideoUpgradeState::TimedOut => {
+                        theme::text(
+                            ui,
+                            gettext(locale, "Video switch request timed out"),
+                            theme::medium(12.5),
+                            palette.warning,
+                        );
+                    }
+                    crate::model::VideoUpgradeState::CameraFailed => {
+                        theme::text(
+                            ui,
+                            gettext(locale, "Could not open camera; staying on voice call"),
+                            theme::medium(12.5),
+                            palette.warning,
+                        );
+                    }
+                }
             }
             if call.video && call.phase == CallPhase::Active && !call.remote_video {
                 ui.add_space(4.0);
@@ -461,12 +520,14 @@ fn notes(ui: &mut egui::Ui, locale: Locale, call: &CallUpdate, palette: &Palette
         );
     } else if call.screen_sharing {
         ui.add_space(4.0);
-        theme::text(
-            ui,
-            gettext(locale, "Sharing your screen"),
-            theme::medium(12.5),
-            palette.accent,
-        );
+        let label = match call.screen_share_stats {
+            Some(stats) => gettext(locale, "Sharing your screen · {w}×{h} · {fps} fps")
+                .replace("{w}", &stats.width.to_string())
+                .replace("{h}", &stats.height.to_string())
+                .replace("{fps}", &stats.fps.to_string()),
+            None => gettext(locale, "Sharing your screen").into_owned(),
+        };
+        theme::text(ui, label, theme::medium(12.5), palette.accent);
     } else if call.remote_screen_sharing {
         ui.add_space(4.0);
         theme::text(
@@ -562,34 +623,69 @@ fn controls(ui: &mut egui::Ui, app: &mut App, call: &CallUpdate, palette: &Palet
 
         // The camera: starts video on a voice call, and stops or starts
         // sending our picture on a video call.
+        let camera_tip = if !call.video {
+            if call.video_upgrade == Some(crate::model::VideoUpgradeState::Waiting) {
+                gettext(locale, "Cancel video request")
+            } else {
+                gettext(locale, "Start video")
+            }
+        } else if call.camera_on {
+            gettext(locale, "Turn the camera off")
+        } else {
+            gettext(locale, "Turn the camera on")
+        };
         let (icon, tip, fill, tint) = if !call.video {
-            (
-                Icon::Video,
-                gettext(locale, "Start video"),
-                palette.surface_active,
-                palette.text,
-            )
+            if call.video_upgrade == Some(crate::model::VideoUpgradeState::Waiting) {
+                (
+                    Icon::Video,
+                    camera_tip,
+                    palette.surface_active,
+                    palette.accent,
+                )
+            } else {
+                (
+                    Icon::Video,
+                    camera_tip,
+                    palette.surface_active,
+                    palette.text,
+                )
+            }
         } else if call.camera_on {
             (
                 Icon::Video,
-                gettext(locale, "Turn the camera off"),
+                camera_tip,
                 palette.surface_active,
                 palette.text,
             )
         } else {
-            (
-                Icon::VideoOff,
-                gettext(locale, "Turn the camera on"),
-                palette.text,
-                palette.window,
-            )
+            (Icon::VideoOff, camera_tip, palette.text, palette.window)
         };
         if camera {
             let toggle = control(ui, icon, fill, tint, &tip, call.phase.is_connected());
             if toggle.clicked() {
-                app.actions.push(Action::SetCallCamera(!call.camera_on));
+                if !call.video
+                    && call.video_upgrade == Some(crate::model::VideoUpgradeState::Waiting)
+                {
+                    app.actions.push(Action::CancelVideoUpgrade);
+                } else {
+                    app.actions.push(Action::SetCallCamera(!call.camera_on));
+                }
             }
             device_menu(ui, app, &toggle, DeviceKind::Camera, call, palette);
+        }
+        if call.group.is_none() && call.video && call.phase == CallPhase::Active {
+            ui.add_space(4.0);
+            if theme::soft_button(
+                ui,
+                palette,
+                Some(Icon::Phone),
+                &gettext(locale, "Switch to voice"),
+                false,
+            )
+            .clicked()
+            {
+                app.actions.push(Action::DowngradeToVoice);
+            }
         }
 
         if screen_share {
@@ -1517,10 +1613,12 @@ mod tests {
             camera_on: video,
             screen_sharing: false,
             screen_share_pending: false,
+            screen_share_stats: None,
             speaker_muted: false,
             remote_video: false,
             remote_screen_sharing: false,
             video_requested: false,
+            video_upgrade: None,
             outcome: None,
             peer_audio: None,
             lost_devices: Vec::new(),
@@ -1547,5 +1645,131 @@ mod tests {
             controls(ui, &mut app, &group_audio, &palette);
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn call_ui_renders_video_upgrade_accept_decline_waiting_downgrade_and_screen_stats() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = crate::app::App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        );
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        fastframe_icons::install::<crate::theme::Icon>(&ctx);
+        let palette = app.palette;
+
+        let base = || crate::calls::CallUpdate {
+            generation: 1,
+            chat: "chat".to_owned(),
+            direction: crate::model::CallDirection::Outgoing,
+            video: false,
+            phase: CallPhase::Active,
+            started: Some(Instant::now()),
+            muted: false,
+            camera_on: false,
+            screen_sharing: false,
+            screen_share_pending: false,
+            screen_share_stats: None,
+            speaker_muted: false,
+            remote_video: false,
+            remote_screen_sharing: false,
+            video_requested: false,
+            video_upgrade: None,
+            outcome: None,
+            peer_audio: None,
+            lost_devices: Vec::new(),
+            microphone: None,
+            speaker: None,
+            camera: None,
+            group: None,
+        };
+
+        let mut incoming_req = base();
+        incoming_req.video_requested = true;
+        app.call = Some(incoming_req.clone());
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(area),
+                ..Default::default()
+            },
+            |ui| {
+                live(ui, &mut app, &incoming_req, "Peer", None, &palette, area);
+                controls(ui, &mut app, &incoming_req, &palette);
+            },
+        );
+        out.textures_delta.clear();
+        let labels: Vec<String> = out
+            .platform_output
+            .accesskit_update
+            .map(|t| {
+                t.nodes
+                    .into_iter()
+                    .filter_map(|(_, n)| n.label().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(labels.iter().any(|l| l == "Accept"), "{labels:?}");
+        assert!(labels.iter().any(|l| l == "Decline"), "{labels:?}");
+
+        let mut waiting = base();
+        waiting.video_upgrade = Some(crate::model::VideoUpgradeState::Waiting);
+        app.call = Some(waiting.clone());
+        let mut out_w = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(area),
+                ..Default::default()
+            },
+            |ui| {
+                live(ui, &mut app, &waiting, "Peer", None, &palette, area);
+                controls(ui, &mut app, &waiting, &palette);
+            },
+        );
+        out_w.textures_delta.clear();
+        let waiting_labels: Vec<String> = out_w
+            .platform_output
+            .accesskit_update
+            .map(|t| {
+                t.nodes
+                    .into_iter()
+                    .filter_map(|(_, n)| n.label().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            waiting_labels.iter().any(|l| l == "Cancel"),
+            "{waiting_labels:?}"
+        );
+
+        let mut active_video = base();
+        active_video.video = true;
+        active_video.camera_on = true;
+        active_video.screen_sharing = true;
+        active_video.screen_share_stats = Some(crate::screen::ScreenShareStats {
+            width: 1280,
+            height: 720,
+            fps: 24,
+        });
+        app.call = Some(active_video.clone());
+        let mut out_v = ctx.run_ui(egui::RawInput::default(), |ui| {
+            notes(ui, app.locale, &active_video, &palette);
+            controls(ui, &mut app, &active_video, &palette);
+        });
+        out_v.textures_delta.clear();
+        let video_labels: Vec<String> = out_v
+            .platform_output
+            .accesskit_update
+            .map(|t| {
+                t.nodes
+                    .into_iter()
+                    .filter_map(|(_, n)| n.label().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            video_labels.iter().any(|l| l == "Switch to voice"),
+            "{video_labels:?}"
+        );
     }
 }
