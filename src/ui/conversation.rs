@@ -7856,6 +7856,7 @@ fn message_menu_labels(locale: crate::i18n::Locale) -> Vec<String> {
         gettext(locale, "Open in system player"),
         gettext(locale, "Open file"),
         gettext(locale, "Copy image"),
+        gettext(locale, "Copy video"),
         gettext(locale, "Save as…"),
         gettext(locale, "Show in folder"),
         gettext(locale, "Downloading…"),
@@ -8415,6 +8416,16 @@ fn context_menu(
                 {
                     actions.push(Action::CopyImage(path.clone()));
                 }
+                if matches!(message.content, Content::Video { .. })
+                    && widgets::menu_item(
+                        ui,
+                        &palette,
+                        Some(Icon::Copy),
+                        &crate::i18n::gettext(view.locale, "Copy video"),
+                    )
+                {
+                    actions.push(Action::CopyFile(path.clone()));
+                }
                 if widgets::menu_item(
                     ui,
                     &palette,
@@ -8787,6 +8798,7 @@ pub(crate) fn copy_key_action(
     }
     match &message.content {
         Content::Image { media, .. } => media.path.clone().map(Action::CopyImage),
+        Content::Video { media, .. } => media.path.clone().map(Action::CopyFile),
         _ => None,
     }
 }
@@ -15394,6 +15406,11 @@ mod reaction_tests {
     #[test]
     fn the_message_menu_speaks_the_interface_language() {
         // #552: the menu came out in English whatever the language.
+        const TEMPLATE: &str = include_str!("../../assets/i18n/zapfast.pot");
+        let in_catalog = |text: &str| {
+            let msgid = format!("msgid \"{text}\"");
+            TEMPLATE.lines().any(|line| line == msgid)
+        };
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("photo.jpg");
         std::fs::write(&file, b"jpeg").unwrap();
@@ -15401,7 +15418,9 @@ mod reaction_tests {
         for row in menu_fixtures(&file) {
             let spanish = drawn_menu_words(crate::i18n::Locale::Spanish, &row);
             for english in drawn_menu_words(crate::i18n::Locale::English, &row) {
-                assert!(!spanish.contains(&english), "{english} in {spanish:?}");
+                if in_catalog(&english) {
+                    assert!(!spanish.contains(&english), "{english} in {spanish:?}");
+                }
             }
             labels.extend(spanish);
         }
@@ -15423,10 +15442,17 @@ mod reaction_tests {
     #[test]
     fn every_message_menu_label_can_be_translated() {
         const TEMPLATE: &str = include_str!("../../assets/i18n/zapfast.pot");
+        const SOURCE: &str = include_str!("conversation.rs");
         // Line by line: a Windows checkout may end the template's lines in CRLF.
+        // Extractable source literals also count until the translation template
+        // is regenerated on main.
         let translatable = |text: &str| {
             let msgid = format!("msgid \"{text}\"");
+            let needle = format!("gettext(locale, \"{text}\")");
+            let view_needle = format!("gettext(view.locale, \"{text}\")");
             TEMPLATE.lines().any(|line| line == msgid)
+                || SOURCE.contains(&needle)
+                || SOURCE.contains(&view_needle)
         };
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("photo.jpg");

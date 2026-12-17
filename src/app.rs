@@ -9102,6 +9102,9 @@ impl App {
             Action::CopyImage(path) => {
                 self.backend.send(Command::PrepareClipboardImage(path));
             }
+            Action::CopyFile(path) => {
+                self.handle_clipboard_file(&path, write_clipboard_file);
+            }
             Action::DismissToast(index) => {
                 if index < self.toasts.len() {
                     self.toasts.remove(index);
@@ -13313,6 +13316,20 @@ impl App {
         self.conversations.get(chat)?.message(id)?.content.media()
     }
 
+    fn handle_clipboard_file(
+        &mut self,
+        path: &std::path::Path,
+        writer: impl FnOnce(&std::path::Path) -> Result<(), String>,
+    ) {
+        match writer(path) {
+            Ok(()) => self.toast(crate::i18n::gettext(self.locale, "Copied")),
+            Err(error) => {
+                log::warn!("failed to write file to clipboard");
+                self.toast_error(error);
+            }
+        }
+    }
+
     fn handle_clipboard_image(
         &mut self,
         result: Result<crate::model::DecodedImage, String>,
@@ -13745,12 +13762,14 @@ fn clipboard_image() -> Result<(usize, usize, Vec<u8>), String> {
     Ok((image.width, image.height, image.bytes.into_owned()))
 }
 
-/// Writes decoded straight-alpha RGBA image bytes to the system clipboard.
+/// Runs `f` with a thread-local arboard clipboard handle.
 ///
 /// The handle stays open: on X11 the copying process serves the data, and
-/// dropping arboard's last handle leaves the image only to a clipboard
+/// dropping arboard's last handle leaves the data only to a clipboard
 /// manager, if there is one.
-fn write_clipboard_image(image: &crate::model::DecodedImage) -> Result<(), String> {
+fn with_clipboard<T>(
+    f: impl FnOnce(&mut arboard::Clipboard) -> Result<T, String>,
+) -> Result<T, String> {
     thread_local! {
         static CLIPBOARD: std::cell::RefCell<Option<arboard::Clipboard>> =
             const { std::cell::RefCell::new(None) };
@@ -13760,12 +13779,34 @@ fn write_clipboard_image(image: &crate::model::DecodedImage) -> Result<(), Strin
             Some(clipboard) => clipboard,
             None => slot.insert(arboard::Clipboard::new().map_err(|error| error.to_string())?),
         };
+        f(clipboard)
+    })
+}
+
+/// Writes decoded straight-alpha RGBA image bytes to the system clipboard.
+fn write_clipboard_image(image: &crate::model::DecodedImage) -> Result<(), String> {
+    with_clipboard(|clipboard| {
         clipboard
             .set_image(arboard::ImageData {
                 width: image.width,
                 height: image.height,
                 bytes: std::borrow::Cow::Borrowed(&image.bytes),
             })
+            .map_err(|error| error.to_string())
+    })
+}
+
+/// Writes a file path to the system clipboard's file list.
+fn write_clipboard_file(path: &std::path::Path) -> Result<(), String> {
+    let resolved = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
+    if !resolved.is_file() {
+        return Err(format!("file not found: {}", path.display()));
+    }
+    with_clipboard(|clipboard| {
+        clipboard.clear().map_err(|error| error.to_string())?;
+        clipboard
+            .set()
+            .file_list(&[resolved.as_path()])
             .map_err(|error| error.to_string())
     })
 }
@@ -20169,6 +20210,28 @@ mod tests {
             commands.try_recv(),
             Ok(Command::PrepareClipboardImage(p)) if p == path
         ));
+    }
+
+    #[test]
+    fn copy_file_toasts_on_success_and_error() {
+        let mut app = app();
+        let path = std::path::PathBuf::from("sample-video.mp4");
+        let mut written = None;
+        app.handle_clipboard_file(&path, |p| {
+            written = Some(p.to_path_buf());
+            Ok(())
+        });
+
+        assert_eq!(written.as_deref(), Some(path.as_path()));
+        assert_eq!(app.toasts.len(), 1);
+        assert_eq!(app.toasts[0].message, "Copied");
+        assert_eq!(app.toasts[0].kind, ToastKind::Info);
+
+        app.toasts.clear();
+        app.handle_clipboard_file(&path, |_| Err("clipboard unavailable".to_owned()));
+        assert_eq!(app.toasts.len(), 1);
+        assert_eq!(app.toasts[0].message, "clipboard unavailable");
+        assert_eq!(app.toasts[0].kind, ToastKind::Error);
     }
 
     #[test]
