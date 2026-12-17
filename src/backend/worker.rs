@@ -67,6 +67,7 @@ mod star_recovery;
 mod statuses;
 mod sticker_pace;
 mod stickers;
+mod wasa_recovery;
 #[cfg(test)]
 mod write_batching;
 
@@ -1339,6 +1340,18 @@ pub async fn run(
             && archive
                 .set_meta(star_recovery::STARS_RECOVERED, "complete")
                 .is_ok());
+    // Accounts linked before WASA root persistence advanced regular_high past
+    // `wasa_root_secret`; replay once so incoming Muse replies can decrypt.
+    let wasa_roots_recovered = archive
+        .meta(wasa_recovery::WASA_ROOTS_RECOVERED)
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some("complete")
+        || (archive.chats().is_ok_and(|chats| chats.is_empty())
+            && archive
+                .set_meta(wasa_recovery::WASA_ROOTS_RECOVERED, "complete")
+                .is_ok());
     let mut worker = Worker {
         cache_drops_after_commit: Default::default(),
         locale,
@@ -1441,6 +1454,11 @@ pub async fn run(
         bot_names_asked: HashSet::new(),
         stars_recovered,
         stars_recovering: false,
+        wasa_roots_recovered,
+        wasa_roots_recovering: false,
+        wasa_bot_failure_resynced: false,
+        wasa_bot_failure_pending: false,
+        bot_edit_placeholders: HashMap::new(),
         downloads: HashSet::new(),
         status_downloads: HashSet::new(),
         read_sync: ReadSync::default(),
@@ -2107,6 +2125,19 @@ struct Worker {
     stars_recovered: bool,
     /// That replay is running.
     stars_recovering: bool,
+    /// True once `regular_high` has been replayed for WASA root secrets.
+    wasa_roots_recovered: bool,
+    /// True while that WASA root snapshot replay is running.
+    wasa_roots_recovering: bool,
+    /// True once an undecryptable bot reply triggered a fallback snapshot
+    /// replay on this connection.
+    wasa_bot_failure_resynced: bool,
+    /// True when an undecryptable bot reply arrived while connecting or while
+    /// another WASA replay was already in flight.
+    wasa_bot_failure_pending: bool,
+    /// Failure-notice placeholder row id for a readable bot reply that later
+    /// received undecryptable edit chunks, keyed by `(chat, target_id)`.
+    bot_edit_placeholders: HashMap<(ChatId, String), String>,
     /// Active attachment downloads by chat, message id, and carousel card.
     downloads: HashSet<(ChatId, String, Option<usize>)>,
     /// Status pictures downloading now, by status id.
@@ -4877,6 +4908,8 @@ impl Worker {
                 self.recover_first_names();
                 self.ask_bot_names();
                 self.recover_stars();
+                self.wasa_bot_failure_resynced = false;
+                self.recover_wasa_roots();
                 self.recover_link_previews();
                 let _ = self.archive.retry_poll_votes();
                 self.pump_poll_votes();
@@ -5457,6 +5490,11 @@ impl Worker {
         self.stop_chat_export().await;
         self.contact_generation = self.contact_generation.wrapping_add(1);
         self.privacy_generation = self.privacy_generation.wrapping_add(1);
+        self.wasa_roots_recovered = true;
+        self.wasa_roots_recovering = false;
+        self.wasa_bot_failure_resynced = false;
+        self.wasa_bot_failure_pending = false;
+        self.bot_edit_placeholders.clear();
         self.message_removals_in_flight.clear();
         self.send_turns.clear();
         // End any call the old account was on before its data is cleared. A runtime left standing
@@ -5472,6 +5510,9 @@ impl Worker {
         if let Err(error) = self.archive.clear() {
             log::warn!("could not clear the archive: {error}");
         }
+        let _ = self
+            .archive
+            .set_meta(wasa_recovery::WASA_ROOTS_RECOVERED, "complete");
         self.lid_to_pn.clear();
         self.contacts.clear();
         self.group_info_requested.clear();
@@ -5637,17 +5678,21 @@ impl Worker {
                     } else {
                         chat.clone()
                     };
-                    match self.archive.message(&chat, id) {
+                    let target = self
+                        .archive
+                        .receipt_target(&chat, id)
+                        .unwrap_or_else(|_| id.to_string());
+                    match self.archive.message(&chat, &target) {
                         Ok(Some(message)) if !message.from_me => {
-                            let _ = self.archive.mark_read_to(&chat, id);
+                            let _ = self.archive.mark_read_to(&chat, &target);
                             if played {
-                                self.store_played(&chat, id);
+                                self.store_played(&chat, &target);
                             }
                         }
                         // Offline, messages are filed in batches after their
                         // receipts: the read applies once the message is.
                         Ok(None) if !receipt.source.chat.is_status_broadcast() => {
-                            self.early.wait_read(&chat, id, played);
+                            self.early.wait_read(&chat, &target, played);
                         }
                         _ => {}
                     }
@@ -6667,6 +6712,9 @@ impl Worker {
         mode: wa_events::DecryptFailMode,
     ) {
         self.learn_source(&info.source);
+        if unavailable == wa_events::UnavailableType::Bot {
+            self.recover_wasa_roots_on_bot_failure();
+        }
         // The sender marks internal traffic, such as reactions and protocol
         // messages, as not worth a placeholder.
         if info.source.chat.is_status_broadcast() || mode == wa_events::DecryptFailMode::Hide {
@@ -6677,13 +6725,66 @@ impl Worker {
             log::debug!("an unreadable broadcast-list message without its sender was not filed");
             return;
         };
-        if self
-            .archive
-            .message(&chat, &info.id)
-            .ok()
-            .flatten()
-            .is_some()
-        {
+        let edit_target = if info.source.chat.is_bot() && !from_me {
+            info.bot_info
+                .as_deref()
+                .and_then(|bot| bot.edit_target_id.as_deref())
+                .filter(|id| !id.is_empty())
+        } else {
+            None
+        };
+        let mut readable_edit_target = None;
+        let row_id = match edit_target {
+            Some(target) => match self.archive.message(&chat, target).ok().flatten() {
+                // Keep one failure notice when failed edits target an
+                // already-decrypted reply.
+                Some(existing) if !matches!(existing.content, Content::PhoneOnly { .. }) => {
+                    readable_edit_target = Some(target);
+                    self.bot_edit_placeholders
+                        .get(&(chat.clone(), target.to_owned()))
+                        .filter(|notice_id| {
+                            self.archive
+                                .message(&chat, notice_id.as_str())
+                                .ok()
+                                .flatten()
+                                .is_some_and(|row| matches!(row.content, Content::PhoneOnly { .. }))
+                        })
+                        .cloned()
+                        .unwrap_or_else(|| info.id.to_string())
+                }
+                _ => target.to_owned(),
+            },
+            None => info.id.to_string(),
+        };
+        if row_id.as_str() != info.id.as_str() {
+            self.record_edit_id(&chat, &info.id, &row_id);
+            if let Some(played) = self.early.take_read(&chat, &info.id) {
+                if self
+                    .archive
+                    .message(&chat, &row_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|message| !message.from_me)
+                {
+                    let _ = self.archive.mark_read_to(&chat, &row_id);
+                    if played {
+                        self.store_played(&chat, &row_id);
+                    }
+                    self.emit_chat(&chat);
+                } else {
+                    self.early.wait_read(&chat, &row_id, played);
+                }
+            }
+        } else if let Err(error) = self.archive.remove_edit_id(&chat, &info.id) {
+            log::warn!("could not clear stale edit id alias: {error}");
+        }
+        if let Some(existing) = self.archive.message(&chat, &row_id).ok().flatten() {
+            if let Some(target) = readable_edit_target
+                && matches!(existing.content, Content::PhoneOnly { .. })
+            {
+                self.bot_edit_placeholders
+                    .insert((chat, target.to_owned()), row_id);
+            }
             return;
         }
         let push_name = (!info.push_name.is_empty()).then(|| info.push_name.clone());
@@ -6697,11 +6798,11 @@ impl Worker {
             self.canonical(&info.source.sender)
         };
         let live_location = info.media_type == Some(EncMediaType::LiveLocation);
-        if live_location && self.absorb_masked_live_location(&chat, &sender, &info.id, info) {
+        if live_location && self.absorb_masked_live_location(&chat, &sender, &row_id, info) {
             return;
         }
         let row = Message {
-            id: info.id.to_string(),
+            id: row_id,
             chat,
             sender,
             sender_name: if from_me {
@@ -6755,6 +6856,17 @@ impl Worker {
         let id = row.id.clone();
         let chat = row.chat.clone();
         self.archive_list_message(list, row, None, push_name.as_deref(), false);
+        if let Some(target) = readable_edit_target
+            && self
+                .archive
+                .message(&chat, &id)
+                .ok()
+                .flatten()
+                .is_some_and(|stored| matches!(stored.content, Content::PhoneOnly { .. }))
+        {
+            self.bot_edit_placeholders
+                .insert((chat.clone(), target.to_owned()), id.clone());
+        }
         if from_me {
             self.settle_early_receipts(&chat, &id);
         }
@@ -8636,6 +8748,10 @@ impl Worker {
                 failed,
             } => self.bot_names(generation, names, failed),
             Command::StarsRecovered { complete } => self.stars_recovered(complete),
+            Command::WasaRootsRecovered {
+                generation,
+                complete,
+            } => self.wasa_roots_recovered(generation, complete),
             Command::ImportStickerUrl { url } => {
                 let commands = self.commands.clone();
                 let packs = self.packs_dir();
@@ -22890,6 +23006,11 @@ mod receipt_tests {
             bot_names_asked: HashSet::new(),
             stars_recovered: true,
             stars_recovering: false,
+            wasa_roots_recovered: true,
+            wasa_roots_recovering: false,
+            wasa_bot_failure_resynced: false,
+            wasa_bot_failure_pending: false,
+            bot_edit_placeholders: HashMap::new(),
             downloads: HashSet::new(),
             status_downloads: HashSet::new(),
             read_sync: ReadSync::default(),
