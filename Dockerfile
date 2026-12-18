@@ -4,7 +4,7 @@
 # Debian 12 is what Linux releases build on (release.yml), and the packages
 # are the ones CI installs (ci.yml). Keep the Rust version in step with
 # rust-toolchain.toml.
-FROM rust:1.98.0-slim-bookworm
+FROM rust:1.100.0-slim-bookworm
 
 # cmake builds libopus; clang and libclang run bindgen for ALSA and PipeWire;
 # openh264 compiles its C++ with the host compiler; perl is for OpenSSL's
