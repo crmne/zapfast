@@ -433,12 +433,22 @@ fn wide_show(app: &mut App, ui: &mut egui::Ui) {
             );
         },
     );
+    let mut reset_scroll = false;
     if let Some(index) = picked
         && (active != index || searching)
     {
+        let proxy_draft_id = egui::Id::unique("settings-proxy-draft");
+        if let Some(draft) = ui.ctx().data_mut(|data| {
+            let draft = data.get_temp::<String>(proxy_draft_id);
+            data.remove::<String>(proxy_draft_id);
+            draft
+        }) {
+            app.actions.push(Action::SetProxy(draft));
+        }
         ui.ctx()
             .data_mut(|data| data.insert_temp(category_id(), index));
         active = index;
+        reset_scroll = true;
         if searching {
             app.actions.push(Action::SearchSettings(String::new()));
         }
@@ -450,57 +460,57 @@ fn wide_show(app: &mut App, ui: &mut egui::Ui) {
             .layout(Layout::top_down(Align::Min)),
         |ui| {
             ui.set_width(content.width());
-            egui::ScrollArea::vertical()
+            let mut scroll = egui::ScrollArea::vertical()
                 .id_salt("settings")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    let full = ui.available_width();
-                    let outer = (full - 2.0 * CONTENT_SIDE_MARGIN).clamp(0.0, CONTENT_MAX_WIDTH);
-                    let width = (outer - 2.0 * CONTENT_PAD).max(0.0);
-                    let column = Rect::from_min_size(
-                        pos2(
-                            ui.cursor().min.x + (full - width) / 2.0,
-                            ui.cursor().min.y + TOP_MARGIN,
-                        ),
-                        vec2(width, ui.available_height()),
-                    );
-                    ui.ctx()
-                        .data_mut(|data| data.insert_temp(column_id(), column.x_range()));
-                    ui.scope_builder(
-                        egui::UiBuilder::new()
-                            .max_rect(column)
-                            .layout(Layout::top_down(Align::Min)),
-                        |ui| {
-                            ui.set_width(width);
-                            let filter = Filter::new(&app.settings_search);
-                            if filter.is_empty() {
-                                let sections = sections(app);
-                                let index = active.min(sections.len().saturating_sub(1));
-                                if let Some(section) = sections.into_iter().nth(index) {
-                                    section.show(ui, app, &filter);
-                                }
-                            } else {
-                                let mut found = false;
-                                for section in sections(app) {
-                                    found |= section.show(ui, app, &filter);
-                                }
-                                if !found {
-                                    ui.add_space(24.0);
-                                    theme::paragraph(
-                                        ui,
-                                        crate::i18n::gettext(
-                                            locale,
-                                            "No settings match “{query}”.",
-                                        )
-                                        .replace("{query}", app.settings_search.trim()),
-                                        theme::regular(14.0),
-                                        palette.secondary,
-                                    );
-                                }
+                .auto_shrink([false, false]);
+            if reset_scroll {
+                scroll = scroll.vertical_scroll_offset(0.0);
+            }
+            scroll.show(ui, |ui| {
+                let full = ui.available_width();
+                let outer = (full - 2.0 * CONTENT_SIDE_MARGIN).clamp(0.0, CONTENT_MAX_WIDTH);
+                let width = (outer - 2.0 * CONTENT_PAD).max(0.0);
+                let column = Rect::from_min_size(
+                    pos2(
+                        ui.cursor().min.x + (full - width) / 2.0,
+                        ui.cursor().min.y + TOP_MARGIN,
+                    ),
+                    vec2(width, ui.available_height()),
+                );
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(column_id(), column.x_range()));
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(column)
+                        .layout(Layout::top_down(Align::Min)),
+                    |ui| {
+                        ui.set_width(width);
+                        let filter = Filter::new(&app.settings_search);
+                        if filter.is_empty() {
+                            let sections = sections(app);
+                            let index = active.min(sections.len().saturating_sub(1));
+                            if let Some(section) = sections.into_iter().nth(index) {
+                                section.show(ui, app, &filter);
                             }
-                        },
-                    );
-                });
+                        } else {
+                            let mut found = false;
+                            for section in sections(app) {
+                                found |= section.show(ui, app, &filter);
+                            }
+                            if !found {
+                                ui.add_space(24.0);
+                                theme::paragraph(
+                                    ui,
+                                    crate::i18n::gettext(locale, "No settings match “{query}”.")
+                                        .replace("{query}", app.settings_search.trim()),
+                                    theme::regular(14.0),
+                                    palette.secondary,
+                                );
+                            }
+                        }
+                    },
+                );
+            });
             ui.add_space(TOP_MARGIN);
         },
     );
@@ -517,7 +527,7 @@ fn category_row(
 ) -> bool {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, SIDEBAR_ROW_HEIGHT), Sense::hover());
-    let id = ui.make_persistent_id(("settings-category-row", index));
+    let id = egui::Id::unique(("settings-category-row", index));
     let response = ui.interact(rect, id, Sense::click());
     let radius = CornerRadius::same(theme::RADIUS + 2);
     let hovered = response.hovered();
@@ -922,12 +932,13 @@ fn sections(app: &App) -> Vec<Section> {
                 let palette = app.palette;
                 let locale = app.locale;
                 let selected = app.account().settings.limit_notifications;
+                let accessible = crate::i18n::gettext(locale, "Limit notifications");
                 combo_picker(
                     ui,
                     &palette,
                     "limit_notifications",
                     selected.label(locale).as_ref(),
-                    None,
+                    accessible.as_ref(),
                     None,
                     |ui| {
                         for limit in crate::settings::NotificationLimit::ALL {
@@ -1377,12 +1388,13 @@ fn app_lock_rows(app: &App, privacy: &mut Section) {
             )),
             move |ui, app| {
                 let selected = app.settings.app_lock_after;
+                let accessible = crate::i18n::gettext(app.locale, "Lock after");
                 combo_picker(
                     ui,
                     &palette,
                     "app_lock_after",
                     selected.label(app.locale).as_ref(),
-                    None,
+                    accessible.as_ref(),
                     None,
                     |ui| {
                         for after in crate::settings::AutoLock::ALL {
@@ -1577,7 +1589,7 @@ fn theme_picker(ui: &mut egui::Ui, app: &mut App) {
         &palette,
         "appearance_theme",
         &selected,
-        Some(label.as_ref()),
+        label.as_ref(),
         Some(320.0),
         |ui| {
             for &choice in ThemeChoice::ALL {
@@ -1621,12 +1633,13 @@ fn font_picker(ui: &mut egui::Ui, app: &mut App) {
         FontChoice::System => crate::i18n::gettext(app.locale, "System").into_owned(),
         FontChoice::Inter => choice.label().to_owned(),
     };
+    let accessible = crate::i18n::gettext(app.locale, "Font");
     combo_picker(
         ui,
         &palette,
         "interface_font",
         &label(selected),
-        None,
+        accessible.as_ref(),
         None,
         |ui| {
             for choice in FontChoice::ALL {
@@ -1645,12 +1658,13 @@ fn language_picker(ui: &mut egui::Ui, app: &mut App) {
         Some(locale) => locale.label().to_owned(),
         None => crate::i18n::gettext(app.locale, "Auto").into_owned(),
     };
+    let accessible = crate::i18n::gettext(app.locale, "Language");
     combo_picker(
         ui,
         &palette,
         "interface_language",
         &label,
-        None,
+        accessible.as_ref(),
         None,
         |ui| {
             if theme_option(
@@ -2507,12 +2521,13 @@ fn sound_control(ui: &mut egui::Ui, app: &mut App, mention: bool) {
     {
         app.actions.push(Action::PreviewSound(current.clone()));
     }
+    let (sound_label, _) = sound_text(app.locale, mention);
     combo_picker(
         ui,
         &palette,
         ("notification-sound", mention),
         &selected,
-        None,
+        sound_label.shown.as_ref(),
         None,
         |ui| {
             for (sound, name) in choices {
@@ -2545,7 +2560,7 @@ fn privacy_control(ui: &mut egui::Ui, app: &mut App, kind: PrivacyKind) {
     let label = kind.label(locale);
     ui.add_enabled_ui(!pending, |ui| {
         let salt = format!("privacy_{}", kind.wire_name());
-        combo_picker(ui, &palette, salt, &selected, Some(&label), None, |ui| {
+        combo_picker(ui, &palette, salt, &selected, &label, None, |ui| {
             for choice in kind.choices() {
                 if theme_option(
                     ui,
@@ -2630,24 +2645,41 @@ fn device_picker(ui: &mut egui::Ui, app: &mut App, kind: DeviceKind) {
     let palette = app.palette;
     let listed = listed_devices(app, kind);
     let current = app.settings.devices.get(kind).map(str::to_owned);
-    let salt = match kind {
-        DeviceKind::Microphone => "settings-microphone",
-        DeviceKind::Speaker => "settings-speaker",
-        DeviceKind::Camera => "settings-camera",
+    let (salt, accessible) = match kind {
+        DeviceKind::Microphone => (
+            "settings-microphone",
+            crate::i18n::gettext(app.locale, "Microphone"),
+        ),
+        DeviceKind::Speaker => (
+            "settings-speaker",
+            crate::i18n::gettext(app.locale, "Speaker"),
+        ),
+        DeviceKind::Camera => (
+            "settings-camera",
+            crate::i18n::gettext(app.locale, "Camera"),
+        ),
     };
     let selected = device_label(app.locale, &app.settings.devices, kind, &listed);
-    combo_picker(ui, &palette, salt, &selected, None, None, |ui| {
-        let default = default_device_label(app.locale, kind);
-        if theme_option(ui, &palette, &default, current.is_none()) {
-            app.actions.push(Action::SetPreferredDevice(kind, None));
-        }
-        for (id, name) in &listed {
-            if theme_option(ui, &palette, name, current.as_deref() == Some(id.as_str())) {
-                app.actions
-                    .push(Action::SetPreferredDevice(kind, Some(id.clone())));
+    combo_picker(
+        ui,
+        &palette,
+        salt,
+        &selected,
+        accessible.as_ref(),
+        None,
+        |ui| {
+            let default = default_device_label(app.locale, kind);
+            if theme_option(ui, &palette, &default, current.is_none()) {
+                app.actions.push(Action::SetPreferredDevice(kind, None));
             }
-        }
-    });
+            for (id, name) in &listed {
+                if theme_option(ui, &palette, name, current.as_deref() == Some(id.as_str())) {
+                    app.actions
+                        .push(Action::SetPreferredDevice(kind, Some(id.clone())));
+                }
+            }
+        },
+    );
 }
 
 /// One row in a settings dropdown: text cut to one line and a trailing
@@ -2668,6 +2700,7 @@ fn theme_option(ui: &mut egui::Ui, palette: &theme::Palette, text: &str, selecte
     } else {
         palette.text
     };
+    let mut elided = false;
     if ui.is_rect_visible(rect) {
         if fill != Color32::TRANSPARENT {
             ui.painter().rect_filled(rect, radius, fill);
@@ -2680,6 +2713,7 @@ fn theme_option(ui: &mut egui::Ui, palette: &theme::Palette, text: &str, selecte
             (rect.width() - 10.0 - 24.0).max(0.0),
             1,
         );
+        elided = line.galley.elided;
         line.paint(
             ui,
             pos2(rect.left() + 10.0, rect.center().y - line.size().y / 2.0),
@@ -2698,9 +2732,11 @@ fn theme_option(ui: &mut egui::Ui, palette: &theme::Palette, text: &str, selecte
     });
     theme::reveal_focus(&response);
     theme::focus_outline(ui, response.id, rect, f32::from(theme::RADIUS_SMALL));
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
+    let mut response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if elided {
+        response = response.on_hover_text(text);
+    }
+    response.clicked()
 }
 
 /// A compact dropdown shared by every picker in Settings: one height, one
@@ -2711,7 +2747,7 @@ fn combo_picker<R>(
     palette: &Palette,
     id_salt: impl egui::AsIdSalt,
     selected: &str,
-    accessible_label: Option<&str>,
+    accessible_label: &str,
     menu_height: Option<f32>,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::Response {
@@ -2788,17 +2824,19 @@ fn combo_picker<R>(
         );
     }
     response.widget_info(|| {
-        let mut info = match accessible_label {
-            Some(label) => egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), label),
-            None => egui::WidgetInfo::new(egui::Role::ComboBox),
-        };
+        let mut info =
+            egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), accessible_label);
         info.enabled = ui.is_enabled();
         info.current_text_value = Some(selected.to_owned());
         info
     });
     theme::reveal_focus(&response);
     theme::focus_outline(ui, response.id, rect, f32::from(COMBO_RADIUS));
-    response
+    if line.galley.elided {
+        response.on_hover_text(selected)
+    } else {
+        response
+    }
 }
 
 /// A framed action shaped like a dropdown: 30 points tall with a trailing
@@ -3119,7 +3157,7 @@ mod tests {
                     &palette,
                     "test-combo",
                     "Selected",
-                    Some("Label"),
+                    "Label",
                     None,
                     |_| {},
                 );
@@ -3141,5 +3179,113 @@ mod tests {
         let mut account = Section::new(translated(Locale::English, "Account"));
         account.block(Vec::new(), |_, _| {});
         assert!(account.visible(&Filter::new("unlink")).1.is_empty());
+    }
+
+    #[test]
+    fn wide_layout_switches_categories_clears_search_and_commits_proxy_draft() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        crate::ui::look::install(&ctx, &Palette::dark());
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        );
+        app.page = Page::Settings;
+        app.settings_search = "proxy".into();
+        let proxy_draft_id = egui::Id::unique("settings-proxy-draft");
+        ctx.data_mut(|data| {
+            data.insert_temp(category_id(), 5usize);
+            data.insert_temp(proxy_draft_id, "socks5h://127.0.0.1:9050".to_owned());
+        });
+
+        let wide = Rect::from_min_size(pos2(0.0, 0.0), vec2(WIDE_MIN_WIDTH + 120.0, 640.0));
+        let run = |ctx: &egui::Context, app: &mut App, input: egui::RawInput| {
+            let mut rect = None;
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show(app, ui);
+                    let id = egui::Id::unique(("settings-category-row", 1usize));
+                    rect = ctx.read_response(id).map(|response| response.rect);
+                });
+            });
+            output.textures_delta.clear();
+            rect
+        };
+
+        // First frame lays out the sidebar so we know where the "Chats" category row sits.
+        let chat_row_rect = run(
+            &ctx,
+            &mut app,
+            egui::RawInput {
+                screen_rect: Some(wide),
+                ..Default::default()
+            },
+        );
+        let center = chat_row_rect
+            .expect("wide layout should draw category sidebar rows")
+            .center();
+
+        // Click "Chats" (index 1) while search is active and a Proxy draft is pending.
+        for pressed in [true, false] {
+            let _ = run(
+                &ctx,
+                &mut app,
+                egui::RawInput {
+                    screen_rect: Some(wide),
+                    events: vec![
+                        egui::Event::PointerMoved(center),
+                        egui::Event::PointerButton {
+                            pos: center,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+            );
+        }
+
+        assert_eq!(
+            ctx.data(|data| data.get_temp::<usize>(category_id())),
+            Some(1)
+        );
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::SearchSettings(text) if text.is_empty())),
+            "picking a category should clear an active search"
+        );
+        assert!(
+            app.actions.iter().any(|action| matches!(
+                action,
+                Action::SetProxy(value) if value == "socks5h://127.0.0.1:9050"
+            )),
+            "picking another category should commit any pending Proxy draft"
+        );
+        assert!(
+            ctx.data(|data| data.get_temp::<String>(proxy_draft_id))
+                .is_none()
+        );
+
+        // Narrow windows collapse out of the sidebar layout without panicking.
+        let narrow = Rect::from_min_size(pos2(0.0, 0.0), vec2(WIDE_MIN_WIDTH - 120.0, 640.0));
+        let mut narrow_output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(narrow),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show(&mut app, ui);
+                });
+            },
+        );
+        narrow_output.textures_delta.clear();
+        assert!(
+            ctx.data(|data| data.get_temp::<egui::Rangef>(column_id()))
+                .is_some()
+        );
     }
 }

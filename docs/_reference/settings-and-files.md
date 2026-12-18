@@ -117,9 +117,11 @@ attach the archive, keys, or full logs from older releases.
 
 ## Settings
 
-Changes on the Settings page are saved to `settings.json` immediately. The
-search field at the top (`Ctrl+F`, Command+F on macOS) finds a setting by its
-name or description, in the interface language or in English.
+Changes on the Settings page are saved to `settings.json` immediately. On wide
+windows, a category sidebar on the left lets you jump between sections while
+narrow windows stack every section in one column. The search field at the top
+(`Ctrl+F`, Command+F on macOS) searches across every category by setting name or
+description, in the interface language or in English.
 
 **Appearance**
 
