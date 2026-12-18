@@ -358,6 +358,29 @@ fn proxy_live_id() -> egui::Id {
     egui::Id::unique("settings-proxy-live")
 }
 
+/// Forgets any Proxy editor visibility remembered from Settings so a later
+/// visit does not treat a stale draft as a field the user just left.
+pub(super) fn clear_proxy_visibility(ctx: &egui::Context) {
+    ctx.data_mut(|data| {
+        data.remove::<bool>(proxy_live_id());
+        data.remove::<bool>(proxy_drawn_id());
+    });
+}
+
+/// Whether the wide layout shows the Proxy row in the current pre-navigation
+/// view, under the active category or the current search results.
+fn proxy_visible_in_wide(app: &App, active: usize, filter: &Filter) -> bool {
+    if filter.is_empty() {
+        return active == 5;
+    }
+    sections(app).into_iter().nth(5).is_some_and(|section| {
+        let (_, entries) = section.visible(filter);
+        entries
+            .iter()
+            .any(|(row, _)| row.title.source.as_ref() == "Proxy")
+    })
+}
+
 fn selected_category(ctx: &egui::Context) -> usize {
     ctx.data(|data| data.get_temp::<usize>(category_id()).unwrap_or(0))
         .min(CATEGORY_ICONS.len().saturating_sub(1))
@@ -467,9 +490,12 @@ fn wide_show(app: &mut App, ui: &mut egui::Ui) {
     if let Some(index) = picked
         && (active != index || searching)
     {
-        if ui
+        let filter = Filter::new(&app.settings_search);
+        let editor_shown = ui
             .ctx()
             .data(|data| data.get_temp::<bool>(proxy_live_id()).unwrap_or(false))
+            && proxy_visible_in_wide(app, active, &filter);
+        if editor_shown
             && let Some(draft) = ui.ctx().data_mut(|data| {
                 let draft = data.get_temp::<String>(proxy_draft_id());
                 data.remove::<String>(proxy_draft_id());
@@ -3622,6 +3648,97 @@ mod tests {
                 .iter()
                 .any(|action| matches!(action, Action::SetProxy(_))),
             "the discarded draft must not be submitted by navigation"
+        );
+    }
+
+    #[test]
+    fn a_proxy_draft_hidden_by_a_changed_search_is_not_submitted() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        crate::ui::look::install(&ctx, &Palette::dark());
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        );
+        app.page = Page::Settings;
+        app.locale = Locale::English;
+        app.settings_search = "proxy".into();
+        ctx.data_mut(|data| {
+            data.insert_temp(category_id(), 5usize);
+            data.insert_temp(proxy_draft_id(), "socks5h://127.0.0.1:9050".to_owned());
+        });
+        let wide = Rect::from_min_size(pos2(0.0, 0.0), vec2(WIDE_MIN_WIDTH + 120.0, 640.0));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(wide),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show(&mut app, ui);
+                });
+            },
+        );
+        output.textures_delta.clear();
+        assert!(
+            ctx.data(|data| data.get_temp::<bool>(proxy_live_id()).unwrap_or(false)),
+            "the Proxy row was visible under the previous search"
+        );
+
+        // The search action applies at the start of the next frame; no idle
+        // frame runs between that and the category activation.
+        app.settings_search = "zoom".into();
+        app.actions.clear();
+        let center = ctx
+            .read_response(egui::Id::unique(("settings-category-row", 1usize)))
+            .expect("the Chats category row")
+            .rect
+            .center();
+        for pressed in [true, false] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(wide),
+                    events: vec![
+                        egui::Event::PointerMoved(center),
+                        egui::Event::PointerButton {
+                            pos: center,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        show(&mut app, ui);
+                    });
+                },
+            );
+            output.textures_delta.clear();
+        }
+        assert!(
+            !app.actions
+                .iter()
+                .any(|action| matches!(action, Action::SetProxy(_))),
+            "a draft hidden by the new search must not be submitted"
+        );
+        assert!(
+            ctx.data(|data| data.get_temp::<String>(proxy_draft_id()))
+                .is_some(),
+            "the draft stays available for when its editor returns"
+        );
+    }
+
+    #[test]
+    fn leaving_settings_clears_the_proxy_editor_visibility_flag() {
+        let ctx = egui::Context::default();
+        ctx.data_mut(|data| data.insert_temp(proxy_live_id(), true));
+        clear_proxy_visibility(&ctx);
+        assert!(
+            !ctx.data(|data| data.get_temp::<bool>(proxy_live_id()).unwrap_or(false)),
+            "reopening Settings must not reuse an old editor-visible flag"
         );
     }
 }
