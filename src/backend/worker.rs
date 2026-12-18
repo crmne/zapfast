@@ -13374,13 +13374,17 @@ impl Worker {
         let dir = self.dirs.media_cache_dir();
         let me = self.me();
         let locale = self.locale;
+        let sound = self.sticker_sound(&path);
 
         tokio::spawn(async move {
             let outcome = async {
                 let bytes = tokio::fs::read(&path)
                     .await
                     .map_err(|error| error.to_string())?;
-                let prepared = prepare_sticker(&client, bytes).await?;
+                let mut prepared = prepare_sticker(&client, bytes).await?;
+                if let Some(audio) = sound {
+                    with_sticker_sound(&mut prepared, audio);
+                }
                 quoted_outbound(&client, &chat, &me, &dir, prepared, None, Vec::new(), quote).await
             }
             .await;
@@ -13405,6 +13409,24 @@ impl Worker {
                 }
             }
         });
+    }
+
+    /// The sound an archived audio sticker with the same picture carries, so
+    /// sending it again from the picker keeps its sound.
+    fn sticker_sound(&self, path: &Path) -> Option<wa::message::AudioMessage> {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(std::fs::read(path).ok()?).to_vec();
+        self.archive
+            .sticker_message_raws(STICKER_SOUND_SEARCH)
+            .ok()?
+            .into_iter()
+            .find_map(|raw| {
+                let message = wa::Message::decode_from_slice(&raw).ok()?;
+                let base = message.base_message();
+                let sticker = sticker_of(base)?;
+                (sticker.file_sha256.as_deref() == Some(digest.as_slice()))
+                    .then(|| sticker_audio_of(base).cloned())?
+            })
     }
 
     /// Dispatches a selected GIF with its explicit quote and returns both on refusal.
@@ -15506,6 +15528,28 @@ async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, St
         mime: "image/webp".to_owned(),
         file_name: None,
     })
+}
+
+/// How many archived stickers to look through for a picture's sound.
+const STICKER_SOUND_SEARCH: usize = 2000;
+
+/// Turns a prepared sticker into an audio sticker carrying `audio`, the way
+/// WhatsApp wraps them, so the receiver hears it.
+fn with_sticker_sound(prepared: &mut Prepared, audio: wa::message::AudioMessage) {
+    let Some(mut sticker) = prepared.message.sticker_message.take() else {
+        return;
+    };
+    sticker.audio = Some(wa::message::sticker_message::Audio::AudioMessage(Box::new(
+        audio,
+    )));
+    let mut nested = wa::Message::default();
+    nested.sticker_message = MessageField::some(sticker);
+    let mut wrapper = wa::message::FutureProofMessage::default();
+    wrapper.message = MessageField::some(nested);
+    prepared.message.audio_sticker_message = MessageField::some(wrapper);
+    if let Some(content) = classify(&prepared.message) {
+        prepared.content = content;
+    }
 }
 
 fn percent_encode(text: &str) -> String {
@@ -30786,6 +30830,38 @@ mod lottie_sticker_tests {
             Content::Sticker { media, animated: true, .. } if media.mime == "application/was"
         ));
         assert!(sticker_of(message.base_message()).is_some());
+    }
+
+    /// A sticker sent again from the picker goes out as an audio sticker
+    /// when the picture came with a sound.
+    #[test]
+    fn a_resent_sticker_carries_its_sound() {
+        let mut sticker = wa::message::StickerMessage::default();
+        sticker.mimetype = Some("image/webp".to_owned());
+        let mut message = wa::Message::default();
+        message.sticker_message = MessageField::some(sticker);
+        let mut prepared = Prepared {
+            message,
+            content: Content::Sticker {
+                media: media(Some(&"image/webp".to_owned()), Some(1), None, None),
+                animated: false,
+                audio: None,
+            },
+            thumbnail: None,
+            bytes: vec![0],
+            mime: "image/webp".to_owned(),
+            file_name: None,
+        };
+        let mut audio = wa::message::AudioMessage::default();
+        audio.mimetype = Some("audio/ogg; codecs=opus".to_owned());
+        with_sticker_sound(&mut prepared, audio);
+        assert!(!prepared.message.sticker_message.is_set());
+        let sound = sticker_audio_of(prepared.message.base_message()).expect("sound");
+        assert_eq!(sound.mimetype.as_deref(), Some("audio/ogg; codecs=opus"));
+        assert!(matches!(
+            prepared.content,
+            Content::Sticker { audio: Some(_), .. }
+        ));
     }
 
     #[test]
