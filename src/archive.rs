@@ -695,6 +695,10 @@ impl Archive {
             let _ = self
                 .connection
                 .execute_batch("ROLLBACK TO outer_batch; RELEASE outer_batch");
+            // A rolled-back `clear` would otherwise leave removal checks
+            // skipped even though the deletion barriers remain in SQLite.
+            self.has_chat_removals.store(true, Ordering::Relaxed);
+            self.has_message_removals.store(true, Ordering::Relaxed);
             return Err(error);
         }
         Ok(())
