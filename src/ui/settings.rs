@@ -261,10 +261,22 @@ impl Section {
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     super::banner(app, ui);
     let page = ui.max_rect();
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(proxy_drawn_id(), false));
     if page.width() >= WIDE_MIN_WIDTH {
         wide_show(app, ui);
     } else {
         narrow_show(app, ui);
+    }
+    // A draft whose editor is no longer on screen came from a resize or a
+    // search change, not from leaving the field: drop it rather than let a
+    // later category change submit a value the user cannot see.
+    if !ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(proxy_drawn_id()).unwrap_or(false))
+    {
+        ui.ctx()
+            .data_mut(|data| data.remove::<String>(proxy_draft_id()));
     }
 }
 
@@ -332,6 +344,16 @@ fn category_id() -> egui::Id {
     egui::Id::unique("settings-category")
 }
 
+/// The Proxy field's uncommitted text while it has focus.
+fn proxy_draft_id() -> egui::Id {
+    egui::Id::unique("settings-proxy-draft")
+}
+
+/// Whether the Proxy field was drawn in the current frame.
+fn proxy_drawn_id() -> egui::Id {
+    egui::Id::unique("settings-proxy-drawn")
+}
+
 fn selected_category(ctx: &egui::Context) -> usize {
     ctx.data(|data| data.get_temp::<usize>(category_id()).unwrap_or(0))
         .min(CATEGORY_ICONS.len().saturating_sub(1))
@@ -352,7 +374,7 @@ fn wide_show(app: &mut App, ui: &mut egui::Ui) {
         ],
         Stroke::new(1.0, palette.outline),
     );
-    let searching = !app.settings_search.trim().is_empty();
+    let searching = !Filter::new(&app.settings_search).is_empty();
     let mut active = selected_category(ui.ctx());
     let mut picked = None;
     let titles = category_titles(locale);
@@ -441,10 +463,9 @@ fn wide_show(app: &mut App, ui: &mut egui::Ui) {
     if let Some(index) = picked
         && (active != index || searching)
     {
-        let proxy_draft_id = egui::Id::unique("settings-proxy-draft");
         if let Some(draft) = ui.ctx().data_mut(|data| {
-            let draft = data.get_temp::<String>(proxy_draft_id);
-            data.remove::<String>(proxy_draft_id);
+            let draft = data.get_temp::<String>(proxy_draft_id());
+            data.remove::<String>(proxy_draft_id());
             draft
         }) {
             app.actions.push(Action::SetProxy(draft));
@@ -1179,7 +1200,9 @@ fn sections(app: &App) -> Vec<Section> {
         ),
     };
     system.row(translated(locale, "Proxy"), description, move |ui, app| {
-        let id = egui::Id::unique("settings-proxy-draft");
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(proxy_drawn_id(), true));
+        let id = proxy_draft_id();
         let mut draft = ui
             .data(|data| data.get_temp::<String>(id))
             .unwrap_or_else(|| app.settings.proxy.clone());
@@ -3147,6 +3170,15 @@ mod tests {
     }
 
     #[test]
+    fn a_search_of_only_combining_marks_is_treated_as_empty() {
+        let filter = Filter::new("\u{0301}\u{0308}");
+        assert!(
+            filter.is_empty(),
+            "a query that folds to nothing must behave like no search"
+        );
+    }
+
+    #[test]
     fn the_search_matches_titles_and_descriptions_ignoring_case_and_accents() {
         let rows = |query| titles(window(Locale::English), &Filter::new(query));
         assert_eq!(
@@ -3387,6 +3419,200 @@ mod tests {
         assert!(
             ctx.data(|data| data.get_temp::<egui::Rangef>(column_id()))
                 .is_some()
+        );
+    }
+
+    fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect_text(shape, out)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn wide_layout_shows_only_the_selected_category_content() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        crate::ui::look::install(&ctx, &Palette::dark());
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        );
+        app.page = Page::Settings;
+        app.locale = Locale::English;
+        let wide = Rect::from_min_size(pos2(0.0, 0.0), vec2(WIDE_MIN_WIDTH + 120.0, 640.0));
+        let mut texts = Vec::new();
+        let mut run = |ctx: &egui::Context,
+                       app: &mut App,
+                       input: egui::RawInput,
+                       collect: bool|
+         -> Option<egui::Pos2> {
+            let mut center = None;
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show(app, ui);
+                    let id = egui::Id::unique(("settings-category-row", 1usize));
+                    center = ctx.read_response(id).map(|response| response.rect.center());
+                });
+            });
+            output.textures_delta.clear();
+            if collect {
+                texts.clear();
+                for clipped in &output.shapes {
+                    collect_text(&clipped.shape, &mut texts);
+                }
+            }
+            center
+        };
+
+        let chat = run(
+            &ctx,
+            &mut app,
+            egui::RawInput {
+                screen_rect: Some(wide),
+                ..Default::default()
+            },
+            false,
+        )
+        .expect("wide layout draws category rows");
+
+        for pressed in [true, false] {
+            let _ = run(
+                &ctx,
+                &mut app,
+                egui::RawInput {
+                    screen_rect: Some(wide),
+                    events: vec![
+                        egui::Event::PointerMoved(chat),
+                        egui::Event::PointerButton {
+                            pos: chat,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                false,
+            );
+        }
+        let _ = run(
+            &ctx,
+            &mut app,
+            egui::RawInput {
+                screen_rect: Some(wide),
+                ..Default::default()
+            },
+            true,
+        );
+
+        assert!(
+            texts.iter().any(|text| text == "Enter sends"),
+            "the Chats category shows its own rows: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == "Keep chats archived"),
+            "the Chats category shows its later rows: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text == "Wallpaper"),
+            "rows from another category stay hidden: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn a_proxy_draft_hidden_by_resize_is_not_committed_later() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        crate::ui::look::install(&ctx, &Palette::dark());
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        );
+        app.page = Page::Settings;
+        app.locale = Locale::English;
+        ctx.data_mut(|data| {
+            data.insert_temp(category_id(), 0usize);
+            data.insert_temp(proxy_draft_id(), "socks5h://127.0.0.1:9050".to_owned());
+        });
+
+        // The narrow view renders the Proxy field, so its draft survives.
+        let narrow = Rect::from_min_size(pos2(0.0, 0.0), vec2(WIDE_MIN_WIDTH - 120.0, 640.0));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(narrow),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show(&mut app, ui);
+                });
+            },
+        );
+        output.textures_delta.clear();
+        assert!(
+            ctx.data(|data| data.get_temp::<String>(proxy_draft_id()))
+                .is_some(),
+            "the draft stays while its editor is on screen"
+        );
+
+        // Widening shows Appearance instead of the Proxy row; the draft must
+        // be dropped rather than queued for a later category click.
+        let wide = Rect::from_min_size(pos2(0.0, 0.0), vec2(WIDE_MIN_WIDTH + 120.0, 640.0));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(wide),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show(&mut app, ui);
+                });
+            },
+        );
+        output.textures_delta.clear();
+        assert!(
+            ctx.data(|data| data.get_temp::<String>(proxy_draft_id()))
+                .is_none(),
+            "a hidden editor's draft is discarded"
+        );
+        app.actions.clear();
+        let center = ctx
+            .read_response(egui::Id::unique(("settings-category-row", 1usize)))
+            .expect("the Chats category row")
+            .rect
+            .center();
+        for pressed in [true, false] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(wide),
+                    events: vec![
+                        egui::Event::PointerMoved(center),
+                        egui::Event::PointerButton {
+                            pos: center,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        show(&mut app, ui);
+                    });
+                },
+            );
+            output.textures_delta.clear();
+        }
+        assert!(
+            !app.actions
+                .iter()
+                .any(|action| matches!(action, Action::SetProxy(_))),
+            "the discarded draft must not be submitted by navigation"
         );
     }
 }

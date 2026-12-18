@@ -538,10 +538,10 @@ fn confirm_clear_chat_lock_code(app: &mut App, ui: &mut egui::Ui) {
     confirm_destructive(
         app,
         ui,
-        &crate::i18n::gettext(locale, "Locked chats code"),
+        &crate::i18n::gettext(locale, "Clear locked chats code?"),
         &[&crate::i18n::gettext(
             locale,
-            "Choose a local code to open the Locked tab. It is separate from your phone's code. This hides chats in ZapFast, it does not add another encryption layer.",
+            "The code is removed and locked chats stay hidden until you choose a new one.",
         )],
         &crate::i18n::gettext(locale, "Clear"),
         [Action::SetChatLockCode(None)],
