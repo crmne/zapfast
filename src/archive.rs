@@ -4,6 +4,7 @@
 //! needed long after history sync.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -63,8 +64,25 @@ pub struct ArchivedSticker {
     pub raw: Option<Vec<u8>>,
 }
 
+/// What filing a message needs from its chat row, read once per message.
+#[derive(Clone, Debug)]
+pub(crate) struct ChatIngestState {
+    pub(crate) name: String,
+    pub(crate) kind: ChatKind,
+    pub(crate) archived: bool,
+    pub(crate) read_through: Option<i64>,
+    pub(crate) locked: bool,
+}
+
 pub struct Archive {
     connection: Connection,
+    /// Whether `chat_removals` has ever held a row since open or clear.
+    /// Empty removal tables are the common case; keeping the check in memory
+    /// saves a lookup per archived message.
+    has_chat_removals: AtomicBool,
+    /// Whether `message_removals` or `pending_message_removals` has ever held
+    /// a row since open or clear.
+    has_message_removals: AtomicBool,
 }
 
 pub type Result<T> = std::result::Result<T, rusqlite::Error>;
@@ -426,6 +444,9 @@ const CHAT_JOIN: &str = "FROM chats c
                  SELECT rowid FROM messages WHERE chat = c.id ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC LIMIT 1
              )";
 
+static CHAT_BY_ID: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| format!("SELECT {CHAT_COLUMNS} {CHAT_JOIN} WHERE c.id = ?1"));
+
 fn chat_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Chat> {
     let content: Option<String> = row.get(10)?;
     let last = match content {
@@ -674,6 +695,10 @@ impl Archive {
             let _ = self
                 .connection
                 .execute_batch("ROLLBACK TO outer_batch; RELEASE outer_batch");
+            // A rolled-back `clear` would otherwise leave removal checks
+            // skipped even though the deletion barriers remain in SQLite.
+            self.has_chat_removals.store(true, Ordering::Relaxed);
+            self.has_message_removals.store(true, Ordering::Relaxed);
             return Err(error);
         }
         Ok(())
@@ -700,7 +725,11 @@ impl Archive {
     }
 
     fn prepare(connection: Connection) -> Result<Self> {
-        connection.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+        connection.set_prepared_statement_cache_capacity(64);
+        connection.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
+             PRAGMA cache_size = -16384;",
+        )?;
         register_search_key(&connection)?;
         connection.execute_batch(SCHEMA)?;
         connection.execute_batch(labels::SCHEMA)?;
@@ -725,7 +754,21 @@ impl Archive {
         connection.execute_batch(UNREAD_MENTION_INDEXES)?;
         favorites::adopt_local_marks(&connection)?;
         Self::prune_receipts(&connection)?;
-        Ok(Self { connection })
+        let has_chat_removals =
+            connection.query_row("SELECT EXISTS(SELECT 1 FROM chat_removals)", [], |row| {
+                row.get::<_, bool>(0)
+            })?;
+        let has_message_removals = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM message_removals)
+                OR EXISTS(SELECT 1 FROM pending_message_removals)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+        Ok(Self {
+            connection,
+            has_chat_removals: AtomicBool::new(has_chat_removals),
+            has_message_removals: AtomicBool::new(has_message_removals),
+        })
     }
 
     /// Creates a chat or replaces a phone-number title with a better name. A
@@ -1102,10 +1145,9 @@ impl Archive {
     }
 
     pub fn rename_chat(&self, id: &str, name: &str) -> Result<()> {
-        self.connection.execute(
-            "UPDATE chats SET name = ?2, group_subject_known = 1 WHERE id = ?1",
-            params![id, name],
-        )?;
+        self.connection
+            .prepare_cached("UPDATE chats SET name = ?2, group_subject_known = 1 WHERE id = ?1")?
+            .execute(params![id, name])?;
         Ok(())
     }
 
@@ -1124,11 +1166,12 @@ impl Archive {
     /// (milliseconds), as the phone does with "Keep chats archived" off. A
     /// message from before the chat was archived leaves it there.
     pub fn unarchive_for_message(&self, id: &str, timestamp: i64) -> Result<()> {
-        self.connection.execute(
-            "UPDATE chats SET archived = 0, archive_updated_at = ?2 WHERE id = ?1
-                AND archived AND (archive_updated_at IS NULL OR archive_updated_at < ?2)",
-            params![id, timestamp],
-        )?;
+        self.connection
+            .prepare_cached(
+                "UPDATE chats SET archived = 0, archive_updated_at = ?2 WHERE id = ?1
+                    AND archived AND (archive_updated_at IS NULL OR archive_updated_at < ?2)",
+            )?
+            .execute(params![id, timestamp])?;
         Ok(())
     }
 
@@ -1234,11 +1277,8 @@ impl Archive {
     /// Returns the chat timer, including zero for an explicitly disabled timer.
     pub fn ephemeral_expiration(&self, id: &str) -> Result<Option<u32>> {
         self.connection
-            .query_row(
-                "SELECT ephemeral_expiration FROM chats WHERE id = ?1",
-                params![id],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT ephemeral_expiration FROM chats WHERE id = ?1")?
+            .query_row(params![id], |row| row.get(0))
             .optional()
             .map(Option::flatten)
     }
@@ -1308,11 +1348,8 @@ impl Archive {
 
     pub fn read_through(&self, id: &str) -> Result<Option<i64>> {
         self.connection
-            .query_row(
-                "SELECT read_through FROM chats WHERE id = ?1",
-                params![id],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT read_through FROM chats WHERE id = ?1")?
+            .query_row(params![id], |row| row.get(0))
             .optional()
             .map(Option::flatten)
     }
@@ -1434,17 +1471,87 @@ impl Archive {
     }
 
     pub fn chat(&self, id: &str) -> Result<Option<Chat>> {
-        let mut statement = self.connection.prepare(&format!(
-            "SELECT {CHAT_COLUMNS} {CHAT_JOIN} WHERE c.id = ?1"
-        ))?;
+        let mut statement = self.connection.prepare_cached(CHAT_BY_ID.as_str())?;
         statement.query_row(params![id], chat_from_row).optional()
     }
 
-    pub fn bump_unread(&self, id: &str) -> Result<()> {
-        self.connection.execute(
-            "UPDATE chats SET unread = unread + 1, marked_unread = 0 WHERE id = ?1",
-            params![id],
+    pub(crate) fn chat_is_locked_or_missing(&self, id: &str) -> Result<bool> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT locked FROM chats WHERE id = ?1")?;
+        Ok(statement
+            .query_row(params![id], |row| row.get::<_, bool>(0))
+            .optional()?
+            .unwrap_or(true))
+    }
+
+    pub(crate) fn chat_name_kind(&self, id: &str) -> Result<Option<(String, ChatKind)>> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT name, kind FROM chats WHERE id = ?1")?;
+        statement
+            .query_row(params![id], |row| {
+                let kind: String = row.get(1)?;
+                Ok((row.get(0)?, kind_from_name(&kind)))
+            })
+            .optional()
+    }
+
+    /// The chat row fields message filing needs, from one primary-key read.
+    pub(crate) fn chat_ingest_state(&self, id: &str) -> Result<Option<ChatIngestState>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT name, kind, archived, read_through, locked FROM chats WHERE id = ?1",
         )?;
+        statement
+            .query_row(params![id], |row| {
+                let kind: String = row.get(1)?;
+                Ok(ChatIngestState {
+                    name: row.get(0)?,
+                    kind: kind_from_name(&kind),
+                    archived: row.get(2)?,
+                    read_through: row.get(3)?,
+                    locked: row.get(4)?,
+                })
+            })
+            .optional()
+    }
+
+    pub(crate) fn group_info_complete(&self, id: &str) -> Result<Option<bool>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT name, group_subject_known, participants, info_locked, left,
+                    group_description, group_settings
+             FROM chats WHERE id = ?1",
+        )?;
+        statement
+            .query_row(params![id], |row| {
+                let name: String = row.get(0)?;
+                let subject_known: bool = row.get(1)?;
+                let participants: String = row.get(2)?;
+                let info_locked: Option<bool> = row.get(3)?;
+                let left: bool = row.get(4)?;
+                let description: Option<String> = row.get(5)?;
+                let settings: Option<String> = row.get(6)?;
+                let has_participants = serde_json::from_str::<Vec<String>>(&participants)
+                    .is_ok_and(|participants| !participants.is_empty());
+                let has_settings = settings.as_deref().is_some_and(|settings| {
+                    serde_json::from_str::<GroupSettings>(settings).is_ok()
+                });
+                Ok(!name.trim().is_empty()
+                    && (subject_known || name != "Group")
+                    && has_participants
+                    && (info_locked.is_some() || left)
+                    && (description.is_some() || left)
+                    && (has_settings || left))
+            })
+            .optional()
+    }
+
+    pub fn bump_unread(&self, id: &str) -> Result<()> {
+        self.connection
+            .prepare_cached(
+                "UPDATE chats SET unread = unread + 1, marked_unread = 0 WHERE id = ?1",
+            )?
+            .execute(params![id])?;
         Ok(())
     }
 
@@ -1612,8 +1719,10 @@ impl Archive {
             "INSERT INTO lids (lid, pn) VALUES (?1, ?2) ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn",
             params![lid, pn],
         )?;
-        self.connection.execute(
-            "INSERT INTO chat_removals (chat, through, muted_until, mute_updated_at)
+        if self
+            .connection
+            .execute(
+                "INSERT INTO chat_removals (chat, through, muted_until, mute_updated_at)
              SELECT ?2, through, muted_until, mute_updated_at FROM chat_removals WHERE chat = ?1
              ON CONFLICT(chat) DO UPDATE SET
                 through = MAX(through, excluded.through),
@@ -1637,30 +1746,35 @@ impl Archive {
                                        > chat_removals.mute_updated_at)))
                     THEN excluded.mute_updated_at
                     ELSE chat_removals.mute_updated_at END",
-            params![lid_chat, phone_chat],
-        )?;
-        self.connection.execute(
+                params![lid_chat, phone_chat],
+            )?
+            .gt(&0)
+        {
+            self.has_chat_removals.store(true, Ordering::Relaxed);
+        }
+        for sql in [
             "INSERT INTO message_removals (account, chat, id)
              SELECT account, chat, id FROM pending_message_removals WHERE confirmed = 1 AND chat IN (?1, ?2)
              AND account = (SELECT value FROM meta WHERE key = 'me_pn')
              ON CONFLICT(chat, id) DO UPDATE SET account = excluded.account",
-            params![lid_chat, phone_chat],
-        )?;
-        self.connection.execute(
             "INSERT INTO message_removals (account, chat, id)
              SELECT account, ?2, id FROM message_removals WHERE chat = ?1
              AND account = COALESCE((SELECT value FROM meta WHERE key = 'me_pn'), '')
              ON CONFLICT(chat, id) DO UPDATE SET account = excluded.account",
-            params![lid_chat, phone_chat],
-        )?;
-        self.connection.execute(
             "INSERT INTO message_removals (account, chat, id)
              SELECT account, ?1, id FROM message_removals WHERE chat = ?2
              AND account = COALESCE((SELECT value FROM meta WHERE key = 'me_pn'), '')
              ON CONFLICT(chat, id) DO UPDATE SET account = excluded.account",
-            params![lid_chat, phone_chat],
-        )?;
-        self.connection.execute(
+        ] {
+            if self
+                .connection
+                .execute(sql, params![lid_chat, phone_chat])?
+                > 0
+            {
+                self.has_message_removals.store(true, Ordering::Relaxed);
+            }
+        }
+        if self.connection.execute(
             "INSERT INTO pending_message_removals (account, chat, id, confirmed)
              SELECT account, ?2, id, confirmed FROM pending_message_removals WHERE chat = ?1
              ON CONFLICT(chat, id) DO UPDATE SET
@@ -1668,7 +1782,10 @@ impl Archive {
                     THEN MAX(pending_message_removals.confirmed, excluded.confirmed) ELSE 0 END,
                 account = excluded.account",
             params![lid_chat, phone_chat],
-        )?;
+        )? > 0
+        {
+            self.has_message_removals.store(true, Ordering::Relaxed);
+        }
         self.connection.execute(
             "DELETE FROM pending_message_removals WHERE chat = ?1",
             params![lid_chat],
@@ -2044,7 +2161,15 @@ impl Archive {
         if self.message_removed(&message.chat, &message.id)? {
             return Ok(());
         }
-        self.connection.execute(
+        self.insert_message_unchecked(message, raw)
+    }
+
+    pub(crate) fn insert_message_unchecked(
+        &self,
+        message: &Message,
+        raw: Option<&[u8]>,
+    ) -> Result<()> {
+        let mut statement = self.connection.prepare_cached(
             "INSERT INTO messages (chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?19)
              ON CONFLICT(chat, id) DO UPDATE SET
@@ -2068,40 +2193,42 @@ impl Archive {
                 forwarded = excluded.forwarded,
                 delivered_at = COALESCE(delivered_at, excluded.delivered_at),
                 read_at = COALESCE(read_at, excluded.read_at)",
-            params![
-                message.chat,
-                message.id,
-                message.sender,
-                message.sender_name,
-                message.from_me,
-                message.timestamp,
-                serde_json::to_string(&message.content).unwrap_or_default(),
-                status_rank(message.status),
-                message
-                    .quoted
-                    .as_ref()
-                    .map(|quoted| serde_json::to_string(quoted).unwrap_or_default()),
-                serde_json::to_string(&message.reactions).unwrap_or_default(),
-                message.edited,
-                raw,
-                message.thumbnail.as_deref(),
-                serde_json::to_string(&message.mentions).unwrap_or_default(),
-                message.forwarded,
-                message.delivered_at,
-                message.read_at,
-                // An explicit failure still writes over a further state.
-                status_rank(Delivery::Failed),
-                message.history_order,
-            ],
         )?;
+        statement.execute(params![
+            message.chat,
+            message.id,
+            message.sender,
+            message.sender_name,
+            message.from_me,
+            message.timestamp,
+            serde_json::to_string(&message.content).unwrap_or_default(),
+            status_rank(message.status),
+            message
+                .quoted
+                .as_ref()
+                .map(|quoted| serde_json::to_string(quoted).unwrap_or_default()),
+            serde_json::to_string(&message.reactions).unwrap_or_default(),
+            message.edited,
+            raw,
+            message.thumbnail.as_deref(),
+            serde_json::to_string(&message.mentions).unwrap_or_default(),
+            message.forwarded,
+            message.delivered_at,
+            message.read_at,
+            // An explicit failure still writes over a further state.
+            status_rank(Delivery::Failed),
+            message.history_order,
+        ])?;
         if matches!(message.content, Content::Image { motion: None, .. }) {
             self.connection
-                .execute(MARK_MOTION, params![message.chat, message.id])?;
+                .prepare_cached(MARK_MOTION)?
+                .execute(params![message.chat, message.id])?;
         }
-        self.connection.execute(
-            "UPDATE chats SET last_activity = MAX(last_activity, ?2) WHERE id = ?1",
-            params![message.chat, message.timestamp],
-        )?;
+        self.connection
+            .prepare_cached(
+                "UPDATE chats SET last_activity = MAX(last_activity, ?2) WHERE id = ?1 AND last_activity < ?2",
+            )?
+            .execute(params![message.chat, message.timestamp])?;
         Ok(())
     }
 
@@ -2506,12 +2633,15 @@ impl Archive {
         let transaction = Batch::begin(&self.connection)?;
         let mut deleted = 0;
         for chat in chats {
-            transaction.execute(
+            let inserted = transaction.execute(
                 "INSERT INTO message_removals (account, chat, id)
                  VALUES (COALESCE((SELECT value FROM meta WHERE key = 'me_pn'), ''), ?1, ?2)
                  ON CONFLICT(chat, id) DO UPDATE SET account = excluded.account",
                 params![chat, id],
             )?;
+            if inserted > 0 {
+                self.has_message_removals.store(true, Ordering::Relaxed);
+            }
             deleted += transaction.execute(
                 "DELETE FROM messages WHERE chat = ?1 AND id = ?2",
                 params![chat, id],
@@ -2538,13 +2668,16 @@ impl Archive {
 
     /// Records intent before sending so interruption cannot lose the deletion.
     pub fn queue_message_removal(&self, account: &str, chat: &str, id: &str) -> Result<()> {
-        self.connection.execute(
+        let inserted = self.connection.execute(
             "INSERT INTO pending_message_removals (account, chat, id) VALUES (?1, ?2, ?3)
              ON CONFLICT(chat, id) DO UPDATE SET
                 confirmed = CASE WHEN account = excluded.account THEN confirmed ELSE 0 END,
                 account = excluded.account",
             params![account, chat, id],
         )?;
+        if inserted > 0 {
+            self.has_message_removals.store(true, Ordering::Relaxed);
+        }
         Ok(())
     }
 
@@ -2564,7 +2697,9 @@ impl Archive {
                 params![account, chat, id],
             )?;
         }
-        transaction.commit()
+        transaction.commit()?;
+        self.has_message_removals.store(true, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Accepted account deletions that need only local cleanup, never another send.
@@ -2598,14 +2733,17 @@ impl Archive {
 
     /// Whether an account deletion prevents this message from being imported again.
     pub fn message_removed(&self, chat: &str, id: &str) -> Result<bool> {
-        self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM message_removals WHERE chat = ?1 AND id = ?2
-                AND account = COALESCE((SELECT value FROM meta WHERE key = 'me_pn'), ''))
-                OR EXISTS(SELECT 1 FROM pending_message_removals WHERE chat = ?1 AND id = ?2 AND confirmed = 1
-                    AND account = (SELECT value FROM meta WHERE key = 'me_pn'))",
-            params![chat, id],
-            |row| row.get(0),
-        )
+        if !self.has_message_removals.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        self.connection
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM message_removals WHERE chat = ?1 AND id = ?2
+                    AND account = COALESCE((SELECT value FROM meta WHERE key = 'me_pn'), ''))
+                    OR EXISTS(SELECT 1 FROM pending_message_removals WHERE chat = ?1 AND id = ?2 AND confirmed = 1
+                        AND account = (SELECT value FROM meta WHERE key = 'me_pn'))",
+            )?
+            .query_row(params![chat, id], |row| row.get(0))
     }
 
     /// Deletion barriers to reconcile when a privacy id gains its canonical chat.
@@ -2619,12 +2757,12 @@ impl Archive {
 
     /// Removes a chat with everything stored for it.
     pub fn removal_point(&self, chat: &str) -> Result<Option<i64>> {
+        if !self.has_chat_removals.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
         self.connection
-            .query_row(
-                "SELECT through FROM chat_removals WHERE chat = ?1",
-                params![chat],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT through FROM chat_removals WHERE chat = ?1")?
+            .query_row(params![chat], |row| row.get(0))
             .optional()
     }
 
@@ -2640,6 +2778,7 @@ impl Archive {
              ON CONFLICT(chat) DO UPDATE SET through = MAX(through, excluded.through)",
             params![chat, through],
         )?;
+        self.has_chat_removals.store(true, Ordering::Relaxed);
         let newer: bool = self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM messages WHERE chat = ?1 AND timestamp > ?2)",
             params![chat, through],
@@ -2680,7 +2819,7 @@ impl Archive {
     /// sync action does not announce a removal twice.
     pub fn delete_chat(&self, chat: &str) -> Result<Removed> {
         let media = self.chat_media(chat)?;
-        self.connection.execute(
+        if self.connection.execute(
             "INSERT INTO chat_removals (chat, through, muted_until, mute_updated_at)
              SELECT id, COALESCE((SELECT through FROM chat_removals WHERE chat = ?1), 0),
                  muted_until, mute_updated_at
@@ -2692,7 +2831,10 @@ impl Archive {
              WHERE COALESCE(excluded.mute_updated_at, -1)
                  >= COALESCE(chat_removals.mute_updated_at, -1)",
             params![chat],
-        )?;
+        )? > 0
+        {
+            self.has_chat_removals.store(true, Ordering::Relaxed);
+        }
         let existed = self
             .connection
             .execute("DELETE FROM chats WHERE id = ?1", params![chat])?
@@ -3067,8 +3209,17 @@ impl Archive {
         Ok(None)
     }
 
+    pub(crate) fn message_from_me(&self, chat: &str, id: &str) -> Result<Option<bool>> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT from_me FROM messages WHERE chat = ?1 AND id = ?2")?;
+        statement
+            .query_row(params![chat, id], |row| row.get(0))
+            .optional()
+    }
+
     pub fn message(&self, chat: &str, id: &str) -> Result<Option<Message>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, thumbnail, mentions, forwarded, delivered_at, read_at, history_order
              FROM messages WHERE chat = ?1 AND id = ?2",
         )?;
@@ -3351,22 +3502,23 @@ impl Archive {
     }
 
     pub fn upsert_contact(&self, contact: &Contact) -> Result<()> {
-        self.connection.execute(
-            "INSERT INTO contacts (id, full_name, first_name, push_name, saved) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(id) DO UPDATE SET
-                first_name = CASE WHEN excluded.full_name IS NULL THEN first_name
-                    ELSE excluded.first_name END,
-                full_name = COALESCE(excluded.full_name, full_name),
-                push_name = COALESCE(excluded.push_name, push_name),
-                saved = MAX(contacts.saved, excluded.saved)",
-            params![
+        self.connection
+            .prepare_cached(
+                "INSERT INTO contacts (id, full_name, first_name, push_name, saved) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET
+                    first_name = CASE WHEN excluded.full_name IS NULL THEN first_name
+                        ELSE excluded.first_name END,
+                    full_name = COALESCE(excluded.full_name, full_name),
+                    push_name = COALESCE(excluded.push_name, push_name),
+                    saved = MAX(contacts.saved, excluded.saved)",
+            )?
+            .execute(params![
                 contact.id,
                 contact.full_name,
                 contact.first_name,
                 contact.push_name,
                 i64::from(contact.saved)
-            ],
-        )?;
+            ])?;
         Ok(())
     }
 
@@ -3644,7 +3796,10 @@ impl Archive {
     pub fn clear(&self) -> Result<()> {
         self.connection.execute_batch(
             "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
-        )
+        )?;
+        self.has_chat_removals.store(false, Ordering::Relaxed);
+        self.has_message_removals.store(false, Ordering::Relaxed);
+        Ok(())
     }
 }
 

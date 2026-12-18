@@ -1365,6 +1365,7 @@ pub async fn run(
         withheld_pages: Vec::new(),
         dirs,
         events,
+        deferred_events: Default::default(),
         commands,
         waker,
         archive,
@@ -1604,6 +1605,7 @@ impl Worker {
         waiting: &mut mpsc::UnboundedReceiver<RuntimeEvent>,
     ) {
         let batched = self.open_batch();
+        self.begin_deferred_events();
         self.runtime_event(first).await;
         let started = Instant::now();
         for _ in 1..EVENT_BATCH {
@@ -1615,6 +1617,7 @@ impl Worker {
             };
             self.runtime_event(event).await;
         }
+        self.end_deferred_events();
         self.close_batch(batched);
     }
 
@@ -1786,6 +1789,100 @@ struct UiEvents {
     session: u64,
 }
 
+#[derive(Default)]
+struct DeferredUiEvents {
+    active: bool,
+    chats: Vec<DeferredChatEvents>,
+    index: HashMap<ChatId, usize>,
+    contacts: Vec<Contact>,
+    contact_index: HashMap<String, usize>,
+}
+
+#[derive(Default)]
+struct DeferredChatEvents {
+    chat: ChatId,
+    messages: Option<Vec<Message>>,
+    chat_updated: bool,
+    chat_shared_changed: bool,
+    incoming: Vec<DeferredIncoming>,
+}
+
+struct DeferredIncoming {
+    message: Box<Message>,
+    notify: bool,
+}
+
+impl DeferredUiEvents {
+    fn chat_mut(&mut self, chat: &str) -> &mut DeferredChatEvents {
+        if let Some(&index) = self.index.get(chat) {
+            return &mut self.chats[index];
+        }
+        let index = self.chats.len();
+        self.chats.push(DeferredChatEvents {
+            chat: chat.to_owned(),
+            ..Default::default()
+        });
+        self.index.insert(chat.to_owned(), index);
+        &mut self.chats[index]
+    }
+
+    fn add_contact(&mut self, contact: Contact) {
+        if let Some(&index) = self.contact_index.get(&contact.id) {
+            self.contacts[index] = contact;
+            return;
+        }
+        let index = self.contacts.len();
+        self.contact_index.insert(contact.id.clone(), index);
+        self.contacts.push(contact);
+    }
+}
+
+fn event_withheld_from_ui(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Blocklist { .. }
+            | Event::BlocklistMapped { .. }
+            | Event::Chats(_)
+            | Event::Drafts(_)
+            | Event::ChatHits { .. }
+            | Event::ChatUpdated(_)
+            | Event::Messages { .. }
+            | Event::MessageUpdated(_)
+            | Event::Incoming { .. }
+            | Event::Contacts(_)
+            | Event::SearchHits { .. }
+            | Event::Labels(_)
+            | Event::Communities(_)
+            | Event::Typing { .. }
+            | Event::Call(_)
+            | Event::PhoneOnlyCall(_)
+            | Event::CallDevices(_)
+            | Event::StarredList(_)
+            | Event::Pins { .. }
+            | Event::ChatShared { .. }
+            | Event::ChatSharedChanged(_)
+            | Event::ChatMedia { .. }
+            | Event::Statuses(_)
+    )
+}
+
+fn ui_event_needs_flush(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::ChatRemoved { .. }
+            | Event::ChatCleared { .. }
+            | Event::MessageDeleted { .. }
+            | Event::MessageUpdated(_)
+            | Event::Chats(_)
+            | Event::BlocklistMapped { .. }
+            | Event::Messages { older: true, .. }
+            | Event::Messages { complete: true, .. }
+            | Event::Call(_)
+            | Event::PhoneOnlyCall(_)
+            | Event::Typing { .. }
+    )
+}
+
 impl wa_events::EventHandler for UiEvents {
     fn handle_event(&self, event: Arc<wa_events::Event>) {
         let event = if matches!(
@@ -1951,6 +2048,7 @@ struct Worker {
     older_ids_match: bool,
     dirs: AccountDirs,
     events: std::sync::mpsc::Sender<Event>,
+    deferred_events: std::cell::RefCell<DeferredUiEvents>,
     commands: mpsc::UnboundedSender<Command>,
     waker: Waker,
     archive: Archive,
@@ -2412,7 +2510,62 @@ impl Worker {
         apply_ephemeral_expiration(message, self.ephemeral_expiration(chat))
     }
 
-    fn emit(&self, mut event: Event) {
+    fn emit(&self, event: Event) {
+        let deferred = self.privacy_ready && self.deferred_events.borrow().active;
+        if !deferred {
+            if ui_event_needs_flush(&event) {
+                self.flush_deferred_events();
+            }
+            self.emit_immediate(event);
+            return;
+        }
+        match event {
+            Event::Messages {
+                chat,
+                messages,
+                older: false,
+                complete: false,
+            } => {
+                let mut deferred = self.deferred_events.borrow_mut();
+                let pending = deferred.chat_mut(&chat);
+                match &mut pending.messages {
+                    Some(waiting) => waiting.extend(messages),
+                    None => pending.messages = Some(messages),
+                }
+            }
+            Event::ChatSharedChanged(chat) => {
+                self.deferred_events
+                    .borrow_mut()
+                    .chat_mut(&chat)
+                    .chat_shared_changed = true;
+            }
+            Event::Incoming {
+                chat,
+                message,
+                notify,
+            } => {
+                self.deferred_events
+                    .borrow_mut()
+                    .chat_mut(&chat)
+                    .incoming
+                    .push(DeferredIncoming { message, notify });
+            }
+            Event::Contacts(contacts) => {
+                let mut deferred = self.deferred_events.borrow_mut();
+                for contact in contacts {
+                    deferred.add_contact(contact);
+                }
+            }
+            event => {
+                if ui_event_needs_flush(&event) {
+                    self.flush_deferred_events();
+                }
+                self.emit_immediate(event);
+            }
+        }
+    }
+
+    fn emit_immediate(&self, mut event: Event) {
         if let Event::Syncing(syncing) = &mut event {
             *syncing |= !self.privacy_ready;
         }
@@ -2423,38 +2576,64 @@ impl Worker {
         // the interface cannot know it, so an incoming call would take the window and name a
         // hidden caller. It is re-sent from `reveal_private_content` once the locks are known, so
         // a call that arrived mid-recovery still rings rather than being lost.
-        if !self.privacy_ready
-            && matches!(
-                event,
-                Event::Blocklist { .. }
-                    | Event::BlocklistMapped { .. }
-                    | Event::Chats(_)
-                    | Event::Drafts(_)
-                    | Event::ChatHits { .. }
-                    | Event::ChatUpdated(_)
-                    | Event::Messages { .. }
-                    | Event::MessageUpdated(_)
-                    | Event::Incoming { .. }
-                    | Event::Contacts(_)
-                    | Event::SearchHits { .. }
-                    | Event::Labels(_)
-                    | Event::Communities(_)
-                    | Event::Typing { .. }
-                    | Event::Call(_)
-                    | Event::PhoneOnlyCall(_)
-                    | Event::CallDevices(_)
-                    | Event::StarredList(_)
-                    | Event::Pins { .. }
-                    | Event::ChatShared { .. }
-                    | Event::ChatSharedChanged(_)
-                    | Event::ChatMedia { .. }
-                    | Event::Statuses(_)
-            )
-        {
+        if !self.privacy_ready && event_withheld_from_ui(&event) {
             return;
         }
         let _ = self.events.send(event);
         self.waker.wake();
+    }
+
+    fn begin_deferred_events(&self) {
+        self.deferred_events.borrow_mut().active = true;
+    }
+
+    fn end_deferred_events(&self) {
+        self.flush_deferred_events();
+        self.deferred_events.borrow_mut().active = false;
+    }
+
+    fn flush_deferred_events(&self) {
+        let (pending, contacts) = {
+            let mut deferred = self.deferred_events.borrow_mut();
+            if deferred.chats.is_empty() && deferred.contacts.is_empty() {
+                return;
+            }
+            deferred.index.clear();
+            deferred.contact_index.clear();
+            (
+                std::mem::take(&mut deferred.chats),
+                std::mem::take(&mut deferred.contacts),
+            )
+        };
+        // Contacts are applied before the messages and typing they name, as
+        // they were when `emit` sent them straight through.
+        if !contacts.is_empty() {
+            self.emit_immediate(Event::Contacts(contacts));
+        }
+        for pending in pending {
+            let chat = pending.chat;
+            if let Some(messages) = pending.messages {
+                self.emit_immediate(Event::Messages {
+                    chat: chat.clone(),
+                    messages,
+                    older: false,
+                    complete: false,
+                });
+            }
+            if pending.chat_updated {
+                self.emit_chat_now(&chat);
+            }
+            if pending.chat_shared_changed {
+                self.emit_immediate(Event::ChatSharedChanged(chat.clone()));
+            }
+            for incoming in pending.incoming {
+                self.emit_immediate(Event::Incoming {
+                    chat: chat.clone(),
+                    message: incoming.message,
+                    notify: incoming.notify,
+                });
+            }
+        }
     }
 
     /// Syncs a chat setting to the phone without blocking the worker.
@@ -2657,6 +2836,7 @@ impl Worker {
 
     /// Deletes a chat and stops everything that could still bring it back.
     fn remove_chat(&mut self, chat: &str, through: i64, delete_media: bool) {
+        self.flush_deferred_events();
         // A group we left would otherwise keep being asked for metadata and
         // log a 403 or 404 for every attempt.
         self.group_info_queue.retain(|id| id != chat);
@@ -2702,6 +2882,7 @@ impl Worker {
     /// Empties a chat while keeping it listed.
     /// Empties a chat through `through`; false when the archive could not.
     fn empty_chat(&mut self, chat: &str, through: i64, delete_media: bool) -> bool {
+        self.flush_deferred_events();
         self.cancel_chat_export_for(chat);
         match self.archive.remove_chat_through(chat, through, false) {
             Ok(removed) => {
@@ -2970,13 +3151,33 @@ impl Worker {
     }
 
     fn emit_chat(&self, id: &str) {
+        self.emit_chat_with_locked(id, None);
+    }
+
+    /// `locked` lets a caller that just read the chat row through
+    /// `chat_ingest_state` avoid a second lookup while events are deferred.
+    fn emit_chat_with_locked(&self, id: &str, locked: Option<bool>) {
+        let deferred = self.privacy_ready && self.deferred_events.borrow().active;
+        if deferred {
+            let locked = locked
+                .unwrap_or_else(|| self.archive.chat_is_locked_or_missing(id).unwrap_or(true));
+            if locked {
+                self.cancel_chat_export_for(id);
+            }
+            self.deferred_events.borrow_mut().chat_mut(id).chat_updated = true;
+            return;
+        }
+        self.emit_chat_now(id);
+    }
+
+    fn emit_chat_now(&self, id: &str) {
         match self.archive.chat(id) {
             Ok(Some(mut chat)) => {
                 if chat.locked {
                     self.cancel_chat_export_for(id);
                 }
                 self.polish_chat(&mut chat);
-                self.emit(Event::ChatUpdated(Box::new(chat)));
+                self.emit_immediate(Event::ChatUpdated(Box::new(chat)));
             }
             _ => self.cancel_chat_export_for(id),
         }
@@ -4087,6 +4288,7 @@ impl Worker {
     }
 
     fn reveal_private_content(&mut self) {
+        self.flush_deferred_events();
         if self.privacy_ready {
             return;
         }
@@ -4146,6 +4348,7 @@ impl Worker {
         if self.lid_to_pn.get(lid).is_some_and(|known| known == pn) {
             return;
         }
+        self.flush_deferred_events();
         // Statuses filed under the privacy id move to the number with it.
         let statuses_moved = self
             .archive
@@ -4200,9 +4403,12 @@ impl Worker {
         let mapped = self.canonical_str(&lid_chat);
         for id in self.early.rekey(&lid_chat, &mapped) {
             if matches!(self.archive.message(&mapped, &id), Ok(Some(_))) {
-                self.settle_early_events(&mapped, &id);
+                let read = self.settle_early_events(&mapped, &id);
                 self.emit_message(&mapped, &id);
                 self.emit_chat(&mapped);
+                if read {
+                    self.flush_deferred_events();
+                }
             }
         }
         if self.receipts_watch.is_some() {
@@ -4501,6 +4707,7 @@ impl Worker {
             {
                 continue;
             }
+            self.flush_deferred_events();
             if self
                 .archive
                 .delete_chat(&chat.id)
@@ -4514,29 +4721,32 @@ impl Worker {
 
     /// Replaces a fallback chat name when a better one is known.
     fn refresh_chat_name(&mut self, id: &str) {
-        let Ok(Some(chat)) = self.archive.chat(id) else {
+        let Ok(Some((stored, kind))) = self.archive.chat_name_kind(id) else {
             return;
         };
-        if keeps_its_name(&chat) {
+        if keeps_its_name_parts(id, &stored, kind) {
             return;
         }
         let name = self.chat_name(id, None);
-        if name != chat.name {
+        if name != stored {
             let _ = self.archive.rename_chat(id, &name);
             self.emit_chat(id);
         }
     }
 
     fn ensure_chat(&mut self, id: &str, push_name: Option<&str>) {
-        match self.archive.chat(id) {
-            Ok(Some(chat)) => {
-                if !keeps_its_name(&chat) {
-                    let name = self.chat_name(id, push_name);
-                    if name != chat.name {
-                        let _ = self.archive.rename_chat(id, &name);
-                    }
-                }
-            }
+        let _ = self.ensure_chat_state(id, push_name);
+    }
+
+    /// Ensures the chat exists with the best known name and returns the row
+    /// fields a message filing needs, so the caller reads them only once.
+    fn ensure_chat_state(
+        &mut self,
+        id: &str,
+        push_name: Option<&str>,
+    ) -> Option<crate::archive::ChatIngestState> {
+        let mut state = match self.archive.chat_ingest_state(id) {
+            Ok(Some(state)) => Some(state),
             Ok(None) => {
                 let name = self.chat_name(id, push_name);
                 if self.archive.ensure_chat(id, &name).is_err() {
@@ -4545,12 +4755,26 @@ impl Worker {
                 if crate::model::is_bot(id) {
                     self.ask_bot_names_for(vec![id.to_owned()]);
                 }
+                self.archive.chat_ingest_state(id).ok().flatten()
             }
-            Err(_error) => log::warn!("could not read a chat"),
+            Err(_error) => {
+                log::warn!("could not read a chat");
+                None
+            }
+        };
+        if let Some(state) = state.as_mut()
+            && !keeps_its_name_parts(id, &state.name, state.kind)
+        {
+            let new_name = self.chat_name(id, push_name);
+            if new_name != state.name {
+                let _ = self.archive.rename_chat(id, &new_name);
+                state.name = new_name;
+            }
         }
         if ChatKind::from_id(id) == ChatKind::Group {
             self.request_group_info(id, false);
         }
+        state
     }
 
     /// Queues a group metadata request, at the front when `force` is true.
@@ -4563,22 +4787,18 @@ impl Worker {
             self.group_info_queue.retain(|chat| chat != id);
             self.group_info_tries.remove(id);
         } else {
+            if self.group_info_requested.contains(id) {
+                return;
+            }
             if self.group_info_retry.iter().any(|(_, chat)| chat == id) {
                 return;
             }
-            let known = self.archive.chat(id).ok().flatten().is_some_and(|chat| {
-                // Older archives used "Group" as an unknown placeholder.
-                // Fetch it once to distinguish that from a real subject.
-                !chat.name.trim().is_empty()
-                    && (chat.group_subject_known || chat.name != "Group")
-                    && !chat.participants.is_empty()
-                    // Archives from before group editing do not know who may
-                    // edit a group's info; a group we left has nothing to ask.
-                    && (chat.info_locked.is_some() || chat.left)
-                    && (chat.group_description.is_some() || chat.left)
-                    // Nor its permissions and admins, before group management.
-                    && (chat.group_settings.is_some() || chat.left)
-            });
+            let known = self
+                .archive
+                .group_info_complete(id)
+                .ok()
+                .flatten()
+                .unwrap_or(false);
             if known {
                 return;
             }
@@ -5276,7 +5496,9 @@ impl Worker {
             E::MarkChatAsReadUpdate(update) => {
                 let chat = self.canonical(&update.jid);
                 self.ensure_chat(&chat, None);
-                if update.action.read.unwrap_or(true) {
+                let read = update.action.read.unwrap_or(true);
+                if read {
+                    self.flush_deferred_events();
                     let through = update
                         .action
                         .message_range
@@ -5295,6 +5517,9 @@ impl Worker {
                     let _ = self.archive.set_marked_unread(&chat, true);
                 }
                 self.emit_chat(&chat);
+                if read {
+                    self.flush_deferred_events();
+                }
             }
             E::HistorySync(lazy) => self.on_history_sync(lazy).await,
             E::DisappearingModeChanged(update) => {
@@ -5454,6 +5679,7 @@ impl Worker {
     }
 
     async fn on_logged_out(&mut self) {
+        self.flush_deferred_events();
         self.stop_chat_export().await;
         self.contact_generation = self.contact_generation.wrapping_add(1);
         self.privacy_generation = self.privacy_generation.wrapping_add(1);
@@ -5625,6 +5851,7 @@ impl Worker {
                 // The receipt time is when the phone read, not the position
                 // it read through. A delayed receipt must leave newer messages.
                 let mut read = vec![chat.clone()];
+                let mut marked_read = false;
                 for id in &receipt.message_ids {
                     // A contact's broadcast-list message is filed in the chat
                     // with them, while its read names the list.
@@ -5639,6 +5866,10 @@ impl Worker {
                     };
                     match self.archive.message(&chat, id) {
                         Ok(Some(message)) if !message.from_me => {
+                            if !marked_read {
+                                self.flush_deferred_events();
+                                marked_read = true;
+                            }
                             let _ = self.archive.mark_read_to(&chat, id);
                             if played {
                                 self.store_played(&chat, id);
@@ -5657,6 +5888,9 @@ impl Worker {
                 }
                 for chat in read {
                     self.emit_chat(&chat);
+                }
+                if marked_read {
+                    self.flush_deferred_events();
                 }
                 return;
             }
@@ -6169,17 +6403,17 @@ impl Worker {
         // A new, normally delivered creation has no earlier votes to recover.
         // Offline delivery, PDO recovery and replay of an archived poll do not
         // establish that baseline: they may already have votes on the phone.
-        let poll_baseline = is_poll
-            && !info.is_offline
-            && info.unavailable_request_id.is_none()
-            && matches!(self.archive.message(&chat, &row.id), Ok(None));
+        let needs_poll_baseline =
+            is_poll && !info.is_offline && info.unavailable_request_id.is_none();
+        let stored = (needs_poll_baseline || from_me).then(|| self.archive.message(&chat, &row.id));
+        let poll_baseline = needs_poll_baseline && matches!(stored.as_ref(), Some(Ok(None)));
         // A placeholder stored while the message could not be opened does
         // not count: this is the first time its content arrives.
         let sent_elsewhere = from_me
-            && match self.archive.message(&chat, &row.id) {
-                Ok(None) => true,
-                Ok(Some(stored)) => stored.content.is_placeholder(),
-                Err(_) => false,
+            && match stored.as_ref() {
+                Some(Ok(None)) => true,
+                Some(Ok(Some(stored))) => stored.content.is_placeholder(),
+                _ => false,
             };
         let id = row.id.clone();
         self.archive_list_message(
@@ -6469,11 +6703,15 @@ impl Worker {
     /// Applies the phone's read and the reactions that arrived before this
     /// message was filed. Returns whether the phone had read it.
     fn settle_early_events(&mut self, chat: &str, id: &str) -> bool {
-        let Ok(Some(message)) = self.archive.message(chat, id) else {
+        if !self.early.has_pending(chat, id) {
+            return false;
+        }
+        let Ok(Some(from_me)) = self.archive.message_from_me(chat, id) else {
             return false;
         };
-        let read = self.early.take_read(chat, id).filter(|_| !message.from_me);
+        let read = self.early.take_read(chat, id).filter(|_| !from_me);
         if read.is_some() {
+            self.flush_deferred_events();
             let _ = self.archive.mark_read_to(chat, id);
         }
         if read == Some(true) {
@@ -6798,7 +7036,7 @@ impl Worker {
             return;
         }
         let chat = message.chat.clone();
-        self.ensure_chat(&chat, if message.from_me { None } else { push_name });
+        let state = self.ensure_chat_state(&chat, if message.from_me { None } else { push_name });
         if let Some(push_name) = push_name
             && !message.from_me
         {
@@ -6816,7 +7054,10 @@ impl Worker {
             message.content.keep_local_paths(&existing.content);
             keep_live_location_notice(&mut message.content, existing);
         }
-        if let Err(error) = self.archive.insert_message(&message, raw.as_deref()) {
+        if let Err(error) = self
+            .archive
+            .insert_message_unchecked(&message, raw.as_deref())
+        {
             log::warn!("could not store a message: {error}");
             return;
         }
@@ -6845,6 +7086,7 @@ impl Worker {
         // theirs. A duplicate delivery or one older than the archiving does
         // not bring the chat back.
         if is_new
+            && state.as_ref().is_some_and(|state| state.archived)
             && !self.keeps_chats_archived()
             && let Err(error) = self
                 .archive
@@ -6853,18 +7095,19 @@ impl Worker {
             log::warn!("could not unarchive a chat: {error}");
         }
         // The phone may have read it, and reacted, before it reached us.
+        let had_early_events = self.early.has_pending(&chat, &message.id);
         let read_on_phone = self.settle_early_events(&chat, &message.id);
+        let read_through = match &state {
+            Some(state) => state.read_through,
+            None => self.archive.read_through(&chat).ok().flatten(),
+        };
         let unread = is_new
             && !message.from_me
             && !read_on_phone
-            && self
-                .archive
-                .read_through(&chat)
-                .ok()
-                .flatten()
-                // A new live message may share the read message's second. Its
-                // distinct id already passed the duplicate check above.
-                .is_none_or(|through| message.timestamp >= through);
+            // A new live message may share the read message's second. Its
+            // distinct id already passed the duplicate check above.
+            && read_through.is_none_or(|through| message.timestamp >= through);
+        let mut read_transition = read_on_phone;
         if unread {
             let _ = self.archive.bump_unread(&chat);
         } else if message.from_me
@@ -6875,14 +7118,21 @@ impl Worker {
         {
             // A reply sent from the phone/another companion reads the preceding
             // conversation there. Replayed replies cannot clear newer arrivals.
+            self.flush_deferred_events();
             let _ = self.archive.mark_read_to(&chat, &message.id);
+            read_transition = true;
         }
-        let mut stored = self
-            .archive
-            .message(&chat, &message.id)
-            .ok()
-            .flatten()
-            .unwrap_or(message);
+        let mut stored = if is_new
+            && !had_early_events
+            && !matches!(message.content, Content::Image { motion: None, .. })
+        {
+            message
+        } else {
+            match self.archive.message(&chat, &message.id).ok().flatten() {
+                Some(stored) => stored,
+                None => message,
+            }
+        };
         self.polish(&mut stored);
         // Every live incoming message reaches the interface, read or not, so
         // its sender's typing state ends; only an unread one outside the
@@ -6902,13 +7152,16 @@ impl Worker {
         if !self.prefetch.holds(&chat) {
             self.prefetch.touch();
         }
-        self.emit_chat(&chat);
+        self.emit_chat_with_locked(&chat, state.as_ref().map(|state| state.locked));
         if let Some(message) = incoming {
             self.emit(Event::Incoming {
                 chat,
                 message: Box::new(message),
                 notify,
             });
+        }
+        if read_transition {
+            self.flush_deferred_events();
         }
     }
 
@@ -7207,6 +7460,7 @@ impl Worker {
             }
         }
         let mut filed = Vec::new();
+        let mut read_transition = false;
         for (id, name) in &parsed.push_names {
             let id = self.canonical_str(id);
             self.remember_push_name(&id, name);
@@ -7488,7 +7742,7 @@ impl Worker {
                 }
                 if let Err(error) = self
                     .archive
-                    .insert_message(&row, (!keep_raw).then_some(raw.as_slice()))
+                    .insert_message_unchecked(&row, (!keep_raw).then_some(raw.as_slice()))
                 {
                     failed += 1;
                     log::warn!("could not store a history message: {error}");
@@ -7509,7 +7763,9 @@ impl Worker {
                         media_changed_in.insert(id.clone());
                     }
                 }
-                self.settle_early_events(&id, &row.id);
+                if self.settle_early_events(&id, &row.id) {
+                    read_transition = true;
+                }
                 if group {
                     self.file_history_receipts(&id, &row.id, &message.receipts);
                 }
@@ -7605,6 +7861,7 @@ impl Worker {
             if (metadata || existing.is_none())
                 && let Some(snapshot_unread) = chat.unread
             {
+                self.flush_deferred_events();
                 if snapshot_unread == 0 {
                     let _ = self
                         .archive
@@ -7619,6 +7876,7 @@ impl Worker {
                         .map_or(unread, |existing| existing.unread.max(unread));
                     let _ = self.archive.set_unread(&id, unread);
                 }
+                read_transition = true;
             }
             if (metadata || existing.is_none())
                 && let Some(marked) = chat.marked_unread
@@ -7636,6 +7894,9 @@ impl Worker {
         self.pump_poll_history();
         for (id, _, _) in &filed {
             self.emit_chat(id);
+        }
+        if read_transition {
+            self.flush_deferred_events();
         }
         for chat in media_changed_in {
             self.emit(Event::ChatSharedChanged(chat));
@@ -11338,8 +11599,10 @@ impl Worker {
         } else {
             Vec::new()
         };
+        self.flush_deferred_events();
         let _ = self.archive.mark_read(&chat);
         self.emit_chat(&chat);
+        self.flush_deferred_events();
         // A chat marked unread with nothing pending still tells the phone it
         // was read, which is what takes the phone's mark off.
         if row.unread == 0 && !row.marked_unread {
@@ -12845,6 +13108,7 @@ impl Worker {
                 log::warn!("could not list a deleted message's cached files: {error}");
                 Vec::new()
             });
+        self.flush_deferred_events();
         match self.archive.delete_message_aliases(&aliases, id) {
             Ok(found) => {
                 self.drop_cached_media(&files);
@@ -13936,10 +14200,15 @@ fn fallback_name(id: &str) -> String {
 /// subject, or a channel's name from the server. A channel still showing its
 /// bare id may be renamed.
 fn keeps_its_name(chat: &Chat) -> bool {
-    chat.kind == ChatKind::Group
-        || (chat.is_channel() && chat.name != fallback_name(&chat.id))
+    keeps_its_name_parts(&chat.id, &chat.name, chat.kind)
+}
+
+fn keeps_its_name_parts(id: &str, name: &str, kind: ChatKind) -> bool {
+    kind == ChatKind::Group
+        || (id.ends_with("@newsletter") && name != fallback_name(id))
         // A bot's name from its profile (`bot_names`).
-        || (crate::model::is_bot(&chat.id) && !bot_names::needs_bot_name(chat))
+        || (crate::model::is_bot(id)
+            && !(name.trim().is_empty() || name == fallback_name(id) || name.starts_with('~')))
 }
 
 /// Normalizes WhatsApp timestamps to seconds.
@@ -22814,6 +23083,7 @@ mod receipt_tests {
             withheld_pages: Vec::new(),
             dirs: crate::paths::AppDirs::under(&root).as_account(),
             events,
+            deferred_events: Default::default(),
             commands,
             waker: Waker::default(),
             archive: Archive::in_memory().expect("archive"),
@@ -28630,6 +28900,393 @@ mod receipt_tests {
             Content::Revoked
         );
         assert!(worker.archive.message(PEER, "old").unwrap().is_none());
+    }
+
+    fn test_inbound(
+        chat: &str,
+        sender: &str,
+        id: &str,
+        at: i64,
+        message: wa::Message,
+    ) -> wa_events::InboundMessage {
+        wa_events::InboundMessage::builder()
+            .message(Arc::new(message))
+            .info(Arc::new(MessageInfo {
+                id: id.to_owned().into(),
+                source: MessageSource {
+                    chat: chat.parse().unwrap(),
+                    sender: sender.parse().unwrap(),
+                    is_group: false,
+                    ..Default::default()
+                },
+                timestamp: whatsapp_rust::wacore::time::from_secs(at).unwrap(),
+                push_name: "".into(),
+                is_offline: true,
+                ..Default::default()
+            }))
+            .build()
+    }
+
+    fn text_inbound(chat: &str, id: &str, at: i64) -> wa_events::InboundMessage {
+        test_inbound(chat, chat, id, at, wa::Message::text(format!("text {id}")))
+    }
+
+    fn revoke_inbound(chat: &str, id: &str, target: &str, at: i64) -> wa_events::InboundMessage {
+        let mut protocol = wa::message::ProtocolMessage::default();
+        protocol.r#type = Some(wa::message::protocol_message::Type::REVOKE);
+        protocol.key = MessageField::some({
+            let mut key = wa::MessageKey::default();
+            key.remote_jid = Some(chat.to_owned());
+            key.from_me = Some(false);
+            key.id = Some(target.to_owned());
+            key.participant = Some(chat.to_owned());
+            key
+        });
+        let mut message = wa::Message::default();
+        message.protocol_message = MessageField::some(protocol);
+        test_inbound(chat, chat, id, at, message)
+    }
+
+    fn batch_event(session: u64, messages: Vec<wa_events::InboundMessage>) -> RuntimeEvent {
+        RuntimeEvent::WhatsApp {
+            session,
+            event: Arc::new(wa_events::Event::Messages(
+                wa_events::MessageBatch::builder()
+                    .messages(messages.into())
+                    .origin(wa_events::BatchOrigin::OfflineDrain)
+                    .build(),
+            )),
+        }
+    }
+
+    fn describe_event(event: &Event) -> String {
+        match event {
+            Event::Messages {
+                chat,
+                messages,
+                older,
+                complete,
+            } => format!(
+                "messages:{chat}:{older}:{complete}:{}",
+                messages
+                    .iter()
+                    .map(|message| message.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            Event::ChatUpdated(chat) => format!("chat:{}:{}", chat.id, chat.unread),
+            Event::Incoming {
+                chat,
+                message,
+                notify,
+            } => format!("incoming:{chat}:{}:{notify}", message.id),
+            Event::MessageUpdated(message) => format!("updated:{}:{}", message.chat, message.id),
+            Event::MessageDeleted { chat, id } => format!("deleted:{chat}:{id}"),
+            Event::ChatRemoved { chat } => format!("removed:{chat}"),
+            Event::Chats(_) => "chats".to_owned(),
+            other => format!("other:{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn runtime_events_coalesces_messages_and_chat_updates_per_chat() {
+        let (mut worker, events, _inbox, _wa) = worker();
+        let a = "12025550001@s.whatsapp.net";
+        let b = "12025550002@s.whatsapp.net";
+        let (sender, mut waiting) = mpsc::unbounded_channel();
+        let _ = sender.send(batch_event(
+            worker.account_session,
+            vec![
+                text_inbound(a, "a1", 100),
+                text_inbound(b, "b1", 101),
+                text_inbound(a, "a2", 102),
+                text_inbound(b, "b2", 103),
+            ],
+        ));
+        drop(sender);
+        let first = waiting.recv().await.unwrap();
+        worker.runtime_events(first, &mut waiting).await;
+        let described: Vec<String> = std::iter::from_fn(|| events.try_recv().ok())
+            .map(|event| describe_event(&event))
+            .collect();
+        assert_eq!(
+            described,
+            [
+                format!("messages:{a}:false:false:a1,a2"),
+                format!("chat:{a}:2"),
+                format!("incoming:{a}:a1:true"),
+                format!("incoming:{a}:a2:true"),
+                format!("messages:{b}:false:false:b1,b2"),
+                format!("chat:{b}:2"),
+                format!("incoming:{b}:b1:true"),
+                format!("incoming:{b}:b2:true"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn runtime_events_flushes_before_barriers() {
+        let chat = "12025550010@s.whatsapp.net";
+        {
+            let (mut worker, events, _inbox, _wa) = worker();
+            let (sender, mut waiting) = mpsc::unbounded_channel();
+            let _ = sender.send(batch_event(
+                worker.account_session,
+                vec![
+                    text_inbound(chat, "m1", 100),
+                    revoke_inbound(chat, "r1", "m1", 101),
+                ],
+            ));
+            drop(sender);
+            let first = waiting.recv().await.unwrap();
+            worker.runtime_events(first, &mut waiting).await;
+            let described: Vec<String> = std::iter::from_fn(|| events.try_recv().ok())
+                .map(|event| describe_event(&event))
+                .collect();
+            assert_eq!(
+                &described[..4],
+                [
+                    format!("messages:{chat}:false:false:m1"),
+                    format!("chat:{chat}:1"),
+                    format!("incoming:{chat}:m1:true"),
+                    format!("updated:{chat}:m1"),
+                ]
+            );
+        }
+        {
+            let (mut worker, events, _inbox, _wa) = worker();
+            let (sender, mut waiting) = mpsc::unbounded_channel();
+            let _ = sender.send(batch_event(
+                worker.account_session,
+                vec![text_inbound(chat, "m1", 100)],
+            ));
+            let _ = sender.send(RuntimeEvent::WhatsApp {
+                session: worker.account_session,
+                event: Arc::new(wa_events::Event::OfflineSyncCompleted(
+                    wa_events::OfflineSyncCompleted::builder().count(0).build(),
+                )),
+            });
+            drop(sender);
+            let first = waiting.recv().await.unwrap();
+            worker.runtime_events(first, &mut waiting).await;
+            let described: Vec<String> = std::iter::from_fn(|| events.try_recv().ok())
+                .map(|event| describe_event(&event))
+                .collect();
+            assert_eq!(
+                &described[..4],
+                [
+                    format!("messages:{chat}:false:false:m1"),
+                    format!("chat:{chat}:1"),
+                    format!("incoming:{chat}:m1:true"),
+                    "chats".to_owned(),
+                ]
+            );
+        }
+        {
+            let (mut worker, events, _inbox, _wa) = worker();
+            let (sender, mut waiting) = mpsc::unbounded_channel();
+            let _ = sender.send(batch_event(
+                worker.account_session,
+                vec![text_inbound(chat, "m1", 100)],
+            ));
+            let _ = sender.send(RuntimeEvent::WhatsApp {
+                session: worker.account_session,
+                event: Arc::new(wa_events::Event::DeleteChatUpdate(
+                    wa_events::DeleteChatUpdate::builder()
+                        .jid(chat.parse().unwrap())
+                        .delete_media(false)
+                        .timestamp(whatsapp_rust::wacore::time::from_secs(300).unwrap())
+                        .action(Box::new({
+                            let mut proto = wa::sync_action_value::DeleteChatAction::default();
+                            proto.message_range = Some({
+                                let mut proto =
+                                    wa::sync_action_value::SyncActionMessageRange::default();
+                                proto.last_message_timestamp = Some(0);
+                                proto
+                            })
+                            .into();
+                            proto
+                        }))
+                        .from_full_sync(false)
+                        .build(),
+                )),
+            });
+            drop(sender);
+            let first = waiting.recv().await.unwrap();
+            worker.runtime_events(first, &mut waiting).await;
+            let described: Vec<String> = std::iter::from_fn(|| events.try_recv().ok())
+                .map(|event| describe_event(&event))
+                .collect();
+            assert_eq!(
+                &described[..4],
+                [
+                    format!("messages:{chat}:false:false:m1"),
+                    format!("chat:{chat}:1"),
+                    format!("incoming:{chat}:m1:true"),
+                    format!("removed:{chat}"),
+                ]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn runtime_events_flushes_before_calls_and_typing() {
+        use crate::calls::test_offers::{GROUP, group_offer, member};
+
+        {
+            let _off = crate::calls::override_group_calls(false);
+            let (mut worker, events, _inbox, _wa) = worker();
+            let (sender, mut waiting) = mpsc::unbounded_channel();
+            let lock = wa_events::LockChatUpdate::builder()
+                .jid(GROUP.parse().unwrap())
+                .timestamp(whatsapp_rust::wacore::time::now_utc())
+                .from_full_sync(true)
+                .action(Box::new({
+                    let mut proto = wa::sync_action_value::LockChatAction::default();
+                    proto.locked = Some(true);
+                    proto
+                }))
+                .build();
+            let _ = sender.send(RuntimeEvent::WhatsApp {
+                session: worker.account_session,
+                event: Arc::new(wa_events::Event::LockChatUpdate(lock)),
+            });
+            let _ = sender.send(RuntimeEvent::WhatsApp {
+                session: worker.account_session,
+                event: Arc::new(wa_events::Event::IncomingCall(Box::new(group_offer(vec![
+                    member("200000000000001", true),
+                ])))),
+            });
+            drop(sender);
+            let first = waiting.recv().await.unwrap();
+            worker.runtime_events(first, &mut waiting).await;
+            let emitted: Vec<Event> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+            let updated = emitted
+                .iter()
+                .position(|event| {
+                    matches!(event, Event::ChatUpdated(chat) if chat.id == GROUP && chat.locked)
+                })
+                .expect("the locked chat reaches the window");
+            let call = emitted
+                .iter()
+                .position(|event| matches!(event, Event::PhoneOnlyCall(_)))
+                .expect("the phone-only call reaches the window");
+            assert!(
+                updated < call,
+                "the locked chat update flushes before the call"
+            );
+        }
+
+        let chat = "12025550010@s.whatsapp.net";
+        let (mut worker, events, _inbox, _wa) = worker();
+        let (sender, mut waiting) = mpsc::unbounded_channel();
+        let _ = sender.send(batch_event(
+            worker.account_session,
+            vec![text_inbound(chat, "m1", 100)],
+        ));
+        let presence = wa_events::ChatPresenceUpdate::builder()
+            .source(MessageSource {
+                chat: chat.parse().unwrap(),
+                sender: chat.parse().unwrap(),
+                ..Default::default()
+            })
+            .state(ChatActivity::Typing)
+            .build();
+        let _ = sender.send(RuntimeEvent::WhatsApp {
+            session: worker.account_session,
+            event: Arc::new(wa_events::Event::ChatPresence(presence)),
+        });
+        drop(sender);
+        let first = waiting.recv().await.unwrap();
+        worker.runtime_events(first, &mut waiting).await;
+        let emitted: Vec<Event> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        let incoming = emitted
+            .iter()
+            .position(
+                |event| matches!(event, Event::Incoming { message, .. } if message.id == "m1"),
+            )
+            .expect("the incoming message reaches the window");
+        let typing = emitted
+            .iter()
+            .position(|event| matches!(event, Event::Typing { .. }))
+            .expect("the typing indicator reaches the window");
+        assert!(
+            incoming < typing,
+            "incoming messages flush before a newer typing indicator"
+        );
+    }
+
+    #[tokio::test]
+    async fn runtime_events_preserves_unread_to_read_transition_before_later_messages() {
+        let (mut worker, events, _inbox, _wa) = worker();
+        let (sender, mut waiting) = mpsc::unbounded_channel();
+        let _ = sender.send(batch_event(
+            worker.account_session,
+            vec![text_inbound(PEER, "m1", 100)],
+        ));
+        let _ = sender.send(RuntimeEvent::WhatsApp {
+            session: worker.account_session,
+            event: Arc::new(wa_events::Event::MarkChatAsReadUpdate(
+                wa_events::MarkChatAsReadUpdate::builder()
+                    .jid(PEER.parse().unwrap())
+                    .timestamp(whatsapp_rust::wacore::time::from_secs(101).unwrap())
+                    .from_full_sync(false)
+                    .action(Box::new({
+                        let mut proto = wa::sync_action_value::MarkChatAsReadAction::default();
+                        proto.read = Some(true);
+                        proto.message_range = MessageField::none();
+                        proto
+                    }))
+                    .build(),
+            )),
+        });
+        let _ = sender.send(batch_event(
+            worker.account_session,
+            vec![text_inbound(PEER, "m2", 102)],
+        ));
+        drop(sender);
+        let first = waiting.recv().await.unwrap();
+        worker.runtime_events(first, &mut waiting).await;
+        let described: Vec<String> = std::iter::from_fn(|| events.try_recv().ok())
+            .map(|event| describe_event(&event))
+            .collect();
+        assert_eq!(
+            described,
+            [
+                format!("messages:{PEER}:false:false:m1"),
+                format!("chat:{PEER}:1"),
+                format!("incoming:{PEER}:m1:true"),
+                format!("chat:{PEER}:0"),
+                format!("messages:{PEER}:false:false:m2"),
+                format!("chat:{PEER}:1"),
+                format!("incoming:{PEER}:m2:true"),
+            ]
+        );
+    }
+
+    #[test]
+    fn settle_early_events_applies_waiting_reads_and_reactions() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        worker.archive.ensure_chat(PEER, "Peer").unwrap();
+        worker.store_message(incoming("m", 100), None, None);
+        worker.on_receipt(&receipt(PEER, &["late"], ReceiptType::ReadSelf));
+        react_to(&mut worker, "late", PEER, "👍", 2_000);
+        assert!(worker.early.has_pending(PEER, "late"));
+        let late = incoming("late", 200);
+        worker.archive.insert_message(&late, None).unwrap();
+        assert!(worker.settle_early_events(PEER, "late"));
+        assert!(!worker.early.has_pending(PEER, "late"));
+        assert_eq!(unread(&worker), 0);
+        assert_eq!(reactions(&worker, "late"), [(PEER.into(), "👍".into())]);
+        assert!(!worker.settle_early_events(PEER, "late"));
+        assert!(!worker.settle_early_events(PEER, "missing"));
+
+        worker.on_receipt(&receipt(PEER, &["own"], ReceiptType::ReadSelf));
+        assert!(worker.early.has_pending(PEER, "own"));
+        let own = own_message("own", 300);
+        worker.archive.insert_message(&own, None).unwrap();
+        assert!(!worker.settle_early_events(PEER, "own"));
+        assert!(!worker.early.has_pending(PEER, "own"));
     }
 }
 
