@@ -43,6 +43,35 @@ const FLOATING_VIEWPORT: &str = "zapfast-call-floating";
 /// Seconds of pointer inactivity after which compact mini-PiP controls hide.
 const FLOATING_CONTROLS_IDLE: f64 = 2.5;
 
+/// Viewport identifier for the secondary native call window.
+pub fn floating_viewport_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of(FLOATING_VIEWPORT)
+}
+
+fn window_input_id() -> egui::Id {
+    egui::Id::unique(FLOATING_VIEWPORT).with("user-input")
+}
+
+/// Returns and clears whether the secondary call window saw user input in
+/// this frame, so idle app-lock counts activity in that window too.
+pub(crate) fn take_window_input(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|data| data.remove_temp::<bool>(window_input_id()).unwrap_or(false))
+}
+
+fn call_close_action(call: &CallUpdate) -> Action {
+    if call.phase == CallPhase::Incoming {
+        Action::DeclineCall
+    } else if call.phase.is_live() {
+        Action::HangupCall
+    } else {
+        Action::DismissCallFarewell
+    }
+}
+
+fn call_identity_id() -> egui::Id {
+    egui::Id::unique(FLOATING_VIEWPORT).with("call-identity")
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct FloatingHover {
     last_active: f64,
@@ -125,7 +154,8 @@ pub(crate) fn sync_call_viewport(
     let mode_changed = state.mode_applied != Some(target.compact);
     if mode_changed || state.titlebar_applied != Some(target.custom_bar) {
         if mode_changed && state.mode_applied.is_some() {
-            state.pending_resize_from = inner_size;
+            state.pending_resize_from =
+                inner_size.filter(|size| (*size - target.target_size).length() > 0.5);
         }
         state.mode_applied = Some(target.compact);
         state.titlebar_applied = Some(target.custom_bar);
@@ -148,7 +178,8 @@ pub(crate) fn sync_call_viewport(
     let fullscreen_changed = state.fullscreen_applied != target.call_fullscreen;
     if fullscreen_changed {
         if state.fullscreen_applied && !target.call_fullscreen {
-            state.pending_resize_from = inner_size;
+            state.pending_resize_from =
+                inner_size.filter(|size| (*size - target.target_size).length() > 0.5);
         }
         state.fullscreen_applied = target.call_fullscreen;
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(target.call_fullscreen));
@@ -201,6 +232,7 @@ pub(crate) fn viewport_inner_size(content_rect: Rect, vp: &egui::ViewportInfo) -
 fn clear_floating_viewport_state(ctx: &egui::Context) {
     ctx.data_mut(|data| {
         data.remove_temp::<CallViewportState>(egui::Id::unique(FLOATING_VIEWPORT).with("vp-state"));
+        data.remove_temp::<Option<(crate::model::AccountId, u64)>>(call_identity_id());
     });
 }
 
@@ -746,16 +778,25 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     if let Some(pos) = init_pos {
         builder = builder.with_position(pos);
     }
-    let id = egui::ViewportId::from_hash_of(FLOATING_VIEWPORT);
+    let id = floating_viewport_id();
+    let identity_id = call_identity_id();
+    let prev_identity = ctx.data(|data| {
+        data.get_temp::<Option<(crate::model::AccountId, u64)>>(identity_id)
+            .flatten()
+    });
+    let current_identity = app.current_call_identity();
     ctx.show_viewport_immediate(id, builder, |ui, class| match class {
         egui::ViewportClass::Immediate | egui::ViewportClass::EmbeddedWindow => {
+            if ui.input(|input| input.events.iter().any(crate::app::is_user_input)) {
+                ctx.data_mut(|data| data.insert_temp(window_input_id(), true));
+            }
+            let close_action = call_close_action(&call);
             if ui.input(|input| input.viewport().close_requested()) {
-                if call.phase == CallPhase::Incoming {
-                    app.actions.push(Action::DeclineCall);
-                } else if call.phase.is_live() {
-                    app.actions.push(Action::HangupCall);
+                if prev_identity.is_some() && prev_identity != current_identity {
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 } else {
-                    app.actions.push(Action::DismissCallFarewell);
+                    app.actions.push(close_action.clone());
                 }
             }
             let sync = sync_call_viewport(
@@ -783,6 +824,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 app.actions
                     .push(Action::UpdateCallGeometry { compact, size, pos });
             }
+            super::keys::handle_call_window(app, ui.ctx(), Some(close_action));
             if !egui::Popup::is_any_open(ui.ctx())
                 && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
             {
@@ -804,12 +846,18 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         }
         _ => {}
     });
-    ctx.data_mut(|data| data.insert_temp(vp_state_id, vp_state));
+    ctx.data_mut(|data| {
+        data.insert_temp(vp_state_id, vp_state);
+        data.insert_temp(identity_id, current_identity);
+    });
 }
 
 /// Fills a standalone [`crate::app::WindowKind::Call`] window when the main
 /// chat window was closed during a call.
 pub fn floating_root(app: &mut App, ui: &mut egui::Ui) {
+    if !app.call_window_open() {
+        return;
+    }
     let compact = app.call_floating();
     if !compact {
         clear_floating_hover(ui.ctx());
@@ -2449,5 +2497,174 @@ mod tests {
         assert!(!floating_controls_interactive(0.5));
         assert!(floating_controls_interactive(0.51));
         assert!(floating_controls_interactive(1.0));
+    }
+
+    #[test]
+    fn sync_call_viewport_does_not_gate_when_already_at_target_size() {
+        let ctx = egui::Context::default();
+        let same_size = vec2(420.0, 360.0);
+        let mut state = CallViewportState {
+            mode_applied: Some(false),
+            ..Default::default()
+        };
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), same_size)),
+            ..Default::default()
+        };
+        let vp = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        vp.inner_rect = Some(Rect::from_min_size(egui::pos2(10.0, 10.0), same_size));
+        vp.outer_rect = Some(Rect::from_min_size(egui::pos2(10.0, 10.0), same_size));
+        let mut sync = CallViewportSync::default();
+        let mut out = ctx.run_ui(input, |ui| {
+            sync = sync_call_viewport(
+                ui.ctx(),
+                &mut state,
+                CallViewportTarget {
+                    compact: true,
+                    live_non_incoming: true,
+                    call_fullscreen: false,
+                    custom_bar: false,
+                    target_min: FLOATING_MIN,
+                    target_size: same_size,
+                    target_level: egui::viewport::WindowLevel::AlwaysOnTop,
+                    saved_pos: Some(egui::pos2(10.0, 10.0)),
+                    track_geometry: true,
+                },
+            );
+        });
+        out.textures_delta.clear();
+        assert_eq!(state.pending_resize_from, None);
+
+        // Moving at the same size must still report the new position immediately.
+        let mut moved = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), same_size)),
+            ..Default::default()
+        };
+        let vp = moved.viewports.entry(egui::ViewportId::ROOT).or_default();
+        vp.inner_rect = Some(Rect::from_min_size(egui::pos2(50.0, 60.0), same_size));
+        vp.outer_rect = Some(Rect::from_min_size(egui::pos2(50.0, 60.0), same_size));
+        let mut out = ctx.run_ui(moved, |ui| {
+            sync = sync_call_viewport(
+                ui.ctx(),
+                &mut state,
+                CallViewportTarget {
+                    compact: true,
+                    live_non_incoming: true,
+                    call_fullscreen: false,
+                    custom_bar: false,
+                    target_min: FLOATING_MIN,
+                    target_size: same_size,
+                    target_level: egui::viewport::WindowLevel::AlwaysOnTop,
+                    saved_pos: Some(egui::pos2(10.0, 10.0)),
+                    track_geometry: true,
+                },
+            );
+        });
+        out.textures_delta.clear();
+        assert_eq!(
+            sync.geometry,
+            Some((true, same_size, Some(egui::pos2(50.0, 60.0))))
+        );
+    }
+
+    #[test]
+    fn call_window_routes_global_shortcuts_without_chat_shortcuts() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        app.settings.app_lock_hash = Some(crate::app_lock::verifier("secret"));
+        let ctx = egui::Context::default();
+        let send = |app: &mut App, key: egui::Key, modifiers: egui::Modifiers| {
+            app.actions.clear();
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::ModifiersChanged(modifiers),
+                        egui::Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    super::super::keys::handle_call_window(app, ui.ctx(), Some(Action::HangupCall));
+                },
+            );
+            out.textures_delta.clear();
+            std::mem::take(&mut app.actions)
+        };
+        assert_eq!(
+            send(&mut app, egui::Key::Q, egui::Modifiers::COMMAND),
+            [Action::Quit]
+        );
+        assert_eq!(
+            send(
+                &mut app,
+                egui::Key::L,
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT
+            ),
+            [Action::LockApp]
+        );
+        assert_eq!(
+            send(&mut app, egui::Key::W, egui::Modifiers::COMMAND),
+            [Action::HangupCall]
+        );
+        assert_eq!(
+            send(&mut app, egui::Key::Minus, egui::Modifiers::COMMAND),
+            [Action::ZoomBy(-0.1)]
+        );
+        // Chat shortcut (Ctrl+B toggle sidebar) must not fire.
+        assert!(send(&mut app, egui::Key::B, egui::Modifiers::COMMAND).is_empty());
+    }
+
+    #[test]
+    fn secondary_call_window_input_sets_window_input_flag() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        app.call = Some(CallUpdate {
+            generation: 1,
+            chat: "ada@s.whatsapp.net".to_owned(),
+            direction: crate::model::CallDirection::Incoming,
+            video: false,
+            phase: CallPhase::Active,
+            started: Some(Instant::now()),
+            muted: false,
+            camera_on: false,
+            speaker_muted: false,
+            remote_video: false,
+            video_requested: false,
+            outcome: None,
+            peer_audio: None,
+            lost_devices: Vec::new(),
+            microphone: None,
+            speaker: None,
+            camera: None,
+            group: None,
+        });
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::PointerMoved(egui::pos2(20.0, 20.0))],
+                ..Default::default()
+            },
+            |ui| {
+                window(&mut app, ui.ctx());
+            },
+        );
+        out.textures_delta.clear();
+        assert!(take_window_input(&ctx));
+        assert!(!take_window_input(&ctx));
     }
 }

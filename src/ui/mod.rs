@@ -63,9 +63,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         return;
     }
     if app.window_kind == crate::app::WindowKind::Call {
-        if ctx.input_mut(keys::take_quit) {
-            app.actions.push(Action::Quit);
-        }
+        keys::handle_call_window(app, ctx, None);
         call::floating_root(app, ui);
         focus_ring(app, ctx);
         announce(app, ctx);
@@ -90,8 +88,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         && app.selection.is_none()
         // The day filter keeps egui's own order among its days.
         && !app.chat_search_calendar
-        // The call screen covers the chats.
-        && (app.call.is_none() || app.call_surface_hidden)
+        // An embedded call screen covers the chats.
+        && !app.call_covers_chats(ctx)
         // A name typed in the info panel keeps Tab between its fields.
         && !(app.info_visible()
             && (app.contact_edit.is_some()

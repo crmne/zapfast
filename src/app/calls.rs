@@ -76,6 +76,18 @@ impl App {
         self.call.is_some() && !self.call_is_private() && !self.app_lock.is_locked()
     }
 
+    /// Whether an embedded call surface is currently drawn over the main chat
+    /// window (headless tests and single-window demo captures). Separate native
+    /// call windows leave the main chat window uncovered.
+    pub fn call_covers_chats(&self, ctx: &egui::Context) -> bool {
+        ctx.embed_viewports() && self.call.is_some() && !self.call_surface_hidden
+    }
+
+    /// Identifies the call currently held by the window (`account`, `generation`).
+    pub(crate) fn current_call_identity(&self) -> Option<(AccountId, u64)> {
+        Some((self.call_account.clone()?, self.call.as_ref()?.generation))
+    }
+
     /// The window level the call window wants right now: always-on-top while
     /// ringing or when pinned (which compact mini mode sets automatically),
     /// normal otherwise.
@@ -763,7 +775,7 @@ impl App {
             self.call_window_pinned = false;
             self.drop_call_frames();
         }
-        if self.call_is_private() && !self.call_surface_hidden {
+        if self.call_is_private() {
             self.hide_private_call();
         }
         if let Some(placed) = self.call_placed
@@ -2001,10 +2013,10 @@ mod tests {
             "focusing the standalone call window must not send MarkRead"
         );
         assert!(
-            drained
+            !drained
                 .iter()
                 .any(|cmd| matches!(cmd, Command::SetOnline(true))),
-            "call presence must still stay online"
+            "a standalone call window must not mark the account online for unrelated messages"
         );
     }
 
@@ -2093,5 +2105,182 @@ mod tests {
             true,
         );
         assert_eq!(app.call_window_size, full_resized);
+    }
+
+    #[test]
+    fn minimized_main_window_opens_standalone_call_on_incoming_and_minimized_child() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = app(directory.path());
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        app.handle_call_update(update(1, CallPhase::Incoming));
+
+        // Main window minimized with no call child viewport yet.
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .minimized = Some(true);
+        let mut out = ctx.run_ui(input, |ui| {
+            app.window_logic(ui.ctx());
+        });
+        out.textures_delta.clear();
+        assert_eq!(app.pending_window_kind, crate::app::WindowKind::Call);
+        assert!(app.reopen);
+        assert!(app.ignore_window_close);
+        assert!(
+            out.viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|vp| vp.commands.contains(&egui::ViewportCommand::Close))
+        );
+
+        // Reset and test a live call whose child viewport was minimized too.
+        app.pending_window_kind = crate::app::WindowKind::Main;
+        app.reopen = false;
+        app.ignore_window_close = false;
+        app.handle_call_update(update(2, CallPhase::Active));
+        assert!(!app.call_floating());
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .minimized = Some(true);
+        input
+            .viewports
+            .entry(crate::ui::call::floating_viewport_id())
+            .or_default()
+            .minimized = Some(true);
+        let mut out = ctx.run_ui(input, |ui| {
+            app.window_logic(ui.ctx());
+        });
+        out.textures_delta.clear();
+        assert!(
+            app.call_floating(),
+            "minimized live child switches to mini-PiP"
+        );
+        assert_eq!(app.pending_window_kind, crate::app::WindowKind::Call);
+        assert!(app.reopen);
+        assert!(app.ignore_window_close);
+    }
+
+    #[test]
+    fn tray_hide_window_during_live_call_switches_to_standalone_call() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = app(directory.path());
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        app.test_tray_shown = Some(true);
+        app.handle_call_update(update(1, CallPhase::Active));
+
+        app.apply(Action::HideWindow, &ctx);
+        assert!(!app.hide_intent);
+        assert_eq!(app.pending_window_kind, crate::app::WindowKind::Call);
+        assert!(app.reopen);
+        assert!(app.ignore_window_close);
+    }
+
+    #[test]
+    fn locking_app_during_standalone_call_reopens_main_lock_screen() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = app(directory.path());
+        let ctx = egui::Context::default();
+        app.test_tray_shown = Some(true);
+        app.settings.keep_running_in_background = true;
+        app.settings.app_lock_hash = Some(crate::app_lock::verifier("secret"));
+        app.window_kind = crate::app::WindowKind::Call;
+        app.pending_window_kind = crate::app::WindowKind::Call;
+        app.handle_call_update(update(1, CallPhase::Active));
+        app.app_lock.lock();
+
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.window_logic(ui.ctx());
+        });
+        out.textures_delta.clear();
+        assert_eq!(app.pending_window_kind, crate::app::WindowKind::Main);
+        assert!(app.reopen, "must reopen main window to show lock screen");
+        assert!(!app.hide_intent);
+        assert!(
+            out.viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|vp| vp.commands.contains(&egui::ViewportCommand::Close))
+        );
+    }
+
+    #[test]
+    fn locking_call_chat_mid_call_in_compact_mode_drops_video_frames() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = app(directory.path());
+        let ctx = egui::Context::default();
+        app.settings.set_chat_lock_code(Some("test-code"));
+        let mut active = update(1, CallPhase::Active);
+        active.video = true;
+        active.remote_video = true;
+        app.handle_call_update(active);
+        app.apply(Action::LeaveCallSurface, &ctx);
+        assert!(app.call_surface_hidden && app.call_floating());
+        app.call_remote_frame = Some(std::sync::Arc::new(egui::ColorImage::filled(
+            [2, 2],
+            egui::Color32::RED,
+        )));
+
+        // Phone-driven lock (via SetLocked) clears frames even in compact mode.
+        app.apply(Action::SetLocked(ADA.into(), true), &ctx);
+        assert!(app.call_remote_frame.is_none());
+        assert!(app.call_is_private());
+
+        // tick_call also clears retained frames while compact and private.
+        app.call_remote_frame = Some(std::sync::Arc::new(egui::ColorImage::filled(
+            [2, 2],
+            egui::Color32::GREEN,
+        )));
+        app.tick_call(&ctx);
+        assert!(app.call_remote_frame.is_none());
+    }
+
+    #[test]
+    fn standalone_call_close_cancels_when_another_call_replaces_displayed_call() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut commands) = app(directory.path());
+        let mut second_commands = second_account(&mut app);
+        let ctx = egui::Context::default();
+        app.window_kind = crate::app::WindowKind::Call;
+        app.pending_window_kind = crate::app::WindowKind::Call;
+        app.handle_call_update(update(1, CallPhase::Active));
+        app.call_window_identity = app.current_call_identity();
+
+        // Call 1 ends and incoming call 2 on account 2 replaces it before close is processed.
+        app.clear_finished_call();
+        app.active = 1;
+        app.handle_call_update(update(2, CallPhase::Incoming));
+        app.active = 0;
+        let _ = sent(&mut commands);
+        let _ = sent(&mut second_commands);
+        let replacement_identity = app.current_call_identity();
+        assert_ne!(app.call_window_identity, replacement_identity);
+
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(egui::ViewportEvent::Close);
+        let mut out = ctx.run_ui(input, |ui| {
+            app.window_logic(ui.ctx());
+        });
+        out.textures_delta.clear();
+
+        assert_eq!(app.call.as_ref().map(|c| c.generation), Some(2));
+        assert_eq!(app.call_window_identity, replacement_identity);
+        assert!(sent(&mut commands).is_empty());
+        assert!(sent(&mut second_commands).is_empty());
+        assert!(
+            out.viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|vp| vp.commands.contains(&egui::ViewportCommand::CancelClose)),
+            "stale close must cancel instead of declining replacement call"
+        );
     }
 }

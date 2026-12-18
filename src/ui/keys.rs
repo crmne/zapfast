@@ -45,6 +45,38 @@ fn camera_keys(app: &mut App, ctx: &egui::Context) {
     });
 }
 
+/// Handles window-level shortcuts (Quit, Lock, Close, Zoom) for call windows
+/// without enabling chat-navigation or message shortcuts.
+pub(super) fn handle_call_window(app: &mut App, ctx: &egui::Context, close_action: Option<Action>) {
+    if ctx.input_mut(take_quit) {
+        app.actions.push(Action::Quit);
+    }
+    let mut actions = Vec::new();
+    ctx.input_mut(|input| {
+        // Before Ctrl+L (not routed here, kept consistent with `handle`).
+        if app.settings.app_lock_hash.is_some()
+            && input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::L)
+        {
+            actions.push(Action::LockApp);
+        }
+        if input.consume_key(Modifiers::COMMAND, Key::W) {
+            actions.push(close_action.unwrap_or(Action::CloseWindow));
+        }
+        if input.consume_key(Modifiers::COMMAND, Key::Plus)
+            || input.consume_key(Modifiers::COMMAND, Key::Equals)
+        {
+            actions.push(Action::ZoomBy(0.1));
+        }
+        if input.consume_key(Modifiers::COMMAND, Key::Minus) {
+            actions.push(Action::ZoomBy(-0.1));
+        }
+        if input.consume_key(Modifiers::COMMAND, Key::Num0) {
+            actions.push(Action::ResetZoom);
+        }
+    });
+    app.actions.extend(actions);
+}
+
 /// Routes keyboard commands to actions, respecting overlays and text focus.
 pub fn handle(app: &mut App, ctx: &egui::Context) {
     // A focused menu takes what is typed before any shortcut sees it.
@@ -70,6 +102,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let editing_text = ctx.text_edit_focused();
+    let call_covers_chats = app.call_covers_chats(ctx);
     let find = find_action(app);
     let archive = archive_action(app);
     let next_account = next_account_action(app);
@@ -169,8 +202,8 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             && app.picker.is_none()
             && app.reaction_target.is_none()
             && app.recording.is_none()
-            // The call screen covers the chats.
-            && (app.call.is_none() || app.call_surface_hidden)
+            // An embedded call screen covers the chats.
+            && !call_covers_chats
             && messages_key_free
         {
             key(
@@ -232,7 +265,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         && !app.show_update
         && app.picker.is_none()
         && app.reaction_target.is_none()
-        && (app.call.is_none() || app.call_surface_hidden)
+        && !call_covers_chats
         && !menu_open
         && let Some(chat) = app.open_chat.clone()
         && ctx.memory(|memory| memory.has_focus(crate::ui::conversation::messages_list_id(&chat)))
@@ -248,8 +281,8 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         && app.reaction_target.is_none()
         && app.recording.is_none()
         && !menu_open
-        // The call screen covers the chats.
-        && (app.call.is_none() || app.call_surface_hidden)
+        // An embedded call screen covers the chats.
+        && !call_covers_chats
         && let Some((chat, id)) = focused_message(app, ctx)
     {
         let taken = message_keys(app, ctx, &chat, &id);
@@ -3113,5 +3146,46 @@ mod tests {
             assert!(press(&mut app, &ctx, key, Modifiers::NONE));
             assert!(app.actions.is_empty());
         }
+    }
+
+    #[test]
+    fn separate_call_window_keeps_chat_shortcuts_enabled() {
+        let (_root, mut app, chat, ctx) = focused_list();
+        ctx.set_embed_viewports(false);
+        app.call_surface_hidden = false;
+        app.call = Some(crate::calls::CallUpdate {
+            generation: 1,
+            chat: chat.clone(),
+            direction: crate::model::CallDirection::Outgoing,
+            video: false,
+            phase: crate::calls::CallPhase::Active,
+            started: Some(std::time::Instant::now()),
+            muted: false,
+            camera_on: false,
+            speaker_muted: false,
+            remote_video: false,
+            video_requested: false,
+            outcome: None,
+            peer_audio: None,
+            lost_devices: Vec::new(),
+            microphone: None,
+            speaker: None,
+            camera: None,
+            group: None,
+        });
+        assert!(!app.call_covers_chats(&ctx));
+
+        let messages = if cfg!(target_os = "macos") {
+            Modifiers::CTRL
+        } else {
+            Modifiers::ALT
+        };
+        app.actions.clear();
+        assert!(!press(&mut app, &ctx, Key::Num2, messages));
+        assert_eq!(app.actions, [Action::FocusMessages]);
+        assert_eq!(
+            press_in_list(&mut app, &ctx, &chat, Key::R),
+            [Action::Reply("two".into()), Action::FocusComposer]
+        );
     }
 }
