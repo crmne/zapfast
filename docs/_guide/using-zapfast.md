@@ -161,6 +161,12 @@ Availability depends on what the phone sends; messages deleted for you stay
 deleted. This action does not require unlinking your account or clearing the
 archive.
 
+**Development builds** show a reply from an AI assistant such as Meta AI once
+it is complete, instead of filling it in piece by piece while the assistant
+writes it. The reply appears as one message, not marked as edited. If the
+assistant stops before finishing, that reply does not appear here; your phone
+still shows what it received.
+
 ## Selecting messages
 
 Choose **Select messages** in the chat's menu (the three dots at the top),
