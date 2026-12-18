@@ -223,18 +223,35 @@ impl ToggleStyle for Switch {
         let rect = toggle.indicator;
         let t = toggle.progress;
         let painter = toggle.painter();
-        let fill = egui::lerp(
-            egui::Rgba::from(palette.surface_active)..=egui::Rgba::from(palette.accent),
-            t,
-        );
+        let enabled = toggle.state.enabled;
+        let hovered = enabled && toggle.state.hovered;
+        let pressed = enabled && toggle.state.pressed;
+        let off_fill = if hovered || pressed {
+            palette.surface_hover
+        } else {
+            palette.surface_active
+        };
+        let on_fill = if pressed {
+            palette.accent.gamma_multiply(0.88)
+        } else if hovered {
+            palette.accent_hover
+        } else {
+            palette.accent
+        };
+        let fill = egui::lerp(egui::Rgba::from(off_fill)..=egui::Rgba::from(on_fill), t);
         let radius = rect.height() / 2.0;
         painter.rect_filled(rect, radius, Color32::from(fill));
         // The outline keeps the off track visible on a light panel.
         if t < 1.0 {
+            let outline = if hovered {
+                palette.text
+            } else {
+                palette.secondary
+            };
             painter.rect_stroke(
                 rect,
                 radius,
-                Stroke::new(1.5, palette.secondary.gamma_multiply(1.0 - t)),
+                Stroke::new(1.5, outline.gamma_multiply(1.0 - t)),
                 StrokeKind::Inside,
             );
         }
@@ -242,11 +259,17 @@ impl ToggleStyle for Switch {
             egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t),
             rect.center().y,
         );
+        let off_knob = if hovered {
+            palette.text
+        } else {
+            palette.secondary
+        };
         let knob = egui::lerp(
-            egui::Rgba::from(palette.secondary)..=egui::Rgba::from(Color32::WHITE),
+            egui::Rgba::from(off_knob)..=egui::Rgba::from(Color32::WHITE),
             t,
         );
-        painter.circle_filled(center, egui::lerp(6.0..=8.0, t), Color32::from(knob));
+        let knob_radius = egui::lerp(6.0..=8.0, t) + if hovered || pressed { 0.4 } else { 0.0 };
+        painter.circle_filled(center, knob_radius, Color32::from(knob));
         if t > 0.5 {
             let check = egui::Rect::from_center_size(center, Vec2::splat(12.0));
             Icon::Check

@@ -1278,9 +1278,22 @@ pub fn setting_row(
     description: &str,
     control: impl FnOnce(&mut Ui),
 ) {
+    setting_row_with_reserve(ui, palette, label, description, 260.0, control);
+}
+
+/// Labeled settings row whose control keeps `reserve` points on the right.
+pub fn setting_row_with_reserve(
+    ui: &mut Ui,
+    palette: &Palette,
+    label: &str,
+    description: &str,
+    reserve: f32,
+    control: impl FnOnce(&mut Ui),
+) {
+    ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.set_width((ui.available_width() - 260.0).max(120.0));
+            ui.set_width((ui.available_width() - reserve).max(120.0));
             rich_text(ui, label, theme::medium(14.0), palette.text);
             if !description.is_empty() {
                 let description = line(
@@ -1299,7 +1312,7 @@ pub fn setting_row(
         });
         ui.with_layout(Layout::right_to_left(Align::Center), control);
     });
-    ui.add_space(10.0);
+    ui.add_space(12.0);
 }
 
 pub fn paint_vertical_gradient(ui: &Ui, rect: Rect, top: Color32, bottom: Color32) {
