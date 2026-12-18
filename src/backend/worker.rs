@@ -13678,13 +13678,14 @@ impl Worker {
         let dir = self.dirs.media_cache_dir();
         let me = self.me();
         let locale = self.locale;
+        let uploaded = self.uploaded_sticker(&path);
 
         tokio::spawn(async move {
             let outcome = async {
                 let bytes = tokio::fs::read(&path)
                     .await
                     .map_err(|error| error.to_string())?;
-                let prepared = prepare_sticker(&client, bytes).await?;
+                let prepared = prepare_sticker(&client, bytes, uploaded).await?;
                 quoted_outbound(&client, &chat, &me, &dir, prepared, None, Vec::new(), quote).await
             }
             .await;
@@ -13709,6 +13710,36 @@ impl Worker {
                 }
             }
         });
+    }
+
+    /// The CDN references of a sticker with this picture that was sent or
+    /// received recently, which WhatsApp still serves: sending it again can
+    /// point at them instead of uploading the picture once more, as the phone
+    /// does, so the sticker goes out at once.
+    fn uploaded_sticker(&self, path: &Path) -> Option<wa::message::StickerMessage> {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(std::fs::read(path).ok()?).to_vec();
+        let oldest = crate::util::now() - STICKER_REUSE_FOR;
+        self.archive
+            .sticker_message_raws(STICKER_REUSE_SEARCH)
+            .ok()?
+            .into_iter()
+            .find_map(|raw| {
+                let message = wa::Message::decode_from_slice(&raw).ok()?;
+                let sticker = sticker_of(message.base_message())?;
+                let reusable = sticker.file_sha256.as_deref() == Some(digest.as_slice())
+                    && sticker.media_key_timestamp.is_some_and(|at| at >= oldest)
+                    && sticker
+                        .media_key
+                        .as_ref()
+                        .is_some_and(|key| !key.is_empty())
+                    && sticker
+                        .direct_path
+                        .as_ref()
+                        .is_some_and(|path| !path.is_empty())
+                    && sticker.file_enc_sha256.is_some();
+                reusable.then(|| sticker.clone())
+            })
     }
 
     /// Dispatches a selected GIF with its explicit quote and returns both on refusal.
@@ -15918,7 +15949,20 @@ async fn prepare_document(
 }
 
 /// Uploads a WebP sticker and builds its message without a library builder.
-async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, String> {
+/// How many archived stickers to look through for an upload to reuse.
+const STICKER_REUSE_SEARCH: usize = 2000;
+/// How old, in seconds, an upload may be to point at it again: well inside
+/// the time WhatsApp keeps media on its servers.
+const STICKER_REUSE_FOR: i64 = 7 * 24 * 60 * 60;
+
+/// Builds a sticker message for `bytes`, pointing at `uploaded`, the
+/// references of the same picture already on WhatsApp's servers, or else
+/// uploading it.
+async fn prepare_sticker(
+    client: &Client,
+    bytes: Vec<u8>,
+    uploaded: Option<wa::message::StickerMessage>,
+) -> Result<Prepared, String> {
     let (animated, width, height) = tokio::task::spawn_blocking({
         let bytes = bytes.clone();
         move || {
@@ -15931,13 +15975,23 @@ async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, St
     })
     .await
     .map_err(|error| error.to_string())??;
-    let upload = client
-        .upload(bytes.clone(), MediaType::Sticker, UploadOptions::default())
-        .await
-        .map_err(|error| error.to_string())?;
-    let message = {
-        let mut proto = wa::Message::default();
-        proto.sticker_message = MessageField::some({
+    let mut sticker = match uploaded {
+        Some(uploaded) => {
+            let mut proto = wa::message::StickerMessage::default();
+            proto.url = uploaded.url;
+            proto.direct_path = uploaded.direct_path;
+            proto.media_key = uploaded.media_key;
+            proto.file_enc_sha256 = uploaded.file_enc_sha256;
+            proto.file_sha256 = uploaded.file_sha256;
+            proto.file_length = uploaded.file_length.or(Some(bytes.len() as u64));
+            proto.media_key_timestamp = uploaded.media_key_timestamp;
+            proto
+        }
+        None => {
+            let upload = client
+                .upload(bytes.clone(), MediaType::Sticker, UploadOptions::default())
+                .await
+                .map_err(|error| error.to_string())?;
             let mut proto = wa::message::StickerMessage::default();
             proto.url = Some(upload.url);
             proto.direct_path = Some(upload.direct_path);
@@ -15945,13 +15999,17 @@ async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, St
             proto.file_enc_sha256 = Some(upload.file_enc_sha256.to_vec());
             proto.file_sha256 = Some(upload.file_sha256.to_vec());
             proto.file_length = Some(upload.file_length);
-            proto.mimetype = Some("image/webp".to_owned());
             proto.media_key_timestamp = Some(upload.media_key_timestamp);
-            proto.is_animated = Some(animated);
-            proto.width = Some(width);
-            proto.height = Some(height);
             proto
-        });
+        }
+    };
+    sticker.mimetype = Some("image/webp".to_owned());
+    sticker.is_animated = Some(animated);
+    sticker.width = Some(width);
+    sticker.height = Some(height);
+    let message = {
+        let mut proto = wa::Message::default();
+        proto.sticker_message = MessageField::some(sticker);
         proto
     };
     Ok(Prepared {
