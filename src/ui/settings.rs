@@ -2,7 +2,9 @@
 
 use std::borrow::Cow;
 
-use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, Sense, Stroke, Vec2, pos2, vec2};
+use egui::{
+    Align, Color32, CornerRadius, Frame, Layout, Margin, Rect, Sense, Stroke, Vec2, pos2, vec2,
+};
 
 use crate::app::App;
 use crate::calls::DeviceKind;
@@ -95,10 +97,18 @@ impl Filter {
 }
 
 type Draw = Box<dyn FnOnce(&mut egui::Ui, &mut App)>;
+type FullDraw = Box<dyn FnOnce(&mut egui::Ui, &mut App, &str, &str)>;
+
+/// Points kept on the right for a dropdown, button or text field.
+const CONTROL_RESERVE: f32 = 220.0;
+/// Points kept on the right for a switch, with room for its shape and padding.
+const TOGGLE_RESERVE: f32 = 48.0;
 
 enum Control {
-    /// The control beside a titled row.
-    Row(Draw),
+    /// The control beside a titled row, with the room it keeps on the right.
+    Row(Draw, f32),
+    /// A row that lays its own title, description and control out.
+    Full(FullDraw),
     /// A switch bound to a setting.
     Toggle(fn(&mut Settings) -> &mut bool),
     /// A switch bound to the active WhatsApp account.
@@ -127,12 +137,37 @@ impl Section {
         description: impl Into<Text>,
         control: impl FnOnce(&mut egui::Ui, &mut App) + 'static,
     ) {
+        self.row_with_reserve(title, description, CONTROL_RESERVE, control);
+    }
+
+    fn row_with_reserve(
+        &mut self,
+        title: impl Into<Text>,
+        description: impl Into<Text>,
+        reserve: f32,
+        control: impl FnOnce(&mut egui::Ui, &mut App) + 'static,
+    ) {
         let row = Row {
             title: title.into(),
             description: description.into(),
             keywords: Vec::new(),
         };
-        self.entries.push((row, Control::Row(Box::new(control))));
+        self.entries
+            .push((row, Control::Row(Box::new(control), reserve)));
+    }
+
+    fn full_row(
+        &mut self,
+        title: impl Into<Text>,
+        description: impl Into<Text>,
+        control: impl FnOnce(&mut egui::Ui, &mut App, &str, &str) + 'static,
+    ) {
+        let row = Row {
+            title: title.into(),
+            description: description.into(),
+            keywords: Vec::new(),
+        };
+        self.entries.push((row, Control::Full(Box::new(control))));
     }
 
     fn toggle(
@@ -189,22 +224,33 @@ impl Section {
         }
         let palette = app.palette;
         section(ui, &palette, &title.shown, |ui| {
-            for (row, control) in entries {
+            for (index, (row, control)) in entries.into_iter().enumerate() {
+                if index > 0 {
+                    row_divider(ui, &palette);
+                }
                 match control {
-                    Control::Row(control) => widgets::setting_row(
+                    Control::Row(control, reserve) => widgets::setting_row_with_reserve(
                         ui,
                         &palette,
                         &row.title.shown,
                         &row.description.shown,
+                        reserve,
                         |ui| control(ui, app),
                     ),
+                    Control::Full(control) => {
+                        control(ui, app, &row.title.shown, &row.description.shown);
+                    }
                     Control::Toggle(field) => {
                         toggle(ui, app, &row.title.shown, &row.description.shown, field);
                     }
                     Control::AccountToggle(field) => {
                         account_toggle(ui, app, &row.title.shown, &row.description.shown, field);
                     }
-                    Control::Block(draw) => draw(ui, app),
+                    Control::Block(draw) => {
+                        ui.add_space(12.0);
+                        draw(ui, app);
+                        ui.add_space(12.0);
+                    }
                 }
             }
         });
@@ -214,6 +260,388 @@ impl Section {
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     super::banner(app, ui);
+    let page = ui.max_rect();
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(proxy_drawn_id(), false));
+    let wide = page.width() >= WIDE_MIN_WIDTH;
+    if wide {
+        wide_show(app, ui);
+    } else {
+        narrow_show(app, ui);
+    }
+    // Keep an unfinished Proxy draft across layout or search changes so it
+    // returns when its field does, and remember whether this frame showed the
+    // field in the wide layout so only leaving a visible editor submits it.
+    let drawn = ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(proxy_drawn_id()).unwrap_or(false));
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(proxy_live_id(), wide && drawn));
+}
+
+/// Least page width that shows the sidebar beside the settings.
+const WIDE_MIN_WIDTH: f32 = 860.0;
+/// Width of the pinned settings sidebar.
+const SIDEBAR_WIDTH: f32 = 220.0;
+/// Space inside the sidebar's left and right edges.
+const SIDEBAR_PAD: f32 = 12.0;
+/// Height of one sidebar category row.
+const SIDEBAR_ROW_HEIGHT: f32 = 34.0;
+/// Space above the sidebar header, before the caption buttons' room.
+const SIDEBAR_TOP: f32 = 18.0;
+/// Widest the content pane grows, padding included.
+const CONTENT_MAX_WIDTH: f32 = 680.0;
+/// Gutter between the content pane's edge and its cards.
+const CONTENT_PAD: f32 = 20.0;
+/// Least space beside the settings content in the right pane.
+const CONTENT_SIDE_MARGIN: f32 = 32.0;
+/// Width all dropdowns and framed actions share.
+const COMBO_WIDTH: f32 = 200.0;
+/// Height dropdowns and framed actions share.
+const COMBO_HEIGHT: f32 = 30.0;
+/// Corner radius of dropdowns, framed actions and the zoom control.
+const COMBO_RADIUS: u8 = theme::RADIUS_SMALL + 2;
+/// Space before the text inside a dropdown or framed action.
+const COMBO_LEFT_PAD: f32 = 10.0;
+/// Space kept on the right of a dropdown or framed action for its chevron.
+const COMBO_CHEVRON_PAD: f32 = 30.0;
+/// Width of one zoom segment's button.
+const ZOOM_SEGMENT: f32 = 30.0;
+/// Width of the zoom percentage between its buttons.
+const ZOOM_VALUE: f32 = 48.0;
+
+/// The settings categories' icons, in page order.
+const CATEGORY_ICONS: [Icon; 9] = [
+    Icon::Sun,
+    Icon::MessageCircle,
+    Icon::Bell,
+    Icon::Volume2,
+    Icon::Shield,
+    Icon::Monitor,
+    Icon::User,
+    Icon::FileText,
+    Icon::Info,
+];
+
+/// The settings categories' titles, in page order.
+fn category_titles(locale: Locale) -> [Text; 9] {
+    [
+        translated(locale, "Appearance"),
+        translated(locale, "Chats"),
+        translated(locale, "Notifications"),
+        translated(locale, "Audio and video"),
+        translated(locale, "Privacy"),
+        translated(locale, "System"),
+        translated(locale, "Account"),
+        translated(locale, "Files"),
+        translated(locale, "About"),
+    ]
+}
+
+/// Where the selected settings category is remembered.
+fn category_id() -> egui::Id {
+    egui::Id::unique("settings-category")
+}
+
+/// The Proxy field's uncommitted text while it has focus.
+fn proxy_draft_id() -> egui::Id {
+    egui::Id::unique("settings-proxy-draft")
+}
+
+/// Whether the Proxy field was drawn in the current frame.
+fn proxy_drawn_id() -> egui::Id {
+    egui::Id::unique("settings-proxy-drawn")
+}
+
+/// Whether the last frame showed the Proxy field in the wide layout.
+fn proxy_live_id() -> egui::Id {
+    egui::Id::unique("settings-proxy-live")
+}
+
+/// Forgets any Proxy editor visibility remembered from Settings so a later
+/// visit does not treat a stale draft as a field the user just left.
+pub(super) fn clear_proxy_visibility(ctx: &egui::Context) {
+    ctx.data_mut(|data| {
+        data.remove::<bool>(proxy_live_id());
+        data.remove::<bool>(proxy_drawn_id());
+    });
+}
+
+/// Whether the wide layout shows the Proxy row in the current pre-navigation
+/// view, under the active category or the current search results.
+fn proxy_visible_in_wide(app: &App, active: usize, filter: &Filter) -> bool {
+    if filter.is_empty() {
+        return active == 5;
+    }
+    sections(app).into_iter().nth(5).is_some_and(|section| {
+        let (_, entries) = section.visible(filter);
+        entries
+            .iter()
+            .any(|(row, _)| row.title.source.as_ref() == "Proxy")
+    })
+}
+
+fn selected_category(ctx: &egui::Context) -> usize {
+    ctx.data(|data| data.get_temp::<usize>(category_id()).unwrap_or(0))
+        .min(CATEGORY_ICONS.len().saturating_sub(1))
+}
+
+/// The two-pane settings layout: a pinned sidebar and a scrollable pane.
+fn wide_show(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let locale = app.locale;
+    let page = ui.max_rect();
+    let sidebar = Rect::from_min_size(page.min, vec2(SIDEBAR_WIDTH, page.height()));
+    let painter = ui.painter();
+    painter.rect_filled(sidebar, 0.0, palette.panel);
+    painter.line_segment(
+        [
+            pos2(sidebar.right(), sidebar.top()),
+            pos2(sidebar.right(), sidebar.bottom()),
+        ],
+        Stroke::new(1.0, palette.outline),
+    );
+    let searching = !Filter::new(&app.settings_search).is_empty();
+    let mut active = selected_category(ui.ctx());
+    let mut picked = None;
+    let titles = category_titles(locale);
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(sidebar)
+            .layout(Layout::top_down(Align::Min)),
+        |ui| {
+            ui.set_width(SIDEBAR_WIDTH);
+            let header_rect = Rect::from_min_size(
+                pos2(sidebar.left() + SIDEBAR_PAD, sidebar.top()),
+                vec2(SIDEBAR_WIDTH - 2.0 * SIDEBAR_PAD, 32.0),
+            );
+            let room = super::caption_room(ui.ctx(), header_rect, TITLE_MIN_CONTENT);
+            ui.add_space(SIDEBAR_TOP + room.top);
+            ui.horizontal(|ui| {
+                ui.add_space(SIDEBAR_PAD + room.left);
+                if theme::icon_button(
+                    ui,
+                    Icon::ArrowLeft,
+                    20.0,
+                    palette.secondary,
+                    palette.text,
+                    crate::i18n::gettext(locale, "Back (Esc)").as_ref(),
+                )
+                .clicked()
+                {
+                    app.actions.push(Action::Open(Page::Chats));
+                }
+                theme::text(
+                    ui,
+                    crate::i18n::gettext(locale, "Settings"),
+                    theme::bold(20.0),
+                    palette.text,
+                );
+            });
+            ui.add_space(12.0);
+            let search_width = (SIDEBAR_WIDTH - 2.0 * SIDEBAR_PAD).max(0.0);
+            ui.horizontal(|ui| {
+                ui.add_space(SIDEBAR_PAD);
+                search(app, ui, search_width);
+            });
+            ui.add_space(10.0);
+            let list_top = ui.cursor().min.y;
+            let list_rect = Rect::from_min_max(
+                pos2(sidebar.left() + SIDEBAR_PAD, list_top),
+                pos2(
+                    sidebar.right() - SIDEBAR_PAD,
+                    (sidebar.bottom() - SIDEBAR_PAD).max(list_top),
+                ),
+            );
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(list_rect)
+                    .layout(Layout::top_down(Align::Min)),
+                |ui| {
+                    ui.set_width(list_rect.width());
+                    ui.spacing_mut().scroll.floating = false;
+                    ui.spacing_mut().scroll.bar_width = 6.0;
+                    ui.spacing_mut().scroll.bar_inner_margin = 6.0;
+                    ui.spacing_mut().scroll.bar_outer_margin = 2.0;
+                    egui::ScrollArea::vertical()
+                        .id_salt("settings-categories")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.set_width(list_rect.width());
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            for (index, title) in titles.iter().enumerate() {
+                                if category_row(
+                                    ui,
+                                    &palette,
+                                    CATEGORY_ICONS[index],
+                                    &title.shown,
+                                    !searching && index == active,
+                                    index,
+                                ) {
+                                    picked = Some(index);
+                                }
+                            }
+                        });
+                },
+            );
+        },
+    );
+    let mut reset_scroll = false;
+    if let Some(index) = picked
+        && (active != index || searching)
+    {
+        let filter = Filter::new(&app.settings_search);
+        let editor_shown = ui
+            .ctx()
+            .data(|data| data.get_temp::<bool>(proxy_live_id()).unwrap_or(false))
+            && proxy_visible_in_wide(app, active, &filter);
+        if editor_shown
+            && let Some(draft) = ui.ctx().data_mut(|data| {
+                let draft = data.get_temp::<String>(proxy_draft_id());
+                data.remove::<String>(proxy_draft_id());
+                draft
+            })
+        {
+            app.actions.push(Action::SetProxy(draft));
+        }
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(category_id(), index));
+        active = index;
+        reset_scroll = true;
+        if searching {
+            app.actions.push(Action::SearchSettings(String::new()));
+        }
+    }
+    let content = Rect::from_min_max(pos2(sidebar.right(), page.top()), page.max);
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(content)
+            .layout(Layout::top_down(Align::Min)),
+        |ui| {
+            ui.set_width(content.width());
+            let mut scroll = egui::ScrollArea::vertical()
+                .id_salt("settings")
+                .auto_shrink([false, false]);
+            if reset_scroll {
+                scroll = scroll.vertical_scroll_offset(0.0);
+            }
+            scroll.show(ui, |ui| {
+                let full = ui.available_width();
+                let outer = (full - 2.0 * CONTENT_SIDE_MARGIN).clamp(0.0, CONTENT_MAX_WIDTH);
+                let width = (outer - 2.0 * CONTENT_PAD).max(0.0);
+                let column = Rect::from_min_size(
+                    pos2(
+                        ui.cursor().min.x + (full - width) / 2.0,
+                        ui.cursor().min.y + TOP_MARGIN,
+                    ),
+                    vec2(width, ui.available_height()),
+                );
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(column_id(), column.x_range()));
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(column)
+                        .layout(Layout::top_down(Align::Min)),
+                    |ui| {
+                        ui.set_width(width);
+                        let filter = Filter::new(&app.settings_search);
+                        if filter.is_empty() {
+                            let sections = sections(app);
+                            let index = active.min(sections.len().saturating_sub(1));
+                            if let Some(section) = sections.into_iter().nth(index) {
+                                section.show(ui, app, &filter);
+                            }
+                        } else {
+                            let mut found = false;
+                            for section in sections(app) {
+                                found |= section.show(ui, app, &filter);
+                            }
+                            if !found {
+                                ui.add_space(24.0);
+                                theme::paragraph(
+                                    ui,
+                                    crate::i18n::gettext(locale, "No settings match “{query}”.")
+                                        .replace("{query}", app.settings_search.trim()),
+                                    theme::regular(14.0),
+                                    palette.secondary,
+                                );
+                            }
+                        }
+                    },
+                );
+            });
+            ui.add_space(TOP_MARGIN);
+        },
+    );
+}
+
+/// One sidebar category: an icon and its name in a calm pill.
+fn category_row(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    icon: Icon,
+    label: &str,
+    active: bool,
+    index: usize,
+) -> bool {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, SIDEBAR_ROW_HEIGHT), Sense::hover());
+    let id = egui::Id::unique(("settings-category-row", index));
+    let response = ui.interact(rect, id, Sense::click());
+    let radius = CornerRadius::same(theme::RADIUS + 2);
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let fill = if active {
+        Some(palette.accent.gamma_multiply(0.14))
+    } else if pressed {
+        Some(palette.surface_active)
+    } else if hovered {
+        Some(palette.surface_hover)
+    } else {
+        None
+    };
+    if ui.is_rect_visible(rect) {
+        if let Some(fill) = fill {
+            ui.painter().rect_filled(rect, radius, fill);
+        }
+        let ink = if active { palette.accent } else { palette.text };
+        let icon_rect =
+            Rect::from_center_size(pos2(rect.left() + 22.0, rect.center().y), Vec2::splat(16.0));
+        icon.image(
+            if active {
+                palette.accent
+            } else {
+                palette.secondary
+            },
+            16.0,
+        )
+        .paint_at(ui, icon_rect);
+        let line = widgets::line(
+            ui,
+            label,
+            theme::medium(13.5),
+            ink,
+            (rect.width() - 44.0).max(0.0),
+            1,
+        );
+        line.paint(
+            ui,
+            pos2(rect.left() + 38.0, rect.center().y - line.size().y / 2.0),
+            ink,
+        );
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, label)
+    });
+    theme::reveal_focus(&response);
+    theme::focus_outline(ui, response.id, rect, f32::from(theme::RADIUS + 2));
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+/// The single-column layout for narrow windows.
+fn narrow_show(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let locale = app.locale;
     // The caption buttons ZapFast draws, beside the column's title row when
@@ -275,7 +703,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         );
                     });
                     ui.add_space(14.0);
-                    search(app, ui);
+                    search(app, ui, ui.available_width());
                     ui.add_space(6.0);
                     let filter = Filter::new(&app.settings_search);
                     let mut found = false;
@@ -314,7 +742,7 @@ pub fn column_id() -> egui::Id {
 }
 
 /// The search field above the settings. Ctrl+F focuses it.
-fn search(app: &mut App, ui: &mut egui::Ui) {
+fn search(app: &mut App, ui: &mut egui::Ui, width: f32) {
     let palette = app.palette;
     let mut text = app.settings_search.clone();
     let response = widgets::search_field(
@@ -324,7 +752,7 @@ fn search(app: &mut App, ui: &mut egui::Ui) {
         egui::Id::unique(SEARCH_ID),
         &mut text,
         &crate::i18n::gettext(app.locale, "Search settings"),
-        ui.available_width(),
+        width,
     );
     if text != app.settings_search {
         app.actions.push(Action::SearchSettings(text));
@@ -375,8 +803,19 @@ fn theme_status(locale: Locale, status: fastframe_theme::Status) -> Text {
 fn sections(app: &App) -> Vec<Section> {
     let locale = app.locale;
     let palette = app.palette;
+    let [
+        appearance_title,
+        chats_title,
+        notifications_title,
+        devices_title,
+        privacy_title,
+        system_title,
+        account_title,
+        files_title,
+        about_title,
+    ] = category_titles(locale);
 
-    let mut appearance = Section::new(translated(locale, "Appearance"));
+    let mut appearance = Section::new(appearance_title);
     let status = app
         .custom_themes
         .status(app.settings.custom_theme.as_deref());
@@ -387,7 +826,7 @@ fn sections(app: &App) -> Vec<Section> {
     } else {
         Text::default()
     };
-    appearance.row(translated(locale, "Theme"), detail, theme_picker);
+    appearance.full_row(translated(locale, "Theme"), detail, theme_row);
     appearance.row(
         translated(locale, "Font"),
         translated(
@@ -405,64 +844,44 @@ fn sections(app: &App) -> Vec<Section> {
             } else {
                 wallpaper_label(app.locale, app.settings.wallpaper_color_for(palette.dark))
             };
-            if theme::soft_button(ui, &palette, Some(Icon::ChevronRight), &label, false).clicked() {
+            let accessible = crate::i18n::gettext(app.locale, "Wallpaper");
+            if framed_action(
+                ui,
+                &palette,
+                &label,
+                accessible.as_ref(),
+                "settings-wallpaper",
+            )
+            .clicked()
+            {
                 app.actions.push(Action::Open(Page::Wallpaper));
             }
         },
     );
-    appearance.row(
+    appearance.row_with_reserve(
         translated(locale, "Zoom"),
         keyed(translated(
             locale,
             "Ctrl+Plus and Ctrl+Minus work anywhere, and Ctrl+0 resets it.",
         )),
-        move |ui, app| {
-            if theme::icon_button(
-                ui,
-                Icon::Plus,
-                16.0,
-                palette.secondary,
-                palette.text,
-                &crate::i18n::gettext(app.locale, "Larger"),
-            )
-            .clicked()
-            {
-                app.actions.push(Action::ZoomBy(0.1));
-            }
-            theme::text(
-                ui,
-                format!("{:.0}%", app.settings.zoom * 100.0),
-                theme::medium(13.5),
-                palette.text,
-            );
-            if theme::icon_button(
-                ui,
-                Icon::Minus,
-                16.0,
-                palette.secondary,
-                palette.text,
-                &crate::i18n::gettext(app.locale, "Smaller"),
-            )
-            .clicked()
-            {
-                app.actions.push(Action::ZoomBy(-0.1));
-            }
-        },
+        116.0,
+        zoom_control,
     );
     appearance.row(translated(locale, "Language"), "", language_picker);
     // macOS keeps its own traffic lights over ZapFast's headers.
     if cfg!(any(windows, target_os = "linux")) {
-        appearance.row(
+        appearance.row_with_reserve(
             translated(locale, "Custom title bar"),
             translated(
                 locale,
                 "Draw ZapFast's own title bar and window buttons instead of the desktop's.",
             ),
+            TOGGLE_RESERVE,
             custom_titlebar_switch,
         );
     }
 
-    let mut chats = Section::new(translated(locale, "Chats"));
+    let mut chats = Section::new(chats_title);
     chats.toggle(
         translated(locale, "Enter sends"),
         keyed(translated(locale, "When off, Ctrl+Enter sends.")),
@@ -492,66 +911,75 @@ fn sections(app: &App) -> Vec<Section> {
             |settings| &mut settings.pause_other_media,
         );
     }
-    chats.row(
+    chats.row_with_reserve(
         translated(locale, "Keep chats archived"),
         translated(
             locale,
             "When off, a new message brings an archived chat back to the list.",
         ),
+        TOGGLE_RESERVE,
         move |ui, app| {
             let mut keep = app.settings.keep_chats_archived;
             let response = widgets::switch(ui, &mut keep);
             theme::reveal_focus(&response);
             let label = crate::i18n::gettext(app.locale, "Keep chats archived");
-            response.widget_info(|| {
-                egui::WidgetInfo::selected(
-                    egui::Role::CheckBox,
-                    ui.is_enabled(),
-                    keep,
-                    label.as_ref(),
-                )
-            });
+            announce_switch(ui, &response, keep, label.as_ref());
             if response.changed() {
                 app.actions.push(Action::SetKeepChatsArchived(keep));
             }
         },
     );
-    chats.row(
+    chats.row_with_reserve(
         translated(locale, "Locked chats code"),
         translated(
             locale,
             "Opens the Locked tab on this computer. It hides chats, it does not encrypt them.",
         ),
+        if app.settings.chat_lock_code_hash.is_some() {
+            280.0
+        } else {
+            220.0
+        },
         move |ui, app| {
             // The buffer lives in egui memory: the hash is the only
             // stored form, so there is nothing to read it back from.
             let code_id = egui::Id::unique("settings-chat-lock-code");
             let mut code: String = ui.data_mut(|data| data.get_temp(code_id).unwrap_or_default());
+            let has_hash = app.settings.chat_lock_code_hash.is_some();
+            let clear = crate::i18n::gettext(app.locale, "Clear");
+            let clear_width = if has_hash {
+                theme::soft_button_width(ui, clear.as_ref(), false)
+            } else {
+                0.0
+            };
+            let clear_room = if has_hash { 8.0 + clear_width } else { 0.0 };
+            let width = 200.0_f32.min((ui.available_width() - clear_room).max(0.0));
             let response = ui.add(
                 egui::TextEdit::singleline(&mut code)
                     .font(theme::regular(13.0))
                     .text_color(palette.text)
-                    .desired_width(220.0)
+                    .desired_width(width)
                     .hint_text(crate::i18n::gettext(app.locale, "Secret code"))
                     .password(true),
             );
+            let locked_label = crate::i18n::gettext(app.locale, "Locked chats code");
+            ui.ctx().accesskit_node_builder(response.id, |node| {
+                node.set_label(locked_label.as_ref());
+            });
             if response.changed() {
                 let trimmed = code.trim().to_owned();
                 app.actions.push(Action::SetChatLockCode(Some(trimmed)));
             }
-            if app.settings.chat_lock_code_hash.is_some()
-                && ui
-                    .small_button(crate::i18n::gettext(app.locale, "Clear"))
-                    .clicked()
-            {
+            if has_hash && theme::soft_button(ui, &palette, None, clear.as_ref(), false).clicked() {
                 code.clear();
-                app.actions.push(Action::SetChatLockCode(None));
+                app.actions
+                    .push(Action::ShowDialog(Dialog::ConfirmClearChatLockCode));
             }
             ui.data_mut(|data| data.insert_temp(code_id, code));
         },
     );
 
-    let mut notifications = Section::new(translated(locale, "Notifications"));
+    let mut notifications = Section::new(notifications_title);
     notifications.account_toggle(
         translated(locale, "Desktop notifications"),
         translated(
@@ -567,7 +995,9 @@ fn sections(app: &App) -> Vec<Section> {
             translated(locale, "When off, they say only “New message”."),
             |settings| &mut settings.notification_content,
         );
-        notifications.row(title, description, |ui, app| sound_control(ui, app, false));
+        notifications.row_with_reserve(title, description, 252.0, |ui, app| {
+            sound_control(ui, app, false)
+        });
         notifications.row(
             translated(locale, "Limit repeat notifications"),
             translated(
@@ -578,10 +1008,15 @@ fn sections(app: &App) -> Vec<Section> {
                 let palette = app.palette;
                 let locale = app.locale;
                 let selected = app.account().settings.limit_notifications;
-                let response = egui::ComboBox::from_id_salt("limit_notifications")
-                    .selected_text(selected.label(locale))
-                    .width(200.0_f32.min(ui.available_width()))
-                    .show_ui(ui, |ui| {
+                let accessible = crate::i18n::gettext(locale, "Limit notifications");
+                combo_picker(
+                    ui,
+                    &palette,
+                    "limit_notifications",
+                    selected.label(locale).as_ref(),
+                    accessible.as_ref(),
+                    None,
+                    |ui| {
                         for limit in crate::settings::NotificationLimit::ALL {
                             if theme_option(
                                 ui,
@@ -593,8 +1028,8 @@ fn sections(app: &App) -> Vec<Section> {
                                 app.account_mut().mark_settings_dirty();
                             }
                         }
-                    });
-                theme::reveal_focus(&response.response);
+                    },
+                );
             },
         );
         notifications.toggle(
@@ -606,10 +1041,12 @@ fn sections(app: &App) -> Vec<Section> {
             |settings| &mut settings.group_sounds,
         );
         let (title, description) = sound_text(locale, true);
-        notifications.row(title, description, |ui, app| sound_control(ui, app, true));
+        notifications.row_with_reserve(title, description, 252.0, |ui, app| {
+            sound_control(ui, app, true)
+        });
     }
 
-    let mut devices = Section::new(translated(locale, "Audio and video"));
+    let mut devices = Section::new(devices_title);
     devices.row(
         translated(locale, "Microphone"),
         translated(locale, "For voice messages and calls."),
@@ -629,7 +1066,7 @@ fn sections(app: &App) -> Vec<Section> {
         |ui, app| device_picker(ui, app, DeviceKind::Camera),
     );
 
-    let mut privacy = Section::new(translated(locale, "Privacy"));
+    let mut privacy = Section::new(privacy_title);
     let receipts_note = if app.account_receipts_off {
         translated(locale, "Off for your account, so only groups get them.")
     } else {
@@ -722,7 +1159,7 @@ fn sections(app: &App) -> Vec<Section> {
         });
     }
 
-    let mut system = Section::new(translated(locale, "System"));
+    let mut system = Section::new(system_title);
     // A closed Mac app stays in the Dock, which brings its window back, so
     // on macOS the same setting decides only the menu-bar item.
     if cfg!(target_os = "macos") {
@@ -742,9 +1179,10 @@ fn sections(app: &App) -> Vec<Section> {
         );
     }
     if app.start_with_system.is_some() {
-        system.row(
+        system.row_with_reserve(
             translated(locale, "Start at login"),
             translated(locale, "Starts in the tray, without a window."),
+            TOGGLE_RESERVE,
             move |ui, app| {
                 let Some(mut enabled) = app.start_with_system else {
                     return;
@@ -752,14 +1190,7 @@ fn sections(app: &App) -> Vec<Section> {
                 let response = widgets::switch(ui, &mut enabled);
                 theme::reveal_focus(&response);
                 let label = crate::i18n::gettext(app.locale, "Start at login");
-                response.widget_info(|| {
-                    egui::WidgetInfo::selected(
-                        egui::Role::CheckBox,
-                        ui.is_enabled(),
-                        enabled,
-                        label.as_ref(),
-                    )
-                });
+                announce_switch(ui, &response, enabled, label.as_ref());
                 if response.changed() {
                     app.actions.push(Action::SetStartWithSystem(enabled));
                 }
@@ -803,7 +1234,9 @@ fn sections(app: &App) -> Vec<Section> {
         ),
     };
     system.row(translated(locale, "Proxy"), description, move |ui, app| {
-        let id = egui::Id::unique("settings-proxy-draft");
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(proxy_drawn_id(), true));
+        let id = proxy_draft_id();
         let mut draft = ui
             .data(|data| data.get_temp::<String>(id))
             .unwrap_or_else(|| app.settings.proxy.clone());
@@ -812,7 +1245,7 @@ fn sections(app: &App) -> Vec<Section> {
                 .hint_text("socks5h://127.0.0.1:9050")
                 .font(theme::regular(13.0))
                 .text_color(palette.text)
-                .desired_width(220.0),
+                .desired_width(200.0_f32.min(ui.available_width())),
         );
         if response.lost_focus() {
             app.actions.push(Action::SetProxy(draft.clone()));
@@ -839,7 +1272,7 @@ fn sections(app: &App) -> Vec<Section> {
                 egui::TextEdit::singleline(&mut app.settings.giphy_key)
                     .font(theme::regular(13.0))
                     .text_color(palette.text)
-                    .desired_width(220.0),
+                    .desired_width(200.0_f32.min(ui.available_width())),
             );
             if response.changed() {
                 app.actions.push(Action::SettingsChanged);
@@ -847,7 +1280,7 @@ fn sections(app: &App) -> Vec<Section> {
         },
     );
 
-    let mut account_section = Section::new(translated(locale, "Account"));
+    let mut account_section = Section::new(account_title);
     account_section.block(
         vec![
             translated(locale, "Your name"),
@@ -863,7 +1296,7 @@ fn sections(app: &App) -> Vec<Section> {
         |ui, app| account(app, ui),
     );
 
-    let mut files = Section::new(translated(locale, "Files"));
+    let mut files = Section::new(files_title);
     // The account on screen: each number keeps its own archive and media.
     let state = app.account().dirs.state.clone();
     let open_folder = crate::i18n::gettext(locale, "Open folder");
@@ -885,9 +1318,10 @@ fn sections(app: &App) -> Vec<Section> {
     let media = custom
         .clone()
         .unwrap_or_else(|| app.account().dirs.media_cache_dir());
-    files.row(
+    files.row_with_reserve(
         translated(locale, "Downloads"),
         media.display().to_string(),
+        340.0,
         move |ui, app| {
             if theme::soft_button(ui, &palette, Some(Icon::ExternalLink), &open_folder, false)
                 .clicked()
@@ -951,7 +1385,7 @@ fn sections(app: &App) -> Vec<Section> {
         },
     );
 
-    let mut about_section = Section::new(translated(locale, "About"));
+    let mut about_section = Section::new(about_title);
     about_section.block(
         vec![
             "ZapFast".into(),
@@ -981,12 +1415,13 @@ fn app_lock_rows(app: &App, privacy: &mut Section) {
     let locale = app.locale;
     let palette = app.palette;
     let enabled = app.settings.app_lock_hash.is_some();
-    privacy.row(
+    privacy.row_with_reserve(
         translated(locale, "App lock"),
         translated(
             locale,
             "Asks for a password at start and after a while unused. It keeps people using this computer out of your chats and encrypts nothing more. A forgotten password means unlinking.",
         ),
+        300.0,
         move |ui, app| {
             use crate::i18n::gettext;
             // The row lays its controls out from the right.
@@ -1024,10 +1459,15 @@ fn app_lock_rows(app: &App, privacy: &mut Section) {
             )),
             move |ui, app| {
                 let selected = app.settings.app_lock_after;
-                let response = egui::ComboBox::from_id_salt("app_lock_after")
-                    .selected_text(selected.label(app.locale))
-                    .width(200.0_f32.min(ui.available_width()))
-                    .show_ui(ui, |ui| {
+                let accessible = crate::i18n::gettext(app.locale, "Lock after");
+                combo_picker(
+                    ui,
+                    &palette,
+                    "app_lock_after",
+                    selected.label(app.locale).as_ref(),
+                    accessible.as_ref(),
+                    None,
+                    |ui| {
                         for after in crate::settings::AutoLock::ALL {
                             if theme_option(
                                 ui,
@@ -1038,8 +1478,8 @@ fn app_lock_rows(app: &App, privacy: &mut Section) {
                                 app.actions.push(Action::SetAutoLock(after));
                             }
                         }
-                    });
-                theme::reveal_focus(&response.response);
+                    },
+                );
             },
         );
     }
@@ -1125,13 +1565,25 @@ fn app_lock_form(ui: &mut egui::Ui, app: &mut App) {
             FormMode::TurnOff => gettext(locale, "Turn off"),
         };
         submit |= ui
-            .add_enabled_ui(!busy, |ui| theme::pill_button(ui, &palette, &confirm, true))
+            .add_enabled_ui(!busy, |ui| match mode {
+                FormMode::TurnOff => super::dialogs::danger_button(ui, app, &confirm),
+                FormMode::Set | FormMode::Change => {
+                    theme::pill_button(ui, &palette, &confirm, true)
+                }
+            })
             .inner
             .clicked();
+        if ui
+            .add_enabled_ui(!busy, |ui| {
+                theme::pill_button(ui, &palette, &gettext(locale, "Cancel"), false)
+            })
+            .inner
+            .clicked()
+        {
+            app.actions.push(Action::AppLockForm(None));
+        }
         if busy {
             theme::spinner(ui, 16.0, palette.accent);
-        } else if theme::pill_button(ui, &palette, &gettext(locale, "Cancel"), false).clicked() {
-            app.actions.push(Action::AppLockForm(None));
         }
     });
     ui.add_space(10.0);
@@ -1149,93 +1601,108 @@ fn keyed(text: Text) -> Text {
     }
 }
 
-/// The theme menu and the button that opens the themes folder.
-fn theme_picker(ui: &mut egui::Ui, app: &mut App) {
+/// The theme row: its dropdown on the right, the two theme links under its
+/// description instead of stacked in the control column.
+fn theme_row(ui: &mut egui::Ui, app: &mut App, title: &str, description: &str) {
     let palette = app.palette;
-    ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-        let selected = app
-            .settings
-            .custom_theme
-            .as_deref()
-            .map(|name| fastframe_theme::display_name(name).to_owned())
-            .unwrap_or_else(|| app.settings.theme.said(app.locale).into_owned());
-        let response = egui::ComboBox::from_id_salt("appearance_theme")
-            .selected_text(" ")
-            .width(200.0_f32.min(ui.available_width()))
-            .height(320.0)
-            .show_ui(ui, |ui| {
-                for &choice in ThemeChoice::ALL {
-                    if theme_option(
-                        ui,
-                        &palette,
-                        &choice.said(app.locale),
-                        app.settings.custom_theme.is_none() && app.settings.theme == choice,
-                    ) {
-                        app.actions.push(Action::SetTheme(choice));
-                    }
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width((ui.available_width() - CONTROL_RESERVE).max(120.0));
+            widgets::rich_text(ui, title, theme::medium(14.0), palette.text);
+            if !description.is_empty() {
+                let detail = widgets::line(
+                    ui,
+                    description,
+                    theme::regular(12.5),
+                    palette.secondary,
+                    ui.available_width(),
+                    usize::MAX,
+                );
+                let (rect, _) = ui.allocate_exact_size(detail.size(), Sense::hover());
+                if ui.is_rect_visible(rect) {
+                    detail.paint(ui, rect.min, palette.secondary);
                 }
-                if app.custom_themes.picker_themes().next().is_some() {
-                    ui.separator();
-                }
-                for custom in app.custom_themes.picker_themes() {
-                    if theme_option(
-                        ui,
-                        &palette,
-                        fastframe_theme::display_name(&custom.filename),
-                        app.settings.custom_theme.as_deref() == Some(custom.filename.as_str()),
-                    ) {
-                        app.actions
-                            .push(Action::SetCustomTheme(custom.filename.clone()));
-                    }
-                }
-            });
-        theme::reveal_focus(&response.response);
-        let rect = response.response.rect;
-        let text = widgets::line(
-            ui,
-            &selected,
-            theme::regular(14.0),
-            palette.text,
-            rect.width() - 36.0,
-            1,
-        );
-        text.paint(
-            ui,
-            egui::pos2(rect.left() + 8.0, rect.center().y - text.size().y / 2.0),
-            palette.text,
-        );
-        response.response.widget_info(|| {
-            let mut info = egui::WidgetInfo::labeled(
-                egui::Role::ComboBox,
-                ui.is_enabled(),
-                crate::i18n::gettext(app.locale, "Theme"),
-            );
-            info.current_text_value = Some(selected.to_owned());
-            info
+            }
+            theme_links(ui, app, &palette);
         });
-        if theme::soft_button(
-            ui,
-            &palette,
-            Some(Icon::ExternalLink),
-            &crate::i18n::gettext(app.locale, "Open themes folder"),
-            false,
-        )
-        .clicked()
-        {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            theme_picker(ui, app);
+        });
+    });
+    ui.add_space(12.0);
+}
+
+/// The two theme actions under the Theme description.
+fn theme_links(ui: &mut egui::Ui, app: &mut App, palette: &Palette) {
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(14.0, 4.0);
+        let open = crate::i18n::gettext(app.locale, "Open themes folder");
+        let response = theme::link(ui, &*open, theme::medium(12.5), palette.accent);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), open.as_ref())
+        });
+        let response = response.on_hover_text(open.as_ref());
+        if response.clicked() {
             app.actions.push(Action::OpenThemesFolder);
         }
-        if theme::soft_button(
-            ui,
-            &palette,
-            Some(Icon::ExternalLink),
-            &crate::i18n::gettext(app.locale, "How to make a theme"),
-            false,
-        )
-        .clicked()
-        {
+        let guide = crate::i18n::gettext(app.locale, "How to make a theme");
+        let response = theme::link(ui, &*guide, theme::medium(12.5), palette.accent);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), guide.as_ref())
+        });
+        let response = response.on_hover_text(guide.as_ref());
+        if response.clicked() {
             app.actions.push(Action::OpenUrl(THEMES_GUIDE.to_owned()));
         }
     });
+}
+
+/// The theme menu on the right of its row.
+fn theme_picker(ui: &mut egui::Ui, app: &mut App) {
+    let palette = app.palette;
+    let selected = app
+        .settings
+        .custom_theme
+        .as_deref()
+        .map(|name| fastframe_theme::display_name(name).to_owned())
+        .unwrap_or_else(|| app.settings.theme.said(app.locale).into_owned());
+    let label = crate::i18n::gettext(app.locale, "Theme");
+    combo_picker(
+        ui,
+        &palette,
+        "appearance_theme",
+        &selected,
+        label.as_ref(),
+        Some(320.0),
+        |ui| {
+            for &choice in ThemeChoice::ALL {
+                if theme_option(
+                    ui,
+                    &palette,
+                    &choice.said(app.locale),
+                    app.settings.custom_theme.is_none() && app.settings.theme == choice,
+                ) {
+                    app.actions.push(Action::SetTheme(choice));
+                }
+            }
+            if app.custom_themes.picker_themes().next().is_some() {
+                ui.separator();
+            }
+            for custom in app.custom_themes.picker_themes() {
+                if theme_option(
+                    ui,
+                    &palette,
+                    fastframe_theme::display_name(&custom.filename),
+                    app.settings.custom_theme.as_deref() == Some(custom.filename.as_str()),
+                ) {
+                    app.actions
+                        .push(Action::SetCustomTheme(custom.filename.clone()));
+                }
+            }
+        },
+    );
 }
 
 /// The website's page on writing a theme.
@@ -1251,17 +1718,22 @@ fn font_picker(ui: &mut egui::Ui, app: &mut App) {
         FontChoice::System => crate::i18n::gettext(app.locale, "System").into_owned(),
         FontChoice::Inter => choice.label().to_owned(),
     };
-    let response = egui::ComboBox::from_id_salt("interface_font")
-        .selected_text(label(selected))
-        .width(200.0_f32.min(ui.available_width()))
-        .show_ui(ui, |ui| {
+    let accessible = crate::i18n::gettext(app.locale, "Font");
+    combo_picker(
+        ui,
+        &palette,
+        "interface_font",
+        &label(selected),
+        accessible.as_ref(),
+        None,
+        |ui| {
             for choice in FontChoice::ALL {
                 if theme_option(ui, &palette, &label(choice), selected == choice) {
                     app.actions.push(Action::SetFont(choice));
                 }
             }
-        });
-    theme::reveal_focus(&response.response);
+        },
+    );
 }
 
 fn language_picker(ui: &mut egui::Ui, app: &mut App) {
@@ -1271,10 +1743,15 @@ fn language_picker(ui: &mut egui::Ui, app: &mut App) {
         Some(locale) => locale.label().to_owned(),
         None => crate::i18n::gettext(app.locale, "Auto").into_owned(),
     };
-    let response = egui::ComboBox::from_id_salt("interface_language")
-        .selected_text(label)
-        .width(200.0_f32.min(ui.available_width()))
-        .show_ui(ui, |ui| {
+    let accessible = crate::i18n::gettext(app.locale, "Language");
+    combo_picker(
+        ui,
+        &palette,
+        "interface_language",
+        &label,
+        accessible.as_ref(),
+        None,
+        |ui| {
             if theme_option(
                 ui,
                 &palette,
@@ -1288,8 +1765,8 @@ fn language_picker(ui: &mut egui::Ui, app: &mut App) {
                     app.actions.push(Action::SetInterfaceLanguage(Some(locale)));
                 }
             }
-        });
-    theme::reveal_focus(&response.response);
+        },
+    );
 }
 
 /// Wallpaper colour picker and live preview.
@@ -1678,18 +2155,27 @@ fn section(
         .fill(theme::blend(palette.panel, palette.surface, 0.5))
         .stroke(Stroke::new(1.0, palette.outline))
         .corner_radius(CornerRadius::same(theme::RADIUS + 2))
-        // Every row ends with its own gap, so the bottom margin is smaller.
         .inner_margin(Margin {
             left: 20,
             right: 20,
-            top: 16,
-            bottom: 6,
+            top: 8,
+            bottom: 8,
         })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add_contents(ui);
         });
     ui.add_space(8.0);
+}
+
+/// A subtle hairline between two rows inside a settings card.
+fn row_divider(ui: &mut egui::Ui, palette: &Palette) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().hline(
+        rect.x_range().shrink(16.0),
+        rect.center().y,
+        Stroke::new(1.0, palette.outline),
+    );
 }
 
 /// The profile picture's side in Settings > Account.
@@ -2001,6 +2487,12 @@ fn about(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
+/// Tells a screen reader that a switch is a switch, with its state and name.
+fn announce_switch(ui: &egui::Ui, response: &egui::Response, on: bool, label: &str) {
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), on, label));
+}
+
 /// The Custom title bar switch. Turning it over replaces the window, so it
 /// goes through its action rather than straight into the settings.
 fn custom_titlebar_switch(ui: &mut egui::Ui, app: &mut App) {
@@ -2008,9 +2500,7 @@ fn custom_titlebar_switch(ui: &mut egui::Ui, app: &mut App) {
     let mut value = app.settings.custom_titlebar;
     let response = widgets::switch(ui, &mut value);
     theme::reveal_focus(&response);
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), value, &label)
-    });
+    announce_switch(ui, &response, value, &label);
     if response.changed() {
         app.actions.push(Action::SetCustomTitlebar(value));
     }
@@ -2026,12 +2516,10 @@ fn toggle(
     let palette = app.palette;
     let mut value = *field(&mut app.settings);
     let mut changed = false;
-    widgets::setting_row(ui, &palette, label, description, |ui| {
+    widgets::setting_row_with_reserve(ui, &palette, label, description, TOGGLE_RESERVE, |ui| {
         let response = widgets::switch(ui, &mut value);
         theme::reveal_focus(&response);
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), value, label)
-        });
+        announce_switch(ui, &response, value, label);
         changed = response.changed();
     });
     if changed {
@@ -2050,12 +2538,10 @@ fn account_toggle(
     let palette = app.palette;
     let mut value = *field(&mut app.account_mut().settings);
     let mut changed = false;
-    widgets::setting_row(ui, &palette, label, description, |ui| {
+    widgets::setting_row_with_reserve(ui, &palette, label, description, TOGGLE_RESERVE, |ui| {
         let response = widgets::switch(ui, &mut value);
         theme::reveal_focus(&response);
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), value, label)
-        });
+        announce_switch(ui, &response, value, label);
         changed = response.changed();
     });
     if changed {
@@ -2107,37 +2593,42 @@ fn sound_control(ui: &mut egui::Ui, app: &mut App, mention: bool) {
             .map(|(_, name)| name.to_string())
             .unwrap_or_default(),
     };
+    let (sound_label, _) = sound_text(app.locale, mention);
+    let play = format!(
+        "{}: {}",
+        gettext(locale, "Play"),
+        sound_label.shown.as_ref()
+    );
     if !matches!(current, NotificationSound::System | NotificationSound::None)
-        && theme::icon_button(
-            ui,
-            Icon::Play,
-            16.0,
-            palette.secondary,
-            palette.text,
-            &gettext(locale, "Play"),
-        )
-        .clicked()
+        && theme::icon_button(ui, Icon::Play, 16.0, palette.secondary, palette.text, &play)
+            .clicked()
     {
         app.actions.push(Action::PreviewSound(current.clone()));
     }
-    let response = egui::ComboBox::from_id_salt(("notification-sound", mention))
-        .selected_text(selected)
-        .width(170.0_f32.min(ui.available_width()))
-        .show_ui(ui, |ui| {
+    combo_picker(
+        ui,
+        &palette,
+        ("notification-sound", mention),
+        &selected,
+        sound_label.shown.as_ref(),
+        None,
+        |ui| {
             for (sound, name) in choices {
-                if ui.selectable_label(current == sound, name).clicked() {
+                if theme_option(ui, &palette, &name, current == sound) {
                     app.actions
                         .push(Action::SetNotificationSound { mention, sound });
                 }
             }
-            if ui
-                .selectable_label(false, gettext(locale, "Choose a file…"))
-                .clicked()
-            {
+            if theme_option(
+                ui,
+                &palette,
+                gettext(locale, "Choose a file…").as_ref(),
+                false,
+            ) {
                 app.actions.push(Action::PickNotificationSound { mention });
             }
-        });
-    theme::reveal_focus(&response.response);
+        },
+    );
 }
 
 /// One account privacy category's picker: what the phone holds, and the
@@ -2149,51 +2640,23 @@ fn privacy_control(ui: &mut egui::Ui, app: &mut App, kind: PrivacyKind) {
     let locale = app.locale;
     let selected = current.map_or(Cow::Borrowed("\u{2014}"), |choice| choice.label(locale));
     let pending = app.account_privacy.pending(kind);
+    let label = kind.label(locale);
     ui.add_enabled_ui(!pending, |ui| {
-        ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-            let salt = format!("privacy_{}", kind.wire_name());
-            let response = egui::ComboBox::from_id_salt(salt)
-                .selected_text(" ")
-                .width(220.0_f32.min(ui.available_width()))
-                .show_ui(ui, |ui| {
-                    for choice in kind.choices() {
-                        if theme_option(
-                            ui,
-                            &palette,
-                            &choice.label(locale),
-                            current == Some(*choice),
-                        ) {
-                            app.actions.push(Action::SetAccountPrivacy {
-                                kind,
-                                choice: *choice,
-                            });
-                        }
-                    }
-                });
-            theme::reveal_focus(&response.response);
-            let rect = response.response.rect;
-            let text = widgets::line(
-                ui,
-                &selected,
-                theme::regular(14.0),
-                palette.text,
-                rect.width() - 36.0,
-                1,
-            );
-            text.paint(
-                ui,
-                egui::pos2(rect.left() + 8.0, rect.center().y - text.size().y / 2.0),
-                palette.text,
-            );
-            response.response.widget_info(|| {
-                let mut info = egui::WidgetInfo::labeled(
-                    egui::Role::ComboBox,
-                    ui.is_enabled(),
-                    kind.label(locale),
-                );
-                info.current_text_value = Some(selected.to_string());
-                info
-            });
+        let salt = format!("privacy_{}", kind.wire_name());
+        combo_picker(ui, &palette, salt, &selected, &label, None, |ui| {
+            for choice in kind.choices() {
+                if theme_option(
+                    ui,
+                    &palette,
+                    &choice.label(locale),
+                    current == Some(*choice),
+                ) {
+                    app.actions.push(Action::SetAccountPrivacy {
+                        kind,
+                        choice: *choice,
+                    });
+                }
+            }
         });
     });
 }
@@ -2265,21 +2728,29 @@ fn device_picker(ui: &mut egui::Ui, app: &mut App, kind: DeviceKind) {
     let palette = app.palette;
     let listed = listed_devices(app, kind);
     let current = app.settings.devices.get(kind).map(str::to_owned);
-    let salt = match kind {
-        DeviceKind::Microphone => "settings-microphone",
-        DeviceKind::Speaker => "settings-speaker",
-        DeviceKind::Camera => "settings-camera",
+    let (salt, accessible) = match kind {
+        DeviceKind::Microphone => (
+            "settings-microphone",
+            crate::i18n::gettext(app.locale, "Microphone"),
+        ),
+        DeviceKind::Speaker => (
+            "settings-speaker",
+            crate::i18n::gettext(app.locale, "Speaker"),
+        ),
+        DeviceKind::Camera => (
+            "settings-camera",
+            crate::i18n::gettext(app.locale, "Camera"),
+        ),
     };
-    let response = egui::ComboBox::from_id_salt(salt)
-        .selected_text(device_label(
-            app.locale,
-            &app.settings.devices,
-            kind,
-            &listed,
-        ))
-        .width(240.0_f32.min(ui.available_width()))
-        .truncate()
-        .show_ui(ui, |ui| {
+    let selected = device_label(app.locale, &app.settings.devices, kind, &listed);
+    combo_picker(
+        ui,
+        &palette,
+        salt,
+        &selected,
+        accessible.as_ref(),
+        None,
+        |ui| {
             let default = default_device_label(app.locale, kind);
             if theme_option(ui, &palette, &default, current.is_none()) {
                 app.actions.push(Action::SetPreferredDevice(kind, None));
@@ -2290,35 +2761,367 @@ fn device_picker(ui: &mut egui::Ui, app: &mut App, kind: DeviceKind) {
                         .push(Action::SetPreferredDevice(kind, Some(id.clone())));
                 }
             }
-        });
-    theme::reveal_focus(&response.response);
+        },
+    );
 }
 
-/// Theme filenames can contain emoji, so paint them through the shared line renderer.
+/// One row in a settings dropdown: text cut to one line and a trailing
+/// check when selected, clear of the popup scrollbar.
 fn theme_option(ui: &mut egui::Ui, palette: &theme::Palette, text: &str, selected: bool) -> bool {
-    let response = ui.add(
-        egui::Button::selectable(selected, " ").min_size(egui::vec2(ui.available_width(), 28.0)),
-    );
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
+    let radius = CornerRadius::same(theme::RADIUS_SMALL);
+    let fill = if selected {
+        palette.accent.gamma_multiply(0.14)
+    } else if response.hovered() || response.is_pointer_button_down_on() {
+        palette.surface_hover
+    } else {
+        Color32::TRANSPARENT
+    };
+    let ink = if selected {
+        palette.accent
+    } else {
+        palette.text
+    };
+    let mut elided = false;
+    if ui.is_rect_visible(rect) {
+        if fill != Color32::TRANSPARENT {
+            ui.painter().rect_filled(rect, radius, fill);
+        }
+        let line = widgets::line(
+            ui,
+            text,
+            theme::regular(13.5),
+            ink,
+            (rect.width() - 10.0 - 24.0).max(0.0),
+            1,
+        );
+        elided = line.elided;
+        line.paint(
+            ui,
+            pos2(rect.left() + 10.0, rect.center().y - line.size().y / 2.0),
+            ink,
+        );
+        if selected {
+            let check = Rect::from_center_size(
+                pos2(rect.right() - 12.0, rect.center().y),
+                Vec2::splat(14.0),
+            );
+            Icon::Check.image(palette.accent, 14.0).paint_at(ui, check);
+        }
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, text)
+    });
+    theme::reveal_focus(&response);
+    theme::focus_outline(ui, response.id, rect, f32::from(theme::RADIUS_SMALL));
+    let mut response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if elided {
+        response = response.on_hover_text(text);
+    }
+    response.clicked()
+}
+
+/// A compact dropdown shared by every picker in Settings: one height, one
+/// width, left-padded single-line text with an ellipsis, and a framed field.
+/// The popup's scrollbar takes its own space instead of painting over rows.
+fn combo_picker<R>(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    id_salt: impl egui::AsIdSalt,
+    selected: &str,
+    accessible_label: &str,
+    menu_height: Option<f32>,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::Response {
+    let palette = *palette;
+    let combo = ui
+        .scope(|ui| {
+            let spacing = ui.spacing_mut();
+            spacing.interact_size.y = COMBO_HEIGHT;
+            spacing.button_padding = vec2(COMBO_LEFT_PAD, 0.0);
+            spacing.icon_width = 16.0;
+            spacing.icon_width_inner = 16.0;
+            spacing.icon_spacing = 6.0;
+            let visuals = &mut ui.visuals_mut().widgets;
+            for widget in [
+                &mut visuals.inactive,
+                &mut visuals.hovered,
+                &mut visuals.active,
+                &mut visuals.open,
+            ] {
+                widget.corner_radius = CornerRadius::same(COMBO_RADIUS);
+                widget.bg_stroke = Stroke::new(1.0, palette.outline);
+                widget.expansion = 0.0;
+            }
+            visuals.inactive.bg_fill = palette.surface;
+            visuals.inactive.weak_bg_fill = palette.surface;
+            visuals.hovered.bg_fill = palette.surface_hover;
+            visuals.hovered.weak_bg_fill = palette.surface_hover;
+            visuals.open.bg_fill = palette.surface_hover;
+            visuals.open.weak_bg_fill = palette.surface_hover;
+            visuals.active.bg_fill = palette.surface_active;
+            visuals.active.weak_bg_fill = palette.surface_active;
+            let mut combo = egui::ComboBox::from_id_salt(id_salt)
+                .selected_text(" ")
+                .width(COMBO_WIDTH.min(ui.available_width()))
+                .wrap_mode(egui::TextWrapMode::Truncate)
+                .icon(move |ui, rect, _visuals, _open| {
+                    theme::paint_icon(ui, Icon::ChevronDown, rect, 16.0, palette.secondary);
+                })
+                .popup_style(egui::style::StyleModifier::new(|style| {
+                    style.spacing.scroll.floating = false;
+                    style.spacing.scroll.bar_width = 6.0;
+                    style.spacing.scroll.bar_inner_margin = 4.0;
+                    style.spacing.scroll.bar_outer_margin = 2.0;
+                }));
+            if let Some(height) = menu_height {
+                combo = combo.height(height);
+            }
+            combo.show_ui(ui, add_contents)
+        })
+        .inner;
+    let response = combo.response;
     let rect = response.rect;
+    let ink = if ui.is_enabled() {
+        palette.text
+    } else {
+        palette.dim
+    };
     let line = widgets::line(
         ui,
-        text,
-        theme::regular(14.0),
-        palette.text,
-        rect.width() - 16.0,
+        selected,
+        theme::regular(13.5),
+        ink,
+        (rect.width() - COMBO_LEFT_PAD - COMBO_CHEVRON_PAD).max(0.0),
         1,
     );
     if ui.is_rect_visible(rect) {
         line.paint(
             ui,
-            egui::pos2(rect.left() + 8.0, rect.center().y - line.size().y / 2.0),
-            palette.text,
+            pos2(
+                rect.left() + COMBO_LEFT_PAD,
+                rect.center().y - line.size().y / 2.0,
+            ),
+            ink,
         );
     }
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, text)
+        let mut info =
+            egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), accessible_label);
+        info.enabled = ui.is_enabled();
+        info.current_text_value = Some(selected.to_owned());
+        info
     });
-    response.clicked()
+    theme::reveal_focus(&response);
+    theme::focus_outline(ui, response.id, rect, f32::from(COMBO_RADIUS));
+    let response = if line.elided {
+        response.on_hover_text(selected)
+    } else {
+        response
+    };
+    if response.enabled() {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+/// A framed action shaped like a dropdown: 30 points tall with a trailing
+/// chevron.
+fn framed_action(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    label: &str,
+    accessible_label: &str,
+    id_salt: &str,
+) -> egui::Response {
+    let width = COMBO_WIDTH.min(ui.available_width());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, COMBO_HEIGHT), Sense::hover());
+    let id = ui.make_persistent_id(id_salt);
+    let response = ui.interact(rect, id, Sense::click());
+    let radius = CornerRadius::same(COMBO_RADIUS);
+    let pressed = response.is_pointer_button_down_on();
+    let fill = if pressed {
+        palette.surface_active
+    } else if response.hovered() {
+        palette.surface_hover
+    } else {
+        palette.surface
+    };
+    let mut elided = false;
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect_filled(rect, radius, fill);
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, palette.outline),
+            egui::StrokeKind::Inside,
+        );
+        let line = widgets::line(
+            ui,
+            label,
+            theme::regular(13.5),
+            palette.text,
+            (rect.width() - COMBO_LEFT_PAD - COMBO_CHEVRON_PAD).max(0.0),
+            1,
+        );
+        elided = line.elided;
+        line.paint(
+            ui,
+            pos2(
+                rect.left() + COMBO_LEFT_PAD,
+                rect.center().y - line.size().y / 2.0,
+            ),
+            palette.text,
+        );
+        let chevron = Rect::from_center_size(
+            pos2(rect.right() - 18.0, rect.center().y),
+            Vec2::splat(16.0),
+        );
+        Icon::ChevronRight
+            .image(palette.secondary, 16.0)
+            .paint_at(ui, chevron);
+    }
+    response.widget_info(|| {
+        let mut info =
+            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), accessible_label);
+        info.current_text_value = Some(label.to_owned());
+        info
+    });
+    theme::reveal_focus(&response);
+    theme::focus_outline(ui, response.id, rect, f32::from(COMBO_RADIUS));
+    let response = if response.enabled() {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    if elided {
+        response.on_hover_text(label)
+    } else {
+        response
+    }
+}
+
+/// "−  100%  +" in a framed pill that matches the dropdowns.
+fn zoom_control(ui: &mut egui::Ui, app: &mut App) {
+    let palette = app.palette;
+    let width = 2.0 * ZOOM_SEGMENT + ZOOM_VALUE;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, COMBO_HEIGHT), Sense::hover());
+    let radius = CornerRadius::same(COMBO_RADIUS);
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect_filled(rect, radius, palette.surface);
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, palette.outline),
+            egui::StrokeKind::Inside,
+        );
+        for x in [rect.left() + ZOOM_SEGMENT, rect.right() - ZOOM_SEGMENT] {
+            painter.line_segment(
+                [pos2(x, rect.top() + 6.0), pos2(x, rect.bottom() - 6.0)],
+                Stroke::new(1.0, palette.outline),
+            );
+        }
+    }
+    let minus_rect = Rect::from_min_size(rect.min, vec2(ZOOM_SEGMENT, COMBO_HEIGHT));
+    let plus_rect = Rect::from_min_size(
+        pos2(rect.right() - ZOOM_SEGMENT, rect.top()),
+        vec2(ZOOM_SEGMENT, COMBO_HEIGHT),
+    );
+    let value_rect = Rect::from_min_max(
+        pos2(rect.left() + ZOOM_SEGMENT, rect.top()),
+        pos2(rect.right() - ZOOM_SEGMENT, rect.bottom()),
+    );
+    let smaller = crate::i18n::gettext(app.locale, "Zoom out");
+    let can_zoom_out = app.settings.zoom > 0.6;
+    if ui
+        .add_enabled_ui(can_zoom_out, |ui| {
+            zoom_button(ui, minus_rect, Icon::Minus, &palette, "smaller", &smaller)
+        })
+        .inner
+        .clicked()
+    {
+        app.actions.push(Action::ZoomBy(-0.1));
+    }
+    let value = format!("{:.0}%", app.settings.zoom * 100.0);
+    if ui.is_rect_visible(value_rect) {
+        let line = widgets::line(
+            ui,
+            &value,
+            theme::medium(13.0),
+            palette.text,
+            (value_rect.width() - 4.0).max(0.0),
+            1,
+        );
+        line.paint(
+            ui,
+            pos2(
+                value_rect.center().x - line.size().x / 2.0,
+                value_rect.center().y - line.size().y / 2.0,
+            ),
+            palette.text,
+        );
+    }
+    let larger = crate::i18n::gettext(app.locale, "Zoom in");
+    let can_zoom_in = app.settings.zoom < 2.0;
+    if ui
+        .add_enabled_ui(can_zoom_in, |ui| {
+            zoom_button(ui, plus_rect, Icon::Plus, &palette, "larger", &larger)
+        })
+        .inner
+        .clicked()
+    {
+        app.actions.push(Action::ZoomBy(0.1));
+    }
+}
+
+fn zoom_button(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    icon: Icon,
+    palette: &Palette,
+    salt: &'static str,
+    label: &str,
+) -> egui::Response {
+    let id = ui.make_persistent_id(("settings-zoom", salt));
+    let response = ui.interact(rect, id, Sense::click());
+    let enabled = response.enabled();
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let hovered = enabled && response.hovered();
+    if ui.is_rect_visible(rect) {
+        if pressed || hovered {
+            let fill = if pressed {
+                palette.surface_active
+            } else {
+                palette.surface_hover
+            };
+            ui.painter()
+                .rect_filled(rect.shrink(1.0), CornerRadius::same(COMBO_RADIUS - 1), fill);
+        }
+        let ink = if !enabled {
+            palette.dim
+        } else if hovered || pressed {
+            palette.text
+        } else {
+            palette.secondary
+        };
+        theme::paint_icon(ui, icon, rect, 14.0, ink);
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    theme::reveal_focus(&response);
+    theme::focus_outline(ui, response.id, rect, f32::from(COMBO_RADIUS));
+    #[cfg(any(test, feature = "demo"))]
+    crate::ui::focus::name_button(ui.ctx(), label, response.id);
+    if enabled {
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(label)
+    } else {
+        response
+    }
 }
 
 #[cfg(test)]
@@ -2401,6 +3204,15 @@ mod tests {
     }
 
     #[test]
+    fn a_search_of_only_combining_marks_is_treated_as_empty() {
+        let filter = Filter::new("\u{0301}\u{0308}");
+        assert!(
+            filter.is_empty(),
+            "a query that folds to nothing must behave like no search"
+        );
+    }
+
+    #[test]
     fn the_search_matches_titles_and_descriptions_ignoring_case_and_accents() {
         let rows = |query| titles(window(Locale::English), &Filter::new(query));
         assert_eq!(
@@ -2456,6 +3268,73 @@ mod tests {
         assert_eq!(rows.len(), 3);
     }
 
+    /// Every picker shares one closed-field size, so dropdowns line up.
+    #[test]
+    fn combo_pickers_share_a_consistent_size() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        crate::ui::look::install(&ctx, &Palette::dark());
+        let palette = Palette::dark();
+        let mut size = Vec2::ZERO;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let response = combo_picker(
+                    ui,
+                    &palette,
+                    "test-combo",
+                    "Selected",
+                    "Label",
+                    None,
+                    |_| {},
+                );
+                size = response.rect.size();
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(size, vec2(COMBO_WIDTH, COMBO_HEIGHT));
+    }
+
+    #[test]
+    fn setting_toggles_read_as_switches_not_checkboxes() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        crate::ui::look::install(&ctx, &Palette::dark());
+        ctx.enable_accesskit();
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        );
+        let mut nodes = Vec::new();
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    toggle(
+                        ui,
+                        &mut app,
+                        "Check for updates",
+                        "Ask GitHub once a day.",
+                        |settings| &mut settings.check_for_updates,
+                    );
+                });
+            });
+            output.textures_delta.clear();
+            if let Some(update) = output.platform_output.accesskit_update {
+                nodes = update.nodes.into_iter().map(|(_, node)| node).collect();
+            }
+        }
+        let switch = nodes
+            .iter()
+            .find(|node| node.label() == Some("Check for updates"))
+            .expect("the toggle is announced");
+        assert_eq!(switch.role(), egui::accesskit::Role::Switch);
+        assert!(switch.toggled().is_some());
+    }
+
     #[test]
     fn blocks_are_found_by_their_keywords() {
         let mut account = Section::new(translated(Locale::English, "Account"));
@@ -2467,5 +3346,399 @@ mod tests {
         let mut account = Section::new(translated(Locale::English, "Account"));
         account.block(Vec::new(), |_, _| {});
         assert!(account.visible(&Filter::new("unlink")).1.is_empty());
+    }
+
+    #[test]
+    fn wide_layout_switches_categories_clears_search_and_commits_proxy_draft() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        crate::ui::look::install(&ctx, &Palette::dark());
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        );
+        app.page = Page::Settings;
+        app.settings_search = "proxy".into();
+        let proxy_draft_id = egui::Id::unique("settings-proxy-draft");
+        ctx.data_mut(|data| {
+            data.insert_temp(category_id(), 5usize);
+            data.insert_temp(proxy_draft_id, "socks5h://127.0.0.1:9050".to_owned());
+        });
+
+        let wide = Rect::from_min_size(pos2(0.0, 0.0), vec2(WIDE_MIN_WIDTH + 120.0, 640.0));
+        let run = |ctx: &egui::Context, app: &mut App, input: egui::RawInput| {
+            let mut rect = None;
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show(app, ui);
+                    let id = egui::Id::unique(("settings-category-row", 1usize));
+                    rect = ctx.read_response(id).map(|response| response.rect);
+                });
+            });
+            output.textures_delta.clear();
+            rect
+        };
+
+        // First frame lays out the sidebar so we know where the "Chats" category row sits.
+        let chat_row_rect = run(
+            &ctx,
+            &mut app,
+            egui::RawInput {
+                screen_rect: Some(wide),
+                ..Default::default()
+            },
+        );
+        let center = chat_row_rect
+            .expect("wide layout should draw category sidebar rows")
+            .center();
+
+        // Click "Chats" (index 1) while search is active and a Proxy draft is pending.
+        for pressed in [true, false] {
+            let _ = run(
+                &ctx,
+                &mut app,
+                egui::RawInput {
+                    screen_rect: Some(wide),
+                    events: vec![
+                        egui::Event::PointerMoved(center),
+                        egui::Event::PointerButton {
+                            pos: center,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+            );
+        }
+
+        assert_eq!(
+            ctx.data(|data| data.get_temp::<usize>(category_id())),
+            Some(1)
+        );
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::SearchSettings(text) if text.is_empty())),
+            "picking a category should clear an active search"
+        );
+        assert!(
+            app.actions.iter().any(|action| matches!(
+                action,
+                Action::SetProxy(value) if value == "socks5h://127.0.0.1:9050"
+            )),
+            "picking another category should commit any pending Proxy draft"
+        );
+        assert!(
+            ctx.data(|data| data.get_temp::<String>(proxy_draft_id))
+                .is_none()
+        );
+
+        // Narrow windows collapse out of the sidebar layout without panicking.
+        let narrow = Rect::from_min_size(pos2(0.0, 0.0), vec2(WIDE_MIN_WIDTH - 120.0, 640.0));
+        let mut narrow_output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(narrow),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show(&mut app, ui);
+                });
+            },
+        );
+        narrow_output.textures_delta.clear();
+        assert!(
+            ctx.data(|data| data.get_temp::<egui::Rangef>(column_id()))
+                .is_some()
+        );
+    }
+
+    fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect_text(shape, out)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn wide_layout_shows_only_the_selected_category_content() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        crate::ui::look::install(&ctx, &Palette::dark());
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        );
+        app.page = Page::Settings;
+        app.locale = Locale::English;
+        let wide = Rect::from_min_size(pos2(0.0, 0.0), vec2(WIDE_MIN_WIDTH + 120.0, 640.0));
+        let mut texts = Vec::new();
+        let mut run = |ctx: &egui::Context,
+                       app: &mut App,
+                       input: egui::RawInput,
+                       collect: bool|
+         -> Option<egui::Pos2> {
+            let mut center = None;
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show(app, ui);
+                    let id = egui::Id::unique(("settings-category-row", 1usize));
+                    center = ctx.read_response(id).map(|response| response.rect.center());
+                });
+            });
+            output.textures_delta.clear();
+            if collect {
+                texts.clear();
+                for clipped in &output.shapes {
+                    collect_text(&clipped.shape, &mut texts);
+                }
+            }
+            center
+        };
+
+        let chat = run(
+            &ctx,
+            &mut app,
+            egui::RawInput {
+                screen_rect: Some(wide),
+                ..Default::default()
+            },
+            false,
+        )
+        .expect("wide layout draws category rows");
+
+        for pressed in [true, false] {
+            let _ = run(
+                &ctx,
+                &mut app,
+                egui::RawInput {
+                    screen_rect: Some(wide),
+                    events: vec![
+                        egui::Event::PointerMoved(chat),
+                        egui::Event::PointerButton {
+                            pos: chat,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                false,
+            );
+        }
+        let _ = run(
+            &ctx,
+            &mut app,
+            egui::RawInput {
+                screen_rect: Some(wide),
+                ..Default::default()
+            },
+            true,
+        );
+
+        assert!(
+            texts.iter().any(|text| text == "Enter sends"),
+            "the Chats category shows its own rows: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == "Keep chats archived"),
+            "the Chats category shows its later rows: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text == "Wallpaper"),
+            "rows from another category stay hidden: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn a_proxy_draft_hidden_by_resize_is_not_committed_later() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        crate::ui::look::install(&ctx, &Palette::dark());
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        );
+        app.page = Page::Settings;
+        app.locale = Locale::English;
+        ctx.data_mut(|data| {
+            data.insert_temp(category_id(), 0usize);
+            data.insert_temp(proxy_draft_id(), "socks5h://127.0.0.1:9050".to_owned());
+        });
+
+        // The narrow view renders the Proxy field, so its draft survives.
+        let narrow = Rect::from_min_size(pos2(0.0, 0.0), vec2(WIDE_MIN_WIDTH - 120.0, 640.0));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(narrow),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show(&mut app, ui);
+                });
+            },
+        );
+        output.textures_delta.clear();
+        assert!(
+            ctx.data(|data| data.get_temp::<String>(proxy_draft_id()))
+                .is_some(),
+            "the draft stays while its editor is on screen"
+        );
+
+        // Widening shows Appearance instead of the Proxy row; the draft is
+        // kept so returning to System restores the edit, but a later category
+        // click must not submit a value that was not visible.
+        let wide = Rect::from_min_size(pos2(0.0, 0.0), vec2(WIDE_MIN_WIDTH + 120.0, 640.0));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(wide),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show(&mut app, ui);
+                });
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(
+            ctx.data(|data| data.get_temp::<String>(proxy_draft_id())),
+            Some("socks5h://127.0.0.1:9050".to_owned()),
+            "a hidden editor's draft is preserved for when it returns"
+        );
+        app.actions.clear();
+        let center = ctx
+            .read_response(egui::Id::unique(("settings-category-row", 1usize)))
+            .expect("the Chats category row")
+            .rect
+            .center();
+        for pressed in [true, false] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(wide),
+                    events: vec![
+                        egui::Event::PointerMoved(center),
+                        egui::Event::PointerButton {
+                            pos: center,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        show(&mut app, ui);
+                    });
+                },
+            );
+            output.textures_delta.clear();
+        }
+        assert!(
+            !app.actions
+                .iter()
+                .any(|action| matches!(action, Action::SetProxy(_))),
+            "the discarded draft must not be submitted by navigation"
+        );
+    }
+
+    #[test]
+    fn a_proxy_draft_hidden_by_a_changed_search_is_not_submitted() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        crate::ui::look::install(&ctx, &Palette::dark());
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        );
+        app.page = Page::Settings;
+        app.locale = Locale::English;
+        app.settings_search = "proxy".into();
+        ctx.data_mut(|data| {
+            data.insert_temp(category_id(), 5usize);
+            data.insert_temp(proxy_draft_id(), "socks5h://127.0.0.1:9050".to_owned());
+        });
+        let wide = Rect::from_min_size(pos2(0.0, 0.0), vec2(WIDE_MIN_WIDTH + 120.0, 640.0));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(wide),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show(&mut app, ui);
+                });
+            },
+        );
+        output.textures_delta.clear();
+        assert!(
+            ctx.data(|data| data.get_temp::<bool>(proxy_live_id()).unwrap_or(false)),
+            "the Proxy row was visible under the previous search"
+        );
+
+        // The search action applies at the start of the next frame; no idle
+        // frame runs between that and the category activation.
+        app.settings_search = "zoom".into();
+        app.actions.clear();
+        let center = ctx
+            .read_response(egui::Id::unique(("settings-category-row", 1usize)))
+            .expect("the Chats category row")
+            .rect
+            .center();
+        for pressed in [true, false] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(wide),
+                    events: vec![
+                        egui::Event::PointerMoved(center),
+                        egui::Event::PointerButton {
+                            pos: center,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        show(&mut app, ui);
+                    });
+                },
+            );
+            output.textures_delta.clear();
+        }
+        assert!(
+            !app.actions
+                .iter()
+                .any(|action| matches!(action, Action::SetProxy(_))),
+            "a draft hidden by the new search must not be submitted"
+        );
+        assert!(
+            ctx.data(|data| data.get_temp::<String>(proxy_draft_id()))
+                .is_some(),
+            "the draft stays available for when its editor returns"
+        );
+    }
+
+    #[test]
+    fn leaving_settings_clears_the_proxy_editor_visibility_flag() {
+        let ctx = egui::Context::default();
+        ctx.data_mut(|data| data.insert_temp(proxy_live_id(), true));
+        clear_proxy_visibility(&ctx);
+        assert!(
+            !ctx.data(|data| data.get_temp::<bool>(proxy_live_id()).unwrap_or(false)),
+            "reopening Settings must not reuse an old editor-visible flag"
+        );
     }
 }

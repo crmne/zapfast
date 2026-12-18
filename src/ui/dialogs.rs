@@ -11,6 +11,11 @@ pub(crate) fn modal_id() -> egui::Id {
     egui::Id::unique("dialog")
 }
 
+/// The width of a standard dialog: 380 points, narrowed to fit a small window.
+fn dialog_width(ui: &egui::Ui) -> f32 {
+    380.0_f32.min((ui.ctx().content_rect().width() - 48.0).max(180.0))
+}
+
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let Some(dialog) = app.dialog.clone() else {
         return;
@@ -32,33 +37,35 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.set_width(match dialog {
                 Dialog::Shortcuts => shortcuts_width(ui.ctx().content_rect().width()),
-                Dialog::About => 380.0,
-                Dialog::ConfirmUnlink => 380.0,
-                Dialog::ConfirmRemoveAccount(_) => 380.0,
-                Dialog::ConfirmClearMediaCache(_) => 380.0,
-                Dialog::ConfirmLeaveGroup(_) => 380.0,
-                Dialog::PairWithPhone => 380.0,
-                Dialog::NewContact => 380.0,
+                Dialog::About => dialog_width(ui),
+                Dialog::ConfirmUnlink => dialog_width(ui),
+                Dialog::ConfirmRemoveAccount(_) => dialog_width(ui),
+                Dialog::ConfirmClearMediaCache(_) => dialog_width(ui),
+                Dialog::ConfirmLeaveGroup(_) => dialog_width(ui),
+                Dialog::PairWithPhone => dialog_width(ui),
+                Dialog::NewContact => dialog_width(ui),
                 Dialog::NewChat | Dialog::AddGroupMembers(_) if app.new_group.is_some() => {
                     420.0_f32.min((ui.ctx().content_rect().width() - 48.0).max(1.0))
                 }
                 Dialog::NewChat => 420.0,
-                Dialog::UnlockLockedChats | Dialog::ConfirmLockChat(_) => 380.0,
+                Dialog::UnlockLockedChats
+                | Dialog::ConfirmLockChat(_)
+                | Dialog::ConfirmClearChatLockCode => dialog_width(ui),
                 Dialog::ConfirmDeleteChat(_) | Dialog::JoinGroup | Dialog::ConfirmStartOver => {
-                    380.0
+                    dialog_width(ui)
                 }
-                Dialog::ConfirmClearChat(_) => 380.0,
+                Dialog::ConfirmClearChat(_) => dialog_width(ui),
                 Dialog::ExportChat { .. } => {
                     380.0_f32.min((ui.ctx().content_rect().width() - 48.0).max(180.0))
                 }
-                Dialog::ConfirmBlock { .. } => 380.0,
+                Dialog::ConfirmBlock { .. } => dialog_width(ui),
                 Dialog::BlockedContacts => {
-                    420.0_f32.min((ui.ctx().content_rect().width() - 48.0).max(180.0))
+                    420.0_f32.min((ui.ctx().content_rect().width() - 48.0).max(300.0))
                 }
                 Dialog::ConfirmDeleteMessage { .. } | Dialog::ConfirmDeleteSelection { .. } => {
-                    380.0
+                    dialog_width(ui)
                 }
-                Dialog::ConfirmRemoveStickerPack { .. } => 380.0,
+                Dialog::ConfirmRemoveStickerPack { .. } => dialog_width(ui),
                 Dialog::StickerPack => 420.0,
                 Dialog::StickerMaker => 400.0,
                 Dialog::Forward { .. } => {
@@ -78,7 +85,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::AddGroupMembers(_) => 420.0,
                 Dialog::ConfirmResetInviteLink(_)
                 | Dialog::ConfirmRemoveMember { .. }
-                | Dialog::ConfirmJoinCallLink { .. } => 380.0,
+                | Dialog::ConfirmJoinCallLink { .. } => dialog_width(ui),
             });
             ui.spacing_mut().item_spacing.y = 8.0;
             match dialog {
@@ -104,6 +111,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::NewChat => new_chat(app, ui),
                 Dialog::UnlockLockedChats => unlock_locked_chats(app, ui),
                 Dialog::ConfirmLockChat(id) => confirm_lock_chat(app, ui, &id),
+                Dialog::ConfirmClearChatLockCode => confirm_clear_chat_lock_code(app, ui),
                 Dialog::ConfirmDeleteChat(id) => confirm_delete_chat(app, ui, &id),
                 Dialog::ConfirmClearChat(id) => confirm_clear_chat(app, ui, &id),
                 Dialog::ExportChat {
@@ -351,6 +359,38 @@ fn interactive_option(
     }
 }
 
+fn locked_code_field(
+    ui: &mut egui::Ui,
+    palette: &crate::theme::Palette,
+    text: &mut String,
+    id: egui::Id,
+    hint: &str,
+) -> egui::Response {
+    let field = Frame::new()
+        .fill(palette.surface)
+        .corner_radius(CornerRadius::same(theme::RADIUS))
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::singleline(text)
+                    .id(id)
+                    .password(true)
+                    .hint_text(
+                        egui::RichText::new(hint)
+                            .color(palette.dim)
+                            .font(theme::regular(13.0)),
+                    )
+                    .font(theme::regular(13.0))
+                    .text_color(palette.text)
+                    .frame(Frame::NONE)
+                    .margin(Margin::ZERO)
+                    .desired_width(f32::INFINITY),
+            )
+        });
+    theme::focus_outline(ui, id, field.response.rect, f32::from(theme::RADIUS));
+    field.inner
+}
+
 fn unlock_locked_chats(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let setup = app.settings.chat_lock_code_hash.is_none();
@@ -380,24 +420,24 @@ fn unlock_locked_chats(app: &mut App, ui: &mut egui::Ui) {
         .memory(|memory| memory.has_focus(entry_id) || (setup && memory.has_focus(confirm_id)))
         && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     let local_code_hint = crate::i18n::gettext(app.locale, "Local code");
-    let entry = ui.add(
-        egui::TextEdit::singleline(&mut app.chat_lock_entry)
-            .id(entry_id)
-            .password(true)
-            .hint_text(local_code_hint)
-            .desired_width(f32::INFINITY),
+    let entry = locked_code_field(
+        ui,
+        &palette,
+        &mut app.chat_lock_entry,
+        entry_id,
+        &local_code_hint,
     );
     if ui.memory(|memory| memory.focused().is_none()) {
         entry.request_focus();
     }
     if setup {
         let confirm_code_hint = crate::i18n::gettext(app.locale, "Confirm code");
-        ui.add(
-            egui::TextEdit::singleline(&mut app.chat_lock_confirm)
-                .id(confirm_id)
-                .password(true)
-                .hint_text(confirm_code_hint)
-                .desired_width(f32::INFINITY),
+        locked_code_field(
+            ui,
+            &palette,
+            &mut app.chat_lock_confirm,
+            confirm_id,
+            &confirm_code_hint,
         );
     }
     if app.chat_lock_error {
@@ -410,28 +450,31 @@ fn unlock_locked_chats(app: &mut App, ui: &mut egui::Ui) {
     }
     let ready = !app.chat_lock_entry.trim().is_empty()
         && (!setup || app.chat_lock_entry.trim() == app.chat_lock_confirm.trim());
+    ui.add_space(10.0);
     ui.horizontal(|ui| {
-        let button_label = if setup {
-            crate::i18n::gettext(app.locale, "Set code and open")
-        } else {
-            crate::i18n::gettext(app.locale, "Open locked chats")
-        };
-        submit |= ui
-            .add_enabled_ui(ready, |ui| {
-                theme::pill_button(ui, &palette, &button_label, true)
-            })
-            .inner
-            .clicked();
-        if theme::pill_button(
-            ui,
-            &palette,
-            &crate::i18n::gettext(app.locale, "Cancel"),
-            false,
-        )
-        .clicked()
-        {
-            app.actions.push(Action::CloseDialog);
-        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let button_label = if setup {
+                crate::i18n::gettext(app.locale, "Set code and open")
+            } else {
+                crate::i18n::gettext(app.locale, "Open locked chats")
+            };
+            submit |= ui
+                .add_enabled_ui(ready, |ui| {
+                    theme::pill_button(ui, &palette, &button_label, true)
+                })
+                .inner
+                .clicked();
+            if theme::pill_button(
+                ui,
+                &palette,
+                &crate::i18n::gettext(app.locale, "Cancel"),
+                false,
+            )
+            .clicked()
+            {
+                app.actions.push(Action::CloseDialog);
+            }
+        });
     });
     if submit && ready {
         let code = std::mem::take(&mut app.chat_lock_entry);
@@ -459,32 +502,50 @@ fn confirm_lock_chat(app: &mut App, ui: &mut egui::Ui, id: &str) {
         theme::regular(13.0),
         palette.secondary,
     );
+    ui.add_space(10.0);
     ui.horizontal(|ui| {
-        if theme::pill_button(
-            ui,
-            &palette,
-            &crate::i18n::gettext(app.locale, "Lock chat"),
-            true,
-        )
-        .clicked()
-        {
-            app.actions.push(Action::SetLocked(id.to_owned(), true));
-            app.actions.push(Action::CloseDialog);
-            if app.settings.chat_lock_code_hash.is_none() {
-                app.actions.push(Action::OpenLockedFolder);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if theme::pill_button(
+                ui,
+                &palette,
+                &crate::i18n::gettext(app.locale, "Lock chat"),
+                true,
+            )
+            .clicked()
+            {
+                app.actions.push(Action::SetLocked(id.to_owned(), true));
+                app.actions.push(Action::CloseDialog);
+                if app.settings.chat_lock_code_hash.is_none() {
+                    app.actions.push(Action::OpenLockedFolder);
+                }
             }
-        }
-        if theme::pill_button(
-            ui,
-            &palette,
-            &crate::i18n::gettext(app.locale, "Cancel"),
-            false,
-        )
-        .clicked()
-        {
-            app.actions.push(Action::CloseDialog);
-        }
+            if theme::pill_button(
+                ui,
+                &palette,
+                &crate::i18n::gettext(app.locale, "Cancel"),
+                false,
+            )
+            .clicked()
+            {
+                app.actions.push(Action::CloseDialog);
+            }
+        });
     });
+}
+
+fn confirm_clear_chat_lock_code(app: &mut App, ui: &mut egui::Ui) {
+    let locale = app.locale;
+    confirm_destructive(
+        app,
+        ui,
+        &crate::i18n::gettext(locale, "Clear locked chats code?"),
+        &[&crate::i18n::gettext(
+            locale,
+            "The code is removed and locked chats stay hidden until you choose a new one.",
+        )],
+        &crate::i18n::gettext(locale, "Clear"),
+        [Action::SetChatLockCode(None)],
+    );
 }
 
 fn new_chat(app: &mut App, ui: &mut egui::Ui) {
@@ -941,7 +1002,7 @@ pub(crate) fn forwardable(chat: &crate::model::Chat) -> bool {
     chat.can_send() && !chat.locked
 }
 
-fn title(ui: &mut egui::Ui, app: &mut App, label: &str) {
+pub(super) fn title(ui: &mut egui::Ui, app: &mut App, label: &str) {
     let palette = app.palette;
     ui.horizontal(|ui| {
         theme::text(ui, label, theme::bold(18.0), palette.text);
@@ -2246,6 +2307,7 @@ pub struct TimerRow {
 /// A filled button for a destructive action.
 pub(super) fn danger_button(ui: &mut egui::Ui, app: &mut App, label: &str) -> egui::Response {
     let palette = app.palette;
+    let enabled = ui.is_enabled();
     let galley = ui.painter().layout_no_wrap(
         label.to_owned(),
         theme::semibold(13.0),
@@ -2260,19 +2322,30 @@ pub(super) fn danger_button(ui: &mut egui::Ui, app: &mut App, label: &str) -> eg
     theme::focus_outline(ui, response.id, rect, rect.height() / 2.0);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     if ui.is_rect_visible(rect) {
-        let fill = if response.hovered() {
-            palette.danger.gamma_multiply(0.85)
+        let fill = if !enabled {
+            palette.danger.gamma_multiply(0.5)
+        } else if response.hovered() {
+            theme::blend(palette.danger, egui::Color32::BLACK, 0.15)
         } else {
             palette.danger
         };
+        let ink = if enabled {
+            egui::Color32::WHITE
+        } else {
+            egui::Color32::WHITE.gamma_multiply(0.65)
+        };
         ui.painter().rect_filled(rect, rect.height() / 2.0, fill);
-        ui.painter().galley(
+        ui.painter().galley_with_override_text_color(
             rect.center() - galley.size() / 2.0,
             galley,
-            egui::Color32::WHITE,
+            ink,
         );
     }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
 }
 
 #[cfg(test)]
@@ -2312,6 +2385,43 @@ mod tests {
     }
     use crate::model::{Chat, ChatKind};
     use crate::theme;
+
+    /// Blocked contacts keeps its Close button on screen at the smallest
+    /// supported window, even with offline and error messages above the list.
+    #[test]
+    fn the_blocked_contacts_dialog_fits_a_small_window_with_errors() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        crate::ui::look::install(&ctx, &crate::theme::Palette::dark());
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, _events) = crate::app::App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        );
+        app.blocklist.failed = true;
+        app.dialog = Some(crate::model::Dialog::BlockedContacts);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+        for _ in 0..4 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    let ctx = ui.ctx().clone();
+                    super::show(&mut app, &ctx);
+                },
+            );
+            output.textures_delta.clear();
+        }
+        let dialog = ctx
+            .memory(|memory| memory.area_rect(super::modal_id()))
+            .expect("the dialog is open");
+        assert!(
+            screen.contains_rect(dialog),
+            "the dialog stays inside the window: {dialog:?}"
+        );
+    }
 
     /// The timer line stays inside the chat info dialog's own width whatever it
     /// has to say: a label longer than the dialog is cut, not laid out wider,

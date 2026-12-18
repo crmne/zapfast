@@ -2739,6 +2739,8 @@ pub enum Dialog {
     NewContact,
     UnlockLockedChats,
     ConfirmLockChat(ChatId),
+    /// Confirms clearing the local code that opens the Locked tab.
+    ConfirmClearChatLockCode,
     BlockedContacts,
     ConfirmBlock {
         chat: ChatId,

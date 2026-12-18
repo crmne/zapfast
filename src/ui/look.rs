@@ -142,9 +142,14 @@ struct Soft {
 impl ButtonStyle for Soft {
     fn paint(&self, ui: &egui::Ui, button: &ButtonConfiguration<'_>) {
         let palette = &self.palette;
-        let (fill, ink) = if button.state.selected {
+        let state = button.state;
+        let (fill, ink) = if !state.enabled {
+            (palette.surface, palette.dim)
+        } else if state.pressed {
+            (palette.surface_active, palette.text)
+        } else if state.selected {
             (palette.accent.gamma_multiply(0.18), palette.accent)
-        } else if button.state.hovered {
+        } else if state.hovered {
             (palette.surface_hover, palette.text)
         } else {
             (palette.surface, palette.text)
@@ -223,18 +228,44 @@ impl ToggleStyle for Switch {
         let rect = toggle.indicator;
         let t = toggle.progress;
         let painter = toggle.painter();
-        let fill = egui::lerp(
-            egui::Rgba::from(palette.surface_active)..=egui::Rgba::from(palette.accent),
-            t,
-        );
+        let enabled = toggle.state.enabled;
+        let hovered = enabled && toggle.state.hovered;
+        let pressed = enabled && toggle.state.pressed;
+        let dim = |color: Color32| {
+            if enabled {
+                color
+            } else {
+                color.gamma_multiply(0.5)
+            }
+        };
+        let off_fill = if pressed {
+            palette.surface_active
+        } else if hovered {
+            palette.surface_hover
+        } else {
+            palette.surface
+        };
+        let on_fill = if pressed {
+            theme::blend(palette.accent_hover, Color32::BLACK, 0.15)
+        } else if hovered {
+            palette.accent_hover
+        } else {
+            palette.accent
+        };
+        let fill = egui::lerp(egui::Rgba::from(off_fill)..=egui::Rgba::from(on_fill), t);
         let radius = rect.height() / 2.0;
-        painter.rect_filled(rect, radius, Color32::from(fill));
+        painter.rect_filled(rect, radius, dim(Color32::from(fill)));
         // The outline keeps the off track visible on a light panel.
         if t < 1.0 {
+            let outline = if hovered {
+                palette.text
+            } else {
+                palette.secondary
+            };
             painter.rect_stroke(
                 rect,
                 radius,
-                Stroke::new(1.5, palette.secondary.gamma_multiply(1.0 - t)),
+                Stroke::new(1.5, dim(outline.gamma_multiply(1.0 - t))),
                 StrokeKind::Inside,
             );
         }
@@ -242,18 +273,24 @@ impl ToggleStyle for Switch {
             egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t),
             rect.center().y,
         );
+        let off_knob = if hovered {
+            palette.text
+        } else {
+            palette.secondary
+        };
         let knob = egui::lerp(
-            egui::Rgba::from(palette.secondary)..=egui::Rgba::from(Color32::WHITE),
+            egui::Rgba::from(off_knob)..=egui::Rgba::from(Color32::WHITE),
             t,
         );
-        painter.circle_filled(center, egui::lerp(6.0..=8.0, t), Color32::from(knob));
+        let knob_radius = egui::lerp(6.0..=8.0, t) + if hovered || pressed { 0.4 } else { 0.0 };
+        painter.circle_filled(center, knob_radius, dim(Color32::from(knob)));
         if t > 0.5 {
             let check = egui::Rect::from_center_size(center, Vec2::splat(12.0));
             Icon::Check
-                .image(palette.accent.gamma_multiply((t - 0.5) * 2.0), 12.0)
+                .image(dim(palette.accent).gamma_multiply((t - 0.5) * 2.0), 12.0)
                 .paint_at(ui, check);
         }
-        toggle.paint_label(ui, palette.text);
+        toggle.paint_label(ui, if enabled { palette.text } else { palette.dim });
     }
 
     fn layout(&self, _: Size) -> ToggleLayout {

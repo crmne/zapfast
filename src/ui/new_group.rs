@@ -297,11 +297,13 @@ fn member_row(app: &mut App, ui: &mut egui::Ui, id: &str, picked: bool) {
                 line.paint(ui, pos2(left, rect.top() + 8.0), palette.text);
                 phone.paint(ui, pos2(left, rect.top() + 29.0), palette.dim);
             }
-            None => line.paint(
-                ui,
-                pos2(left, rect.center().y - line.size().y / 2.0),
-                palette.text,
-            ),
+            None => {
+                line.paint(
+                    ui,
+                    pos2(left, rect.center().y - line.size().y / 2.0),
+                    palette.text,
+                );
+            }
         }
     }
     if response
