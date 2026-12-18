@@ -160,11 +160,15 @@ impl Spot {
     }
 
     /// This emoticon in `text` after an edit before it: the text after it is
-    /// unchanged and it is still a whole word there, outside monospace.
-    pub fn reanchor(&self, text: &str) -> Option<Spot> {
+    /// unchanged, it is still a whole word there, outside monospace, and the
+    /// edit ended at or before it. `cursor` (a character offset) is where the
+    /// edit left the caret; past the emoticon's start, the edit removed this
+    /// occurrence and the one found is another, perhaps pasted.
+    pub fn reanchor(&self, text: &str, cursor: usize) -> Option<Spot> {
         let end = text.strip_suffix(self.after.as_str())?.len();
         let found = word_ending_at(text, end)?;
-        (found.emoticon == self.emoticon).then(|| Spot::of(text, &found))
+        (found.emoticon == self.emoticon && byte_at(text, cursor) <= found.start)
+            .then(|| Spot::of(text, &found))
     }
 }
 
@@ -203,6 +207,28 @@ fn in_monospace(before: &str) -> bool {
     let triples = line.matches("```").count();
     let ticks = line.replace("```", "").matches('`').count();
     triples % 2 == 1 || ticks % 2 == 1
+}
+
+/// Whether this frame's `typed` text went into the draft as one run that
+/// ends at `cursor`: `before` with its selection `selected` (character
+/// offsets, `None` for the end) replaced by `typed` is `after`. Only then is
+/// the end of `typed` the text just before the cursor; with the caret moved
+/// after typing, or another edit in between, it may be somewhere else.
+pub fn typed_up_to(
+    before: &str,
+    selected: Option<(usize, usize)>,
+    typed: &str,
+    after: &str,
+    cursor: usize,
+) -> bool {
+    let end = before.chars().count();
+    let (from, to) = selected.unwrap_or((end, end));
+    let (from, to) = (from.min(to), from.max(to));
+    cursor == from + typed.chars().count()
+        && after.len() == before.len() - (byte_at(before, to) - byte_at(before, from)) + typed.len()
+        && after.starts_with(&before[..byte_at(before, from)])
+        && after[byte_at(before, from)..].starts_with(typed)
+        && after.ends_with(&before[byte_at(before, to)..])
 }
 
 fn byte_at(text: &str, cursor: usize) -> usize {
@@ -324,16 +350,44 @@ mod tests {
     #[test]
     fn a_spot_follows_hand_edits_before_it() {
         let spot = typed_at("hi <3", 5).expect("typed");
-        let moved = spot.reanchor("hoi <3").expect("found again");
+        let moved = spot.reanchor("hoi <3", 2).expect("found again");
         assert_eq!(moved.before, "hoi ");
-        assert!(spot.reanchor("<3 hi").is_none(), "text after it changed");
-        assert!(spot.reanchor("hi x<3").is_none(), "no longer a whole word");
-        assert!(spot.reanchor("`hi <3").is_none(), "now inside monospace");
+        assert!(spot.reanchor("<3 hi", 0).is_none(), "text after it changed");
+        assert!(
+            spot.reanchor("hi x<3", 4).is_none(),
+            "no longer a whole word"
+        );
+        assert!(spot.reanchor("`hi <3", 1).is_none(), "now inside monospace");
         let middle = typed_at("a <3 b", 4).expect("typed with text after");
         assert_eq!(
-            middle.reanchor("xa <3 b").map(|spot| spot.before),
+            middle.reanchor("xa <3 b", 1).map(|spot| spot.before),
             Some("xa ".into())
         );
+    }
+
+    #[test]
+    fn a_deleted_typed_emoticon_does_not_pass_to_a_pasted_one() {
+        // `pasted <3` pasted, ` typed <3` typed, then ` typed <3` deleted:
+        // the caret sits after the pasted `<3`, which stays pasted.
+        let typed = typed_at("pasted <3 typed <3", 18).expect("typed");
+        assert_eq!(typed.reanchor("pasted <3", 9), None);
+        // Deleting `<3 typed ` instead keeps the typed one, the caret before it.
+        assert_eq!(
+            typed.reanchor("pasted <3", 7).map(|spot| spot.before),
+            Some("pasted ".into())
+        );
+    }
+
+    #[test]
+    fn typed_text_counts_only_where_it_went_in() {
+        assert!(typed_up_to("", None, "<3 ", "<3 ", 3));
+        assert!(typed_up_to("<", Some((1, 1)), "3 ", "<3 ", 3));
+        assert!(typed_up_to("a <x b", Some((4, 3)), "3 ", "a <3  b", 5));
+        assert!(typed_up_to("olá <", None, "3 ", "olá <3 ", 7));
+        // `<3 ` pasted, then `3 ` typed and the caret moved back two places.
+        assert!(!typed_up_to("<3 ", Some((3, 3)), "3 ", "<3 3 ", 3));
+        // Another edit (Backspace) in the same frame.
+        assert!(!typed_up_to("<3x", None, "3 ", "<33 ", 4));
     }
 
     #[test]

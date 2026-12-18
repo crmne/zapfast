@@ -18930,6 +18930,60 @@ mod tests {
         assert_eq!(send_with_enter(&mut app, &ctx), ["hi ❤️"]);
     }
 
+    /// Fourth review of #1319: a typed `3 ` with the caret moved back in the
+    /// same frame lends nothing to a pasted `<3` behind the caret.
+    #[test]
+    fn a_typed_tail_elsewhere_leaves_a_pasted_emoticon_alone() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+
+        frame_with(&mut app, &ctx, vec![egui::Event::Paste("<3 ".into())]);
+        render(&mut app, &ctx);
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![
+                egui::Event::Text("3 ".into()),
+                key(egui::Key::ArrowLeft, egui::Modifiers::NONE),
+                key(egui::Key::ArrowLeft, egui::Modifiers::NONE),
+            ],
+        );
+        render(&mut app, &ctx);
+        assert_eq!(app.composer, "<3 3 ");
+    }
+
+    /// Fourth review of #1319: deleting the typed emoticon does not hand its
+    /// typed status to a pasted one before it.
+    #[test]
+    fn a_deleted_typed_emoticon_leaves_a_pasted_one_as_text() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+
+        frame_with(&mut app, &ctx, vec![egui::Event::Paste("pasted <3".into())]);
+        render(&mut app, &ctx);
+        type_by_hand(&mut app, &ctx, " typed <3");
+        assert_eq!(app.composer, "pasted <3 typed <3");
+        frame_with(
+            &mut app,
+            &ctx,
+            (0.." typed <3".len())
+                .map(|_| key(egui::Key::ArrowLeft, egui::Modifiers::SHIFT))
+                .collect(),
+        );
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Backspace, egui::Modifiers::NONE)],
+        );
+        render(&mut app, &ctx);
+        assert_eq!(app.composer, "pasted <3");
+        assert_eq!(send_with_enter(&mut app, &ctx), ["pasted <3"]);
+    }
+
     #[test]
     fn pasted_emoticons_stay_text() {
         let mut app = app();

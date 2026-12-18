@@ -9472,10 +9472,13 @@ impl App {
                 }
             }
             Action::CancelEdit => {
-                // A discarded edit leaves nothing behind for a later one.
-                let owner = self.composer_owner();
-                self.forget_emoticons_of(|of| *of == owner);
-                if self.editing.take().is_some() {
+                if self.editing.is_some() {
+                    // A discarded edit leaves nothing behind for a later one.
+                    // Only an edit still open: a switch earlier in the frame
+                    // may have left another draft here, whose state stays.
+                    let owner = self.composer_owner();
+                    self.forget_emoticons_of(|of| *of == owner);
+                    self.editing = None;
                     self.composer.clear();
                     self.composer_mentions.clear();
                     self.emoji_start = None;
@@ -15692,6 +15695,22 @@ mod tests {
         assert_eq!(app.composer, "<3 ", "another draft is left alone");
         app.apply(replace(app.composer_owner()), &ctx);
         assert_eq!(app.composer, "❤️ ", "its own draft converts");
+    }
+
+    /// Fourth review of #1319: a cancel arriving after a switch already
+    /// closed the edit (Ctrl+Shift+A and Escape in one frame) leaves the
+    /// draft now in the composer its emoticon records.
+    #[test]
+    fn a_stale_cancel_keeps_the_current_drafts_emoticons() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.open_chat("chat".into());
+        app.set_emoticon_typed_here(Some(spot("", "<3")));
+        app.emoticon_declined
+            .push((app.composer_owner(), spot("", ":)")));
+        app.apply(Action::CancelEdit, &ctx);
+        assert!(app.emoticon_typed_here().is_some());
+        assert_eq!(app.emoticons_declined_here().len(), 1);
     }
 
     /// Review of #1319: a discarded edit, a deleted chat and a cleared chat

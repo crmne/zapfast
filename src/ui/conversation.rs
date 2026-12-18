@@ -1842,6 +1842,14 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 .then(|| typed.trim_end().rsplit(char::is_whitespace).next().unwrap_or(""))
                 .filter(|tail| !tail.is_empty())
                 .map(str::to_owned);
+            // The draft and its selection before this frame's edits, to check
+            // that tail is where the cursor is, not merely a matching suffix.
+            let before_typing = typed_tail.is_some().then(|| {
+                let selected = egui::TextEdit::load_state(ui.ctx(), id)
+                    .and_then(|state| state.cursor.char_range())
+                    .map(|range| (range.primary.index.0, range.secondary.index.0));
+                (app.composer.clone(), selected)
+            });
             let typed_break = has_focus
                 && !pasted
                 && (typed.ends_with(char::is_whitespace)
@@ -2252,6 +2260,17 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                         .filter(|found| {
                                             typed_tail.as_deref().is_some_and(|tail| {
                                                 found.emoticon.ends_with(tail)
+                                                    && before_typing.as_ref().is_some_and(
+                                                        |(text, selected)| {
+                                                            crate::emoticon::typed_up_to(
+                                                                text,
+                                                                *selected,
+                                                                &typed,
+                                                                &app.composer,
+                                                                cursor,
+                                                            )
+                                                        },
+                                                    )
                                             }) || app.emoticon_typed_here().is_some_and(
                                                 |spot| spot.covers(&app.composer, found),
                                             )
@@ -2273,7 +2292,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                         app.set_emoticon_typed_here(Some(spot));
                                     } else if let Some(spot) = app
                                         .emoticon_typed_here()
-                                        .and_then(|spot| spot.reanchor(&app.composer))
+                                        .and_then(|spot| spot.reanchor(&app.composer, cursor))
                                     {
                                         app.set_emoticon_typed_here(Some(spot));
                                     }
