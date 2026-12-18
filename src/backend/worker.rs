@@ -2669,9 +2669,19 @@ impl Worker {
     }
 
     /// Whether a streamed `@bot` reply's final chunk must be dropped: the
-    /// reply was deleted, as a row or before it had one.
-    fn bot_stream_revoked(&self, chat: &str, id: &str, existing: Option<&Message>) -> bool {
-        existing.is_some_and(|existing| matches!(existing.content, Content::Revoked))
+    /// reply was deleted, as a row or before it had one. A row that cannot be
+    /// read counts as deleted, since filing over it could undo a deletion.
+    fn bot_stream_revoked(&self, chat: &str, id: &str) -> bool {
+        let stored_revoked = match self.archive.message(chat, id) {
+            Ok(existing) => {
+                existing.is_some_and(|existing| matches!(existing.content, Content::Revoked))
+            }
+            Err(error) => {
+                log::warn!("could not read a bot reply before filing its final chunk: {error}");
+                true
+            }
+        };
+        stored_revoked
             || self
                 .bot_stream_revokes
                 .iter()
@@ -6169,7 +6179,7 @@ impl Worker {
                         if bot_edit_type == Some(BotEditType::Last) {
                             let timestamp =
                                 self.finish_bot_stream(&chat, &target, info.timestamp.as_secs());
-                            if self.bot_stream_revoked(&chat, &target, existing.as_ref()) {
+                            if self.bot_stream_revoked(&chat, &target) {
                                 return;
                             }
                             let row = Message {
@@ -6278,13 +6288,7 @@ impl Worker {
         } else {
             info.timestamp.as_secs()
         };
-        if bot_edit_type == Some(BotEditType::Last)
-            && self.bot_stream_revoked(
-                &chat,
-                &row_id,
-                self.archive.message(&chat, &row_id).ok().flatten().as_ref(),
-            )
-        {
+        if bot_edit_type == Some(BotEditType::Last) && self.bot_stream_revoked(&chat, &row_id) {
             return;
         }
         let row = Message {
