@@ -101,7 +101,7 @@ jobs:
       # native-packages signs the Windows code (native-packages.yaml,
       # windows.signing) through the Azure CLI sign-in below, once the
       # windows-signing environment names a certificate profile.
-      - uses: ruby/setup-ruby@7f797815d8adceb1c412e7abefdd1ab4abc47a5f # v1.335.0
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         if: runner.os == 'Windows'
         with:
           ruby-version: '4.0'
@@ -337,7 +337,7 @@ jobs:
             echo "::error::Write $notes and push it before tagging a stable release."
             exit 1
           fi
-      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           files: dist/*
           name: ZapFast ${{ github.ref_name }}
