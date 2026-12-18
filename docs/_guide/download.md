@@ -34,15 +34,14 @@ glibc, but its PipeWire is too old.
 
 ## macOS
 
-Run the same command in Terminal:
+With [Homebrew](https://brew.sh), run in Terminal:
 
 ```sh
-curl -fsSL https://zapfast.rocks/install | sh
+brew install --cask crmne/tap/zapfast
 ```
 
-With [Homebrew](https://brew.sh) it installs {{ app }} through Homebrew.
-Without it, use the [Mac disk image](#mac-disk-image). One app runs on both
-Apple Silicon and Intel.
+Without Homebrew, use the [Mac disk image](#mac-disk-image). One app runs on
+both Apple Silicon and Intel.
 
 ## Windows
 
@@ -74,8 +73,7 @@ the [releases page](https://github.com/crmne/zapfast/releases).
 
 [Download for Mac]({{ base }}/{{ name }}-v{{ v }}-macos-universal.dmg), open
 it and drag **{{ app }}** to **Applications**. It is signed and notarized by
-Apple, so it opens without changing any security setting. Homebrew users can
-run `brew install --cask crmne/tap/zapfast` themselves.
+Apple, so it opens without changing any security setting.
 
 ### Windows ZIP
 
