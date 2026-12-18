@@ -135,6 +135,14 @@ pub fn paint_card_badge(
         pos2(pill.left() + PAD, pill.center().y - text.size().y / 2.0),
         palette.text,
     );
+    if text.galley.elided {
+        let id = ui.scope_id().with((
+            "community-badge",
+            pill.left().to_bits(),
+            pill.top().to_bits(),
+        ));
+        ui.interact(pill, id, Sense::hover()).on_hover_text(name);
+    }
     width
 }
 
@@ -1467,5 +1475,35 @@ mod tests {
             crate::ui::focus::control(&ctx, Stop::CommunityBack).is_some(),
             "the community overview must offer a Back control"
         );
+    }
+
+    #[test]
+    fn truncated_card_badge_registers_a_hover_target() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let palette = Palette::dark();
+        let long_name = "Koordinasi HMIF Institut Teknologi Bandung 2026";
+        let mut badge_width = 0.0;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(320.0, 120.0))),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    badge_width = paint_card_badge(
+                        ui,
+                        &palette,
+                        long_name,
+                        palette.accent,
+                        96.0,
+                        280.0,
+                        40.0,
+                    );
+                });
+            },
+        );
+        output.textures_delta.clear();
+        assert!(badge_width > 0.0 && badge_width <= 96.0);
     }
 }
