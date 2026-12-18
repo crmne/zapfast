@@ -8148,10 +8148,52 @@ fn context_menu(
     }
     let frame = widgets::menu_frame(&palette).inner_margin;
     let menu_top = ui.cursor().top();
+    let popup = ui.layer_id().id;
+    // Remember which row had focus, by label: the popup's sizing pass
+    // ahead of this one can already have surrendered it when the
+    // window size (and with it the scroll mode) changed, and the row
+    // may be redrawn under a new id here.
+    if let Some(focused) = ui.ctx().memory(|memory| memory.focused())
+        && let Some((label, occurrence)) =
+            widgets::last_menu_row_label(ui.ctx(), ui.layer_id(), focused)
+    {
+        let pass = ui.ctx().cumulative_pass_nr();
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(menu_focused_label_id(popup), (label, occurrence, pass));
+        });
+    }
     let scroll_whole = ui
         .ctx()
-        .data(|data| data.get_temp::<bool>(menu_scrolls_whole_id(ui.layer_id().id)))
+        .data(|data| data.get_temp::<bool>(menu_scrolls_whole_id(popup)))
         .unwrap_or(false);
+    // The mode changed since the pass before last: this pass first
+    // draws in the new layout, so the row that already has focus is
+    // revealed in it (`theme::reveal_focused_id`) instead of staying
+    // off-screen under the new scroll offset.
+    let flipped = ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(menu_scrolls_whole_prev_id(popup)))
+        .is_some_and(|prev| prev != scroll_whole);
+    let mut reveal_left = ui
+        .ctx()
+        .data(|data| data.get_temp::<u8>(menu_reveal_left_id(popup)))
+        .unwrap_or(0);
+    if flipped {
+        reveal_left = 4;
+    }
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(menu_scrolls_whole_prev_id(popup), scroll_whole);
+        data.insert_temp(theme::reveal_focused_id(), reveal_left > 0);
+        data.insert_temp(menu_reveal_left_id(popup), reveal_left.saturating_sub(1));
+    });
+    // One scope identity in both layouts, so no row's id moves when
+    // the menu gains or loses its outer scroll area.
+    let body_scope = context_menu_body_scope_id(&view.account.0, &view.chat.id, &message.id);
+    let mut draw_body = |ui: &mut egui::Ui| {
+        ui.scope_builder(egui::UiBuilder::new().scope_id(body_scope), |ui| {
+            context_menu_body(ui, view, message, origin, menu_top, frame, actions);
+        });
+    };
     if scroll_whole {
         let outer_max =
             (ui.ctx().content_rect().height() - frame.top as f32 - frame.bottom as f32 - 16.0)
@@ -8161,11 +8203,38 @@ fn context_menu(
             .max_height(outer_max)
             .min_scrolled_height(0.0)
             .auto_shrink([false, true])
-            .show(ui, |ui| {
-                context_menu_body(ui, view, message, origin, menu_top, frame, actions);
-            });
+            .show(ui, &mut draw_body);
     } else {
-        context_menu_body(ui, view, message, origin, menu_top, frame, actions);
+        draw_body(ui);
+    }
+    ui.ctx()
+        .data_mut(|data| data.remove::<bool>(theme::reveal_focused_id()));
+    // Refocus the row that had it when the pass began if drawing lost
+    // it (the sizing pass ahead of a resize can surrender focus, and
+    // the row may have a new id in this layout). `request_focus`
+    // lands next pass, where `reveal_focus` scrolls the row into view
+    // as it gains focus. Not in the sizing pass, which notes no rows.
+    if !ui.is_sizing_pass() {
+        // The remembered row is kept while focus is healthy (refreshed
+        // at entry each pass), so it is still here when a resize drops
+        // focus between passes. Only a recent memory is restored: one
+        // left over from an earlier time this menu was open is not.
+        let remembered = ui
+            .ctx()
+            .data(|data| data.get_temp::<(String, usize, u64)>(menu_focused_label_id(popup)));
+        if let Some((label, occurrence, pass)) = remembered
+            && ui.ctx().memory(|memory| memory.focused()).is_none()
+        {
+            let recent = ui.ctx().cumulative_pass_nr().saturating_sub(pass) <= 8;
+            if recent
+                && let Some(id) =
+                    widgets::menu_row_id_for_label(ui.ctx(), ui.layer_id(), &label, occurrence)
+            {
+                ui.memory_mut(|memory| memory.request_focus(id));
+            }
+            ui.ctx()
+                .data_mut(|data| data.remove::<(String, usize, u64)>(menu_focused_label_id(popup)));
+        }
     }
 }
 
@@ -8406,6 +8475,9 @@ fn context_menu_body(
         let below = measured_below.unwrap_or(320.0) + frame.bottom as f32;
         let rows_above = ui.cursor().top() - outer_start;
         let above = (menu_top - ui.ctx().content_rect().top()).max(0.0) + rows_above;
+        // One scope identity in its own scroll area as drawn inline,
+        // so an entry's id survives the section moving between them.
+        let inner_scope = context_menu_inner_scope_id(&view.account.0, chat, &message.id);
         if let Some(max_height) =
             inner_entries_max_height(ui.ctx().content_rect().height(), above, below)
         {
@@ -8417,7 +8489,9 @@ fn context_menu_body(
                 .min_scrolled_height(0.0)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    draw_inner_entries(ui, view, entries, &mut first, actions);
+                    ui.scope_builder(egui::UiBuilder::new().scope_id(inner_scope), |ui| {
+                        draw_inner_entries(ui, view, entries, &mut first, actions);
+                    });
                 });
         } else {
             // The surrounding rows leave less than one row for an inner
@@ -8426,7 +8500,9 @@ fn context_menu_body(
             // `below` has been measured, so both these entries and the rows
             // below stay reachable without flip-flopping on pass 1.
             scroll_whole = measured_below.is_some();
-            draw_inner_entries(ui, view, entries, &mut first, actions);
+            ui.scope_builder(egui::UiBuilder::new().scope_id(inner_scope), |ui| {
+                draw_inner_entries(ui, view, entries, &mut first, actions);
+            });
         }
         // The separator under the section counts as part of the rows
         // below it, so their measured height includes it.
@@ -8865,6 +8941,42 @@ fn menu_scrolls_whole_id(popup: egui::Id) -> egui::Id {
     popup.with("menu-scrolls-whole")
 }
 
+/// The label (and occurrence) of the menu row that had focus when
+/// this pass began, remembered so it can be refocused if the pass
+/// redrew it under a new id and dropped its focus.
+fn menu_focused_label_id(popup: egui::Id) -> egui::Id {
+    popup.with("menu-focused-label")
+}
+
+/// The scroll mode the pass before last drew in: compared with
+/// [`menu_scrolls_whole_id`]'s value for this pass, it says whether the
+/// menu just gained or lost its outer scroll area.
+fn menu_scrolls_whole_prev_id(popup: egui::Id) -> egui::Id {
+    popup.with("menu-scrolls-whole-prev")
+}
+
+/// How many more draws of the menu should reveal its focused row
+/// (`theme::reveal_focused_id`): a flip is held for a few draws
+/// because the popup draws the menu more than once around a resize
+/// (sizing first), and only the draws in the new scroll area count.
+fn menu_reveal_left_id(popup: egui::Id) -> egui::Id {
+    popup.with("menu-reveal-left")
+}
+
+/// The message menu body's scope identity, the same whether the body
+/// is drawn directly or inside the outer scroll area, so a row's id
+/// (and the focus on it) survives the window being resized until the
+/// other layout is chosen.
+fn context_menu_body_scope_id(account: &str, chat: &str, message: &str) -> egui::Id {
+    egui::Id::unique(("context-menu-body", account, chat, message))
+}
+
+/// The inner-entries section's scope identity, the same inside its own
+/// scroll area as drawn inline in the outer one.
+fn context_menu_inner_scope_id(account: &str, chat: &str, message: &str) -> egui::Id {
+    egui::Id::unique(("context-menu-inner", account, chat, message))
+}
+
 /// The most height the keys menu's inner-entries section may take: 300
 /// points in a tall window, less when the rows above it (measured this
 /// pass) and below it (measured last pass, frame margin included) would
@@ -9153,30 +9265,76 @@ struct SharedContact {
     named_by_card: bool,
 }
 
-/// The first name in a vCard `N` value
-/// (`family;given;additional;prefix;suffix`), middle names included.
-/// Components are split at unescaped semicolons only.
-fn vcard_first_name(value: &str) -> Option<String> {
+/// The components of a vCard `N` value, split at unescaped semicolons
+/// only.
+fn vcard_name_parts(value: &str) -> Vec<String> {
     let mut parts = vec![String::new()];
     let mut chars = value.chars();
     while let Some(character) = chars.next() {
         match character {
             '\\' => match chars.next() {
-                Some('n' | 'N') => parts.last_mut()?.push(' '),
-                Some(escaped) => parts.last_mut()?.push(escaped),
+                Some('n' | 'N') => parts.last_mut().unwrap().push(' '),
+                Some(escaped) => parts.last_mut().unwrap().push(escaped),
                 None => {}
             },
             ';' => parts.push(String::new()),
-            _ => parts.last_mut()?.push(character),
+            _ => parts.last_mut().unwrap().push(character),
         }
     }
-    let part = |index: usize| parts.get(index).map_or("", |part| part.trim());
-    let first = [part(1), part(2)]
+    parts
+}
+
+fn name_part(parts: &[String], index: usize) -> &str {
+    parts.get(index).map_or("", |part| part.trim())
+}
+
+/// The first name in a vCard `N` value
+/// (`family;given;additional;prefix;suffix`), middle names included.
+fn vcard_first_name(value: &str) -> Option<String> {
+    let parts = vcard_name_parts(value);
+    let first = [name_part(&parts, 1), name_part(&parts, 2)]
         .into_iter()
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
     (!first.is_empty()).then_some(first)
+}
+
+/// The full structured name in a vCard `N` value: the given names
+/// followed by the family name, for a card that writes no `FN`.
+fn vcard_structured_name(value: &str) -> Option<String> {
+    let parts = vcard_name_parts(value);
+    let mut name = [
+        name_part(&parts, 0),
+        name_part(&parts, 1),
+        name_part(&parts, 2),
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>();
+    // Given names first, then the family name: the order a reader
+    // would write it, whatever the card's component order.
+    let full = match name.len() {
+        0 => String::new(),
+        1 => name.remove(0).to_owned(),
+        _ => {
+            let family = name.remove(0);
+            format!("{} {family}", name.join(" "))
+        }
+    };
+    (!full.is_empty()).then_some(full)
+}
+
+/// The telephone subscriber a `TEL` value writes: for a `tel:` URI the
+/// part before any URI parameters (`;ext=...`), so an extension's
+/// digits never count as part of the number.
+fn vcard_tel_subscriber(value: &str) -> &str {
+    let value = value.trim();
+    let rest = match value.get(..4) {
+        Some(prefix) if prefix.eq_ignore_ascii_case("tel:") => value[4..].trim(),
+        _ => value,
+    };
+    rest.split(';').next().unwrap_or("").trim()
 }
 
 fn vcard_tel_account(property: &str, value: &str) -> Option<String> {
@@ -9193,16 +9351,21 @@ fn vcard_tel_account(property: &str, value: &str) -> Option<String> {
     // A `tel:` URI value (`TEL;VALUE=uri:tel:+1...`) names the account
     // the same way once its scheme and any URI parameters (`;ext=...`)
     // are stripped; a local `tel:` number without a country code still
-    // names none.
-    let value = value.trim();
-    let number = match value.get(..4) {
-        Some(prefix) if prefix.eq_ignore_ascii_case("tel:") => {
-            value[4..].split(';').next().unwrap_or("").trim()
-        }
-        _ => value,
+    // names none. The digits must pass the international rules **Add**
+    // applies (`util::international_phone`: 7 to 15 digits, none of
+    // them a leading zero) before **Chat** or **Add** is offered for
+    // them; an invalid `waid` falls back to the written number, and
+    // failing both leaves the card copyable only.
+    let valid_account = |account: String| {
+        ((7..=15).contains(&account.len()) && !account.starts_with('0')).then_some(account)
     };
-    waid.or_else(|| number.starts_with('+').then(|| digits(number)))
-        .filter(|account| account.len() >= 7)
+    let number = vcard_tel_subscriber(value);
+    waid.and_then(valid_account).or_else(|| {
+        number
+            .starts_with('+')
+            .then(|| digits(number))
+            .and_then(valid_account)
+    })
 }
 
 /// Whether the contacts book already has this person saved, in the
@@ -9295,6 +9458,7 @@ fn shared_contacts(vcard: &str, fallback_name: &str) -> Vec<SharedContact> {
 /// card's fallback when the card has none.
 fn parse_shared_contact(card: &[String], fallback_name: &str) -> Option<SharedContact> {
     let mut name = None;
+    let mut structured_name = None;
     let mut first_name = None;
     let mut first_phone = None;
     let mut preferred_phone: Option<(u8, (String, Option<String>))> = None;
@@ -9308,8 +9472,12 @@ fn parse_shared_contact(card: &[String], fallback_name: &str) -> Option<SharedCo
             name = Some(value.trim().to_owned());
         } else if property_name.eq_ignore_ascii_case("N") {
             first_name = vcard_first_name(value);
+            structured_name = vcard_structured_name(value);
         } else if property_name.eq_ignore_ascii_case("TEL") {
-            let number = value.trim().to_owned();
+            // Only the subscriber counts towards a usable number: a
+            // `tel:` extension's digits are not part of it. The
+            // subscriber is also what the card shows and copies.
+            let number = vcard_tel_subscriber(value).to_owned();
             if number.chars().filter(char::is_ascii_digit).count() < 7 {
                 continue;
             }
@@ -9328,8 +9496,19 @@ fn parse_shared_contact(card: &[String], fallback_name: &str) -> Option<SharedCo
     }
     let (number, account) = preferred_phone.map(|(_, phone)| phone).or(first_phone)?;
     let named_by_card = name.as_deref().is_some_and(|name| !name.is_empty());
+    // A later card (no fallback title left for it) without an `FN`
+    // displays its structured name instead of showing blank; the first
+    // usable card keeps the message title as before. Displaying the
+    // structured name does not make the card "named" for **Add**.
     let name = name
         .filter(|name| !name.is_empty())
+        .or_else(|| {
+            fallback_name
+                .trim()
+                .is_empty()
+                .then_some(structured_name)
+                .flatten()
+        })
         .unwrap_or_else(|| fallback_name.to_owned());
     Some(SharedContact {
         name,
@@ -13850,6 +14029,48 @@ END:VCARD"
         )
         .expect("a contact");
         assert_eq!(local.account, None);
+        // The extension's digits are not the subscriber's: `12` with an
+        // `ext=12345` is not a usable number, and the card does not
+        // count. A usable local subscriber still reads, extension
+        // stripped, and stays copyable with no account.
+        assert_eq!(
+            first_contact(
+                "BEGIN:VCARD\nFN:Short uri\nTEL;VALUE=uri:tel:12;ext=12345\nEND:VCARD",
+                "Fallback",
+            ),
+            None
+        );
+        let local_ext = first_contact(
+            "BEGIN:VCARD\nFN:Local ext\nTEL;VALUE=uri:tel:5550101;ext=89\nEND:VCARD",
+            "Fallback",
+        )
+        .expect("a contact");
+        assert_eq!(local_ext.account, None);
+        assert_eq!(local_ext.number, "5550101");
+    }
+
+    #[test]
+    fn an_out_of_range_international_number_names_no_account() {
+        // Sixteen digits, or a leading zero, fail the international
+        // rules **Add** enforces, so the card offers copying only. An
+        // invalid `waid` falls back to a valid written number.
+        let account_of = |card: &str| first_contact(card, "Fallback").expect("a contact").account;
+        assert_eq!(
+            account_of("BEGIN:VCARD\nFN:Long\nTEL:+1234567890123456\nEND:VCARD"),
+            None
+        );
+        assert_eq!(
+            account_of("BEGIN:VCARD\nFN:Zero\nTEL:+0123456789\nEND:VCARD"),
+            None
+        );
+        assert_eq!(
+            account_of("BEGIN:VCARD\nFN:Bad waid\nTEL;waid=01234567890:+15550101234\nEND:VCARD"),
+            Some("15550101234".to_owned())
+        );
+        assert_eq!(
+            account_of("BEGIN:VCARD\nFN:Good waid\nTEL;waid=447700900123:+15550101234\nEND:VCARD"),
+            Some("447700900123".to_owned())
+        );
     }
 
     #[test]
@@ -13928,6 +14149,19 @@ END:VCARD"
             ),
             vec![contact_unnamed("Several contacts", "+15550101234", Some("15550101234")).unwrap()]
         );
+        // A later card without an `FN` displays its structured name
+        // (given names, then family) instead of a blank one, while
+        // staying unnamed for **Add**: the editor still opens for it.
+        let structured = shared_contacts(
+            "BEGIN:VCARD\nFN:Alice\nTEL:+15550101234\nEND:VCARD\n\
+             BEGIN:VCARD\nN:Doe;Bob;;;\nTEL:+15550105678\nEND:VCARD",
+            "Several contacts",
+        );
+        assert_eq!(structured.len(), 2);
+        let bob = &structured[1];
+        assert_eq!(bob.name, "Bob Doe");
+        assert!(!bob.named_by_card);
+        assert_eq!(bob.first_name.as_deref(), Some("Bob"));
         assert!(shared_contacts("", "Fallback").is_empty());
         assert_eq!(
             shared_contacts(

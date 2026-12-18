@@ -9597,6 +9597,75 @@ mod tests {
         }
     }
 
+    /// Shrinking the window until the menu gains its outer scroll area
+    /// must not drop keyboard focus: the focused action keeps focus
+    /// and is scrolled into view in the new layout.
+    #[test]
+    fn resizing_the_window_keeps_the_focused_menu_action_focused_and_visible() {
+        let tall = 780.0;
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        ctx.enable_accesskit();
+        render_sized(&mut app, &ctx, egui::vec2(1180.0, tall));
+        let mut vcard = String::new();
+        for i in 1..=10 {
+            vcard.push_str(&format!(
+                "BEGIN:VCARD\nFN:Contact {i}\nTEL:+155501010{i:02}\nEND:VCARD\n"
+            ));
+        }
+        focus_fixture_message_sized(
+            &mut app,
+            &ctx,
+            Content::Contact {
+                display_name: "Several contacts".into(),
+                vcard,
+            },
+            tall,
+        );
+        press_key_sized(&mut app, &ctx, egui::Key::F10, egui::Modifiers::SHIFT, tall);
+        render_sized(&mut app, &ctx, egui::vec2(1180.0, tall));
+        render_sized(&mut app, &ctx, egui::vec2(1180.0, tall));
+        // Tab to the last row, then shrink to the minimum height: the
+        // menu moves into its outer scroll area on the next passes.
+        let mut reached = false;
+        for _ in 0..60 {
+            let tree = tree_after_sized(&mut app, &ctx, Some(egui::Key::Tab), tall);
+            if tree
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == tree.focus)
+                .and_then(|(_, node)| node.label())
+                == Some("Copy message ID")
+            {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab never reached Copy message ID at {tall}pt");
+        let short = 300.0;
+        for _ in 0..4 {
+            render_sized(&mut app, &ctx, egui::vec2(1180.0, short));
+        }
+        let scale = ctx.pixels_per_point() as f64;
+        let tree = tree_after_sized(&mut app, &ctx, None, short);
+        let focused = tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .expect("a focused menu row after resizing");
+        assert_eq!(
+            focused.1.label(),
+            Some("Copy message ID"),
+            "focus survived the resize"
+        );
+        let bounds = focused.1.bounds().expect("focused row bounds");
+        assert!(
+            bounds.y1 / scale <= short as f64 + 0.5,
+            "focused row is off the bottom after resizing: {bounds:?}"
+        );
+    }
+
     #[test]
     fn keyboard_menu_at_minimum_height_keeps_contacts_and_bottom_rows_reachable() {
         let height = 300.0;

@@ -1140,6 +1140,10 @@ pub enum Command {
         id: String,
         full: bool,
         path: Option<PathBuf>,
+        /// The avatar session that started the lookup: a completion
+        /// from the account that has since left is dropped, not
+        /// applied to the account now in this slot.
+        session: u64,
     },
     /// Internal retryable profile-picture failure.
     AvatarFailed {
@@ -1148,6 +1152,10 @@ pub enum Command {
         force: bool,
         /// The failed attempt's number, which the retry counts.
         attempt: u32,
+        /// The avatar session that started the lookup: a failure from
+        /// the account that has since left must not re-queue its
+        /// number for retry under the next account.
+        session: u64,
     },
     /// Internal account about-text result.
     MeInfo {

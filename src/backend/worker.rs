@@ -1324,6 +1324,7 @@ pub async fn run(
         privacy_retry: Instant::now(),
         star_generation: HashMap::new(),
         star_session: 0,
+        avatar_session: 0,
         archive_requests: HashMap::new(),
         archive_sequence: 0,
         account_session: 0,
@@ -1871,6 +1872,12 @@ struct Worker {
     /// linked, and the per-message generations start over there, so the
     /// session has to be checked as well.
     star_session: u64,
+    /// The account the profile-picture lookups in flight belong to,
+    /// for the same reason: a lookup task from the account that left
+    /// can finish after the next one linked in this slot, and its
+    /// failure must not put its number back into the retry queue to
+    /// be asked under the new identity.
+    avatar_session: u64,
     archive_requests: HashMap<ChatId, u64>,
     archive_sequence: u64,
     /// Latest pin or unpin attempt per message. A finished request whose
@@ -5462,6 +5469,10 @@ impl Worker {
         self.pin_generation.clear();
         // Pin answers carry the same session as star answers.
         self.star_session = self.star_session.wrapping_add(1);
+        // Picture lookups in flight belong to the account that left:
+        // their completions are dropped, so a failure cannot re-queue
+        // its number for retry under the next account in this slot.
+        self.avatar_session = self.avatar_session.wrapping_add(1);
         // A change or ack sent under the old account belongs to that account:
         // the next one must not inherit it, and a completion it discarded
         // cannot clear the saving state itself, so the interface drops that
@@ -10127,15 +10138,30 @@ impl Worker {
                     result,
                 });
             }
-            Command::AvatarFetched { id, full, path } => {
-                self.emit(Event::Avatar { id, full, path })
+            Command::AvatarFetched {
+                id,
+                full,
+                path,
+                session,
+            } => {
+                // A lookup of the account that left, finishing after
+                // the next one linked here: its picture is not this
+                // account's to show.
+                if session == self.avatar_session {
+                    self.emit(Event::Avatar { id, full, path })
+                }
             }
             Command::AvatarFailed {
                 id,
                 full,
                 force,
                 attempt,
-            } => self.avatar_failed(id, full, force, attempt),
+                session,
+            } => {
+                if session == self.avatar_session {
+                    self.avatar_failed(id, full, force, attempt)
+                }
+            }
             Command::LearnNumbers(numbers) => {
                 for (lid, pn) in numbers {
                     self.learn_lid(&lid, &pn);
@@ -12175,6 +12201,7 @@ impl Worker {
             return;
         };
         let commands = self.commands.clone();
+        let session = self.avatar_session;
         let community = self.archive.is_community(&id);
         tokio::spawn(async move {
             let fetched = async {
@@ -12225,7 +12252,12 @@ impl Worker {
             .await;
             match fetched {
                 Ok(path) => {
-                    let _ = commands.send(Command::AvatarFetched { id, full, path });
+                    let _ = commands.send(Command::AvatarFetched {
+                        id,
+                        full,
+                        path,
+                        session,
+                    });
                 }
                 Err(error) => {
                     log::debug!("no picture for {id} yet: {error}");
@@ -12234,6 +12266,7 @@ impl Worker {
                         full,
                         force,
                         attempt,
+                        session,
                     });
                 }
             }
@@ -22728,6 +22761,7 @@ mod receipt_tests {
             privacy_retry: Instant::now(),
             star_generation: HashMap::new(),
             star_session: 0,
+            avatar_session: 0,
             archive_requests: HashMap::new(),
             archive_sequence: 0,
             account_session: 0,
@@ -27290,6 +27324,7 @@ mod receipt_tests {
                     full: false,
                     force: true,
                     attempt,
+                    session: worker.avatar_session,
                 })
                 .await;
             worker.retry_pending_avatars();
@@ -27314,6 +27349,58 @@ mod receipt_tests {
         assert!(
             shown.contains(&Some(path)),
             "the cached picture is shown for the fallback"
+        );
+    }
+
+    /// A lookup that finishes after its account left (the session moved
+    /// on) neither shows its picture nor re-queues its number: the
+    /// retry would ask WhatsApp for it under the next identity.
+    #[tokio::test]
+    async fn a_stale_avatar_completion_is_dropped() {
+        let (mut worker, events, _, _) = worker();
+        let stale = worker.avatar_session;
+        worker.avatar_session = worker.avatar_session.wrapping_add(1);
+        worker
+            .handle_command(Command::AvatarFailed {
+                id: PEER.to_owned(),
+                full: false,
+                force: false,
+                attempt: 0,
+                session: stale,
+            })
+            .await;
+        assert!(
+            worker.pending_avatars.is_empty(),
+            "a stale failure queues no retry"
+        );
+        worker
+            .handle_command(Command::AvatarFetched {
+                id: PEER.to_owned(),
+                full: false,
+                path: Some(worker.avatar_file(PEER, false)),
+                session: stale,
+            })
+            .await;
+        assert!(
+            !events
+                .try_iter()
+                .any(|event| matches!(event, Event::Avatar { .. })),
+            "a stale picture is not shown"
+        );
+        // The current session's completion still lands.
+        worker
+            .handle_command(Command::AvatarFetched {
+                id: PEER.to_owned(),
+                full: false,
+                path: Some(worker.avatar_file(PEER, false)),
+                session: worker.avatar_session,
+            })
+            .await;
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::Avatar { .. })),
+            "a current completion is shown"
         );
     }
 
