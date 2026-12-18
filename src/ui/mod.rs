@@ -159,6 +159,9 @@ fn announce(app: &mut App, ctx: &egui::Context) {
 /// The chat list, or the open chat or page with the list beside it unless
 /// the window is narrow.
 fn main_view(app: &mut App, ui: &mut egui::Ui, list_only: bool) {
+    if app.page != Page::Settings {
+        settings::clear_proxy_visibility(ui.ctx());
+    }
     if list_only {
         chats::full_show(app, ui);
         return;
@@ -198,9 +201,6 @@ fn main_view(app: &mut App, ui: &mut egui::Ui, list_only: bool) {
                 ui,
                 egui::Rect::from_min_size(top.min, vec2(top.width(), theme::TOP_BAR_HEIGHT)),
             );
-            if app.page != Page::Settings {
-                settings::clear_proxy_visibility(ui.ctx());
-            }
             match app.page {
                 Page::Settings => settings::show(app, ui),
                 Page::Chats => conversation::show(app, ui),
