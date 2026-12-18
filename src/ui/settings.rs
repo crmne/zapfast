@@ -263,21 +263,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let page = ui.max_rect();
     ui.ctx()
         .data_mut(|data| data.insert_temp(proxy_drawn_id(), false));
-    if page.width() >= WIDE_MIN_WIDTH {
+    let wide = page.width() >= WIDE_MIN_WIDTH;
+    if wide {
         wide_show(app, ui);
     } else {
         narrow_show(app, ui);
     }
-    // A draft whose editor is no longer on screen came from a resize or a
-    // search change, not from leaving the field: drop it rather than let a
-    // later category change submit a value the user cannot see.
-    if !ui
+    // Keep an unfinished Proxy draft across layout or search changes so it
+    // returns when its field does, and remember whether this frame showed the
+    // field in the wide layout so only leaving a visible editor submits it.
+    let drawn = ui
         .ctx()
-        .data(|data| data.get_temp::<bool>(proxy_drawn_id()).unwrap_or(false))
-    {
-        ui.ctx()
-            .data_mut(|data| data.remove::<String>(proxy_draft_id()));
-    }
+        .data(|data| data.get_temp::<bool>(proxy_drawn_id()).unwrap_or(false));
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(proxy_live_id(), wide && drawn));
 }
 
 /// Least page width that shows the sidebar beside the settings.
@@ -352,6 +351,11 @@ fn proxy_draft_id() -> egui::Id {
 /// Whether the Proxy field was drawn in the current frame.
 fn proxy_drawn_id() -> egui::Id {
     egui::Id::unique("settings-proxy-drawn")
+}
+
+/// Whether the last frame showed the Proxy field in the wide layout.
+fn proxy_live_id() -> egui::Id {
+    egui::Id::unique("settings-proxy-live")
 }
 
 fn selected_category(ctx: &egui::Context) -> usize {
@@ -463,11 +467,15 @@ fn wide_show(app: &mut App, ui: &mut egui::Ui) {
     if let Some(index) = picked
         && (active != index || searching)
     {
-        if let Some(draft) = ui.ctx().data_mut(|data| {
-            let draft = data.get_temp::<String>(proxy_draft_id());
-            data.remove::<String>(proxy_draft_id());
-            draft
-        }) {
+        if ui
+            .ctx()
+            .data(|data| data.get_temp::<bool>(proxy_live_id()).unwrap_or(false))
+            && let Some(draft) = ui.ctx().data_mut(|data| {
+                let draft = data.get_temp::<String>(proxy_draft_id());
+                data.remove::<String>(proxy_draft_id());
+                draft
+            })
+        {
             app.actions.push(Action::SetProxy(draft));
         }
         ui.ctx()
@@ -3559,8 +3567,9 @@ mod tests {
             "the draft stays while its editor is on screen"
         );
 
-        // Widening shows Appearance instead of the Proxy row; the draft must
-        // be dropped rather than queued for a later category click.
+        // Widening shows Appearance instead of the Proxy row; the draft is
+        // kept so returning to System restores the edit, but a later category
+        // click must not submit a value that was not visible.
         let wide = Rect::from_min_size(pos2(0.0, 0.0), vec2(WIDE_MIN_WIDTH + 120.0, 640.0));
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -3574,10 +3583,10 @@ mod tests {
             },
         );
         output.textures_delta.clear();
-        assert!(
-            ctx.data(|data| data.get_temp::<String>(proxy_draft_id()))
-                .is_none(),
-            "a hidden editor's draft is discarded"
+        assert_eq!(
+            ctx.data(|data| data.get_temp::<String>(proxy_draft_id())),
+            Some("socks5h://127.0.0.1:9050".to_owned()),
+            "a hidden editor's draft is preserved for when it returns"
         );
         app.actions.clear();
         let center = ctx
