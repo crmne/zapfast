@@ -115,6 +115,9 @@ const THUMBNAIL_SIDE: u32 = 96;
 const PROFILE_PICTURE_SIDE: u32 = 640;
 /// Sticker download batch size for the picker.
 const STICKER_FETCH_LIMIT: usize = 40;
+/// How many `@bot` deletions without a row are remembered. A stream lasts
+/// seconds, so only the newest few can still be waiting for a final chunk.
+const BOT_STREAM_REVOKES: usize = 64;
 /// Picker stickers that arrive between two refreshes of its shelves while
 /// more are still on their way. The backlog is paced, two at a time and
 /// slower after a rate limit, so waiting for all of it left the shelves
@@ -1396,6 +1399,7 @@ pub async fn run(
         group_info_generation: HashMap::new(),
         edits: HashMap::new(),
         edit_sequence: 0,
+        bot_stream_revokes: VecDeque::new(),
         group_info_queue: std::collections::VecDeque::new(),
         group_info_tries: HashMap::new(),
         group_info_retry: Vec::new(),
@@ -2009,6 +2013,9 @@ struct Worker {
     /// message. The archive changes only when WhatsApp accepts an edit.
     edits: HashMap<(ChatId, String), EditGenerations>,
     edit_sequence: u64,
+    /// `@bot` messages deleted while they had no row, newest last, so a
+    /// streamed reply's final chunk cannot bring one back.
+    bot_stream_revokes: VecDeque<(ChatId, String)>,
     group_info_tries: HashMap<String, u32>,
     /// Next retry time for failed group metadata requests.
     group_info_retry: Vec<(Instant, String)>,
@@ -2608,6 +2615,29 @@ impl Worker {
             self.drop_cached_media(&files);
         }
         revoked
+    }
+
+    /// Remembers a `@bot` message deleted before any row of it existed, as a
+    /// streamed reply is until its final chunk.
+    fn remember_bot_stream_revoke(&mut self, chat: &str, id: &str) {
+        let key = (chat.to_owned(), id.to_owned());
+        if self.bot_stream_revokes.contains(&key) {
+            return;
+        }
+        if self.bot_stream_revokes.len() >= BOT_STREAM_REVOKES {
+            self.bot_stream_revokes.pop_front();
+        }
+        self.bot_stream_revokes.push_back(key);
+    }
+
+    /// Whether a streamed `@bot` reply's final chunk must be dropped: the
+    /// reply was deleted, as a row or before it had one.
+    fn bot_stream_revoked(&self, chat: &str, id: &str, existing: Option<&Message>) -> bool {
+        existing.is_some_and(|existing| matches!(existing.content, Content::Revoked))
+            || self
+                .bot_stream_revokes
+                .iter()
+                .any(|(revoked_chat, revoked_id)| revoked_chat == chat && revoked_id == id)
     }
 
     /// [`confirmed_download`], and a file whose message was deleted or
@@ -5944,9 +5974,8 @@ impl Worker {
         // are filed in.
         let list = received_through_list(&info.source);
         let from_me = info.source.is_from_me;
-        let bot_info = (!from_me && (info.source.chat.is_bot() || info.source.sender.is_bot()))
-            .then_some(info.bot_info.as_deref())
-            .flatten();
+        let from_bot = !from_me && (info.source.chat.is_bot() || info.source.sender.is_bot());
+        let bot_info = from_bot.then_some(info.bot_info.as_deref()).flatten();
         let bot_edit_type = bot_info.and_then(|bot| bot.edit_type);
         // Wait for the final stanza (`BotEditType::Last`) of streamed `@bot`
         // replies instead of writing and repainting intermediate chunks.
@@ -6076,6 +6105,10 @@ impl Worker {
                         self.emit_message(&chat, &target);
                         self.emit_chat(&chat);
                         self.media_changed(&chat, old.as_ref().map(|old| &old.content), None);
+                    } else if from_bot {
+                        // A streamed reply has no row until its final
+                        // chunk, which must not bring it back.
+                        self.remember_bot_stream_revoke(&chat, &target);
                     }
                 }
                 Some(Type::MESSAGE_EDIT) => {
@@ -6091,9 +6124,7 @@ impl Worker {
                         // Preserve downloaded media when updating a caption.
                         let existing = self.archive.message(&chat, &target).ok().flatten();
                         if bot_edit_type == Some(BotEditType::Last) {
-                            if existing.as_ref().is_some_and(|existing| {
-                                matches!(existing.content, Content::Revoked)
-                            }) {
+                            if self.bot_stream_revoked(&chat, &target, existing.as_ref()) {
                                 return;
                             }
                             let row = Message {
@@ -6198,12 +6229,10 @@ impl Worker {
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| info.id.to_string());
         if bot_edit_type == Some(BotEditType::Last)
-            && matches!(
-                self.archive.message(&chat, &row_id),
-                Ok(Some(Message {
-                    content: Content::Revoked,
-                    ..
-                }))
+            && self.bot_stream_revoked(
+                &chat,
+                &row_id,
+                self.archive.message(&chat, &row_id).ok().flatten().as_ref(),
             )
         {
             return;
@@ -22916,6 +22945,7 @@ mod receipt_tests {
             group_info_generation: HashMap::new(),
             edits: HashMap::new(),
             edit_sequence: 0,
+            bot_stream_revokes: VecDeque::new(),
             group_info_queue: std::collections::VecDeque::new(),
             group_info_tries: HashMap::new(),
             group_info_retry: Vec::new(),
@@ -31202,6 +31232,55 @@ mod bot_stream_tests {
         );
 
         assert!(worker.archive.chat(BOT).unwrap().is_none());
+        assert!(worker.archive.messages(BOT, None, 10).unwrap().is_empty());
+    }
+
+    fn revoke_protocol_message(target_id: &str) -> Arc<wa::Message> {
+        let mut key = wa::MessageKey::default();
+        key.remote_jid = Some(BOT.to_owned());
+        key.from_me = Some(false);
+        key.id = Some(target_id.to_owned());
+        let mut protocol = wa::message::ProtocolMessage::default();
+        protocol.key = MessageField::some(key);
+        protocol.r#type = Some(wa::message::protocol_message::Type::REVOKE);
+        let mut wrapper = wa::Message::default();
+        wrapper.protocol_message = MessageField::some(protocol);
+        Arc::new(wrapper)
+    }
+
+    #[test]
+    fn incoming_bot_reply_deleted_before_its_last_chunk_stays_deleted() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+
+        let first_info = bot_info_stanza(
+            "chunk-1",
+            100,
+            Some(BotEditType::First),
+            Some("bot-reply-1"),
+        );
+        worker.ingest(&Arc::new(wa::Message::text("Par")), &first_info);
+        worker.ingest(
+            &revoke_protocol_message("bot-reply-1"),
+            &bot_info_stanza("revoke-1", 101, None, None),
+        );
+        let last_info =
+            bot_info_stanza("chunk-2", 102, Some(BotEditType::Last), Some("bot-reply-1"));
+        worker.ingest(
+            &edit_protocol_message(Some("bot-reply-1"), "Final reply"),
+            &last_info,
+        );
+
+        worker.ingest(
+            &revoke_protocol_message("bot-reply-2"),
+            &bot_info_stanza("revoke-2", 103, None, None),
+        );
+        let direct_last_info =
+            bot_info_stanza("chunk-3", 104, Some(BotEditType::Last), Some("bot-reply-2"));
+        worker.ingest(
+            &Arc::new(wa::Message::text("Direct final reply")),
+            &direct_last_info,
+        );
+
         assert!(worker.archive.messages(BOT, None, 10).unwrap().is_empty());
     }
 }
