@@ -3276,10 +3276,12 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         let picture = app.avatar(&sender);
         avatars.insert(sender, picture);
     }
-    // People a shared-contact card names may have a cached picture even
-    // when they sent and reacted to nothing in this chat (#1363). Their
-    // pictures are read from the cache here, and a missing one is asked
-    // for with an Action applied after the frame, not from the view.
+    // People in an expanded **View all** list may have a cached picture
+    // even when they sent and reacted to nothing in this chat (#1363).
+    // Their pictures are read from the cache here, and a missing one is
+    // asked for with an Action applied after the frame, not from the
+    // view. Only an expanded list asks: a collapsed card's numbers must
+    // not become lookup targets merely because the chat was opened.
     let mut shared_people = HashSet::new();
     for message in &conversation.messages {
         if let Content::Contact {
@@ -3287,6 +3289,19 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
             vcard,
         } = &message.content
         {
+            let open = ui
+                .ctx()
+                .data(|data| {
+                    data.get_temp::<bool>(shared_contacts_open_id(
+                        &app.account().id.0,
+                        &chat.id,
+                        &message.id,
+                    ))
+                })
+                .unwrap_or(false);
+            if !open {
+                continue;
+            }
             for contact in shared_contacts(vcard, display_name) {
                 if let Some(account) = contact.account {
                     shared_people.insert(format!("{account}@s.whatsapp.net"));
@@ -8181,6 +8196,7 @@ fn context_menu_body(
                     egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), emoji)
                 });
                 theme::focus_outline(ui, response.id, rect, 17.0);
+                theme::reveal_focus(&response);
                 if chosen {
                     ui.painter()
                         .circle_filled(rect.center(), 17.0, palette.surface_active);
@@ -8219,6 +8235,7 @@ fn context_menu_body(
                 egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &more)
             });
             theme::focus_outline(ui, response.id, rect, 17.0);
+            theme::reveal_focus(&response);
             if ui.is_rect_visible(rect) {
                 let hovered = response.hovered();
                 ui.painter().circle_filled(
@@ -9211,6 +9228,14 @@ fn shared_contact_number(contact: &SharedContact) -> String {
         .map_or_else(|| contact.number.clone(), crate::util::phone)
 }
 
+/// Where a shared-contacts message's **View all** list remembers being
+/// open. Built from the ids alone (not `make_persistent_id`) so the
+/// avatar scan before the rows are drawn reads the same flag the
+/// bubble writes.
+fn shared_contacts_open_id(account: &str, chat: &str, message: &str) -> egui::Id {
+    egui::Id::unique(("shared-contacts-open", account, chat, message))
+}
+
 /// Every contact a shared-contacts message carries, in the order sent
 /// (#1363). Cards without a usable number are skipped, as a lone card
 /// without one showed nothing.
@@ -9326,17 +9351,23 @@ fn add_contact_action(view: &View<'_>, contact: &SharedContact, account: &str) -
     let (first, last) = crate::util::editor_names(&contact.name, contact.first_name.as_deref());
     // A card that did not name itself (no `FN`, or an empty one) opens
     // the editor instead of saving directly: its display name is the
-    // message's fallback title, which is not the person's name. The
-    // editor still prefills whatever first name the card's `N` gave.
-    if !contact.named_by_card || (first.trim().is_empty() && last.trim().is_empty()) {
+    // message's fallback title, which is not the person's name. A
+    // number-only `FN` is unnamed too: saving it would store nothing,
+    // because `compose_name` rejects number-only names. The editor
+    // still prefills whatever usable first name the card's `N` gave.
+    let unnamed = !contact.named_by_card
+        || crate::model::is_number_only(contact.name.trim())
+        || (first.trim().is_empty() && last.trim().is_empty());
+    if unnamed {
         Action::OpenNewContactEditor {
             account: view.account.clone(),
             phone,
             first: contact
                 .first_name
                 .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty() && !crate::model::is_number_only(name))
                 .unwrap_or("")
-                .trim()
                 .to_owned(),
             last: String::new(),
         }
@@ -9752,7 +9783,8 @@ fn content(
                         )
                         .replace("{}", &others.to_string());
                         theme::text(ui, subtitle, theme::regular(12.5), palette.secondary);
-                        let open_id = ui.make_persistent_id(("shared-contacts-open", &message.id));
+                        let open_id =
+                            shared_contacts_open_id(&view.account.0, &view.chat.id, &message.id);
                         let mut open = ui
                             .ctx()
                             .data(|data| data.get_temp::<bool>(open_id))
@@ -13990,6 +14022,32 @@ END:VCARD"
                     Action::OpenNewContactEditor { ref first, .. } if first == "Bob"
                 ),
                 "a first name from the card's N property prefills the editor"
+            );
+            // A number-only FN names nobody: `compose_name` would reject
+            // it, so **Add** opens the editor instead of saving nothing.
+            // The helper sets `named_by_card` for any non-empty name, as
+            // the parser does for a non-empty FN.
+            assert!(
+                matches!(
+                    add_contact_action(view, &contact("+15550105678", None), "15550105678"),
+                    Action::OpenNewContactEditor {
+                        ref first,
+                        ref last,
+                        ..
+                    } if first.is_empty() && last.is_empty()
+                ),
+                "a number-only FN opens the editor with no name prefilled"
+            );
+            assert!(
+                matches!(
+                    add_contact_action(
+                        view,
+                        &contact("+15550105678", Some("Bob")),
+                        "15550105678"
+                    ),
+                    Action::OpenNewContactEditor { ref first, .. } if first == "Bob"
+                ),
+                "a usable N first name still prefills the editor for a number-only FN"
             );
         });
     }
