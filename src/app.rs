@@ -274,6 +274,14 @@ impl KeyScroll {
     }
 }
 
+/// Which top-level window the shell is currently running.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowKind {
+    #[default]
+    Main,
+    Call,
+}
+
 /// A transcript row's height as last laid out or estimated.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RowHeight {
@@ -955,12 +963,33 @@ pub struct App {
     /// frame drew it.
     pub call_device_menu_open: bool,
     /// Whether the full call screen is put aside so a chat can be read while
-    /// the call runs. The call itself is untouched; a bar offers the way back.
+    /// the call runs. The call itself is untouched; a floating call window
+    /// (or the bottom bar for a locked chat) offers the way back.
     pub call_surface_hidden: bool,
     /// Whether the call surface has taken the whole screen. A window state:
     /// leaving it never touches the call, and a call that ends puts the
     /// window back itself.
     pub call_fullscreen: bool,
+    /// Which top-level window the shell currently hosts (`Main` or standalone
+    /// `Call` when the main window was closed during a floating call).
+    pub window_kind: WindowKind,
+    /// Target window kind for the next window created after the current one closes.
+    pub pending_window_kind: WindowKind,
+    /// Last known logical size of the full call window.
+    pub call_window_size: egui::Vec2,
+    /// Last known logical size of the compact floating call window.
+    pub call_floating_size: egui::Vec2,
+    /// Last known screen position of the call window, if any.
+    pub call_floating_pos: Option<egui::Pos2>,
+    /// Whether the call window is pinned always-on-top.
+    pub call_window_pinned: bool,
+    /// Last applied native call viewport state (mode, pending resize, level,
+    /// fullscreen, and titlebar) shared with [`crate::ui::call::sync_call_viewport`].
+    pub(crate) call_viewport: crate::ui::call::CallViewportState,
+    /// Identity of the call shown when a standalone [`WindowKind::Call`]
+    /// window was opened or last drawn, so a stale close never acts on a
+    /// replacement call.
+    pub(crate) call_window_identity: Option<(AccountId, u64)>,
     /// The incoming call the desktop was told about, so its notification can
     /// be taken back once it is answered or given up.
     call_notified: Option<u64>,
@@ -1062,6 +1091,10 @@ pub struct App {
     /// Whether the current window close should reopen a fresh one at once
     /// (`Closed::Reopen`) rather than stop drawing.
     reopen: bool,
+    /// Ignores the current frame's viewport close request after we already
+    /// initiated a window switch between `Main` and `Call`, so the closing
+    /// window's leftover close event does not re-trigger on the next tick.
+    ignore_window_close: bool,
     /// Requests received from later launches.
     control_commands: Option<std::sync::Arc<std::sync::Mutex<Vec<ControlCommand>>>>,
     /// Chats and messages from clicked notifications, with their tokens.
@@ -1890,6 +1923,14 @@ impl App {
             call_device_menu_open: false,
             call_surface_hidden: false,
             call_fullscreen: false,
+            window_kind: WindowKind::Main,
+            pending_window_kind: WindowKind::Main,
+            call_window_size: crate::ui::call::CALL_WINDOW_DEFAULT,
+            call_floating_size: crate::ui::call::FLOATING_DEFAULT,
+            call_floating_pos: None,
+            call_window_pinned: false,
+            call_viewport: crate::ui::call::CallViewportState::default(),
+            call_window_identity: None,
             call_notified: None,
             call_rings: None,
             call_answering: None,
@@ -1933,6 +1974,7 @@ impl App {
             focus_left: None,
             wayland: wayland_session(),
             reopen: false,
+            ignore_window_close: false,
             control_commands: None,
             notification_opens: Default::default(),
             window_activation: Default::default(),
@@ -2368,6 +2410,13 @@ impl App {
         // The window is gone with the full screen it was in; a new one starts
         // at its normal size.
         self.call_fullscreen = false;
+        self.window_kind = self.pending_window_kind;
+        self.call_window_identity = if self.window_kind == WindowKind::Call {
+            self.current_call_identity()
+        } else {
+            None
+        };
+        self.call_viewport = crate::ui::call::CallViewportState::default();
         // Wayland's clipboard belongs to the client that made the selection,
         // and this one stops answering for it with its window: eframe keeps
         // the event loop for the next window without dispatching it, so other
@@ -2484,7 +2533,7 @@ impl App {
 
     fn handle_tray(&mut self) {
         self.sync_tray();
-        let hidden = self.window_hidden;
+        let hidden = self.window_hidden || self.window_kind != WindowKind::Main;
         // A Dock click on macOS only ever shows the window.
         if let Some(dock) = &self.dock {
             let events = dock.events();
@@ -2522,7 +2571,10 @@ impl App {
             .focus_left
             .is_some_and(|left| now.duration_since(left) < TRAY_FOCUS_GRACE);
         Some(
-            if !self.window_hidden && (self.has_focus || lost_focus_just_now) {
+            if self.window_kind == WindowKind::Main
+                && !self.window_hidden
+                && (self.has_focus || lost_focus_just_now)
+            {
                 Action::HideWindow
             } else {
                 Action::ShowWindow
@@ -2933,11 +2985,25 @@ impl App {
         }
         // A window is here, so a hidden start's wait for a panel is over.
         self.tray_wait = None;
-        self.wants_focus = true;
-        // egui reads macOS's maximized state only at creation, where the
-        // builder's request is enough.
-        self.pending_maximize = (!cfg!(target_os = "macos") && self.settings.window_maximized)
-            .then(|| PendingMaximize::new(Instant::now()));
+        self.ignore_window_close = false;
+        self.call_fullscreen = false;
+        self.window_kind = self.pending_window_kind;
+        self.call_window_identity = if self.window_kind == WindowKind::Call {
+            self.current_call_identity()
+        } else {
+            None
+        };
+        self.call_viewport = crate::ui::call::CallViewportState::default();
+        if self.window_kind == WindowKind::Main {
+            self.wants_focus = true;
+            // egui reads macOS's maximized state only at creation, where the
+            // builder's request is enough.
+            self.pending_maximize = (!cfg!(target_os = "macos") && self.settings.window_maximized)
+                .then(|| PendingMaximize::new(Instant::now()));
+        } else {
+            self.wants_focus = false;
+            self.pending_maximize = None;
+        }
         // Register transcript copy formatting once per egui context.
         ctx.add_plugin(crate::transcript::CopyAnnotator {
             rows: std::sync::Arc::clone(&self.copy_rows),
@@ -8002,15 +8068,152 @@ impl App {
     /// passes eframe runs without `ui` for a minimized or covered one. Call it
     /// from `eframe::App::logic`, after [`Self::background_frame`].
     pub fn window_logic(&mut self, ctx: &egui::Context) {
-        self.sync_window_state(ctx);
-        // Close the window and continue headless when background mode is
-        // enabled. Decided here rather than in `frame_ui`, which eframe skips
-        // for a minimized window: closing one from the taskbar quit instead.
-        if ctx.input(|input| input.viewport().close_requested())
-            && !self.quit_requested
-            && self.keeps_running_on_close()
-        {
-            self.hide_intent = true;
+        let close_requested = ctx.input(|input| input.viewport().close_requested());
+        match self.window_kind {
+            WindowKind::Call => {
+                let sync_once = |app: &mut Self, track_geometry: bool| {
+                    let compact = app.call_floating();
+                    let (target_min, target_size) = if compact {
+                        (
+                            crate::ui::call::FLOATING_MIN,
+                            app.call_floating_size.max(crate::ui::call::FLOATING_MIN),
+                        )
+                    } else {
+                        (
+                            crate::ui::call::CALL_WINDOW_MIN,
+                            app.call_window_size.max(crate::ui::call::CALL_WINDOW_MIN),
+                        )
+                    };
+                    let mut vp_state = app.call_viewport;
+                    let sync = crate::ui::call::sync_call_viewport(
+                        ctx,
+                        &mut vp_state,
+                        crate::ui::call::CallViewportTarget {
+                            compact,
+                            live_non_incoming: app.call.as_ref().is_some_and(|call| {
+                                call.phase.is_live()
+                                    && call.phase != crate::calls::CallPhase::Incoming
+                            }),
+                            call_fullscreen: app.call_fullscreen,
+                            custom_bar: fastframe_titlebar::enabled(),
+                            target_min,
+                            target_size,
+                            target_level: app.call_window_level(),
+                            saved_pos: app.call_floating_pos,
+                            track_geometry,
+                        },
+                    );
+                    app.call_viewport = vp_state;
+                    if let Some((compact, size, pos)) = sync.geometry {
+                        app.apply(Action::UpdateCallGeometry { compact, size, pos }, ctx);
+                    }
+                    if sync.exit_fullscreen && app.call_fullscreen {
+                        app.apply(Action::ToggleCallFullscreen, ctx);
+                    }
+                    if sync.leave_call_surface {
+                        app.apply(Action::LeaveCallSurface, ctx);
+                    }
+                    sync
+                };
+                if sync_once(self, true).leave_call_surface {
+                    sync_once(self, false);
+                }
+                if !self.call_window_open() {
+                    if !self.ignore_window_close {
+                        self.call_window_identity = None;
+                        self.pending_window_kind = WindowKind::Main;
+                        if self.app_lock.is_locked() || !self.keeps_running_on_close() {
+                            self.reopen = true;
+                        } else {
+                            self.hide_intent = true;
+                        }
+                        self.ignore_window_close = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                } else if close_requested && !self.quit_requested && !self.ignore_window_close {
+                    let current = self.current_call_identity();
+                    if self.call_window_identity.is_some() && self.call_window_identity != current {
+                        self.call_window_identity = current;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    } else {
+                        // Closing the call window hangs up (or declines an incoming
+                        // call), matching WhatsApp Desktop.
+                        if let Some(call) = self.call.as_ref() {
+                            if call.phase == crate::calls::CallPhase::Incoming {
+                                self.apply(Action::DeclineCall, ctx);
+                            } else if call.phase.is_live() {
+                                self.apply(Action::HangupCall, ctx);
+                            } else {
+                                self.clear_finished_call();
+                            }
+                        }
+                        self.call_window_identity = None;
+                        self.pending_window_kind = WindowKind::Main;
+                        if self.keeps_running_on_close() {
+                            self.hide_intent = true;
+                        } else {
+                            self.reopen = true;
+                        }
+                        self.ignore_window_close = true;
+                    }
+                }
+            }
+            WindowKind::Main => {
+                self.sync_window_state(ctx);
+                let (main_minimized, call_child_visible, call_child_minimized) =
+                    ctx.input(|input| {
+                        let main_min = input.viewport().minimized == Some(true);
+                        let child = input
+                            .raw
+                            .viewports
+                            .get(&crate::ui::call::floating_viewport_id());
+                        let child_visible = child.is_some_and(|vp| vp.visible().unwrap_or(true));
+                        let child_min = child.is_some_and(|vp| vp.minimized == Some(true));
+                        (main_min, child_visible, child_min)
+                    });
+                // eframe skips `frame_ui` for a minimized root with no visible
+                // child viewport, so switch to standalone call mode from logic
+                // when an incoming call arrives or a live child call is minimized.
+                if main_minimized
+                    && !call_child_visible
+                    && !self.quit_requested
+                    && !self.ignore_window_close
+                    && !self.reopen
+                    && !self.hide_intent
+                    && self.call_window_open()
+                    && !ctx.embed_viewports()
+                    && !self.call_chat_is_locked()
+                {
+                    if call_child_minimized
+                        && !self.call_floating()
+                        && self.call.as_ref().is_some_and(|call| {
+                            call.phase.is_live() && call.phase != crate::calls::CallPhase::Incoming
+                        })
+                    {
+                        self.apply(Action::LeaveCallSurface, ctx);
+                    }
+                    self.pending_window_kind = WindowKind::Call;
+                    self.reopen = true;
+                    self.ignore_window_close = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                } else if close_requested
+                    && !self.quit_requested
+                    && !self.ignore_window_close
+                    && !self.reopen
+                    && !self.hide_intent
+                {
+                    if self.call_window_open()
+                        && !ctx.embed_viewports()
+                        && !self.call_chat_is_locked()
+                    {
+                        self.pending_window_kind = WindowKind::Call;
+                        self.reopen = true;
+                        self.ignore_window_close = true;
+                    } else if self.keeps_running_on_close() {
+                        self.hide_intent = true;
+                    }
+                }
+            }
         }
     }
 
@@ -8388,7 +8591,10 @@ impl App {
             | Action::SetCallCameraDevice(_)
             | Action::LeaveCallSurface
             | Action::ReturnToCall
-            | Action::ToggleCallFullscreen => {}
+            | Action::ToggleCallFullscreen
+            | Action::ToggleCallPin
+            | Action::DismissCallFarewell
+            | Action::UpdateCallGeometry { .. } => {}
             Action::PickCall { chat, message } => {
                 self.new_call = false;
                 self.picked_call = Some((chat.clone(), message.clone()));
@@ -9723,6 +9929,9 @@ impl App {
                 if locked && self.open_chat.as_deref() == Some(chat.as_str()) {
                     self.hide_locked_chat(&chat);
                 }
+                if locked && self.call_is_private() {
+                    self.hide_private_call();
+                }
                 self.backend.send(Command::SetLocked(chat, locked));
             }
             Action::TogglePicker(tab) => {
@@ -10768,6 +10977,9 @@ impl App {
                 if self.settings.custom_titlebar != custom {
                     self.settings.custom_titlebar = custom;
                     self.mark_settings_dirty();
+                    self.call_viewport.mode_applied = None;
+                    self.call_viewport.pending_resize_from = None;
+                    self.call_viewport.titlebar_applied = None;
                     // The choice is process-wide; tests share one process,
                     // and a window drawn with it would change the layout
                     // of every other test running beside this one.
@@ -11207,8 +11419,14 @@ impl App {
                 // one (winit cannot activate an existing window with a
                 // token), so it is dropped where no window is made.
                 if self.window_hidden {
-                    // The headless loop in `main` will create the window.
+                    // The headless loop in `main` will create the main window.
+                    self.pending_window_kind = WindowKind::Main;
                     self.wants_show = true;
+                } else if self.window_kind == WindowKind::Call {
+                    self.pending_window_kind = WindowKind::Main;
+                    self.reopen = true;
+                    self.ignore_window_close = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 } else if self.wayland && self.raise_on_compositor() {
                     // The compositor (niri) focused the existing window and
                     // switched to its workspace, so nothing is reopened.
@@ -11230,8 +11448,17 @@ impl App {
                 }
             }
             Action::HideWindow => {
-                if self.tray_shown() {
-                    self.hide_intent = true;
+                if self.tray_shown() && self.window_kind == WindowKind::Main {
+                    if self.call_window_open()
+                        && !ctx.embed_viewports()
+                        && !self.call_chat_is_locked()
+                    {
+                        self.pending_window_kind = WindowKind::Call;
+                        self.reopen = true;
+                        self.ignore_window_close = true;
+                    } else {
+                        self.hide_intent = true;
+                    }
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
@@ -11651,8 +11878,8 @@ impl App {
     /// Tells the backend whether the person is looking at the app, so the
     /// phone keeps its notifications while they are not.
     fn report_presence(&mut self) {
-        let looking =
-            self.window_focused && !self.window_hidden && !self.power.conditions().display_off;
+        let display_on = !self.power.conditions().display_off;
+        let looking = self.window_focused && !self.window_hidden && display_on;
         let active = self.active;
         for (index, account) in self.accounts.iter_mut().enumerate() {
             let online = looking && index == active;
@@ -11667,7 +11894,10 @@ impl App {
     pub fn background_frame(&mut self, ctx: &egui::Context) {
         // Events are drained before frame_ui observes focus. Losing focus in
         // this frame must take effect before an incoming chat update can read it.
-        if self.window_hidden || ctx.input(|input| input.viewport().focused) == Some(false) {
+        if self.window_hidden
+            || self.window_kind == WindowKind::Call
+            || ctx.input(|input| input.viewport().focused) == Some(false)
+        {
             self.window_focused = false;
         }
         self.tick_app_lock(ctx);
@@ -11687,7 +11917,9 @@ impl App {
         self.track_focus(ctx, Instant::now());
         self.handle_tray();
         #[cfg(target_os = "macos")]
-        self.actions.extend(crate::macos::drain(self.window_hidden));
+        self.actions.extend(crate::macos::drain(
+            self.window_hidden || self.window_kind != WindowKind::Main,
+        ));
         self.handle_control_commands();
         self.poll_custom_themes();
         let wallpaper = self.account().settings.wallpaper_image.clone();
@@ -12747,9 +12979,12 @@ impl App {
         }
         let _cursor_style = crate::motion::idle_text_cursor(ui, user_input);
         let locked = self.app_lock.is_locked();
-        // Behind the lock screen nobody is reading; unlocking counts as
-        // coming back to the window.
-        let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true)) && !locked;
+        let call_only = self.window_kind == WindowKind::Call;
+        // Behind the lock screen or in a standalone call window nobody is
+        // reading chats; unlocking or returning to the chat window counts as
+        // coming back.
+        let focused =
+            ctx.input(|input| input.viewport().focused.unwrap_or(true)) && !locked && !call_only;
         let regained_focus = focused && !self.window_focused;
         // Mark messages received while hidden as read on window return.
         if regained_focus
@@ -12773,8 +13008,8 @@ impl App {
         }
         self.window_focused = focused;
         self.report_presence();
-        if locked {
-            // Files dropped or pasted on the lock screen go nowhere.
+        if locked || call_only {
+            // Files dropped or pasted on the lock screen or call window go nowhere.
             self.dropping = false;
         } else {
             self.scrolling.apply(ctx);
@@ -12803,6 +13038,12 @@ impl App {
         }
         self.refresh_all_unread();
         crate::ui::show(self, ui);
+        if crate::ui::call::take_window_input(ctx) {
+            self.app_lock.note_input();
+        }
+        if self.window_kind == WindowKind::Call {
+            self.call_window_identity = self.current_call_identity();
+        }
         self.apply_actions(ctx);
         // After the view and its actions, so a change this frame starts the
         // pause from now. Nobody types behind the lock screen.
@@ -13827,7 +14068,7 @@ fn allowed_while_locked(action: &Action) -> bool {
 /// Whether an input event is someone using the window, which restarts the
 /// app lock's inactivity count. Focus changes and the pointer leaving are
 /// the desktop's doing, not the person's.
-fn is_user_input(event: &egui::Event) -> bool {
+pub(crate) fn is_user_input(event: &egui::Event) -> bool {
     matches!(
         event,
         egui::Event::Key { .. }
@@ -21319,6 +21560,28 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn tray_toggle_during_standalone_call_shows_main_and_never_hides_call() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.test_tray_shown = Some(true);
+        app.window_hidden = false;
+        app.window_kind = super::WindowKind::Call;
+        app.pending_window_kind = super::WindowKind::Call;
+        assert!(matches!(
+            super::tray_action(
+                fastframe_tray::Event::Toggle,
+                app.window_hidden || app.window_kind != super::WindowKind::Main
+            ),
+            Some(Action::ShowWindow)
+        ));
+        app.apply(Action::HideWindow, &ctx);
+        assert!(!app.hide_intent, "HideWindow must not hide a call window");
+        app.apply(Action::ShowWindow, &ctx);
+        assert_eq!(app.pending_window_kind, super::WindowKind::Main);
+        assert!(app.reopen);
     }
 
     /// The tray menu's words are the interface's language, and a change of

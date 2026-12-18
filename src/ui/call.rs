@@ -1,13 +1,13 @@
-//! The call surface: the screen of a live call, the prompt of one that
-//! rings, and the strip a call the reader stepped away from keeps at the
-//! bottom of the window.
+//! The call surface: the screen of a live or ringing call in its own
+//! window (or compact mini-PiP), and the strip a locked chat's call keeps at
+//! the bottom of the main window.
 //!
 //! Nothing here decides what a call is doing. The phase, the point the
 //! duration counts from, the mute state and the devices all come from
 //! [`crate::calls::CallUpdate`], which the worker fills from the protocol's
 //! own events. This module draws them and pushes [`Action`]s.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, Rect, TextureOptions, Vec2, vec2};
 
@@ -23,31 +23,280 @@ const SURFACE: &str = "zapfast-call-surface";
 /// Padding between the window edge and everything the surface draws.
 const PADDING: f32 = 24.0;
 /// The round controls along the bottom.
-const CONTROL: f32 = 56.0;
+const CONTROL: f32 = 46.0;
 /// The gap between them.
-const CONTROL_GAP: f32 = 16.0;
+const CONTROL_GAP: f32 = 14.0;
 /// How much of the surface the corner preview of our own camera may take.
 const PREVIEW_SHARE: f32 = 0.24;
 /// The plate under words drawn over a video picture: dark in either theme,
 /// because the picture is not themed.
 const VIDEO_SCRIM: Color32 = Color32::from_black_alpha(150);
+/// Default logical size of the separate full call window.
+pub const CALL_WINDOW_DEFAULT: Vec2 = vec2(760.0, 560.0);
+/// Minimum logical size of the separate full call window.
+pub const CALL_WINDOW_MIN: Vec2 = vec2(420.0, 360.0);
+/// Default logical size of the compact floating call window.
+pub const FLOATING_DEFAULT: Vec2 = vec2(340.0, 220.0);
+/// Minimum logical size of the compact floating call window.
+pub const FLOATING_MIN: Vec2 = vec2(240.0, 160.0);
+const FLOATING_VIEWPORT: &str = "zapfast-call-floating";
+/// Seconds of pointer inactivity after which compact mini-PiP controls hide.
+const FLOATING_CONTROLS_IDLE: f64 = 2.5;
 
-/// Draws the call surface over the window, when a call wants the screen.
-/// A call the reader stepped away from is drawn by [`strip`] instead.
+/// Viewport identifier for the secondary native call window.
+pub fn floating_viewport_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of(FLOATING_VIEWPORT)
+}
+
+fn window_input_id() -> egui::Id {
+    egui::Id::unique(FLOATING_VIEWPORT).with("user-input")
+}
+
+/// Returns and clears whether the secondary call window saw user input in
+/// this frame, so idle app-lock counts activity in that window too.
+pub(crate) fn take_window_input(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|data| data.remove_temp::<bool>(window_input_id()).unwrap_or(false))
+}
+
+fn call_close_action(call: &CallUpdate) -> Action {
+    if call.phase == CallPhase::Incoming {
+        Action::DeclineCall
+    } else if call.phase.is_live() {
+        Action::HangupCall
+    } else {
+        Action::DismissCallFarewell
+    }
+}
+
+fn call_identity_id() -> egui::Id {
+    egui::Id::unique(FLOATING_VIEWPORT).with("call-identity")
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct FloatingHover {
+    last_active: f64,
+    last_pos: Option<egui::Pos2>,
+    was_inside: bool,
+}
+
+fn floating_controls_visible(now: f64, last_active: f64, always_show: bool) -> bool {
+    always_show || (now - last_active) < FLOATING_CONTROLS_IDLE
+}
+
+fn floating_controls_interactive(overlay_alpha: f32) -> bool {
+    overlay_alpha > 0.5
+}
+
+fn clear_floating_hover(ctx: &egui::Context) {
+    ctx.data_mut(|data| {
+        data.remove_temp::<FloatingHover>(egui::Id::unique(FLOATING_VIEWPORT).with("hover-idle"));
+    });
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CallViewportState {
+    open_geom: Option<(Vec2, Option<egui::Pos2>)>,
+    pub(crate) mode_applied: Option<bool>,
+    pub(crate) pending_resize_from: Option<Vec2>,
+    pub(crate) level_applied: Option<egui::viewport::WindowLevel>,
+    pub(crate) fullscreen_applied: bool,
+    pub(crate) titlebar_applied: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CallViewportTarget {
+    pub(crate) compact: bool,
+    pub(crate) live_non_incoming: bool,
+    pub(crate) call_fullscreen: bool,
+    pub(crate) custom_bar: bool,
+    pub(crate) target_min: Vec2,
+    pub(crate) target_size: Vec2,
+    pub(crate) target_level: egui::viewport::WindowLevel,
+    pub(crate) saved_pos: Option<egui::Pos2>,
+    pub(crate) track_geometry: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct CallViewportSync {
+    pub(crate) leave_call_surface: bool,
+    pub(crate) exit_fullscreen: bool,
+    pub(crate) geometry: Option<(bool, Vec2, Option<egui::Pos2>)>,
+}
+
+/// Synchronises a native call viewport (either the immediate secondary viewport
+/// or the standalone `WindowKind::Call` root window) with the desired compact
+/// mode, titlebar, window level, fullscreen state, minimize-to-compact, and
+/// remembered size/position.
+pub(crate) fn sync_call_viewport(
+    ctx: &egui::Context,
+    state: &mut CallViewportState,
+    target: CallViewportTarget,
+) -> CallViewportSync {
+    let mut out = CallViewportSync::default();
+    let (minimized, maximized, native_fullscreen, inner_size, outer_pos) = ctx.input(|input| {
+        let vp = input.viewport();
+        (
+            vp.minimized,
+            vp.maximized,
+            vp.fullscreen,
+            viewport_inner_size(input.content_rect(), vp),
+            vp.outer_rect.map(|rect| rect.min),
+        )
+    });
+    if target.track_geometry
+        && !target.compact
+        && target.live_non_incoming
+        && minimized == Some(true)
+    {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        out.leave_call_surface = true;
+    }
+    let mode_changed = state.mode_applied != Some(target.compact);
+    if mode_changed || state.titlebar_applied != Some(target.custom_bar) {
+        if mode_changed && state.mode_applied.is_some() {
+            state.pending_resize_from =
+                inner_size.filter(|size| (*size - target.target_size).length() > 0.5);
+        }
+        state.mode_applied = Some(target.compact);
+        state.titlebar_applied = Some(target.custom_bar);
+        if target.compact && maximized == Some(true) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(
+            !target.compact && !target.custom_bar,
+        ));
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(target.target_min));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target.target_size));
+        if target.compact && target.call_fullscreen {
+            out.exit_fullscreen = true;
+        }
+    }
+    if state.level_applied != Some(target.target_level) {
+        state.level_applied = Some(target.target_level);
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(target.target_level));
+    }
+    let fullscreen_changed = state.fullscreen_applied != target.call_fullscreen;
+    if fullscreen_changed {
+        if state.fullscreen_applied && !target.call_fullscreen {
+            state.pending_resize_from =
+                inner_size.filter(|size| (*size - target.target_size).length() > 0.5);
+        }
+        state.fullscreen_applied = target.call_fullscreen;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(target.call_fullscreen));
+    }
+    if target.track_geometry
+        && !mode_changed
+        && !fullscreen_changed
+        && !out.leave_call_surface
+        && minimized != Some(true)
+        && maximized != Some(true)
+        && native_fullscreen != Some(true)
+    {
+        let inner_ready = match (state.pending_resize_from, inner_size) {
+            (Some(prev), Some(curr)) if (curr - prev).length() <= 0.5 => None,
+            (Some(_), curr) => {
+                state.pending_resize_from = None;
+                curr
+            }
+            (None, curr) => curr,
+        };
+        let next_size = inner_ready.map(|s| s.max(target.target_min));
+        let size_changed = next_size.is_some_and(|s| (s - target.target_size).length() > 0.5);
+        let pos_changed = outer_pos.is_some_and(|p| {
+            target
+                .saved_pos
+                .is_none_or(|prev| (p - prev).length() > 0.5)
+        });
+        if state.pending_resize_from.is_none()
+            && (size_changed || (!target.call_fullscreen && pos_changed))
+        {
+            out.geometry = Some((
+                target.compact,
+                next_size.unwrap_or(target.target_size),
+                outer_pos,
+            ));
+        }
+    }
+    out
+}
+
+/// Logical inner size of a call viewport, falling back to `content_rect`
+/// when `vp.inner_rect` is unavailable (such as on Wayland).
+pub(crate) fn viewport_inner_size(content_rect: Rect, vp: &egui::ViewportInfo) -> Option<Vec2> {
+    vp.inner_rect.map(|rect| rect.size()).or_else(|| {
+        let size = content_rect.size();
+        (size.x > 0.0 && size.y > 0.0 && size.x.is_finite() && size.y.is_finite()).then_some(size)
+    })
+}
+
+fn clear_floating_viewport_state(ctx: &egui::Context) {
+    ctx.data_mut(|data| {
+        data.remove_temp::<CallViewportState>(egui::Id::unique(FLOATING_VIEWPORT).with("vp-state"));
+        data.remove_temp::<Option<(crate::model::AccountId, u64)>>(call_identity_id());
+    });
+}
+
+fn floating_resize(ui: &egui::Ui, area: Rect) -> bool {
+    if cfg!(target_os = "macos") {
+        return false;
+    }
+    const BORDER: f32 = 6.0;
+    let Some(pos) = ui.input(|input| input.pointer.hover_pos()) else {
+        return false;
+    };
+    if !area.contains(pos) {
+        return false;
+    }
+    let left = pos.x <= area.left() + BORDER;
+    let right = pos.x >= area.right() - BORDER;
+    let top = pos.y <= area.top() + BORDER;
+    let bottom = pos.y >= area.bottom() - BORDER;
+    let (dir, cursor) = match (left, right, top, bottom) {
+        (true, _, true, _) => (
+            egui::ResizeDirection::NorthWest,
+            egui::CursorIcon::ResizeNorthWest,
+        ),
+        (_, true, true, _) => (
+            egui::ResizeDirection::NorthEast,
+            egui::CursorIcon::ResizeNorthEast,
+        ),
+        (true, _, _, true) => (
+            egui::ResizeDirection::SouthWest,
+            egui::CursorIcon::ResizeSouthWest,
+        ),
+        (_, true, _, true) => (
+            egui::ResizeDirection::SouthEast,
+            egui::CursorIcon::ResizeSouthEast,
+        ),
+        (true, _, _, _) => (egui::ResizeDirection::West, egui::CursorIcon::ResizeWest),
+        (_, true, _, _) => (egui::ResizeDirection::East, egui::CursorIcon::ResizeEast),
+        (_, _, true, _) => (egui::ResizeDirection::North, egui::CursorIcon::ResizeNorth),
+        (_, _, _, true) => (egui::ResizeDirection::South, egui::CursorIcon::ResizeSouth),
+        _ => return false,
+    };
+    ui.ctx().set_cursor_icon(cursor);
+    if ui.input(|input| input.pointer.button_pressed(egui::PointerButton::Primary)) {
+        ui.ctx().stop_dragging();
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+        return true;
+    }
+    false
+}
+
+/// Draws the call surface over the main window when embedded viewports are active
+/// (headless tests and single-window demo captures). On native desktops,
+/// [`window`] renders calls in their own OS window instead.
 pub fn show(app: &mut App, ctx: &egui::Context) {
+    if !ctx.embed_viewports() {
+        return;
+    }
     let Some(call) = app.call.clone() else {
         return;
     };
     if app.call_surface_hidden {
         return;
     }
-    let palette = app.palette;
-    let peer = app.call_name();
-    let picture = app.call_avatar();
-    let people = app.call_people();
-    let me = app.call_self();
-    let caller = app.call_caller_name();
-    // The whole window, minus the strip macOS keeps for the traffic lights.
     let screen = ctx.content_rect();
     let screen = screen.with_min_y(screen.top() + theme::titlebar_inset(ctx));
     egui::Area::new(egui::Id::unique(SURFACE))
@@ -55,11 +304,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
             ui.set_min_size(screen.size());
-            // A peer's picture is letterboxed in black, as any video is.
             let backdrop = if call.video && call.remote_video && app.call_remote_frame.is_some() {
                 Color32::BLACK
             } else {
-                palette.window
+                app.palette.window
             };
             ui.painter().rect_filled(screen, 0.0, backdrop);
             // Clicks and scrolling stop here rather than reaching the chat
@@ -75,34 +323,63 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 ui,
                 Rect::from_min_size(screen.min, vec2(screen.width(), theme::TOP_BAR_HEIGHT)),
             );
-            let inner = screen.shrink(PADDING);
-            ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-                let picture = picture.as_deref();
-                let who = Who {
-                    peer: &peer,
-                    picture,
-                    caller: caller.as_deref(),
-                    people: &people,
-                    me: me.as_ref(),
-                };
-                if call.phase == CallPhase::Incoming {
-                    ringing(ui, app, &call, &who, &palette, inner);
-                } else if call.group.is_some() && !people.is_empty() {
-                    group_live(ui, app, &call, &who, &palette, inner);
-                } else {
-                    live(ui, app, &call, &peer, picture, &palette, inner);
-                }
-            });
+            full_contents(app, ui, screen, true);
         });
 }
 
-/// The strip a call keeps at the bottom of the window while the reader is
-/// elsewhere: who is on it, how long it has been up, and the way back.
+fn full_contents(app: &mut App, ui: &mut egui::Ui, screen: Rect, embedded: bool) {
+    let Some(call) = app.call.clone() else {
+        return;
+    };
+    let palette = app.palette;
+    let peer = app.call_name();
+    let picture = app.call_avatar();
+    let people = app.call_people();
+    let me = app.call_self();
+    let caller = app.call_caller_name();
+    let backdrop = if call.video && call.remote_video && app.call_remote_frame.is_some() {
+        Color32::BLACK
+    } else {
+        palette.window
+    };
+    if !embedded {
+        ui.painter().rect_filled(screen, 0.0, backdrop);
+        super::caption_drag(
+            ui,
+            Rect::from_min_size(screen.min, vec2(screen.width(), theme::TOP_BAR_HEIGHT)),
+        );
+    }
+    let inner = screen.shrink(PADDING);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+        let picture = picture.as_deref();
+        let who = Who {
+            peer: &peer,
+            picture,
+            caller: caller.as_deref(),
+            people: &people,
+            me: me.as_ref(),
+        };
+        if call.phase == CallPhase::Incoming {
+            ringing(ui, app, &call, &who, &palette, inner);
+        } else if call.group.is_some() && !people.is_empty() {
+            group_live(ui, app, &call, &who, &palette, inner);
+        } else {
+            live(ui, app, &call, &peer, picture, &palette, inner);
+        }
+    });
+    if !embedded {
+        super::window_chrome_over(app, ui, backdrop == Color32::BLACK);
+    }
+}
+
+/// The strip a locked chat's call keeps at the bottom of the window while
+/// its folder is closed: "Locked chat", how long it has been up, and the
+/// unlock prompt. Normal calls use [`window`] instead.
 pub fn strip(app: &mut App, ui: &mut egui::Ui) {
     let Some(call) = app.call.clone() else {
         return;
     };
-    if !app.call_surface_hidden {
+    if !app.call_surface_hidden || !app.call_is_private() {
         return;
     }
     let palette = app.palette;
@@ -276,8 +553,10 @@ fn live(
     bottom_row(ui, area, CONTROL, |ui| controls(ui, app, call, palette));
 }
 
-/// Stepping back to the chat and full screen, along the top: neither ends
-/// the call. Over a picture they are white, as the plate's words are.
+/// Stepping back to the chat and pinning the call window along the top:
+/// neither ends the call. Over a picture they are white, as the plate's words
+/// are. When the custom title bar is drawn on Windows or Linux, the controls
+/// sit inside its top row beside a subtle divider before `- □ ×`.
 fn corner_buttons(
     ui: &mut egui::Ui,
     app: &mut App,
@@ -292,15 +571,43 @@ fn corner_buttons(
     } else {
         (palette.secondary, palette.text)
     };
-    let corner = Rect::from_min_size(area.min, vec2(area.width(), 40.0));
-    // Clear of the caption buttons ZapFast draws over the window's corners.
-    let room = super::caption_room(ui.ctx(), corner, 120.0);
-    let corner = Rect::from_min_max(
-        egui::pos2(corner.left() + room.left, corner.top() + room.top),
-        egui::pos2(corner.right() - room.right, corner.bottom() + room.top),
-    );
+    let custom_bar = theme::drawn_titlebar(ui.ctx()) && !theme::macos_chrome(ui.ctx());
+    let (corner, room) = if custom_bar {
+        let window = ui.ctx().content_rect();
+        let footprint = theme::caption_footprint(ui.ctx());
+        let bar_height = if footprint.height > 0.0 {
+            footprint.height
+        } else {
+            theme::TOP_BAR_HEIGHT
+        };
+        let raw = Rect::from_min_max(
+            egui::pos2(area.left(), window.top()),
+            egui::pos2(window.right(), window.top() + bar_height),
+        );
+        let room = super::caption_room(ui.ctx(), raw, 120.0);
+        let rect = if room.top > 0.0 {
+            Rect::from_min_max(
+                egui::pos2(raw.left() + room.left, window.top() + room.top),
+                egui::pos2(raw.right() - room.right, window.top() + room.top + 40.0),
+            )
+        } else {
+            Rect::from_min_max(
+                egui::pos2(raw.left() + room.left, raw.top()),
+                egui::pos2(raw.right() - room.right, raw.bottom()),
+            )
+        };
+        (rect, room)
+    } else {
+        let raw = Rect::from_min_size(area.min, vec2(area.width(), 40.0));
+        let room = super::caption_room(ui.ctx(), raw, 120.0);
+        let rect = Rect::from_min_max(
+            egui::pos2(raw.left() + room.left, raw.top() + room.top),
+            egui::pos2(raw.right() - room.right, raw.bottom() + room.top),
+        );
+        (rect, room)
+    };
     ui.scope_builder(egui::UiBuilder::new().max_rect(corner), |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_centered(|ui| {
             if call.phase.is_live() {
                 let back = gettext(locale, "Hide the call screen").into_owned();
                 if theme::icon_button(ui, Icon::ArrowLeft, 20.0, corner_tint, corner_hover, &back)
@@ -310,13 +617,39 @@ fn corner_buttons(
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let (icon, tip) = if app.call_fullscreen {
+                if room.right > 0.0 {
+                    ui.add_space(6.0);
+                    let divider_color = if over_picture {
+                        Color32::from_white_alpha(55)
+                    } else {
+                        palette.outline
+                    };
+                    let (div_rect, _) =
+                        ui.allocate_exact_size(vec2(1.0, 18.0), egui::Sense::hover());
+                    ui.painter().rect_filled(div_rect, 0.0, divider_color);
+                    ui.add_space(8.0);
+                }
+                let (fs_icon, fs_tip) = if app.call_fullscreen {
                     (Icon::Minimize, gettext(locale, "Exit full screen"))
                 } else {
                     (Icon::Maximize, gettext(locale, "Full screen"))
                 };
-                if theme::icon_button(ui, icon, 18.0, corner_tint, corner_hover, &tip).clicked() {
+                if theme::icon_button(ui, fs_icon, 18.0, corner_tint, corner_hover, &fs_tip)
+                    .clicked()
+                {
                     app.actions.push(Action::ToggleCallFullscreen);
+                }
+                if call.phase.is_live() && call.phase != CallPhase::Incoming {
+                    let (pin_icon, pin_tip) = if app.call_window_pinned {
+                        (Icon::PinOff, gettext(locale, "Unpin"))
+                    } else {
+                        (Icon::Pin, gettext(locale, "Pin on top"))
+                    };
+                    if theme::icon_button(ui, pin_icon, 18.0, corner_tint, corner_hover, &pin_tip)
+                        .clicked()
+                    {
+                        app.actions.push(Action::ToggleCallPin);
+                    }
                 }
             });
         });
@@ -349,6 +682,787 @@ fn own_preview(ui: &mut egui::Ui, app: &mut App, call: &CallUpdate, palette: &Pa
             egui::StrokeKind::Outside,
         );
     }
+}
+
+/// Draws the call in its own native OS window (switching seamlessly between the
+/// full call layout and the compact floating window), or an embedded corner tile
+/// in single-window tests and screenshots.
+pub fn window(app: &mut App, ctx: &egui::Context) {
+    if !app.call_window_open() {
+        clear_floating_viewport_state(ctx);
+        clear_floating_hover(ctx);
+        return;
+    }
+    if !app.call_floating() {
+        clear_floating_hover(ctx);
+    }
+    if ctx.embed_viewports() {
+        clear_floating_viewport_state(ctx);
+        if !app.call_floating() {
+            return;
+        }
+        let size = app.call_floating_size.max(FLOATING_MIN);
+        let screen = ctx.content_rect();
+        let margin = 16.0;
+        let max_size = (screen.size() - Vec2::splat(margin * 2.0)).max(Vec2::splat(120.0));
+        let tile_size = size.min(max_size);
+        let origin = egui::pos2(
+            (screen.right() - tile_size.x - margin).max(screen.left() + margin),
+            (screen.bottom() - tile_size.y - margin).max(screen.top() + margin),
+        );
+        let rect = Rect::from_min_size(origin, tile_size);
+        let palette = app.palette;
+        egui::Area::new(egui::Id::unique(FLOATING_VIEWPORT))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(palette.window)
+                    .corner_radius(CornerRadius::same(12))
+                    .stroke(egui::Stroke::new(1.0, palette.outline))
+                    .shadow(egui::Shadow {
+                        offset: [0, 6],
+                        blur: 18,
+                        spread: 0,
+                        color: palette.shadow,
+                    })
+                    .show(ui, |ui| {
+                        let (inner_rect, _) =
+                            ui.allocate_exact_size(tile_size, egui::Sense::hover());
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(inner_rect), |ui| {
+                            floating_contents(ui, app);
+                        });
+                    });
+            });
+        return;
+    }
+
+    let Some(call) = app.call.clone() else {
+        return;
+    };
+    let compact = app.call_floating();
+    let target_min = if compact {
+        FLOATING_MIN
+    } else {
+        CALL_WINDOW_MIN
+    };
+    let target_size = if compact {
+        app.call_floating_size.max(FLOATING_MIN)
+    } else {
+        app.call_window_size.max(CALL_WINDOW_MIN)
+    };
+    let target_level = app.call_window_level();
+    let custom_bar = fastframe_titlebar::enabled();
+    let title = app.floating_call_title();
+    let vp_state_id = egui::Id::unique(FLOATING_VIEWPORT).with("vp-state");
+    let mut vp_state = ctx.data_mut(|data| {
+        let state = data.get_temp_mut_or_default::<CallViewportState>(vp_state_id);
+        state
+            .open_geom
+            .get_or_insert((target_size, app.call_floating_pos));
+        *state
+    });
+    let (init_size, init_pos) = vp_state
+        .open_geom
+        .unwrap_or((target_size, app.call_floating_pos));
+    let mut builder = egui::ViewportBuilder::default()
+        .with_title(title)
+        .with_inner_size(init_size.max(target_min))
+        .with_min_inner_size(target_min)
+        .with_decorations(!compact && !custom_bar)
+        .with_resizable(true)
+        .with_window_level(target_level)
+        .with_active(false)
+        .with_minimize_button(true)
+        .with_maximize_button(true);
+    if let Some(pos) = init_pos {
+        builder = builder.with_position(pos);
+    }
+    let id = floating_viewport_id();
+    let identity_id = call_identity_id();
+    let prev_identity = ctx.data(|data| {
+        data.get_temp::<Option<(crate::model::AccountId, u64)>>(identity_id)
+            .flatten()
+    });
+    let current_identity = app.current_call_identity();
+    ctx.show_viewport_immediate(id, builder, |ui, class| match class {
+        egui::ViewportClass::Immediate | egui::ViewportClass::EmbeddedWindow => {
+            if ui.input(|input| input.events.iter().any(crate::app::is_user_input)) {
+                ctx.data_mut(|data| data.insert_temp(window_input_id(), true));
+            }
+            let close_action = call_close_action(&call);
+            if ui.input(|input| input.viewport().close_requested()) {
+                if prev_identity.is_some() && prev_identity != current_identity {
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                } else {
+                    app.actions.push(close_action.clone());
+                }
+            }
+            let sync = sync_call_viewport(
+                ui.ctx(),
+                &mut vp_state,
+                CallViewportTarget {
+                    compact,
+                    live_non_incoming: call.phase.is_live() && call.phase != CallPhase::Incoming,
+                    call_fullscreen: app.call_fullscreen,
+                    custom_bar,
+                    target_min,
+                    target_size,
+                    target_level,
+                    saved_pos: app.call_floating_pos,
+                    track_geometry: class == egui::ViewportClass::Immediate,
+                },
+            );
+            if sync.leave_call_surface {
+                app.actions.push(Action::LeaveCallSurface);
+            }
+            if sync.exit_fullscreen {
+                app.actions.push(Action::ToggleCallFullscreen);
+            }
+            if let Some((compact, size, pos)) = sync.geometry {
+                app.actions
+                    .push(Action::UpdateCallGeometry { compact, size, pos });
+            }
+            super::keys::handle_call_window(app, ui.ctx(), Some(close_action));
+            if !egui::Popup::is_any_open(ui.ctx())
+                && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            {
+                if app.call_fullscreen {
+                    app.actions.push(Action::ToggleCallFullscreen);
+                } else if !compact && call.phase.is_live() && call.phase != CallPhase::Incoming {
+                    app.actions.push(Action::LeaveCallSurface);
+                }
+            }
+            egui::CentralPanel::default()
+                .frame(Frame::NONE)
+                .show(ui, |ui| {
+                    if compact {
+                        floating_contents(ui, app);
+                    } else {
+                        full_contents(app, ui, ui.max_rect(), false);
+                    }
+                });
+        }
+        _ => {}
+    });
+    ctx.data_mut(|data| {
+        data.insert_temp(vp_state_id, vp_state);
+        data.insert_temp(identity_id, current_identity);
+    });
+}
+
+/// Fills a standalone [`crate::app::WindowKind::Call`] window when the main
+/// chat window was closed during a call.
+pub fn floating_root(app: &mut App, ui: &mut egui::Ui) {
+    if !app.call_window_open() {
+        return;
+    }
+    let compact = app.call_floating();
+    if !compact {
+        clear_floating_hover(ui.ctx());
+    }
+    if !egui::Popup::is_any_open(ui.ctx())
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        if app.call_fullscreen {
+            app.actions.push(Action::ToggleCallFullscreen);
+        } else if !compact
+            && app
+                .call
+                .as_ref()
+                .is_some_and(|call| call.phase.is_live() && call.phase != CallPhase::Incoming)
+        {
+            app.actions.push(Action::LeaveCallSurface);
+        }
+    }
+    egui::CentralPanel::default()
+        .frame(Frame::NONE)
+        .show(ui, |ui| {
+            if compact {
+                floating_contents(ui, app);
+            } else {
+                full_contents(app, ui, ui.max_rect(), false);
+            }
+        });
+}
+
+fn compact_local_preview_rect(area: Rect, image_size: Vec2) -> Rect {
+    let bounds = area.size() * 0.28;
+    let size = fit_inside(Rect::from_min_size(area.min, bounds), image_size).size();
+    Rect::from_min_size(
+        egui::pos2(area.right() - size.x - 8.0, area.top() + 38.0),
+        size,
+    )
+}
+
+/// Shared contents of the compact floating call window for both voice and video
+/// calls: remote video (or caller avatar), optional mirrored self preview,
+/// caller name and timer, pin toggle, and quick controls (mute, camera, expand,
+/// hang up). Scales smoothly as the window is resized.
+fn floating_contents(ui: &mut egui::Ui, app: &mut App) {
+    let Some(call) = app.call.clone() else {
+        return;
+    };
+    let palette = app.palette;
+    let locale = app.locale;
+    let peer = app.call_name();
+    let picture = app.call_avatar();
+    let people = app.call_people();
+    let area = ui.max_rect();
+
+    // Smoothly scale controls, avatar, and text from compact corner PiP
+    // (~340x220) up toward the full call screen (~700x450+).
+    let scale_t = ((area.width() - 340.0) / 360.0)
+        .min((area.height() - 220.0) / 230.0)
+        .clamp(0.0, 1.0);
+    let control_size = 38.0 + 14.0 * scale_t;
+    let control_gap = 10.0 + 4.0 * scale_t;
+
+    let remote_group = call.group.as_ref().and_then(|_| {
+        people.iter().find_map(|person| {
+            person
+                .video
+                .then(|| app.call_member_frames.get(&person.id).cloned())
+                .flatten()
+                .map(|image| (person.id.clone(), image))
+        })
+    });
+    let remote_one_to_one = (call.video && call.remote_video)
+        .then(|| app.call_remote_frame.clone())
+        .flatten();
+    let has_remote_video = remote_group.is_some() || remote_one_to_one.is_some();
+
+    let backdrop = if has_remote_video {
+        Color32::BLACK
+    } else {
+        palette.window
+    };
+    ui.painter().rect_filled(area, 0.0, backdrop);
+
+    let embedded = ui.ctx().embed_viewports();
+    let has_local_preview = call.video && call.camera_on && app.call_local_frame.is_some();
+    let over_video = has_remote_video || has_local_preview;
+    let status_str = status(locale, &call);
+    let bar_height = control_size + 12.0;
+    let controls_top = area.bottom() - bar_height - (8.0 + 6.0 * scale_t);
+    let show_pill = call.phase.is_live();
+
+    let close_size = vec2(34.0, 28.0);
+    let close_rect = Rect::from_min_size(
+        egui::pos2(area.right() - close_size.x - 4.0, area.top() + 4.0),
+        close_size,
+    );
+    let pin_rect = Rect::from_min_size(
+        egui::pos2(close_rect.left() - 32.0, area.top() + 4.0),
+        Vec2::splat(28.0),
+    );
+    let show_camera = call.group.is_none() || call.video;
+    let count = if show_camera { 4.0 } else { 3.0 };
+    let row_width = count * control_size + (count - 1.0) * control_gap;
+    let pill_width = row_width + 20.0;
+    let pill_rect = Rect::from_center_size(
+        egui::pos2(area.center().x, controls_top + bar_height / 2.0),
+        vec2(pill_width.min(area.width() - 12.0), bar_height),
+    );
+
+    let now = ui.input(|input| input.time);
+    let hover_pos = ui.input(|input| input.pointer.hover_pos());
+    let any_pointer_action =
+        ui.input(|input| input.pointer.any_down() || input.pointer.any_released());
+    let any_key_event = ui.input(|input| {
+        input
+            .events
+            .iter()
+            .any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))
+    });
+    let inside = hover_pos.is_some_and(|pos| area.contains(pos));
+    let over_controls = hover_pos.is_some_and(|pos| {
+        close_rect.contains(pos) || pin_rect.contains(pos) || (show_pill && pill_rect.contains(pos))
+    });
+    let hover_id = egui::Id::unique(FLOATING_VIEWPORT).with("hover-idle");
+    let last_active = ui.ctx().data_mut(|data| {
+        let state = data.get_temp_mut_or(
+            hover_id,
+            FloatingHover {
+                last_active: now,
+                last_pos: hover_pos,
+                was_inside: inside,
+            },
+        );
+        if any_key_event
+            || (inside
+                && (!state.was_inside
+                    || hover_pos != state.last_pos
+                    || any_pointer_action
+                    || over_controls))
+        {
+            state.last_active = now;
+        }
+        state.last_pos = hover_pos;
+        state.was_inside = inside;
+        state.last_active
+    });
+    let always_show = embedded || call.video_requested;
+    let controls_visible = floating_controls_visible(now, last_active, always_show);
+    if !always_show && controls_visible {
+        let remaining = (FLOATING_CONTROLS_IDLE - (now - last_active)).max(0.05);
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs_f64(remaining));
+    }
+    let overlay_alpha = if embedded {
+        1.0
+    } else {
+        ui.ctx().animate_bool_with_time(
+            egui::Id::unique(FLOATING_VIEWPORT).with("overlay-alpha"),
+            controls_visible,
+            0.18,
+        )
+    };
+    let draw_alpha = if controls_visible {
+        overlay_alpha.max(0.05)
+    } else {
+        overlay_alpha
+    };
+    let controls_interactive = floating_controls_interactive(overlay_alpha);
+
+    if !embedded {
+        let resizing = !over_controls && floating_resize(ui, area);
+        if !resizing
+            && inside
+            && !over_controls
+            && ui.input(|input| input.pointer.button_pressed(egui::PointerButton::Primary))
+        {
+            ui.ctx().stop_dragging();
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+    }
+
+    if let Some((member_id, image)) = remote_group {
+        let at = fit_inside(area, image_size(&image));
+        let mut kept = app.call_member_textures.remove(&member_id);
+        let texture = call_texture(ui, &mut kept, "zapfast-call-member", &image);
+        if let Some(kept) = kept {
+            app.call_member_textures.insert(member_id, kept);
+        }
+        egui::Image::new((texture, at.size())).paint_at(ui, at);
+    } else if let Some(image) = remote_one_to_one {
+        let at = fit_inside(area, image_size(&image));
+        let texture = call_texture(
+            ui,
+            &mut app.call_remote_texture,
+            "zapfast-call-remote",
+            &image,
+        );
+        egui::Image::new((texture, at.size())).paint_at(ui, at);
+    }
+
+    // Compact mirrored preview of our own camera in the top-right corner,
+    // clear of the Close/Pin controls.
+    if call.video
+        && call.camera_on
+        && let Some(local) = app.call_local_frame.clone()
+    {
+        let at = compact_local_preview_rect(area, image_size(&local));
+        let size = at.size();
+        let texture = call_texture(
+            ui,
+            &mut app.call_local_texture,
+            "zapfast-call-local",
+            &local,
+        );
+        egui::Image::new((texture, size))
+            .uv(mirrored(WHOLE_PICTURE))
+            .corner_radius(CornerRadius::same(8))
+            .paint_at(ui, at);
+        ui.painter().rect_stroke(
+            at,
+            CornerRadius::same(8),
+            egui::Stroke::new(1.0, palette.outline),
+            egui::StrokeKind::Outside,
+        );
+    }
+
+    if has_remote_video {
+        if draw_alpha > 0.01 {
+            let name = ui.painter().layout_no_wrap(
+                peer.clone(),
+                theme::semibold(12.5),
+                Color32::WHITE.gamma_multiply(draw_alpha),
+            );
+            let line = ui.painter().layout_no_wrap(
+                status_str.clone(),
+                theme::medium(11.5),
+                Color32::WHITE.gamma_multiply(draw_alpha),
+            );
+            let max_label_w = (area.width() * 0.62 - 20.0).max(40.0);
+            let inner = vec2(
+                name.size().x.max(line.size().x).min(max_label_w),
+                name.size().y + line.size().y,
+            );
+            let plate = Rect::from_min_size(
+                egui::pos2(area.left() + 8.0, area.top() + 8.0),
+                inner + vec2(18.0, 10.0),
+            );
+            ui.painter().rect_filled(
+                plate,
+                CornerRadius::same(10),
+                VIDEO_SCRIM.gamma_multiply(draw_alpha),
+            );
+            let clip = ui.painter().with_clip_rect(plate.shrink2(vec2(8.0, 0.0)));
+            let name_h = name.size().y;
+            clip.galley(
+                egui::pos2(plate.left() + 9.0, plate.top() + 5.0),
+                name,
+                Color32::WHITE.gamma_multiply(draw_alpha),
+            );
+            clip.galley(
+                egui::pos2(plate.left() + 9.0, plate.top() + 5.0 + name_h),
+                line,
+                Color32::WHITE.gamma_multiply(draw_alpha),
+            );
+        }
+    } else {
+        let content_rect = Rect::from_min_max(
+            egui::pos2(area.left() + 12.0, area.top() + 10.0),
+            egui::pos2(
+                area.right() - 12.0,
+                (controls_top - 6.0).max(area.top() + 40.0),
+            ),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
+            ui.vertical_centered(|ui| {
+                let max_avatar = 72.0 + 68.0 * scale_t;
+                let avatar_size = if call.video_requested {
+                    (content_rect.height() * 0.34).clamp(28.0, 56.0 + 50.0 * scale_t)
+                } else {
+                    (content_rect.height() * 0.42).clamp(40.0, max_avatar)
+                };
+                let name_size = 15.0 + 9.0 * scale_t;
+                let status_size = 13.0 + 2.0 * scale_t;
+                let extra = (if call.video_requested { 58.0 } else { 44.0 }) + 16.0 * scale_t;
+                let block_height = avatar_size + extra;
+                ui.add_space(((content_rect.height() - block_height) / 2.0).max(0.0));
+                if call.group.as_ref().is_some_and(|group| group.link) {
+                    let (rect, _) =
+                        ui.allocate_exact_size(Vec2::splat(avatar_size), egui::Sense::hover());
+                    paint_link_avatar(ui, &palette, rect);
+                } else {
+                    widgets::avatar(
+                        ui,
+                        &palette,
+                        &peer,
+                        &call.chat,
+                        avatar_size,
+                        picture.as_deref(),
+                    );
+                }
+                ui.add_space(if call.video_requested {
+                    4.0
+                } else {
+                    6.0 + 6.0 * scale_t
+                });
+                theme::text(ui, &peer, theme::bold(name_size), palette.text);
+                ui.add_space(2.0 + 2.0 * scale_t);
+                theme::text(
+                    ui,
+                    &status_str,
+                    theme::medium(status_size),
+                    status_color(&call, &palette),
+                );
+                if call.video_requested {
+                    ui.add_space(2.0);
+                    theme::text(
+                        ui,
+                        gettext(locale, "Wants to switch to video"),
+                        theme::medium(11.5),
+                        palette.accent,
+                    );
+                }
+            });
+        });
+    }
+
+    if draw_alpha > 0.01 {
+        // Top-right overlapping Close (hang up) and Pin controls, WhatsApp style.
+        let close_tip = gettext(locale, "Close");
+        let close_sense = if controls_interactive {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        };
+        let mut close_res = ui.interact(
+            close_rect,
+            egui::Id::unique(FLOATING_VIEWPORT).with("close"),
+            close_sense,
+        );
+        if controls_interactive {
+            close_res = close_res
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(close_tip.as_ref());
+        }
+        let close_hovered = controls_interactive && close_res.hovered();
+        let close_fill = if close_hovered {
+            palette.danger
+        } else if over_video {
+            VIDEO_SCRIM
+        } else {
+            Color32::TRANSPARENT
+        };
+        let close_tint = if close_hovered || over_video {
+            Color32::WHITE
+        } else {
+            palette.secondary
+        };
+        if close_fill != Color32::TRANSPARENT {
+            ui.painter().rect_filled(
+                close_rect,
+                CornerRadius::same(6),
+                close_fill.gamma_multiply(draw_alpha),
+            );
+        }
+        theme::paint_icon(
+            ui,
+            Icon::X,
+            close_rect,
+            15.0,
+            close_tint.gamma_multiply(draw_alpha),
+        );
+        if controls_interactive && close_res.clicked() {
+            if call.phase == CallPhase::Incoming {
+                app.actions.push(Action::DeclineCall);
+            } else if call.phase.is_live() {
+                app.actions.push(Action::HangupCall);
+            } else {
+                app.actions.push(Action::DismissCallFarewell);
+            }
+        }
+
+        if show_pill {
+            let (pin_icon, pin_tip) = if app.call_window_pinned {
+                (Icon::PinOff, gettext(locale, "Unpin"))
+            } else {
+                (Icon::Pin, gettext(locale, "Pin on top"))
+            };
+            let (pin_tint, pin_hover) = if over_video {
+                (Color32::from_white_alpha(220), Color32::WHITE)
+            } else {
+                (palette.secondary, palette.text)
+            };
+            if over_video {
+                ui.painter().rect_filled(
+                    pin_rect,
+                    CornerRadius::same(6),
+                    VIDEO_SCRIM.gamma_multiply(draw_alpha),
+                );
+            }
+            ui.scope_builder(egui::UiBuilder::new().max_rect(pin_rect), |ui| {
+                ui.multiply_opacity(draw_alpha);
+                if theme::icon_button(ui, pin_icon, 15.0, pin_tint, pin_hover, &pin_tip).clicked()
+                    && controls_interactive
+                {
+                    app.actions.push(Action::ToggleCallPin);
+                }
+            });
+        }
+    }
+
+    if !embedded {
+        ui.painter().rect_stroke(
+            area,
+            0.0,
+            egui::Stroke::new(1.0, palette.outline),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    if !show_pill || draw_alpha <= 0.01 {
+        return;
+    }
+
+    // Bottom quick controls: mute, camera (when available), expand, hang up.
+    let pill_fill = if has_remote_video {
+        VIDEO_SCRIM
+    } else {
+        palette.surface
+    };
+    ui.painter().rect_filled(
+        pill_rect,
+        CornerRadius::same(26),
+        pill_fill.gamma_multiply(draw_alpha),
+    );
+    if !has_remote_video {
+        ui.painter().rect_stroke(
+            pill_rect,
+            CornerRadius::same(26),
+            egui::Stroke::new(1.0, palette.outline.gamma_multiply(draw_alpha)),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(pill_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+        |ui| {
+            ui.multiply_opacity(draw_alpha);
+            ui.spacing_mut().item_spacing.x = control_gap;
+            ui.add_space(((pill_rect.width() - row_width) / 2.0).max(4.0));
+
+            let (mic_icon, mic_tip, mic_fill, mic_tint) = if call.muted {
+                (
+                    Icon::MicOff,
+                    gettext(locale, "Unmute"),
+                    palette.text,
+                    palette.window,
+                )
+            } else if has_remote_video {
+                (
+                    Icon::Mic,
+                    gettext(locale, "Mute"),
+                    Color32::from_white_alpha(38),
+                    Color32::WHITE,
+                )
+            } else {
+                (
+                    Icon::Mic,
+                    gettext(locale, "Mute"),
+                    palette.surface_active,
+                    palette.text,
+                )
+            };
+            if floating_control(
+                ui,
+                mic_icon,
+                control_size,
+                mic_fill,
+                mic_tint,
+                &mic_tip,
+                call.phase.is_connected(),
+            )
+            .clicked()
+                && controls_interactive
+            {
+                app.actions.push(Action::SetCallMuted(!call.muted));
+            }
+
+            if show_camera {
+                let (cam_icon, cam_tip, cam_fill, cam_tint) = if !call.video {
+                    if has_remote_video {
+                        (
+                            Icon::Video,
+                            gettext(locale, "Start video"),
+                            Color32::from_white_alpha(38),
+                            Color32::WHITE,
+                        )
+                    } else {
+                        (
+                            Icon::Video,
+                            gettext(locale, "Start video"),
+                            palette.surface_active,
+                            palette.text,
+                        )
+                    }
+                } else if call.camera_on {
+                    if has_remote_video {
+                        (
+                            Icon::Video,
+                            gettext(locale, "Turn the camera off"),
+                            Color32::from_white_alpha(38),
+                            Color32::WHITE,
+                        )
+                    } else {
+                        (
+                            Icon::Video,
+                            gettext(locale, "Turn the camera off"),
+                            palette.surface_active,
+                            palette.text,
+                        )
+                    }
+                } else {
+                    (
+                        Icon::VideoOff,
+                        gettext(locale, "Turn the camera on"),
+                        palette.text,
+                        palette.window,
+                    )
+                };
+                if floating_control(
+                    ui,
+                    cam_icon,
+                    control_size,
+                    cam_fill,
+                    cam_tint,
+                    &cam_tip,
+                    call.phase.is_connected(),
+                )
+                .clicked()
+                    && controls_interactive
+                {
+                    app.actions.push(Action::SetCallCamera(!call.camera_on));
+                }
+            }
+
+            let expand_tip = gettext(locale, "Return to the call");
+            let (expand_fill, expand_tint) = if has_remote_video {
+                (Color32::from_white_alpha(38), Color32::WHITE)
+            } else {
+                (palette.surface_active, palette.text)
+            };
+            if floating_control(
+                ui,
+                Icon::Maximize,
+                control_size,
+                expand_fill,
+                expand_tint,
+                &expand_tip,
+                true,
+            )
+            .clicked()
+                && controls_interactive
+            {
+                app.actions.push(Action::ReturnToCall);
+            }
+
+            let hangup_tip = gettext(locale, "Hang up");
+            if floating_control(
+                ui,
+                Icon::PhoneOff,
+                control_size,
+                palette.danger,
+                Color32::WHITE,
+                &hangup_tip,
+                call.phase.is_live(),
+            )
+            .clicked()
+                && controls_interactive
+            {
+                app.actions.push(Action::HangupCall);
+            }
+        },
+    );
+}
+
+/// One compact round control in the floating call window.
+fn floating_control(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    size: f32,
+    fill: Color32,
+    tint: Color32,
+    tooltip: &str,
+    enabled: bool,
+) -> egui::Response {
+    ui.add_enabled_ui(enabled, |ui| {
+        let hover = theme::blend(fill, tint, 0.12);
+        let fill = if enabled {
+            fill
+        } else {
+            fill.gamma_multiply(0.6)
+        };
+        theme::circle_button(ui, icon, size, fill, hover, tint, tooltip)
+    })
+    .inner
 }
 
 /// Lays `add` out as a row of `height` along the bottom of `area` and
@@ -607,7 +1721,7 @@ fn controls(ui: &mut egui::Ui, app: &mut App, call: &CallUpdate, palette: &Palet
 }
 
 /// The diameter of the arrow on a control's corner that opens its device menu.
-const MENU_ARROW: f32 = 22.0;
+const MENU_ARROW: f32 = 18.0;
 
 /// The arrow on the microphone's, the speaker's or the camera's control, and
 /// the menu it opens: the devices of that kind, with the one the call uses
@@ -1365,5 +2479,192 @@ mod tests {
         assert!((tall.width() - 1.0).abs() < 1e-6);
         assert!((tall.center().y - 0.5).abs() < 1e-6);
         assert!(tall.height() < 1.0);
+    }
+
+    #[test]
+    fn floating_controls_auto_hide_after_idle_timeout() {
+        assert!(floating_controls_visible(10.0, 10.0, false));
+        assert!(floating_controls_visible(12.4, 10.0, false));
+        assert!(!floating_controls_visible(12.5, 10.0, false));
+        assert!(!floating_controls_visible(20.0, 10.0, false));
+        assert!(floating_controls_visible(20.0, 10.0, true));
+    }
+
+    #[test]
+    fn floating_controls_require_visible_overlay_before_accepting_clicks() {
+        assert!(!floating_controls_interactive(0.0));
+        assert!(!floating_controls_interactive(0.05));
+        assert!(!floating_controls_interactive(0.5));
+        assert!(floating_controls_interactive(0.51));
+        assert!(floating_controls_interactive(1.0));
+    }
+
+    #[test]
+    fn sync_call_viewport_does_not_gate_when_already_at_target_size() {
+        let ctx = egui::Context::default();
+        let same_size = vec2(420.0, 360.0);
+        let mut state = CallViewportState {
+            mode_applied: Some(false),
+            ..Default::default()
+        };
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), same_size)),
+            ..Default::default()
+        };
+        let vp = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        vp.inner_rect = Some(Rect::from_min_size(egui::pos2(10.0, 10.0), same_size));
+        vp.outer_rect = Some(Rect::from_min_size(egui::pos2(10.0, 10.0), same_size));
+        let mut sync = CallViewportSync::default();
+        let mut out = ctx.run_ui(input, |ui| {
+            sync = sync_call_viewport(
+                ui.ctx(),
+                &mut state,
+                CallViewportTarget {
+                    compact: true,
+                    live_non_incoming: true,
+                    call_fullscreen: false,
+                    custom_bar: false,
+                    target_min: FLOATING_MIN,
+                    target_size: same_size,
+                    target_level: egui::viewport::WindowLevel::AlwaysOnTop,
+                    saved_pos: Some(egui::pos2(10.0, 10.0)),
+                    track_geometry: true,
+                },
+            );
+        });
+        out.textures_delta.clear();
+        assert_eq!(state.pending_resize_from, None);
+
+        // Moving at the same size must still report the new position immediately.
+        let mut moved = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), same_size)),
+            ..Default::default()
+        };
+        let vp = moved.viewports.entry(egui::ViewportId::ROOT).or_default();
+        vp.inner_rect = Some(Rect::from_min_size(egui::pos2(50.0, 60.0), same_size));
+        vp.outer_rect = Some(Rect::from_min_size(egui::pos2(50.0, 60.0), same_size));
+        let mut out = ctx.run_ui(moved, |ui| {
+            sync = sync_call_viewport(
+                ui.ctx(),
+                &mut state,
+                CallViewportTarget {
+                    compact: true,
+                    live_non_incoming: true,
+                    call_fullscreen: false,
+                    custom_bar: false,
+                    target_min: FLOATING_MIN,
+                    target_size: same_size,
+                    target_level: egui::viewport::WindowLevel::AlwaysOnTop,
+                    saved_pos: Some(egui::pos2(10.0, 10.0)),
+                    track_geometry: true,
+                },
+            );
+        });
+        out.textures_delta.clear();
+        assert_eq!(
+            sync.geometry,
+            Some((true, same_size, Some(egui::pos2(50.0, 60.0))))
+        );
+    }
+
+    #[test]
+    fn call_window_routes_global_shortcuts_without_chat_shortcuts() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        app.settings.app_lock_hash = Some(crate::app_lock::verifier("secret"));
+        let ctx = egui::Context::default();
+        let send = |app: &mut App, key: egui::Key, modifiers: egui::Modifiers| {
+            app.actions.clear();
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::ModifiersChanged(modifiers),
+                        egui::Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    super::super::keys::handle_call_window(app, ui.ctx(), Some(Action::HangupCall));
+                },
+            );
+            out.textures_delta.clear();
+            std::mem::take(&mut app.actions)
+        };
+        assert_eq!(
+            send(&mut app, egui::Key::Q, egui::Modifiers::COMMAND),
+            [Action::Quit]
+        );
+        assert_eq!(
+            send(
+                &mut app,
+                egui::Key::L,
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT
+            ),
+            [Action::LockApp]
+        );
+        assert_eq!(
+            send(&mut app, egui::Key::W, egui::Modifiers::COMMAND),
+            [Action::HangupCall]
+        );
+        assert_eq!(
+            send(&mut app, egui::Key::Minus, egui::Modifiers::COMMAND),
+            [Action::ZoomBy(-0.1)]
+        );
+        // Chat shortcut (Ctrl+B toggle sidebar) must not fire.
+        assert!(send(&mut app, egui::Key::B, egui::Modifiers::COMMAND).is_empty());
+    }
+
+    #[test]
+    fn secondary_call_window_input_sets_window_input_flag() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        app.call = Some(CallUpdate {
+            generation: 1,
+            chat: "ada@s.whatsapp.net".to_owned(),
+            direction: crate::model::CallDirection::Incoming,
+            video: false,
+            phase: CallPhase::Active,
+            started: Some(Instant::now()),
+            muted: false,
+            camera_on: false,
+            speaker_muted: false,
+            remote_video: false,
+            video_requested: false,
+            outcome: None,
+            peer_audio: None,
+            lost_devices: Vec::new(),
+            microphone: None,
+            speaker: None,
+            camera: None,
+            group: None,
+        });
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::PointerMoved(egui::pos2(20.0, 20.0))],
+                ..Default::default()
+            },
+            |ui| {
+                window(&mut app, ui.ctx());
+            },
+        );
+        out.textures_delta.clear();
+        assert!(take_window_input(&ctx));
+        assert!(!take_window_input(&ctx));
     }
 }

@@ -628,13 +628,25 @@ The speaker button silences what this computer plays of the call and turns it
 back on; unlike mute, the other side is not told, and the next call starts with
 sound. The small arrow on the mute, camera and speaker buttons opens a menu of
 your microphones, cameras or speakers, with the one in use checked; in a voice
-call, the camera picked there is the one turning video on opens. The arrow in the top corner puts the call screen aside: the call
-keeps running in a strip at the bottom of the window with **Return to the
-call** and a hang-up button, and you can read and write in any chat meanwhile.
-Escape does the same, and leaves full screen first. Only hanging up ends a
-call; closing the window to the tray keeps it running. A call you hang up or
-decline leaves the screen at once; one the other side ends, declines, or
-misses, or one that could not connect, says so for a second and a half.
+call, the camera picked there is the one turning video on opens. The arrow in the top corner (or pressing Minimize on the call window where the desktop reports it) shrinks
+the call into a frameless compact floating window pinned above other windows,
+with an overlapping close button in its top-right corner, so you can keep
+watching or controlling the call while reading chats or using other apps. Borderless edge resizing of the compact window is supported on Windows and Linux. In compact mode, a voice call shows
+the contact's picture, name, timer, pin toggle, and quick controls (mute,
+camera in 1:1 calls; group voice calls cannot switch to video, expand, hang up); a video call, or a 1:1 voice call once you turn the
+camera on mid-call, shows the video feed, your own small corner preview, and the
+same controls, scaling smoothly as you resize it. After a short pause without
+pointer movement (outside the controls, and while no video switch request is pending), the controls fade out until you hover over the window again
+(video calls hide the name and timer overlay too, while voice calls keep the
+contact's picture, name, and timer visible). Where separate windows are
+supported, each call opens in its own window alongside your chats, the pin
+button in the top corner toggles always-on-top where the window manager supports it (ignored on Wayland), closing the call window hangs
+up (or declines an incoming call), and minimizing or closing the main chat
+window keeps the call window open. A locked chat's call stays in the discreet
+strip at the bottom of the window until you open its folder. Escape shrinks the
+call to the compact window, and leaves full screen first if active. A call you
+hang up or decline leaves the screen at once; one the other side ends, declines,
+or misses, or one that could not connect, says so for a second and a half.
 
 In a video call the other side's picture fills the window and yours sits in the
 top corner, as a mirror shows you; the other side sees you unmirrored. The

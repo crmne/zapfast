@@ -3215,6 +3215,20 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             }
             "call-strip" => {
                 call_sample(app, false, false);
+                if let Some(chat_id) = app.call.as_ref().map(|call| call.chat.clone())
+                    && let Some(chat) = app.account_mut().chats.iter_mut().find(|c| c.id == chat_id)
+                {
+                    chat.locked = true;
+                }
+                app.settings.set_chat_lock_code(Some("demo-code"));
+                app.call_surface_hidden = true;
+            }
+            "call-floating" => {
+                call_sample(app, false, false);
+                app.call_surface_hidden = true;
+            }
+            "call-floating-video" => {
+                call_sample(app, false, true);
                 app.call_surface_hidden = true;
             }
             "call-entries" => {
@@ -10870,6 +10884,8 @@ mod tests {
             "call-speaker-off",
             "call-ended",
             "call-strip",
+            "call-floating",
+            "call-floating-video",
             "call-group",
             "call-group-active",
             "call-group-video",
@@ -29434,23 +29450,31 @@ mod call_surface_tests {
     }
 
     #[test]
-    fn the_bar_brings_the_call_screen_back() {
+    fn the_floating_window_brings_the_call_screen_back() {
         let (mut app, ctx) = on_a_call();
         ctx.enable_accesskit();
         app.actions.push(Action::LeaveCallSurface);
-        let bar = labels(&mut app, &ctx);
+        let floating = labels(&mut app, &ctx);
         assert!(
-            bar.contains(&"Return to the call".to_owned()),
-            "the bar offers the way back: {bar:?}"
+            floating.contains(&"Return to the call".to_owned()),
+            "the floating window offers expand: {floating:?}"
         );
         assert!(
-            !bar.contains(&"Hide the call screen".to_owned()),
-            "and the surface that was put aside is not on screen: {bar:?}"
+            floating.contains(&"Start video".to_owned()),
+            "a voice call's floating window offers turning video on: {floating:?}"
+        );
+        assert!(
+            floating.contains(&"Unpin".to_owned()),
+            "a compact floating window starts pinned and offers Unpin: {floating:?}"
+        );
+        assert!(
+            !floating.contains(&"Hide the call screen".to_owned()),
+            "and the surface that was put aside is not on screen: {floating:?}"
         );
         assert_eq!(
             app.call.as_ref().map(|call| call.phase),
             Some(CallPhase::Active),
-            "the bar is only ever a way back to a call that is still up"
+            "the floating window is only ever a way back to a call that is still up"
         );
 
         app.actions.push(Action::ReturnToCall);
@@ -29461,7 +29485,7 @@ mod call_surface_tests {
         );
         assert!(
             !screen.contains(&"Return to the call".to_owned()),
-            "and the bar goes with it: {screen:?}"
+            "and the floating window goes with it: {screen:?}"
         );
         assert_eq!(
             app.call.as_ref().map(|call| call.phase),
@@ -29470,17 +29494,17 @@ mod call_surface_tests {
         );
     }
 
-    /// The bar is a way back to a call that is still up, so it goes when the call does.
+    /// The floating window is only for a live call, so it goes when the call does.
     #[test]
-    fn the_bar_leaves_with_the_call_it_belongs_to() {
+    fn the_floating_window_leaves_with_the_call_it_belongs_to() {
         let (mut app, ctx) = on_a_call();
         ctx.enable_accesskit();
         app.actions.push(Action::LeaveCallSurface);
         frame_with(&mut app, &ctx, Vec::new());
-        let bar = labels(&mut app, &ctx);
+        let floating = labels(&mut app, &ctx);
         assert!(
-            bar.contains(&"Return to the call".to_owned()),
-            "the call is still up behind the bar: {bar:?}"
+            floating.contains(&"Return to the call".to_owned()),
+            "the call is still up in the floating window: {floating:?}"
         );
 
         let call = app.call.as_mut().expect("a call is up");
@@ -29489,7 +29513,64 @@ mod call_surface_tests {
         let after = labels(&mut app, &ctx);
         assert!(
             !after.contains(&"Return to the call".to_owned()),
-            "a call that is over has no way back: {after:?}"
+            "a call that is over has no floating window: {after:?}"
+        );
+    }
+
+    #[test]
+    fn floating_video_call_draws_remote_and_local_feeds_and_controls() {
+        let (mut app, ctx) = on_a_call();
+        ctx.enable_accesskit();
+        call_sample(&mut app, false, true);
+        app.actions.push(Action::LeaveCallSurface);
+        let shown = labels(&mut app, &ctx);
+        for present in [
+            "Mute",
+            "Turn the camera off",
+            "Return to the call",
+            "Hang up",
+            "Unpin",
+            "Close",
+        ] {
+            assert!(
+                shown.contains(&present.to_owned()),
+                "missing floating video control {present} in {shown:?}"
+            );
+        }
+        assert!(
+            app.call_remote_texture.is_some(),
+            "remote video texture should be uploaded"
+        );
+        assert!(
+            app.call_local_texture.is_some(),
+            "local preview texture should be uploaded"
+        );
+    }
+
+    #[test]
+    fn locked_chat_keeps_the_bottom_strip_instead_of_floating() {
+        let (mut app, ctx) = on_a_call();
+        ctx.enable_accesskit();
+        if let Some(chat_id) = app.call.as_ref().map(|c| c.chat.clone())
+            && let Some(chat) = app.chats.iter_mut().find(|c| c.id == chat_id)
+        {
+            chat.locked = true;
+        }
+        app.settings.set_chat_lock_code(Some("test-code"));
+        app.call_surface_hidden = true;
+        assert!(!app.call_floating());
+        let shown = labels(&mut app, &ctx);
+        assert!(
+            shown.contains(&"Return to the call".to_owned()),
+            "locked chat waits in the discreet strip: {shown:?}"
+        );
+        assert!(
+            !shown.contains(&"Mute".to_owned()),
+            "locked chat's strip must not expose call controls: {shown:?}"
+        );
+        assert!(
+            !shown.contains(&"Ada Lovelace".to_owned()),
+            "locked chat's strip must not disclose the caller's name: {shown:?}"
         );
     }
 
@@ -29712,7 +29793,7 @@ mod call_surface_tests {
         let screen = labels(&mut running, &ctx);
         for expected in [
             "Hide the call screen",
-            "Full screen",
+            "Pin on top",
             "Mute",
             "Start video",
             "Turn the speaker off",
@@ -29727,11 +29808,11 @@ mod call_surface_tests {
             );
         }
         // The same controls say what they do when pressed, not just which button they are.
-        running.actions.push(Action::ToggleCallFullscreen);
-        let full = labels(&mut running, &ctx);
+        running.actions.push(Action::ToggleCallPin);
+        let pinned = labels(&mut running, &ctx);
         assert!(
-            full.contains(&"Exit full screen".to_owned()),
-            "the full-screen control says how to leave: {full:?}"
+            pinned.contains(&"Unpin".to_owned()),
+            "the pin control says how to unpin: {pinned:?}"
         );
 
         let mut ringing = app();

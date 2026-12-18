@@ -409,6 +409,8 @@ fn run() -> eframe::Result<()> {
         }
     }
     #[cfg(feature = "demo")]
+    let single_window = demo && (cli.demo_shot.is_some() || cli.demo_tour);
+    #[cfg(feature = "demo")]
     let shot = cli.demo_shot.clone().map(|path| Shot {
         path,
         due: std::time::Instant::now() + std::time::Duration::from_millis(cli.demo_shot_delay),
@@ -444,14 +446,40 @@ fn run() -> eframe::Result<()> {
             // with. Demo runs keep their fixed screenshot size.
             // Decided as each window is made: it cannot become transparent
             // later.
-            let transparent = lease.peek(|app: &app::App| {
-                zapfast::backdrop::transparent_window(
-                    app.palette.vibrant(),
-                    app.palette.window.a() < 255,
-                )
-            });
+            let call_window =
+                lease.peek(|app: &app::App| app.pending_window_kind == app::WindowKind::Call);
+            let transparent = if call_window {
+                false
+            } else {
+                lease.peek(|app: &app::App| {
+                    zapfast::backdrop::transparent_window(
+                        app.palette.vibrant(),
+                        app.palette.window.a() < 255,
+                    )
+                })
+            };
             zapfast::backdrop::set_window_transparent(transparent);
-            let geometry = if demo_persistence.is_some() {
+            let call_compact = lease.peek(app::App::call_floating);
+            let call_min = if call_compact {
+                zapfast::ui::call::FLOATING_MIN
+            } else {
+                zapfast::ui::call::CALL_WINDOW_MIN
+            };
+            let call_size = lease.peek(|app: &app::App| {
+                if call_compact {
+                    app.call_floating_size
+                } else {
+                    app.call_window_size
+                }
+            });
+            let call_pos = lease.peek(|app: &app::App| app.call_floating_pos);
+            let call_level = lease.peek(app::App::call_window_level);
+            let call_title = if call_window {
+                lease.peek(app::App::floating_call_title)
+            } else {
+                String::new()
+            };
+            let geometry = if demo_persistence.is_some() || call_window {
                 fastframe_shell::window::Geometry::default()
             } else {
                 lease.peek(|app: &app::App| app.settings.window_geometry())
@@ -483,10 +511,29 @@ fn run() -> eframe::Result<()> {
             }
             #[cfg(not(target_os = "linux"))]
             drop(activation);
+            let options = if call_window {
+                call_native_options(
+                    demo_persistence.is_some(),
+                    &call_title,
+                    call_size,
+                    call_min,
+                    call_pos,
+                    call_level,
+                    call_compact,
+                )
+            } else {
+                native_options(demo_persistence.clone(), geometry, transparent)
+            };
             eframe::run_native(
-                "ZapFast",
-                native_options(demo_persistence.clone(), geometry, transparent),
+                if call_window { &call_title } else { "ZapFast" },
+                options,
                 Box::new(move |cc| {
+                    // Single-window screenshots and tours capture one frame;
+                    // embed viewports so the floating call window renders in it.
+                    #[cfg(feature = "demo")]
+                    if single_window {
+                        cc.egui_ctx.set_embed_viewports(true);
+                    }
                     let mut app = lease.take(&cc.egui_ctx);
                     app.attach(&cc.egui_ctx);
                     #[cfg(target_os = "linux")]
@@ -507,6 +554,7 @@ fn run() -> eframe::Result<()> {
                     }
                     Ok(Box::new(Shell {
                         app,
+                        call_window,
                         window_recovery_checked: false,
                         #[cfg(all(unix, not(target_os = "macos")))]
                         links,
@@ -652,6 +700,41 @@ fn tour_script(name: &str) -> zapfast::demo::tour::Script {
     zapfast::demo::tour::Script::from_name(name).unwrap_or_default()
 }
 
+fn call_native_options(
+    demo: bool,
+    title: &str,
+    size: egui::Vec2,
+    min_size: egui::Vec2,
+    pos: Option<egui::Pos2>,
+    level: egui::viewport::WindowLevel,
+    compact: bool,
+) -> eframe::NativeOptions {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(title)
+        .with_app_id(if demo {
+            "zapfast-demo".to_owned()
+        } else {
+            fastframe_desktop::desktop_entry("zapfast")
+        })
+        .with_inner_size(size.max(min_size))
+        .with_min_inner_size(min_size)
+        .with_decorations(!compact && !fastframe_titlebar::enabled())
+        .with_resizable(true)
+        .with_window_level(level)
+        .with_active(false)
+        .with_minimize_button(true)
+        .with_maximize_button(true)
+        .with_icon(app_icon());
+    if let Some(pos) = pos {
+        viewport = viewport.with_position(pos);
+    }
+    eframe::NativeOptions {
+        viewport,
+        persist_window: false,
+        ..Default::default()
+    }
+}
+
 fn native_options(
     demo_persistence: Option<std::path::PathBuf>,
     geometry: fastframe_shell::window::Geometry,
@@ -705,6 +788,9 @@ fn native_options(
 /// eframe adapter holding the long-lived [`app::App`] for one window; it goes
 /// back to the shell when the window closes.
 struct Shell {
+    /// Whether this window is the standalone floating call window rather
+    /// than the main chat window.
+    call_window: bool,
     /// Whether this window's first frame checked that a monitor shows it.
     window_recovery_checked: bool,
     /// Opens this window's links with an activation token.
@@ -794,7 +880,9 @@ impl eframe::App for Shell {
     /// What shows where the interface paints nothing: the window colour, or
     /// nothing while the window has a material, so it shows.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        if zapfast::backdrop::active() {
+        if self.call_window {
+            zapfast::backdrop::clear_color(self.app.palette.window).to_normalized_gamma_f32()
+        } else if zapfast::backdrop::active() {
             [0.0; 4]
         } else {
             zapfast::backdrop::clear_color(self.app.palette.window).to_normalized_gamma_f32()
@@ -841,11 +929,16 @@ impl Shell {
         }
         let app = &mut *self.app;
         #[cfg(feature = "demo")]
-        if let Some(tour) = self.tour.as_mut() {
+        if !self.call_window
+            && let Some(tour) = self.tour.as_mut()
+        {
             tour.drive(app, ctx);
         }
         app.background_frame(ctx);
         app.window_logic(ctx);
+        if self.call_window {
+            return;
+        }
         #[cfg(all(unix, not(target_os = "macos")))]
         self.links.drive(ctx, frame);
         #[cfg(target_os = "windows")]
@@ -888,12 +981,16 @@ impl Shell {
     fn window_ui(&mut self, ui: &mut egui::Ui) {
         let app = &mut *self.app;
         #[cfg(feature = "demo")]
-        if let Some(popup) = self.open_popup.take() {
+        if !self.call_window
+            && let Some(popup) = self.open_popup.take()
+        {
             egui::Popup::open_id(ui.ctx(), popup);
         }
         app.frame_ui(ui);
         #[cfg(target_os = "macos")]
-        app.match_window_transparency(ui.ctx(), self.transparent);
+        if !self.call_window {
+            app.match_window_transparency(ui.ctx(), self.transparent);
+        }
         let startups: Vec<_> = app
             .accounts
             .iter_mut()
@@ -916,7 +1013,8 @@ impl Shell {
         }
         #[cfg(feature = "demo")]
         match self.tour.as_mut() {
-            Some(tour) => tour.observe(app, ui.ctx()),
+            Some(tour) if !self.call_window => tour.observe(app, ui.ctx()),
+            Some(_) => {}
             // A demo without a tour still answers the interface's commands
             // itself, since there is no backend to answer them.
             None => zapfast::demo::tour::respond(app),
