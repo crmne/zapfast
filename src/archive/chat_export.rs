@@ -27,6 +27,8 @@ impl Archive {
         let key = super::encryption::key_for(path)?;
         Ok(Self {
             connection: super::encryption::read_only(path, &key)?,
+            has_chat_removals: std::sync::atomic::AtomicBool::new(true),
+            has_message_removals: std::sync::atomic::AtomicBool::new(true),
         })
     }
 

@@ -1794,6 +1794,8 @@ struct DeferredUiEvents {
     active: bool,
     chats: Vec<DeferredChatEvents>,
     index: HashMap<ChatId, usize>,
+    contacts: Vec<Contact>,
+    contact_index: HashMap<String, usize>,
 }
 
 #[derive(Default)]
@@ -1822,6 +1824,16 @@ impl DeferredUiEvents {
         });
         self.index.insert(chat.to_owned(), index);
         &mut self.chats[index]
+    }
+
+    fn add_contact(&mut self, contact: Contact) {
+        if let Some(&index) = self.contact_index.get(&contact.id) {
+            self.contacts[index] = contact;
+            return;
+        }
+        let index = self.contacts.len();
+        self.contact_index.insert(contact.id.clone(), index);
+        self.contacts.push(contact);
     }
 }
 
@@ -1865,6 +1877,9 @@ fn ui_event_needs_flush(event: &Event) -> bool {
             | Event::BlocklistMapped { .. }
             | Event::Messages { older: true, .. }
             | Event::Messages { complete: true, .. }
+            | Event::Call(_)
+            | Event::PhoneOnlyCall(_)
+            | Event::Typing { .. }
     )
 }
 
@@ -2535,6 +2550,12 @@ impl Worker {
                     .incoming
                     .push(DeferredIncoming { message, notify });
             }
+            Event::Contacts(contacts) => {
+                let mut deferred = self.deferred_events.borrow_mut();
+                for contact in contacts {
+                    deferred.add_contact(contact);
+                }
+            }
             event => {
                 if ui_event_needs_flush(&event) {
                     self.flush_deferred_events();
@@ -2572,14 +2593,23 @@ impl Worker {
     }
 
     fn flush_deferred_events(&self) {
-        let pending = {
+        let (pending, contacts) = {
             let mut deferred = self.deferred_events.borrow_mut();
-            if deferred.chats.is_empty() {
+            if deferred.chats.is_empty() && deferred.contacts.is_empty() {
                 return;
             }
             deferred.index.clear();
-            std::mem::take(&mut deferred.chats)
+            deferred.contact_index.clear();
+            (
+                std::mem::take(&mut deferred.chats),
+                std::mem::take(&mut deferred.contacts),
+            )
         };
+        // Contacts are applied before the messages and typing they name, as
+        // they were when `emit` sent them straight through.
+        if !contacts.is_empty() {
+            self.emit_immediate(Event::Contacts(contacts));
+        }
         for pending in pending {
             let chat = pending.chat;
             if let Some(messages) = pending.messages {
@@ -3121,9 +3151,17 @@ impl Worker {
     }
 
     fn emit_chat(&self, id: &str) {
+        self.emit_chat_with_locked(id, None);
+    }
+
+    /// `locked` lets a caller that just read the chat row through
+    /// `chat_ingest_state` avoid a second lookup while events are deferred.
+    fn emit_chat_with_locked(&self, id: &str, locked: Option<bool>) {
         let deferred = self.privacy_ready && self.deferred_events.borrow().active;
         if deferred {
-            if self.archive.chat_is_locked_or_missing(id).unwrap_or(true) {
+            let locked = locked
+                .unwrap_or_else(|| self.archive.chat_is_locked_or_missing(id).unwrap_or(true));
+            if locked {
                 self.cancel_chat_export_for(id);
             }
             self.deferred_events.borrow_mut().chat_mut(id).chat_updated = true;
@@ -4683,29 +4721,32 @@ impl Worker {
 
     /// Replaces a fallback chat name when a better one is known.
     fn refresh_chat_name(&mut self, id: &str) {
-        let Ok(Some(chat)) = self.archive.chat(id) else {
+        let Ok(Some((stored, kind))) = self.archive.chat_name_kind(id) else {
             return;
         };
-        if keeps_its_name(&chat) {
+        if keeps_its_name_parts(id, &stored, kind) {
             return;
         }
         let name = self.chat_name(id, None);
-        if name != chat.name {
+        if name != stored {
             let _ = self.archive.rename_chat(id, &name);
             self.emit_chat(id);
         }
     }
 
     fn ensure_chat(&mut self, id: &str, push_name: Option<&str>) {
-        match self.archive.chat_name_kind(id) {
-            Ok(Some((name, kind))) => {
-                if !keeps_its_name_parts(id, &name, kind) {
-                    let new_name = self.chat_name(id, push_name);
-                    if new_name != name {
-                        let _ = self.archive.rename_chat(id, &new_name);
-                    }
-                }
-            }
+        let _ = self.ensure_chat_state(id, push_name);
+    }
+
+    /// Ensures the chat exists with the best known name and returns the row
+    /// fields a message filing needs, so the caller reads them only once.
+    fn ensure_chat_state(
+        &mut self,
+        id: &str,
+        push_name: Option<&str>,
+    ) -> Option<crate::archive::ChatIngestState> {
+        let mut state = match self.archive.chat_ingest_state(id) {
+            Ok(Some(state)) => Some(state),
             Ok(None) => {
                 let name = self.chat_name(id, push_name);
                 if self.archive.ensure_chat(id, &name).is_err() {
@@ -4714,12 +4755,26 @@ impl Worker {
                 if crate::model::is_bot(id) {
                     self.ask_bot_names_for(vec![id.to_owned()]);
                 }
+                self.archive.chat_ingest_state(id).ok().flatten()
             }
-            Err(_error) => log::warn!("could not read a chat"),
+            Err(_error) => {
+                log::warn!("could not read a chat");
+                None
+            }
+        };
+        if let Some(state) = state.as_mut()
+            && !keeps_its_name_parts(id, &state.name, state.kind)
+        {
+            let new_name = self.chat_name(id, push_name);
+            if new_name != state.name {
+                let _ = self.archive.rename_chat(id, &new_name);
+                state.name = new_name;
+            }
         }
         if ChatKind::from_id(id) == ChatKind::Group {
             self.request_group_info(id, false);
         }
+        state
     }
 
     /// Queues a group metadata request, at the front when `force` is true.
@@ -6981,7 +7036,7 @@ impl Worker {
             return;
         }
         let chat = message.chat.clone();
-        self.ensure_chat(&chat, if message.from_me { None } else { push_name });
+        let state = self.ensure_chat_state(&chat, if message.from_me { None } else { push_name });
         if let Some(push_name) = push_name
             && !message.from_me
         {
@@ -7031,6 +7086,7 @@ impl Worker {
         // theirs. A duplicate delivery or one older than the archiving does
         // not bring the chat back.
         if is_new
+            && state.as_ref().is_some_and(|state| state.archived)
             && !self.keeps_chats_archived()
             && let Err(error) = self
                 .archive
@@ -7041,17 +7097,16 @@ impl Worker {
         // The phone may have read it, and reacted, before it reached us.
         let had_early_events = self.early.has_pending(&chat, &message.id);
         let read_on_phone = self.settle_early_events(&chat, &message.id);
+        let read_through = match &state {
+            Some(state) => state.read_through,
+            None => self.archive.read_through(&chat).ok().flatten(),
+        };
         let unread = is_new
             && !message.from_me
             && !read_on_phone
-            && self
-                .archive
-                .read_through(&chat)
-                .ok()
-                .flatten()
-                // A new live message may share the read message's second. Its
-                // distinct id already passed the duplicate check above.
-                .is_none_or(|through| message.timestamp >= through);
+            // A new live message may share the read message's second. Its
+            // distinct id already passed the duplicate check above.
+            && read_through.is_none_or(|through| message.timestamp >= through);
         let mut read_transition = read_on_phone;
         if unread {
             let _ = self.archive.bump_unread(&chat);
@@ -7097,7 +7152,7 @@ impl Worker {
         if !self.prefetch.holds(&chat) {
             self.prefetch.touch();
         }
-        self.emit_chat(&chat);
+        self.emit_chat_with_locked(&chat, state.as_ref().map(|state| state.locked));
         if let Some(message) = incoming {
             self.emit(Event::Incoming {
                 chat,
@@ -29072,6 +29127,93 @@ mod receipt_tests {
                 ]
             );
         }
+    }
+
+    #[tokio::test]
+    async fn runtime_events_flushes_before_calls_and_typing() {
+        use crate::calls::test_offers::{GROUP, group_offer, member};
+
+        {
+            let _off = crate::calls::override_group_calls(false);
+            let (mut worker, events, _inbox, _wa) = worker();
+            let (sender, mut waiting) = mpsc::unbounded_channel();
+            let lock = wa_events::LockChatUpdate::builder()
+                .jid(GROUP.parse().unwrap())
+                .timestamp(whatsapp_rust::wacore::time::now_utc())
+                .from_full_sync(true)
+                .action(Box::new({
+                    let mut proto = wa::sync_action_value::LockChatAction::default();
+                    proto.locked = Some(true);
+                    proto
+                }))
+                .build();
+            let _ = sender.send(RuntimeEvent::WhatsApp {
+                session: worker.account_session,
+                event: Arc::new(wa_events::Event::LockChatUpdate(lock)),
+            });
+            let _ = sender.send(RuntimeEvent::WhatsApp {
+                session: worker.account_session,
+                event: Arc::new(wa_events::Event::IncomingCall(Box::new(group_offer(vec![
+                    member("200000000000001", true),
+                ])))),
+            });
+            drop(sender);
+            let first = waiting.recv().await.unwrap();
+            worker.runtime_events(first, &mut waiting).await;
+            let emitted: Vec<Event> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+            let updated = emitted
+                .iter()
+                .position(|event| {
+                    matches!(event, Event::ChatUpdated(chat) if chat.id == GROUP && chat.locked)
+                })
+                .expect("the locked chat reaches the window");
+            let call = emitted
+                .iter()
+                .position(|event| matches!(event, Event::PhoneOnlyCall(_)))
+                .expect("the phone-only call reaches the window");
+            assert!(
+                updated < call,
+                "the locked chat update flushes before the call"
+            );
+        }
+
+        let chat = "12025550010@s.whatsapp.net";
+        let (mut worker, events, _inbox, _wa) = worker();
+        let (sender, mut waiting) = mpsc::unbounded_channel();
+        let _ = sender.send(batch_event(
+            worker.account_session,
+            vec![text_inbound(chat, "m1", 100)],
+        ));
+        let presence = wa_events::ChatPresenceUpdate::builder()
+            .source(MessageSource {
+                chat: chat.parse().unwrap(),
+                sender: chat.parse().unwrap(),
+                ..Default::default()
+            })
+            .state(ChatActivity::Typing)
+            .build();
+        let _ = sender.send(RuntimeEvent::WhatsApp {
+            session: worker.account_session,
+            event: Arc::new(wa_events::Event::ChatPresence(presence)),
+        });
+        drop(sender);
+        let first = waiting.recv().await.unwrap();
+        worker.runtime_events(first, &mut waiting).await;
+        let emitted: Vec<Event> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        let incoming = emitted
+            .iter()
+            .position(
+                |event| matches!(event, Event::Incoming { message, .. } if message.id == "m1"),
+            )
+            .expect("the incoming message reaches the window");
+        let typing = emitted
+            .iter()
+            .position(|event| matches!(event, Event::Typing { .. }))
+            .expect("the typing indicator reaches the window");
+        assert!(
+            incoming < typing,
+            "incoming messages flush before a newer typing indicator"
+        );
     }
 
     #[tokio::test]

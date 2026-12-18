@@ -4,6 +4,7 @@
 //! needed long after history sync.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -63,8 +64,25 @@ pub struct ArchivedSticker {
     pub raw: Option<Vec<u8>>,
 }
 
+/// What filing a message needs from its chat row, read once per message.
+#[derive(Clone, Debug)]
+pub(crate) struct ChatIngestState {
+    pub(crate) name: String,
+    pub(crate) kind: ChatKind,
+    pub(crate) archived: bool,
+    pub(crate) read_through: Option<i64>,
+    pub(crate) locked: bool,
+}
+
 pub struct Archive {
     connection: Connection,
+    /// Whether `chat_removals` has ever held a row since open or clear.
+    /// Empty removal tables are the common case; keeping the check in memory
+    /// saves a lookup per archived message.
+    has_chat_removals: AtomicBool,
+    /// Whether `message_removals` or `pending_message_removals` has ever held
+    /// a row since open or clear.
+    has_message_removals: AtomicBool,
 }
 
 pub type Result<T> = std::result::Result<T, rusqlite::Error>;
@@ -704,7 +722,10 @@ impl Archive {
 
     fn prepare(connection: Connection) -> Result<Self> {
         connection.set_prepared_statement_cache_capacity(64);
-        connection.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+        connection.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
+             PRAGMA cache_size = -16384;",
+        )?;
         register_search_key(&connection)?;
         connection.execute_batch(SCHEMA)?;
         connection.execute_batch(labels::SCHEMA)?;
@@ -729,7 +750,21 @@ impl Archive {
         connection.execute_batch(UNREAD_MENTION_INDEXES)?;
         favorites::adopt_local_marks(&connection)?;
         Self::prune_receipts(&connection)?;
-        Ok(Self { connection })
+        let has_chat_removals =
+            connection.query_row("SELECT EXISTS(SELECT 1 FROM chat_removals)", [], |row| {
+                row.get::<_, bool>(0)
+            })?;
+        let has_message_removals = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM message_removals)
+                OR EXISTS(SELECT 1 FROM pending_message_removals)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+        Ok(Self {
+            connection,
+            has_chat_removals: AtomicBool::new(has_chat_removals),
+            has_message_removals: AtomicBool::new(has_message_removals),
+        })
     }
 
     /// Creates a chat or replaces a phone-number title with a better name. A
@@ -1106,10 +1141,9 @@ impl Archive {
     }
 
     pub fn rename_chat(&self, id: &str, name: &str) -> Result<()> {
-        self.connection.execute(
-            "UPDATE chats SET name = ?2, group_subject_known = 1 WHERE id = ?1",
-            params![id, name],
-        )?;
+        self.connection
+            .prepare_cached("UPDATE chats SET name = ?2, group_subject_known = 1 WHERE id = ?1")?
+            .execute(params![id, name])?;
         Ok(())
     }
 
@@ -1459,6 +1493,25 @@ impl Archive {
             .optional()
     }
 
+    /// The chat row fields message filing needs, from one primary-key read.
+    pub(crate) fn chat_ingest_state(&self, id: &str) -> Result<Option<ChatIngestState>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT name, kind, archived, read_through, locked FROM chats WHERE id = ?1",
+        )?;
+        statement
+            .query_row(params![id], |row| {
+                let kind: String = row.get(1)?;
+                Ok(ChatIngestState {
+                    name: row.get(0)?,
+                    kind: kind_from_name(&kind),
+                    archived: row.get(2)?,
+                    read_through: row.get(3)?,
+                    locked: row.get(4)?,
+                })
+            })
+            .optional()
+    }
+
     pub(crate) fn group_info_complete(&self, id: &str) -> Result<Option<bool>> {
         let mut statement = self.connection.prepare_cached(
             "SELECT name, group_subject_known, participants, info_locked, left,
@@ -1662,8 +1715,10 @@ impl Archive {
             "INSERT INTO lids (lid, pn) VALUES (?1, ?2) ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn",
             params![lid, pn],
         )?;
-        self.connection.execute(
-            "INSERT INTO chat_removals (chat, through, muted_until, mute_updated_at)
+        if self
+            .connection
+            .execute(
+                "INSERT INTO chat_removals (chat, through, muted_until, mute_updated_at)
              SELECT ?2, through, muted_until, mute_updated_at FROM chat_removals WHERE chat = ?1
              ON CONFLICT(chat) DO UPDATE SET
                 through = MAX(through, excluded.through),
@@ -1687,30 +1742,35 @@ impl Archive {
                                        > chat_removals.mute_updated_at)))
                     THEN excluded.mute_updated_at
                     ELSE chat_removals.mute_updated_at END",
-            params![lid_chat, phone_chat],
-        )?;
-        self.connection.execute(
+                params![lid_chat, phone_chat],
+            )?
+            .gt(&0)
+        {
+            self.has_chat_removals.store(true, Ordering::Relaxed);
+        }
+        for sql in [
             "INSERT INTO message_removals (account, chat, id)
              SELECT account, chat, id FROM pending_message_removals WHERE confirmed = 1 AND chat IN (?1, ?2)
              AND account = (SELECT value FROM meta WHERE key = 'me_pn')
              ON CONFLICT(chat, id) DO UPDATE SET account = excluded.account",
-            params![lid_chat, phone_chat],
-        )?;
-        self.connection.execute(
             "INSERT INTO message_removals (account, chat, id)
              SELECT account, ?2, id FROM message_removals WHERE chat = ?1
              AND account = COALESCE((SELECT value FROM meta WHERE key = 'me_pn'), '')
              ON CONFLICT(chat, id) DO UPDATE SET account = excluded.account",
-            params![lid_chat, phone_chat],
-        )?;
-        self.connection.execute(
             "INSERT INTO message_removals (account, chat, id)
              SELECT account, ?1, id FROM message_removals WHERE chat = ?2
              AND account = COALESCE((SELECT value FROM meta WHERE key = 'me_pn'), '')
              ON CONFLICT(chat, id) DO UPDATE SET account = excluded.account",
-            params![lid_chat, phone_chat],
-        )?;
-        self.connection.execute(
+        ] {
+            if self
+                .connection
+                .execute(sql, params![lid_chat, phone_chat])?
+                > 0
+            {
+                self.has_message_removals.store(true, Ordering::Relaxed);
+            }
+        }
+        if self.connection.execute(
             "INSERT INTO pending_message_removals (account, chat, id, confirmed)
              SELECT account, ?2, id, confirmed FROM pending_message_removals WHERE chat = ?1
              ON CONFLICT(chat, id) DO UPDATE SET
@@ -1718,7 +1778,10 @@ impl Archive {
                     THEN MAX(pending_message_removals.confirmed, excluded.confirmed) ELSE 0 END,
                 account = excluded.account",
             params![lid_chat, phone_chat],
-        )?;
+        )? > 0
+        {
+            self.has_message_removals.store(true, Ordering::Relaxed);
+        }
         self.connection.execute(
             "DELETE FROM pending_message_removals WHERE chat = ?1",
             params![lid_chat],
@@ -2566,12 +2629,15 @@ impl Archive {
         let transaction = Batch::begin(&self.connection)?;
         let mut deleted = 0;
         for chat in chats {
-            transaction.execute(
+            let inserted = transaction.execute(
                 "INSERT INTO message_removals (account, chat, id)
                  VALUES (COALESCE((SELECT value FROM meta WHERE key = 'me_pn'), ''), ?1, ?2)
                  ON CONFLICT(chat, id) DO UPDATE SET account = excluded.account",
                 params![chat, id],
             )?;
+            if inserted > 0 {
+                self.has_message_removals.store(true, Ordering::Relaxed);
+            }
             deleted += transaction.execute(
                 "DELETE FROM messages WHERE chat = ?1 AND id = ?2",
                 params![chat, id],
@@ -2598,13 +2664,16 @@ impl Archive {
 
     /// Records intent before sending so interruption cannot lose the deletion.
     pub fn queue_message_removal(&self, account: &str, chat: &str, id: &str) -> Result<()> {
-        self.connection.execute(
+        let inserted = self.connection.execute(
             "INSERT INTO pending_message_removals (account, chat, id) VALUES (?1, ?2, ?3)
              ON CONFLICT(chat, id) DO UPDATE SET
                 confirmed = CASE WHEN account = excluded.account THEN confirmed ELSE 0 END,
                 account = excluded.account",
             params![account, chat, id],
         )?;
+        if inserted > 0 {
+            self.has_message_removals.store(true, Ordering::Relaxed);
+        }
         Ok(())
     }
 
@@ -2624,7 +2693,9 @@ impl Archive {
                 params![account, chat, id],
             )?;
         }
-        transaction.commit()
+        transaction.commit()?;
+        self.has_message_removals.store(true, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Accepted account deletions that need only local cleanup, never another send.
@@ -2658,6 +2729,9 @@ impl Archive {
 
     /// Whether an account deletion prevents this message from being imported again.
     pub fn message_removed(&self, chat: &str, id: &str) -> Result<bool> {
+        if !self.has_message_removals.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
         self.connection
             .prepare_cached(
                 "SELECT EXISTS(SELECT 1 FROM message_removals WHERE chat = ?1 AND id = ?2
@@ -2679,6 +2753,9 @@ impl Archive {
 
     /// Removes a chat with everything stored for it.
     pub fn removal_point(&self, chat: &str) -> Result<Option<i64>> {
+        if !self.has_chat_removals.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
         self.connection
             .prepare_cached("SELECT through FROM chat_removals WHERE chat = ?1")?
             .query_row(params![chat], |row| row.get(0))
@@ -2697,6 +2774,7 @@ impl Archive {
              ON CONFLICT(chat) DO UPDATE SET through = MAX(through, excluded.through)",
             params![chat, through],
         )?;
+        self.has_chat_removals.store(true, Ordering::Relaxed);
         let newer: bool = self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM messages WHERE chat = ?1 AND timestamp > ?2)",
             params![chat, through],
@@ -2737,7 +2815,7 @@ impl Archive {
     /// sync action does not announce a removal twice.
     pub fn delete_chat(&self, chat: &str) -> Result<Removed> {
         let media = self.chat_media(chat)?;
-        self.connection.execute(
+        if self.connection.execute(
             "INSERT INTO chat_removals (chat, through, muted_until, mute_updated_at)
              SELECT id, COALESCE((SELECT through FROM chat_removals WHERE chat = ?1), 0),
                  muted_until, mute_updated_at
@@ -2749,7 +2827,10 @@ impl Archive {
              WHERE COALESCE(excluded.mute_updated_at, -1)
                  >= COALESCE(chat_removals.mute_updated_at, -1)",
             params![chat],
-        )?;
+        )? > 0
+        {
+            self.has_chat_removals.store(true, Ordering::Relaxed);
+        }
         let existed = self
             .connection
             .execute("DELETE FROM chats WHERE id = ?1", params![chat])?
@@ -3417,22 +3498,23 @@ impl Archive {
     }
 
     pub fn upsert_contact(&self, contact: &Contact) -> Result<()> {
-        self.connection.execute(
-            "INSERT INTO contacts (id, full_name, first_name, push_name, saved) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(id) DO UPDATE SET
-                first_name = CASE WHEN excluded.full_name IS NULL THEN first_name
-                    ELSE excluded.first_name END,
-                full_name = COALESCE(excluded.full_name, full_name),
-                push_name = COALESCE(excluded.push_name, push_name),
-                saved = MAX(contacts.saved, excluded.saved)",
-            params![
+        self.connection
+            .prepare_cached(
+                "INSERT INTO contacts (id, full_name, first_name, push_name, saved) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET
+                    first_name = CASE WHEN excluded.full_name IS NULL THEN first_name
+                        ELSE excluded.first_name END,
+                    full_name = COALESCE(excluded.full_name, full_name),
+                    push_name = COALESCE(excluded.push_name, push_name),
+                    saved = MAX(contacts.saved, excluded.saved)",
+            )?
+            .execute(params![
                 contact.id,
                 contact.full_name,
                 contact.first_name,
                 contact.push_name,
                 i64::from(contact.saved)
-            ],
-        )?;
+            ])?;
         Ok(())
     }
 
@@ -3710,7 +3792,10 @@ impl Archive {
     pub fn clear(&self) -> Result<()> {
         self.connection.execute_batch(
             "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
-        )
+        )?;
+        self.has_chat_removals.store(false, Ordering::Relaxed);
+        self.has_message_removals.store(false, Ordering::Relaxed);
+        Ok(())
     }
 }
 
