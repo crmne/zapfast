@@ -115,9 +115,10 @@ const THUMBNAIL_SIDE: u32 = 96;
 const PROFILE_PICTURE_SIDE: u32 = 640;
 /// Sticker download batch size for the picker.
 const STICKER_FETCH_LIMIT: usize = 40;
-/// How many `@bot` deletions without a row are remembered. A stream lasts
-/// seconds, so only the newest few can still be waiting for a final chunk.
-const BOT_STREAM_REVOKES: usize = 64;
+/// How many streamed `@bot` replies, and deletions of ones without a row,
+/// are remembered. A stream lasts seconds, so only the newest few can still be
+/// waiting for a final chunk.
+const BOT_STREAMS: usize = 64;
 /// Picker stickers that arrive between two refreshes of its shelves while
 /// more are still on their way. The backlog is paced, two at a time and
 /// slower after a rate limit, so waiting for all of it left the shelves
@@ -1400,6 +1401,7 @@ pub async fn run(
         edits: HashMap::new(),
         edit_sequence: 0,
         bot_stream_revokes: VecDeque::new(),
+        bot_stream_starts: VecDeque::new(),
         group_info_queue: std::collections::VecDeque::new(),
         group_info_tries: HashMap::new(),
         group_info_retry: Vec::new(),
@@ -2016,6 +2018,10 @@ struct Worker {
     /// `@bot` messages deleted while they had no row, newest last, so a
     /// streamed reply's final chunk cannot bring one back.
     bot_stream_revokes: VecDeque<(ChatId, String)>,
+    /// When each streamed `@bot` reply still waiting for its final chunk
+    /// began, newest last: the reply is filed at that time, so a chat cleared
+    /// or deleted after it began stays without it.
+    bot_stream_starts: VecDeque<(ChatId, String, i64)>,
     group_info_tries: HashMap<String, u32>,
     /// Next retry time for failed group metadata requests.
     group_info_retry: Vec<(Instant, String)>,
@@ -2624,10 +2630,42 @@ impl Worker {
         if self.bot_stream_revokes.contains(&key) {
             return;
         }
-        if self.bot_stream_revokes.len() >= BOT_STREAM_REVOKES {
+        if self.bot_stream_revokes.len() >= BOT_STREAMS {
             self.bot_stream_revokes.pop_front();
         }
         self.bot_stream_revokes.push_back(key);
+    }
+
+    /// Notes when a streamed `@bot` reply began, from its first chunk seen.
+    fn remember_bot_stream_start(&mut self, chat: &str, id: &str, timestamp: i64) {
+        if let Some(start) = self
+            .bot_stream_starts
+            .iter_mut()
+            .find(|(started_chat, started_id, _)| started_chat == chat && started_id == id)
+        {
+            start.2 = start.2.min(timestamp);
+            return;
+        }
+        if self.bot_stream_starts.len() >= BOT_STREAMS {
+            self.bot_stream_starts.pop_front();
+        }
+        self.bot_stream_starts
+            .push_back((chat.to_owned(), id.to_owned(), timestamp));
+    }
+
+    /// The time a streamed `@bot` reply is filed at once its final chunk
+    /// arrives: when it began, if its earlier chunks were seen.
+    fn finish_bot_stream(&mut self, chat: &str, id: &str, last: i64) -> i64 {
+        let Some(index) = self
+            .bot_stream_starts
+            .iter()
+            .position(|(started_chat, started_id, _)| started_chat == chat && started_id == id)
+        else {
+            return last;
+        };
+        self.bot_stream_starts
+            .remove(index)
+            .map_or(last, |(_, _, start)| start.min(last))
     }
 
     /// Whether a streamed `@bot` reply's final chunk must be dropped: the
@@ -5980,6 +6018,11 @@ impl Worker {
         // Wait for the final stanza (`BotEditType::Last`) of streamed `@bot`
         // replies instead of writing and repainting intermediate chunks.
         if matches!(bot_edit_type, Some(BotEditType::First | BotEditType::Inner)) {
+            let target = bot_info
+                .and_then(|bot| bot.edit_target_id.as_deref())
+                .filter(|id| !id.trim().is_empty())
+                .unwrap_or(info.id.as_str());
+            self.remember_bot_stream_start(&chat, target, info.timestamp.as_secs());
             return;
         }
         let bot_edit_target = if bot_edit_type == Some(BotEditType::Last) {
@@ -6124,6 +6167,8 @@ impl Worker {
                         // Preserve downloaded media when updating a caption.
                         let existing = self.archive.message(&chat, &target).ok().flatten();
                         if bot_edit_type == Some(BotEditType::Last) {
+                            let timestamp =
+                                self.finish_bot_stream(&chat, &target, info.timestamp.as_secs());
                             if self.bot_stream_revoked(&chat, &target, existing.as_ref()) {
                                 return;
                             }
@@ -6133,7 +6178,7 @@ impl Worker {
                                 sender,
                                 sender_name: push_name.as_ref().map(ToString::to_string),
                                 from_me: false,
-                                timestamp: info.timestamp.as_secs(),
+                                timestamp,
                                 content,
                                 status: Delivery::None,
                                 delivered_at: None,
@@ -6228,6 +6273,11 @@ impl Worker {
         let row_id = bot_edit_target
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| info.id.to_string());
+        let timestamp = if bot_edit_type == Some(BotEditType::Last) {
+            self.finish_bot_stream(&chat, &row_id, info.timestamp.as_secs())
+        } else {
+            info.timestamp.as_secs()
+        };
         if bot_edit_type == Some(BotEditType::Last)
             && self.bot_stream_revoked(
                 &chat,
@@ -6247,7 +6297,7 @@ impl Worker {
                 push_name.as_ref().map(ToString::to_string)
             },
             from_me,
-            timestamp: info.timestamp.as_secs(),
+            timestamp,
             content,
             status: if from_me {
                 Delivery::Sent
@@ -7570,8 +7620,13 @@ impl Worker {
                     existed = true;
                     row.content.keep_local_paths(&existing.content);
                     keep_live_location_notice(&mut row.content, &existing);
-                    // A repeated original must not undo a later edit or revoke.
+                    // A repeated original must not undo a later edit or revoke,
+                    // nor an older chunk a streamed bot reply's final one,
+                    // which is not marked edited.
+                    let bot_reply = !existing.from_me
+                        && (crate::model::is_bot(&id) || crate::model::is_bot(&existing.sender));
                     if (existing.edited && !row.edited)
+                        || (bot_reply && !row.edited)
                         || matches!(existing.content, Content::Revoked)
                     {
                         row.content = existing.content.clone();
@@ -22946,6 +23001,7 @@ mod receipt_tests {
             edits: HashMap::new(),
             edit_sequence: 0,
             bot_stream_revokes: VecDeque::new(),
+            bot_stream_starts: VecDeque::new(),
             group_info_queue: std::collections::VecDeque::new(),
             group_info_tries: HashMap::new(),
             group_info_retry: Vec::new(),
@@ -23549,7 +23605,7 @@ mod receipt_tests {
         assert_eq!(parsed.ephemeral_setting_timestamp, Some(1_700_000_000));
     }
 
-    fn history_entry(
+    pub(super) fn history_entry(
         chat: &str,
         id: &str,
         from_me: bool,
@@ -31055,7 +31111,8 @@ mod bot_stream_tests {
         assert_eq!(rows[0].content, Content::text("Final complete reply"));
         assert!(!rows[0].edited);
         assert!(!rows[0].from_me);
-        assert_eq!(rows[0].timestamp, 102);
+        // Filed when the stream began, not when it finished.
+        assert_eq!(rows[0].timestamp, 100);
         assert!(worker.archive.raw(BOT, "bot-reply-1").unwrap().is_some());
     }
 
@@ -31282,5 +31339,76 @@ mod bot_stream_tests {
         );
 
         assert!(worker.archive.messages(BOT, None, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn incoming_bot_reply_begun_before_a_chat_removal_stays_removed() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+
+        let first_info = bot_info_stanza(
+            "chunk-1",
+            100,
+            Some(BotEditType::First),
+            Some("bot-reply-1"),
+        );
+        worker.ingest(&Arc::new(wa::Message::text("Par")), &first_info);
+        worker.archive.ensure_chat(BOT, "Muse").unwrap();
+        worker.archive.remove_chat_through(BOT, 102, true).unwrap();
+
+        let last_info =
+            bot_info_stanza("chunk-2", 105, Some(BotEditType::Last), Some("bot-reply-1"));
+        worker.ingest(
+            &edit_protocol_message(Some("bot-reply-1"), "Final reply"),
+            &last_info,
+        );
+
+        assert!(worker.archive.chat(BOT).unwrap().is_none());
+        assert!(
+            worker
+                .archive
+                .message(BOT, "bot-reply-1")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn phone_history_does_not_replace_a_finished_bot_reply_with_an_older_copy() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+
+        let last_info =
+            bot_info_stanza("chunk-1", 100, Some(BotEditType::Last), Some("bot-reply-1"));
+        worker.ingest(
+            &edit_protocol_message(Some("bot-reply-1"), "Final reply"),
+            &last_info,
+        );
+
+        let parsed = parse_conversation({
+            let mut proto = wa::Conversation::default();
+            proto.id = BOT.into();
+            proto.messages = vec![super::receipt_tests::history_entry(
+                BOT,
+                "bot-reply-1",
+                false,
+                None,
+                wa::Message::text("Par"),
+                Vec::new(),
+                None,
+            )];
+            proto
+        });
+        worker.apply_history(
+            ParsedHistory {
+                chats: vec![parsed],
+                push_names: Vec::new(),
+                lids: Vec::new(),
+                stickers: Vec::new(),
+            },
+            true,
+        );
+
+        let stored = worker.archive.message(BOT, "bot-reply-1").unwrap().unwrap();
+        assert_eq!(stored.content, Content::text("Final reply"));
+        assert!(!stored.edited);
     }
 }
