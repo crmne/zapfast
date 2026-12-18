@@ -156,44 +156,83 @@ pub(super) fn list(app: &mut App, ui: &mut egui::Ui) {
         .x
         + 36.0
         + ui.spacing().item_spacing.x;
-    egui::ScrollArea::vertical()
-        .max_height((ui.ctx().content_rect().height() - 220.0).max(80.0))
-        .show_rows(ui, 36.0, ids.len(), |ui, range| {
-            for id in &ids[range] {
-                ui.push_id(id, |ui| {
-                    ui.horizontal(|ui| {
-                        let private = hidden(app, id);
-                        let name = name(app, id);
-                        let picture = (!private).then(|| app.avatar(id)).flatten();
-                        widgets::avatar(
-                            ui,
-                            &palette,
-                            &name,
-                            if private { "locked" } else { id },
-                            32.0,
-                            picture.as_deref(),
-                        );
+    ui.scope(|ui| {
+        ui.spacing_mut().scroll.floating = false;
+        ui.spacing_mut().scroll.bar_width = 6.0;
+        ui.spacing_mut().scroll.bar_inner_margin = 6.0;
+        ui.spacing_mut().scroll.bar_outer_margin = 2.0;
+        egui::ScrollArea::vertical()
+            .max_height((ui.ctx().content_rect().height() - 220.0).max(80.0))
+            .show_rows(ui, 36.0, ids.len(), |ui, range| {
+                let row_width = ui.available_width();
+                for id in &ids[range] {
+                    ui.push_id(id, |ui| {
                         ui.allocate_ui_with_layout(
-                            egui::vec2((ui.available_width() - button_width).max(20.0), 36.0),
+                            egui::vec2(row_width, 36.0),
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
-                                ui.set_min_width(ui.available_width());
-                                theme::text(ui, &name, theme::regular(14.0), palette.text);
+                                let private = hidden(app, id);
+                                let name = name(app, id);
+                                let picture = (!private).then(|| app.avatar(id)).flatten();
+                                widgets::avatar(
+                                    ui,
+                                    &palette,
+                                    &name,
+                                    if private { "locked" } else { id },
+                                    32.0,
+                                    picture.as_deref(),
+                                );
+                                let name_width = (ui.available_width() - button_width).max(20.0);
+                                let (name_rect, name_response) = ui.allocate_exact_size(
+                                    egui::vec2(name_width, 36.0),
+                                    egui::Sense::hover(),
+                                );
+                                let line = widgets::line(
+                                    ui,
+                                    &name,
+                                    theme::regular(14.0),
+                                    palette.text,
+                                    name_width,
+                                    1,
+                                );
+                                if ui.is_rect_visible(name_rect) {
+                                    line.paint(
+                                        ui,
+                                        egui::pos2(
+                                            name_rect.left(),
+                                            name_rect.center().y - line.size().y / 2.0,
+                                        ),
+                                        palette.text,
+                                    );
+                                }
+                                if line.galley.elided {
+                                    name_response.on_hover_text(&name);
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .add_enabled_ui(
+                                                app.is_connected() && app.blocklist.editable(),
+                                                |ui| {
+                                                    theme::pill_button(
+                                                        ui, &palette, &unblock, false,
+                                                    )
+                                                },
+                                            )
+                                            .inner
+                                            .clicked()
+                                        {
+                                            app.actions.push(confirm(id, false, true));
+                                        }
+                                    },
+                                );
                             },
                         );
-                        if ui
-                            .add_enabled_ui(app.is_connected() && app.blocklist.editable(), |ui| {
-                                theme::pill_button(ui, &palette, &unblock, false)
-                            })
-                            .inner
-                            .clicked()
-                        {
-                            app.actions.push(confirm(id, false, true));
-                        }
                     });
-                });
-            }
-        });
+                }
+            });
+    });
     if theme::pill_button(ui, &palette, &gettext(app.locale, "Close"), false).clicked() {
         app.actions.push(Action::CloseDialog);
     }
