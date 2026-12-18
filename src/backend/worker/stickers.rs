@@ -312,8 +312,7 @@ fn archived_hash(sticker: &crate::archive::ArchivedSticker) -> String {
         .as_deref()
         .and_then(|raw| wa::Message::decode_from_slice(raw).ok())
         .and_then(|message| {
-            let base = message.base_message();
-            let sticker = base.sticker_message.as_option()?;
+            let sticker = sticker_of(message.base_message())?;
             sticker_hash(
                 sticker.file_sha256.as_deref(),
                 sticker.file_enc_sha256.as_deref(),
@@ -1978,5 +1977,27 @@ mod tests {
             redacted("HTTP 410 for https://mmg.whatsapp.net/v/t62/x?oh=1"),
             "HTTP 410 for <link>"
         );
+    }
+
+    /// An audio sticker wraps its picture; each copy sent is named after the
+    /// picture's hash, so Recent lists it once.
+    #[test]
+    fn an_audio_sticker_is_known_by_its_picture() {
+        let mut sticker = wa::message::StickerMessage::default();
+        sticker.file_sha256 = Some(vec![0xab; 32]);
+        let mut nested = wa::Message::default();
+        nested.sticker_message = MessageField::some(sticker);
+        let mut wrapper = wa::message::FutureProofMessage::default();
+        wrapper.message = MessageField::some(nested);
+        let mut message = wa::Message::default();
+        message.audio_sticker_message = MessageField::some(wrapper);
+        let raw = Some(message.encode_to_vec());
+        let copies = ["one.webp", "two.webp"].map(|path| crate::archive::ArchivedSticker {
+            last_used: 0,
+            path: PathBuf::from(path),
+            raw: raw.clone(),
+        });
+        assert_eq!(archived_hash(&copies[0]), "ab".repeat(32));
+        assert_eq!(archived_hash(&copies[0]), archived_hash(&copies[1]));
     }
 }
