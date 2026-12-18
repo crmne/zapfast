@@ -1116,8 +1116,9 @@ account's archive; the refresh button in the list's header reads them again.
   in the chat's header switches between its groups or opens the community,
   and **Group info** (or **Community info**) shows a **Community** card.
 - In the chat list, a community's groups and Announcements carry a small
-  badge with the community's name at the end of their name line. The
-  community itself is not a chat, so it appears only under **Communities**.
+  badge with the community's name at the end of their name line; hovering a
+  shortened badge shows the full name. The community itself is not a chat, so
+  it appears only under **Communities**.
 - ZapFast cannot create communities.
 
 ## Notifications and the tray

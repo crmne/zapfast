@@ -135,6 +135,14 @@ pub fn paint_card_badge(
         pos2(pill.left() + PAD, pill.center().y - text.size().y / 2.0),
         palette.text,
     );
+    if text.is_elided() {
+        let id = ui.scope_id().with((
+            "community-badge",
+            pill.left().to_bits(),
+            pill.top().to_bits(),
+        ));
+        ui.interact(pill, id, Sense::hover()).on_hover_text(name);
+    }
     width
 }
 
@@ -1467,5 +1475,70 @@ mod tests {
             crate::ui::focus::control(&ctx, Stop::CommunityBack).is_some(),
             "the community overview must offer a Back control"
         );
+    }
+
+    #[test]
+    fn truncated_card_badge_registers_a_hover_target_for_ltr_and_rtl() {
+        for (name, max_width, expect_hover) in [
+            (
+                "Koordinasi HMIF Institut Teknologi Bandung 2026",
+                96.0,
+                true,
+            ),
+            ("مجتمع مطوري التطبيقات العربية السريعة جداً", 96.0, true),
+            ("Short", 160.0, false),
+        ] {
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            let palette = Palette::dark();
+            let run = |pointer: Option<egui::Pos2>| {
+                let events = pointer
+                    .map(|pos| vec![egui::Event::PointerMoved(pos)])
+                    .unwrap_or_default();
+                let mut badge_width = 0.0;
+                let mut badge_id = None;
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(320.0, 120.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            badge_width = paint_card_badge(
+                                ui,
+                                &palette,
+                                name,
+                                palette.accent,
+                                max_width,
+                                280.0,
+                                40.0,
+                            );
+                            let pill_left = 280.0 - badge_width;
+                            let pill_top: f32 = 40.0 - 9.0;
+                            badge_id = Some(ui.scope_id().with((
+                                "community-badge",
+                                pill_left.to_bits(),
+                                pill_top.to_bits(),
+                            )));
+                        });
+                    },
+                );
+                output.textures_delta.clear();
+                (badge_width, badge_id.expect("badge id"))
+            };
+            let (badge_width, _) = run(None);
+            let center = pos2(280.0 - badge_width / 2.0, 40.0);
+            let (_, badge_id) = run(Some(center));
+            let response = ctx.read_response(badge_id);
+            assert_eq!(
+                response.as_ref().is_some_and(egui::Response::hovered),
+                expect_hover,
+                "unexpected hover registration for {name:?}"
+            );
+        }
     }
 }
