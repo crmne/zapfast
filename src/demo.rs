@@ -21313,7 +21313,12 @@ mod tests {
         // are put in the order the rows are drawn.
         let mut bells: Vec<_> = nodes
             .iter()
-            .filter(|node| node.label() == Some("Mute notifications"))
+            .filter(|node| {
+                matches!(
+                    node.label(),
+                    Some("Mute notifications") | Some("Unmute notifications")
+                )
+            })
             .map(|node| {
                 (
                     node.bounds().expect("a drawn bell").y0,

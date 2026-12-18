@@ -1009,6 +1009,11 @@ pub fn icon_button(
     reveal_focus(&response);
     #[cfg(any(test, feature = "demo"))]
     crate::ui::focus::name_button(ui.ctx(), tooltip, response.id);
+    let response = if response.enabled() {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
     if tooltip.is_empty() {
         response
     } else {
@@ -1117,7 +1122,11 @@ pub fn pill_button(ui: &mut egui::Ui, palette: &Palette, label: &str, primary: b
             Color32::TRANSPARENT
         },
     );
-    response
+    if response.enabled() {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
 }
 
 /// Subtle button with an optional icon and label: fastframe-ui's ghost

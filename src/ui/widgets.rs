@@ -19,6 +19,8 @@ pub struct Line {
     pub galley: std::sync::Arc<egui::Galley>,
     placements: Vec<String>,
     accessible_text: String,
+    /// Whether the line was cut short and ends in an ellipsis.
+    pub elided: bool,
 }
 
 impl Line {
@@ -26,7 +28,7 @@ impl Line {
         self.galley.size()
     }
 
-    pub fn paint(&self, ui: &Ui, pos: egui::Pos2, fallback: Color32) {
+    pub fn paint(&self, ui: &Ui, pos: egui::Pos2, fallback: Color32) -> egui::Response {
         let response = ui.interact(
             Rect::from_min_size(pos, self.size()),
             ui.scope_id()
@@ -38,6 +40,7 @@ impl Line {
         });
         ui.painter().galley(pos, self.galley.clone(), fallback);
         emoji::paint(ui, &self.galley, pos, &self.placements);
+        response
     }
 
     /// Takes the text's room in `ui`, placed as `ui`'s layout places a
@@ -79,6 +82,7 @@ pub fn paragraph(
         galley: bidi::layout_job(ui, job),
         placements,
         accessible_text: text.to_owned(),
+        elided: false,
     }
 }
 
@@ -112,6 +116,7 @@ pub fn line(
     );
     let galley = bidi::layout_job(ui, job);
     Line {
+        elided: galley.elided,
         galley,
         placements,
         accessible_text: text.to_owned(),
@@ -142,6 +147,7 @@ fn rtl_line(
         (bidi::layout_job(ui, job), placements)
     };
     let (mut galley, mut placements) = layout(single);
+    let mut elided = false;
     if galley.size().x > width {
         let ends: Vec<usize> = single
             .char_indices()
@@ -164,11 +170,13 @@ fn rtl_line(
             }
         }
         (galley, placements) = best;
+        elided = true;
     }
     Line {
         galley,
         placements,
         accessible_text: text.to_owned(),
+        elided,
     }
 }
 
@@ -292,7 +300,11 @@ pub fn rich_text(ui: &mut Ui, text: &str, font: egui::FontId, color: Color32) ->
     if ui.is_rect_visible(rect) {
         line.paint(ui, rect.min, color);
     }
-    response
+    if line.elided {
+        response.on_hover_text(text)
+    } else {
+        response
+    }
 }
 
 /// Selectable version of [`rich_text`].
@@ -1242,8 +1254,13 @@ pub fn search_field(
 /// white knob carrying a check (WCAG 1.4.1).
 /// fastframe-ui's toggle, which the look draws as ZapFast's switch.
 pub fn switch(ui: &mut Ui, on: &mut bool) -> egui::Response {
-    ui.add(fastframe_ui::Toggle::without_label(on).style(&fastframe_ui::toggle_styles::Switch))
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+    let response =
+        ui.add(fastframe_ui::Toggle::without_label(on).style(&fastframe_ui::toggle_styles::Switch));
+    if response.enabled() {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
 }
 
 /// The author's website, linked from the credit line.
@@ -2413,6 +2430,7 @@ mod tests {
                         .all(|glyph| glyph.pos.x > mark.pos.x),
                     "{shown}"
                 );
+                assert!(line.elided, "{text}: cut lines record their ellipsis");
                 assert_eq!(line.accessible_text, text);
             }
             // A line that fits is left alone.
@@ -2425,6 +2443,25 @@ mod tests {
                 1,
             );
             assert_eq!(short.galley.text(), "مرحبا");
+            assert!(!short.elided, "a whole line is not elided");
+            let cut = line(
+                ui,
+                "A long left-to-right setting title that must be truncated",
+                egui::FontId::proportional(13.0),
+                Color32::WHITE,
+                80.0,
+                1,
+            );
+            assert!(cut.galley.elided && cut.elided, "left-to-right elision");
+            let whole = line(
+                ui,
+                "Short",
+                egui::FontId::proportional(13.0),
+                Color32::WHITE,
+                80.0,
+                1,
+            );
+            assert!(!whole.galley.elided && !whole.elided);
         });
         output.textures_delta.clear();
     }

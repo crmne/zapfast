@@ -199,15 +199,16 @@ fn account_row(app: &App, ui: &mut egui::Ui, entry: &Entry) -> Option<RowClick> 
         Vec2::splat(BELL),
     );
     let bell = ui.interact(bell_rect, response.id.with("bell"), Sense::click());
+    let bell_text = bell_label(app, entry);
     #[cfg(any(test, feature = "demo"))]
-    super::focus::name_button(ui.ctx(), &bell_label(app, entry), bell.id);
+    super::focus::name_button(ui.ctx(), &bell_text, bell.id);
     theme::reveal_focus(&bell);
     bell.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::Role::CheckBox,
             ui.is_enabled(),
             entry.muted,
-            gettext(app.locale, "Mute notifications"),
+            bell_text.as_str(),
         )
     });
     theme::reveal_focus(&response);
@@ -219,6 +220,8 @@ fn account_row(app: &App, ui: &mut egui::Ui, entry: &Entry) -> Option<RowClick> 
             row_label(app, entry),
         )
     });
+    let mut name_elided = false;
+    let mut detail_elided = false;
     if ui.is_rect_visible(rect) {
         if response.hovered() || entry.current {
             let fill = if entry.current && !response.hovered() {
@@ -279,38 +282,52 @@ fn account_row(app: &App, ui: &mut egui::Ui, entry: &Entry) -> Option<RowClick> 
         }
         let x = avatar.right() + 10.0;
         let max_width = (text_right - x).max(0.0);
-        let name = single_line(
+        let name = widgets::line(
             ui,
             &entry.name,
             theme::semibold(13.5),
             palette.text,
             max_width,
+            1,
         );
+        name_elided = name.elided;
         let detail = (!entry.detail.is_empty()).then(|| {
-            single_line(
+            let detail = widgets::line(
                 ui,
                 &entry.detail,
                 theme::regular(12.0),
                 palette.secondary,
                 max_width,
-            )
+                1,
+            );
+            detail_elided = detail.elided;
+            detail
         });
         let height = name.size().y + detail.as_ref().map_or(0.0, |detail| detail.size().y + 1.0);
         let mut y = rect.center().y - height / 2.0;
         let name_height = name.size().y;
-        ui.painter().galley(pos2(x, y), name, palette.text);
+        name.paint(ui, pos2(x, y), palette.text);
         y += name_height + 1.0;
         if let Some(detail) = detail {
-            ui.painter().galley(pos2(x, y), detail, palette.secondary);
+            detail.paint(ui, pos2(x, y), palette.secondary);
         }
     }
     let bell_clicked = bell.clicked();
-    bell.on_hover_text(bell_label(app, entry))
+    bell.on_hover_text(bell_text)
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let clicked = response.clicked();
-    if !entry.current {
-        response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let mut response = response;
+    if name_elided || detail_elided {
+        let full = if entry.detail.is_empty() {
+            entry.name.clone()
+        } else {
+            format!("{}\n{}", entry.name, entry.detail)
+        };
+        response = response.on_hover_text(full);
     }
+    if !entry.current {
+        response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    let clicked = response.clicked();
     if bell_clicked {
         Some(RowClick::Bell)
     } else if clicked {
@@ -350,23 +367,6 @@ fn row_label(app: &App, entry: &Entry) -> String {
     label
 }
 
-fn single_line(
-    ui: &egui::Ui,
-    text: &str,
-    font: egui::FontId,
-    color: egui::Color32,
-    max_width: f32,
-) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
-    job.wrap = egui::text::TextWrapping {
-        max_width,
-        max_rows: 1,
-        break_anywhere: true,
-        overflow_character: Some('\u{2026}'),
-    };
-    crate::bidi::layout_job(ui, job)
-}
-
 /// The account being linked, when others are already here: a way back, and
 /// for a number the phone unlinked, a way to remove it.
 pub fn login_choices(app: &mut App, ui: &mut egui::Ui) {
@@ -376,6 +376,7 @@ pub fn login_choices(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     ui.add_space(6.0);
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
         let back = if app.adding_account {
             gettext(app.locale, "Cancel").into_owned()
         } else {

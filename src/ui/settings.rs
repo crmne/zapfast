@@ -102,7 +102,7 @@ type FullDraw = Box<dyn FnOnce(&mut egui::Ui, &mut App, &str, &str)>;
 /// Points kept on the right for a dropdown, button or text field.
 const CONTROL_RESERVE: f32 = 220.0;
 /// Points kept on the right for a switch, with room for its shape and padding.
-const TOGGLE_RESERVE: f32 = 72.0;
+const TOGGLE_RESERVE: f32 = 48.0;
 
 enum Control {
     /// The control beside a titled row, with the room it keeps on the right.
@@ -410,6 +410,10 @@ fn wide_show(app: &mut App, ui: &mut egui::Ui) {
                     .layout(Layout::top_down(Align::Min)),
                 |ui| {
                     ui.set_width(list_rect.width());
+                    ui.spacing_mut().scroll.floating = false;
+                    ui.spacing_mut().scroll.bar_width = 6.0;
+                    ui.spacing_mut().scroll.bar_inner_margin = 6.0;
+                    ui.spacing_mut().scroll.bar_outer_margin = 2.0;
                     egui::ScrollArea::vertical()
                         .id_salt("settings-categories")
                         .auto_shrink([false, false])
@@ -785,17 +789,27 @@ fn sections(app: &App) -> Vec<Section> {
             } else {
                 wallpaper_label(app.locale, app.settings.wallpaper_color_for(palette.dark))
             };
-            if framed_action(ui, &palette, &label, "settings-wallpaper").clicked() {
+            let accessible = crate::i18n::gettext(app.locale, "Wallpaper");
+            if framed_action(
+                ui,
+                &palette,
+                &label,
+                accessible.as_ref(),
+                "settings-wallpaper",
+            )
+            .clicked()
+            {
                 app.actions.push(Action::Open(Page::Wallpaper));
             }
         },
     );
-    appearance.row(
+    appearance.row_with_reserve(
         translated(locale, "Zoom"),
         keyed(translated(
             locale,
             "Ctrl+Plus and Ctrl+Minus work anywhere, and Ctrl+0 resets it.",
         )),
+        116.0,
         zoom_control,
     );
     appearance.row(translated(locale, "Language"), "", language_picker);
@@ -854,14 +868,7 @@ fn sections(app: &App) -> Vec<Section> {
             let response = widgets::switch(ui, &mut keep);
             theme::reveal_focus(&response);
             let label = crate::i18n::gettext(app.locale, "Keep chats archived");
-            response.widget_info(|| {
-                egui::WidgetInfo::selected(
-                    egui::Role::CheckBox,
-                    ui.is_enabled(),
-                    keep,
-                    label.as_ref(),
-                )
-            });
+            announce_switch(ui, &response, keep, label.as_ref());
             if response.changed() {
                 app.actions.push(Action::SetKeepChatsArchived(keep));
             }
@@ -873,31 +880,45 @@ fn sections(app: &App) -> Vec<Section> {
             locale,
             "Opens the Locked tab on this computer. It hides chats, it does not encrypt them.",
         ),
-        280.0,
+        if app.settings.chat_lock_code_hash.is_some() {
+            280.0
+        } else {
+            220.0
+        },
         move |ui, app| {
             // The buffer lives in egui memory: the hash is the only
             // stored form, so there is nothing to read it back from.
             let code_id = egui::Id::unique("settings-chat-lock-code");
             let mut code: String = ui.data_mut(|data| data.get_temp(code_id).unwrap_or_default());
+            let has_hash = app.settings.chat_lock_code_hash.is_some();
+            let clear = crate::i18n::gettext(app.locale, "Clear");
+            let clear_width = if has_hash {
+                theme::soft_button_width(ui, clear.as_ref(), false)
+            } else {
+                0.0
+            };
+            let clear_room = if has_hash { 8.0 + clear_width } else { 0.0 };
+            let width = 200.0_f32.min((ui.available_width() - clear_room).max(0.0));
             let response = ui.add(
                 egui::TextEdit::singleline(&mut code)
                     .font(theme::regular(13.0))
                     .text_color(palette.text)
-                    .desired_width(200.0_f32.min(ui.available_width()))
+                    .desired_width(width)
                     .hint_text(crate::i18n::gettext(app.locale, "Secret code"))
                     .password(true),
             );
+            let locked_label = crate::i18n::gettext(app.locale, "Locked chats code");
+            ui.ctx().accesskit_node_builder(response.id, |node| {
+                node.set_label(locked_label.as_ref());
+            });
             if response.changed() {
                 let trimmed = code.trim().to_owned();
                 app.actions.push(Action::SetChatLockCode(Some(trimmed)));
             }
-            if app.settings.chat_lock_code_hash.is_some()
-                && ui
-                    .small_button(crate::i18n::gettext(app.locale, "Clear"))
-                    .clicked()
-            {
+            if has_hash && theme::soft_button(ui, &palette, None, clear.as_ref(), false).clicked() {
                 code.clear();
-                app.actions.push(Action::SetChatLockCode(None));
+                app.actions
+                    .push(Action::ShowDialog(Dialog::ConfirmClearChatLockCode));
             }
             ui.data_mut(|data| data.insert_temp(code_id, code));
         },
@@ -1114,14 +1135,7 @@ fn sections(app: &App) -> Vec<Section> {
                 let response = widgets::switch(ui, &mut enabled);
                 theme::reveal_focus(&response);
                 let label = crate::i18n::gettext(app.locale, "Start at login");
-                response.widget_info(|| {
-                    egui::WidgetInfo::selected(
-                        egui::Role::CheckBox,
-                        ui.is_enabled(),
-                        enabled,
-                        label.as_ref(),
-                    )
-                });
+                announce_switch(ui, &response, enabled, label.as_ref());
                 if response.changed() {
                     app.actions.push(Action::SetStartWithSystem(enabled));
                 }
@@ -1494,13 +1508,25 @@ fn app_lock_form(ui: &mut egui::Ui, app: &mut App) {
             FormMode::TurnOff => gettext(locale, "Turn off"),
         };
         submit |= ui
-            .add_enabled_ui(!busy, |ui| theme::pill_button(ui, &palette, &confirm, true))
+            .add_enabled_ui(!busy, |ui| match mode {
+                FormMode::TurnOff => super::dialogs::danger_button(ui, app, &confirm),
+                FormMode::Set | FormMode::Change => {
+                    theme::pill_button(ui, &palette, &confirm, true)
+                }
+            })
             .inner
             .clicked();
+        if ui
+            .add_enabled_ui(!busy, |ui| {
+                theme::pill_button(ui, &palette, &gettext(locale, "Cancel"), false)
+            })
+            .inner
+            .clicked()
+        {
+            app.actions.push(Action::AppLockForm(None));
+        }
         if busy {
             theme::spinner(ui, 16.0, palette.accent);
-        } else if theme::pill_button(ui, &palette, &gettext(locale, "Cancel"), false).clicked() {
-            app.actions.push(Action::AppLockForm(None));
         }
     });
     ui.add_space(10.0);
@@ -1560,6 +1586,7 @@ fn theme_links(ui: &mut egui::Ui, app: &mut App, palette: &Palette) {
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), open.as_ref())
         });
+        let response = response.on_hover_text(open.as_ref());
         if response.clicked() {
             app.actions.push(Action::OpenThemesFolder);
         }
@@ -1568,6 +1595,7 @@ fn theme_links(ui: &mut egui::Ui, app: &mut App, palette: &Palette) {
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), guide.as_ref())
         });
+        let response = response.on_hover_text(guide.as_ref());
         if response.clicked() {
             app.actions.push(Action::OpenUrl(THEMES_GUIDE.to_owned()));
         }
@@ -2402,6 +2430,12 @@ fn about(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
+/// Tells a screen reader that a switch is a switch, with its state and name.
+fn announce_switch(ui: &egui::Ui, response: &egui::Response, on: bool, label: &str) {
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), on, label));
+}
+
 /// The Custom title bar switch. Turning it over replaces the window, so it
 /// goes through its action rather than straight into the settings.
 fn custom_titlebar_switch(ui: &mut egui::Ui, app: &mut App) {
@@ -2409,9 +2443,7 @@ fn custom_titlebar_switch(ui: &mut egui::Ui, app: &mut App) {
     let mut value = app.settings.custom_titlebar;
     let response = widgets::switch(ui, &mut value);
     theme::reveal_focus(&response);
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), value, &label)
-    });
+    announce_switch(ui, &response, value, &label);
     if response.changed() {
         app.actions.push(Action::SetCustomTitlebar(value));
     }
@@ -2430,9 +2462,7 @@ fn toggle(
     widgets::setting_row_with_reserve(ui, &palette, label, description, TOGGLE_RESERVE, |ui| {
         let response = widgets::switch(ui, &mut value);
         theme::reveal_focus(&response);
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), value, label)
-        });
+        announce_switch(ui, &response, value, label);
         changed = response.changed();
     });
     if changed {
@@ -2454,9 +2484,7 @@ fn account_toggle(
     widgets::setting_row_with_reserve(ui, &palette, label, description, TOGGLE_RESERVE, |ui| {
         let response = widgets::switch(ui, &mut value);
         theme::reveal_focus(&response);
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), value, label)
-        });
+        announce_switch(ui, &response, value, label);
         changed = response.changed();
     });
     if changed {
@@ -2508,20 +2536,18 @@ fn sound_control(ui: &mut egui::Ui, app: &mut App, mention: bool) {
             .map(|(_, name)| name.to_string())
             .unwrap_or_default(),
     };
+    let (sound_label, _) = sound_text(app.locale, mention);
+    let play = format!(
+        "{}: {}",
+        gettext(locale, "Play"),
+        sound_label.shown.as_ref()
+    );
     if !matches!(current, NotificationSound::System | NotificationSound::None)
-        && theme::icon_button(
-            ui,
-            Icon::Play,
-            16.0,
-            palette.secondary,
-            palette.text,
-            &gettext(locale, "Play"),
-        )
-        .clicked()
+        && theme::icon_button(ui, Icon::Play, 16.0, palette.secondary, palette.text, &play)
+            .clicked()
     {
         app.actions.push(Action::PreviewSound(current.clone()));
     }
-    let (sound_label, _) = sound_text(app.locale, mention);
     combo_picker(
         ui,
         &palette,
@@ -2713,7 +2739,7 @@ fn theme_option(ui: &mut egui::Ui, palette: &theme::Palette, text: &str, selecte
             (rect.width() - 10.0 - 24.0).max(0.0),
             1,
         );
-        elided = line.galley.elided;
+        elided = line.elided;
         line.paint(
             ui,
             pos2(rect.left() + 10.0, rect.center().y - line.size().y / 2.0),
@@ -2832,8 +2858,13 @@ fn combo_picker<R>(
     });
     theme::reveal_focus(&response);
     theme::focus_outline(ui, response.id, rect, f32::from(COMBO_RADIUS));
-    if line.galley.elided {
+    let response = if line.elided {
         response.on_hover_text(selected)
+    } else {
+        response
+    };
+    if response.enabled() {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
         response
     }
@@ -2845,6 +2876,7 @@ fn framed_action(
     ui: &mut egui::Ui,
     palette: &Palette,
     label: &str,
+    accessible_label: &str,
     id_salt: &str,
 ) -> egui::Response {
     let width = COMBO_WIDTH.min(ui.available_width());
@@ -2860,6 +2892,7 @@ fn framed_action(
     } else {
         palette.surface
     };
+    let mut elided = false;
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         painter.rect_filled(rect, radius, fill);
@@ -2877,6 +2910,7 @@ fn framed_action(
             (rect.width() - COMBO_LEFT_PAD - COMBO_CHEVRON_PAD).max(0.0),
             1,
         );
+        elided = line.elided;
         line.paint(
             ui,
             pos2(
@@ -2893,10 +2927,24 @@ fn framed_action(
             .image(palette.secondary, 16.0)
             .paint_at(ui, chevron);
     }
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    response.widget_info(|| {
+        let mut info =
+            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), accessible_label);
+        info.current_text_value = Some(label.to_owned());
+        info
+    });
     theme::reveal_focus(&response);
     theme::focus_outline(ui, response.id, rect, f32::from(COMBO_RADIUS));
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let response = if response.enabled() {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    if elided {
+        response.on_hover_text(label)
+    } else {
+        response
+    }
 }
 
 /// "−  100%  +" in a framed pill that matches the dropdowns.
@@ -2930,8 +2978,15 @@ fn zoom_control(ui: &mut egui::Ui, app: &mut App) {
         pos2(rect.left() + ZOOM_SEGMENT, rect.top()),
         pos2(rect.right() - ZOOM_SEGMENT, rect.bottom()),
     );
-    let smaller = crate::i18n::gettext(app.locale, "Smaller");
-    if zoom_button(ui, minus_rect, Icon::Minus, &palette, "smaller", &smaller).clicked() {
+    let smaller = crate::i18n::gettext(app.locale, "Zoom out");
+    let can_zoom_out = app.settings.zoom > 0.6;
+    if ui
+        .add_enabled_ui(can_zoom_out, |ui| {
+            zoom_button(ui, minus_rect, Icon::Minus, &palette, "smaller", &smaller)
+        })
+        .inner
+        .clicked()
+    {
         app.actions.push(Action::ZoomBy(-0.1));
     }
     let value = format!("{:.0}%", app.settings.zoom * 100.0);
@@ -2953,8 +3008,15 @@ fn zoom_control(ui: &mut egui::Ui, app: &mut App) {
             palette.text,
         );
     }
-    let larger = crate::i18n::gettext(app.locale, "Larger");
-    if zoom_button(ui, plus_rect, Icon::Plus, &palette, "larger", &larger).clicked() {
+    let larger = crate::i18n::gettext(app.locale, "Zoom in");
+    let can_zoom_in = app.settings.zoom < 2.0;
+    if ui
+        .add_enabled_ui(can_zoom_in, |ui| {
+            zoom_button(ui, plus_rect, Icon::Plus, &palette, "larger", &larger)
+        })
+        .inner
+        .clicked()
+    {
         app.actions.push(Action::ZoomBy(0.1));
     }
 }
@@ -2969,8 +3031,9 @@ fn zoom_button(
 ) -> egui::Response {
     let id = ui.make_persistent_id(("settings-zoom", salt));
     let response = ui.interact(rect, id, Sense::click());
-    let pressed = response.is_pointer_button_down_on();
-    let hovered = response.hovered();
+    let enabled = response.enabled();
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let hovered = enabled && response.hovered();
     if ui.is_rect_visible(rect) {
         if pressed || hovered {
             let fill = if pressed {
@@ -2981,26 +3044,27 @@ fn zoom_button(
             ui.painter()
                 .rect_filled(rect.shrink(1.0), CornerRadius::same(COMBO_RADIUS - 1), fill);
         }
-        theme::paint_icon(
-            ui,
-            icon,
-            rect,
-            14.0,
-            if hovered || pressed {
-                palette.text
-            } else {
-                palette.secondary
-            },
-        );
+        let ink = if !enabled {
+            palette.dim
+        } else if hovered || pressed {
+            palette.text
+        } else {
+            palette.secondary
+        };
+        theme::paint_icon(ui, icon, rect, 14.0, ink);
     }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     theme::reveal_focus(&response);
     theme::focus_outline(ui, response.id, rect, f32::from(COMBO_RADIUS));
     #[cfg(any(test, feature = "demo"))]
     crate::ui::focus::name_button(ui.ctx(), label, response.id);
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(label)
+    if enabled {
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(label)
+    } else {
+        response
+    }
 }
 
 #[cfg(test)]
@@ -3166,6 +3230,43 @@ mod tests {
         );
         output.textures_delta.clear();
         assert_eq!(size, vec2(COMBO_WIDTH, COMBO_HEIGHT));
+    }
+
+    #[test]
+    fn setting_toggles_read_as_switches_not_checkboxes() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        crate::ui::look::install(&ctx, &Palette::dark());
+        ctx.enable_accesskit();
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        );
+        let mut nodes = Vec::new();
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    toggle(
+                        ui,
+                        &mut app,
+                        "Check for updates",
+                        "Ask GitHub once a day.",
+                        |settings| &mut settings.check_for_updates,
+                    );
+                });
+            });
+            output.textures_delta.clear();
+            if let Some(update) = output.platform_output.accesskit_update {
+                nodes = update.nodes.into_iter().map(|(_, node)| node).collect();
+            }
+        }
+        let switch = nodes
+            .iter()
+            .find(|node| node.label() == Some("Check for updates"))
+            .expect("the toggle is announced");
+        assert_eq!(switch.role(), egui::accesskit::Role::Switch);
+        assert!(switch.toggled().is_some());
     }
 
     #[test]

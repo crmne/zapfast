@@ -101,15 +101,18 @@ pub(super) fn confirmation(app: &mut App, ui: &mut egui::Ui, chat: &str, blocked
 
 pub(super) fn list(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
-    theme::text(
-        ui,
-        gettext(app.locale, "Blocked contacts"),
-        theme::semibold(20.0),
-        palette.text,
+    let top = ui.cursor().min.y;
+    super::dialogs::title(ui, app, &gettext(app.locale, "Blocked contacts"));
+    // Keep the spinner's room even while idle so rows never shift.
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 16.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            if app.blocklist.loading || app.blocklist.pending {
+                theme::spinner(ui, 16.0, palette.accent);
+            }
+        },
     );
-    if app.blocklist.loading || app.blocklist.pending {
-        theme::spinner(ui, 16.0, palette.accent);
-    }
     if !app.is_connected() {
         theme::paragraph(
             ui,
@@ -140,7 +143,7 @@ pub(super) fn list(app: &mut App, ui: &mut egui::Ui) {
     }
     let mut ids: Vec<_> = app.blocklist.ids.iter().flatten().cloned().collect();
     ids.sort_by_cached_key(|id| crate::util::search_key(&name(app, id)));
-    if app.blocklist.ids.is_some() && ids.is_empty() {
+    if app.blocklist.ids.is_some() && ids.is_empty() && !app.blocklist.failed {
         theme::paragraph(
             ui,
             gettext(app.locale, "No blocked contacts"),
@@ -148,6 +151,9 @@ pub(super) fn list(app: &mut App, ui: &mut egui::Ui) {
             palette.secondary,
         );
     }
+    let header_height = ui.cursor().min.y - top;
+    let footer_reserve = 10.0 + 32.0 + 12.0 + 44.0;
+    let max_height = (ui.ctx().content_rect().height() - header_height - footer_reserve).max(0.0);
     let unblock = gettext(app.locale, "Unblock");
     let button_width = ui
         .painter()
@@ -162,7 +168,8 @@ pub(super) fn list(app: &mut App, ui: &mut egui::Ui) {
         ui.spacing_mut().scroll.bar_inner_margin = 6.0;
         ui.spacing_mut().scroll.bar_outer_margin = 2.0;
         egui::ScrollArea::vertical()
-            .max_height((ui.ctx().content_rect().height() - 220.0).max(80.0))
+            .max_height(max_height)
+            .min_scrolled_height(0.0)
             .show_rows(ui, 36.0, ids.len(), |ui, range| {
                 let row_width = ui.available_width();
                 for id in &ids[range] {
@@ -182,7 +189,7 @@ pub(super) fn list(app: &mut App, ui: &mut egui::Ui) {
                                     32.0,
                                     picture.as_deref(),
                                 );
-                                let name_width = (ui.available_width() - button_width).max(20.0);
+                                let name_width = (ui.available_width() - button_width).max(0.0);
                                 let (name_rect, name_response) = ui.allocate_exact_size(
                                     egui::vec2(name_width, 36.0),
                                     egui::Sense::hover(),
@@ -205,7 +212,7 @@ pub(super) fn list(app: &mut App, ui: &mut egui::Ui) {
                                         palette.text,
                                     );
                                 }
-                                if line.galley.elided {
+                                if line.elided {
                                     name_response.on_hover_text(&name);
                                 }
                                 ui.with_layout(
@@ -233,7 +240,12 @@ pub(super) fn list(app: &mut App, ui: &mut egui::Ui) {
                 }
             });
     });
-    if theme::pill_button(ui, &palette, &gettext(app.locale, "Close"), false).clicked() {
-        app.actions.push(Action::CloseDialog);
-    }
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if theme::pill_button(ui, &palette, &gettext(app.locale, "Close"), false).clicked() {
+                app.actions.push(Action::CloseDialog);
+            }
+        });
+    });
 }
