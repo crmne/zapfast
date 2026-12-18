@@ -105,11 +105,27 @@ impl EarlyEvents {
         self.reactions.push_back(reaction);
     }
 
+    pub(super) fn has_pending(&self, chat: &str, id: &str) -> bool {
+        if self.reads.is_empty() && self.reactions.is_empty() {
+            return false;
+        }
+        self.reads
+            .iter()
+            .any(|read| read.chat == chat && read.id == id)
+            || self
+                .reactions
+                .iter()
+                .any(|reaction| reaction.chat == chat && reaction.target == id)
+    }
+
     /// Whether the phone read this message before we had it, and if so
     /// whether it played it too.
     /// A privacy id's chat moved under its phone number can leave two
     /// entries for one message; both are taken, and a play in either counts.
     pub(super) fn take_read(&mut self, chat: &str, id: &str) -> Option<bool> {
+        if self.reads.is_empty() {
+            return None;
+        }
         let mut found = None;
         self.reads.retain(|read| {
             if read.chat == chat && read.id == id {
@@ -124,6 +140,9 @@ impl EarlyEvents {
 
     /// The reactions waiting for this message, oldest first.
     pub(super) fn take_reactions(&mut self, chat: &str, id: &str) -> Vec<WaitingReaction> {
+        if self.reactions.is_empty() {
+            return Vec::new();
+        }
         let mut taken = Vec::new();
         let mut kept = VecDeque::with_capacity(self.reactions.len());
         for reaction in self.reactions.drain(..) {
@@ -256,6 +275,18 @@ mod tests {
         early.wait_read("chat", "voice", false);
         assert_eq!(early.take_read("chat", "voice"), Some(true));
         assert_eq!(early.take_read("chat", "voice"), None);
+    }
+
+    #[test]
+    fn has_pending_matches_reads_and_reactions() {
+        let mut early = EarlyEvents::default();
+        assert!(!early.has_pending("chat", "m"));
+        early.wait_read("chat", "r", false);
+        early.wait_reaction(plain("a", "👍", 1));
+        assert!(early.has_pending("chat", "r"));
+        assert!(early.has_pending("chat", "m"));
+        assert!(!early.has_pending("chat", "other"));
+        assert!(!early.has_pending("other", "r"));
     }
 
     #[test]

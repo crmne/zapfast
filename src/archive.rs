@@ -426,6 +426,9 @@ const CHAT_JOIN: &str = "FROM chats c
                  SELECT rowid FROM messages WHERE chat = c.id ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC LIMIT 1
              )";
 
+static CHAT_BY_ID: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| format!("SELECT {CHAT_COLUMNS} {CHAT_JOIN} WHERE c.id = ?1"));
+
 fn chat_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Chat> {
     let content: Option<String> = row.get(10)?;
     let last = match content {
@@ -700,6 +703,7 @@ impl Archive {
     }
 
     fn prepare(connection: Connection) -> Result<Self> {
+        connection.set_prepared_statement_cache_capacity(64);
         connection.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
         register_search_key(&connection)?;
         connection.execute_batch(SCHEMA)?;
@@ -1124,11 +1128,12 @@ impl Archive {
     /// (milliseconds), as the phone does with "Keep chats archived" off. A
     /// message from before the chat was archived leaves it there.
     pub fn unarchive_for_message(&self, id: &str, timestamp: i64) -> Result<()> {
-        self.connection.execute(
-            "UPDATE chats SET archived = 0, archive_updated_at = ?2 WHERE id = ?1
-                AND archived AND (archive_updated_at IS NULL OR archive_updated_at < ?2)",
-            params![id, timestamp],
-        )?;
+        self.connection
+            .prepare_cached(
+                "UPDATE chats SET archived = 0, archive_updated_at = ?2 WHERE id = ?1
+                    AND archived AND (archive_updated_at IS NULL OR archive_updated_at < ?2)",
+            )?
+            .execute(params![id, timestamp])?;
         Ok(())
     }
 
@@ -1234,11 +1239,8 @@ impl Archive {
     /// Returns the chat timer, including zero for an explicitly disabled timer.
     pub fn ephemeral_expiration(&self, id: &str) -> Result<Option<u32>> {
         self.connection
-            .query_row(
-                "SELECT ephemeral_expiration FROM chats WHERE id = ?1",
-                params![id],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT ephemeral_expiration FROM chats WHERE id = ?1")?
+            .query_row(params![id], |row| row.get(0))
             .optional()
             .map(Option::flatten)
     }
@@ -1308,11 +1310,8 @@ impl Archive {
 
     pub fn read_through(&self, id: &str) -> Result<Option<i64>> {
         self.connection
-            .query_row(
-                "SELECT read_through FROM chats WHERE id = ?1",
-                params![id],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT read_through FROM chats WHERE id = ?1")?
+            .query_row(params![id], |row| row.get(0))
             .optional()
             .map(Option::flatten)
     }
@@ -1434,17 +1433,68 @@ impl Archive {
     }
 
     pub fn chat(&self, id: &str) -> Result<Option<Chat>> {
-        let mut statement = self.connection.prepare(&format!(
-            "SELECT {CHAT_COLUMNS} {CHAT_JOIN} WHERE c.id = ?1"
-        ))?;
+        let mut statement = self.connection.prepare_cached(CHAT_BY_ID.as_str())?;
         statement.query_row(params![id], chat_from_row).optional()
     }
 
-    pub fn bump_unread(&self, id: &str) -> Result<()> {
-        self.connection.execute(
-            "UPDATE chats SET unread = unread + 1, marked_unread = 0 WHERE id = ?1",
-            params![id],
+    pub(crate) fn chat_is_locked_or_missing(&self, id: &str) -> Result<bool> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT locked FROM chats WHERE id = ?1")?;
+        Ok(statement
+            .query_row(params![id], |row| row.get::<_, bool>(0))
+            .optional()?
+            .unwrap_or(true))
+    }
+
+    pub(crate) fn chat_name_kind(&self, id: &str) -> Result<Option<(String, ChatKind)>> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT name, kind FROM chats WHERE id = ?1")?;
+        statement
+            .query_row(params![id], |row| {
+                let kind: String = row.get(1)?;
+                Ok((row.get(0)?, kind_from_name(&kind)))
+            })
+            .optional()
+    }
+
+    pub(crate) fn group_info_complete(&self, id: &str) -> Result<Option<bool>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT name, group_subject_known, participants, info_locked, left,
+                    group_description, group_settings
+             FROM chats WHERE id = ?1",
         )?;
+        statement
+            .query_row(params![id], |row| {
+                let name: String = row.get(0)?;
+                let subject_known: bool = row.get(1)?;
+                let participants: String = row.get(2)?;
+                let info_locked: Option<bool> = row.get(3)?;
+                let left: bool = row.get(4)?;
+                let description: Option<String> = row.get(5)?;
+                let settings: Option<String> = row.get(6)?;
+                let has_participants = serde_json::from_str::<Vec<String>>(&participants)
+                    .is_ok_and(|participants| !participants.is_empty());
+                let has_settings = settings.as_deref().is_some_and(|settings| {
+                    serde_json::from_str::<GroupSettings>(settings).is_ok()
+                });
+                Ok(!name.trim().is_empty()
+                    && (subject_known || name != "Group")
+                    && has_participants
+                    && (info_locked.is_some() || left)
+                    && (description.is_some() || left)
+                    && (has_settings || left))
+            })
+            .optional()
+    }
+
+    pub fn bump_unread(&self, id: &str) -> Result<()> {
+        self.connection
+            .prepare_cached(
+                "UPDATE chats SET unread = unread + 1, marked_unread = 0 WHERE id = ?1",
+            )?
+            .execute(params![id])?;
         Ok(())
     }
 
@@ -2044,7 +2094,15 @@ impl Archive {
         if self.message_removed(&message.chat, &message.id)? {
             return Ok(());
         }
-        self.connection.execute(
+        self.insert_message_unchecked(message, raw)
+    }
+
+    pub(crate) fn insert_message_unchecked(
+        &self,
+        message: &Message,
+        raw: Option<&[u8]>,
+    ) -> Result<()> {
+        let mut statement = self.connection.prepare_cached(
             "INSERT INTO messages (chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?19)
              ON CONFLICT(chat, id) DO UPDATE SET
@@ -2068,40 +2126,42 @@ impl Archive {
                 forwarded = excluded.forwarded,
                 delivered_at = COALESCE(delivered_at, excluded.delivered_at),
                 read_at = COALESCE(read_at, excluded.read_at)",
-            params![
-                message.chat,
-                message.id,
-                message.sender,
-                message.sender_name,
-                message.from_me,
-                message.timestamp,
-                serde_json::to_string(&message.content).unwrap_or_default(),
-                status_rank(message.status),
-                message
-                    .quoted
-                    .as_ref()
-                    .map(|quoted| serde_json::to_string(quoted).unwrap_or_default()),
-                serde_json::to_string(&message.reactions).unwrap_or_default(),
-                message.edited,
-                raw,
-                message.thumbnail.as_deref(),
-                serde_json::to_string(&message.mentions).unwrap_or_default(),
-                message.forwarded,
-                message.delivered_at,
-                message.read_at,
-                // An explicit failure still writes over a further state.
-                status_rank(Delivery::Failed),
-                message.history_order,
-            ],
         )?;
+        statement.execute(params![
+            message.chat,
+            message.id,
+            message.sender,
+            message.sender_name,
+            message.from_me,
+            message.timestamp,
+            serde_json::to_string(&message.content).unwrap_or_default(),
+            status_rank(message.status),
+            message
+                .quoted
+                .as_ref()
+                .map(|quoted| serde_json::to_string(quoted).unwrap_or_default()),
+            serde_json::to_string(&message.reactions).unwrap_or_default(),
+            message.edited,
+            raw,
+            message.thumbnail.as_deref(),
+            serde_json::to_string(&message.mentions).unwrap_or_default(),
+            message.forwarded,
+            message.delivered_at,
+            message.read_at,
+            // An explicit failure still writes over a further state.
+            status_rank(Delivery::Failed),
+            message.history_order,
+        ])?;
         if matches!(message.content, Content::Image { motion: None, .. }) {
             self.connection
-                .execute(MARK_MOTION, params![message.chat, message.id])?;
+                .prepare_cached(MARK_MOTION)?
+                .execute(params![message.chat, message.id])?;
         }
-        self.connection.execute(
-            "UPDATE chats SET last_activity = MAX(last_activity, ?2) WHERE id = ?1",
-            params![message.chat, message.timestamp],
-        )?;
+        self.connection
+            .prepare_cached(
+                "UPDATE chats SET last_activity = MAX(last_activity, ?2) WHERE id = ?1 AND last_activity < ?2",
+            )?
+            .execute(params![message.chat, message.timestamp])?;
         Ok(())
     }
 
@@ -2598,14 +2658,14 @@ impl Archive {
 
     /// Whether an account deletion prevents this message from being imported again.
     pub fn message_removed(&self, chat: &str, id: &str) -> Result<bool> {
-        self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM message_removals WHERE chat = ?1 AND id = ?2
-                AND account = COALESCE((SELECT value FROM meta WHERE key = 'me_pn'), ''))
-                OR EXISTS(SELECT 1 FROM pending_message_removals WHERE chat = ?1 AND id = ?2 AND confirmed = 1
-                    AND account = (SELECT value FROM meta WHERE key = 'me_pn'))",
-            params![chat, id],
-            |row| row.get(0),
-        )
+        self.connection
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM message_removals WHERE chat = ?1 AND id = ?2
+                    AND account = COALESCE((SELECT value FROM meta WHERE key = 'me_pn'), ''))
+                    OR EXISTS(SELECT 1 FROM pending_message_removals WHERE chat = ?1 AND id = ?2 AND confirmed = 1
+                        AND account = (SELECT value FROM meta WHERE key = 'me_pn'))",
+            )?
+            .query_row(params![chat, id], |row| row.get(0))
     }
 
     /// Deletion barriers to reconcile when a privacy id gains its canonical chat.
@@ -2620,11 +2680,8 @@ impl Archive {
     /// Removes a chat with everything stored for it.
     pub fn removal_point(&self, chat: &str) -> Result<Option<i64>> {
         self.connection
-            .query_row(
-                "SELECT through FROM chat_removals WHERE chat = ?1",
-                params![chat],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT through FROM chat_removals WHERE chat = ?1")?
+            .query_row(params![chat], |row| row.get(0))
             .optional()
     }
 
@@ -3067,8 +3124,17 @@ impl Archive {
         Ok(None)
     }
 
+    pub(crate) fn message_from_me(&self, chat: &str, id: &str) -> Result<Option<bool>> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT from_me FROM messages WHERE chat = ?1 AND id = ?2")?;
+        statement
+            .query_row(params![chat, id], |row| row.get(0))
+            .optional()
+    }
+
     pub fn message(&self, chat: &str, id: &str) -> Result<Option<Message>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, thumbnail, mentions, forwarded, delivered_at, read_at, history_order
              FROM messages WHERE chat = ?1 AND id = ?2",
         )?;
