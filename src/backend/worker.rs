@@ -1423,6 +1423,7 @@ pub async fn run(
         sticker_fetches: HashSet::new(),
         sticker_downloads: HashSet::new(),
         recent_hashes: HashMap::new(),
+        sticker_raws: HashMap::new(),
         emoji_cache: HashMap::new(),
         favorite_fetches: HashSet::new(),
         sticker_pace: Default::default(),
@@ -2067,6 +2068,9 @@ struct Worker {
     /// Cancel flags of the files being sent.
     /// Content hashes of the stickers last listed in Recent, by file.
     recent_hashes: HashMap<PathBuf, String>,
+    /// The newest message of each sticker the picker lists under Recent and
+    /// Received, by file, so sending one finds its sound at once.
+    sticker_raws: HashMap<PathBuf, Vec<u8>>,
     /// Sticker emojis by file, with the size and time they were read at.
     emoji_cache: HashMap<PathBuf, EmojiStamp>,
     /// Favorite stickers being fetched from the phone's list, by hash.
@@ -13411,22 +13415,16 @@ impl Worker {
         });
     }
 
-    /// The sound an archived audio sticker with the same picture carries, so
-    /// sending it again from the picker keeps its sound.
+    /// The sound of the audio sticker the picker listed this file from, so
+    /// sending it again keeps its sound. Checks that the file still holds
+    /// that sticker's picture.
     fn sticker_sound(&self, path: &Path) -> Option<wa::message::AudioMessage> {
         use sha2::{Digest, Sha256};
+        let message = wa::Message::decode_from_slice(self.sticker_raws.get(path)?).ok()?;
+        let base = message.base_message();
         let digest = Sha256::digest(std::fs::read(path).ok()?).to_vec();
-        self.archive
-            .sticker_message_raws(STICKER_SOUND_SEARCH)
-            .ok()?
-            .into_iter()
-            .find_map(|raw| {
-                let message = wa::Message::decode_from_slice(&raw).ok()?;
-                let base = message.base_message();
-                let sticker = sticker_of(base)?;
-                (sticker.file_sha256.as_deref() == Some(digest.as_slice()))
-                    .then(|| sticker_audio_of(base).cloned())?
-            })
+        (sticker_of(base)?.file_sha256.as_deref() == Some(digest.as_slice()))
+            .then(|| sticker_audio_of(base).cloned())?
     }
 
     /// Dispatches a selected GIF with its explicit quote and returns both on refusal.
@@ -15529,9 +15527,6 @@ async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, St
         file_name: None,
     })
 }
-
-/// How many archived stickers to look through for a picture's sound.
-const STICKER_SOUND_SEARCH: usize = 2000;
 
 /// Turns a prepared sticker into an audio sticker carrying `audio`, the way
 /// WhatsApp wraps them, so the receiver hears it.
@@ -22916,6 +22911,7 @@ mod receipt_tests {
             sticker_fetches: HashSet::new(),
             sticker_downloads: HashSet::new(),
             recent_hashes: HashMap::new(),
+            sticker_raws: HashMap::new(),
             emoji_cache: HashMap::new(),
             favorite_fetches: HashSet::new(),
             sticker_pace: Default::default(),
