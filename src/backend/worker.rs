@@ -7609,6 +7609,7 @@ impl Worker {
                 let mut keep_raw = false;
                 let mut existed = false;
                 let mut live_location_changed = false;
+                let mut placeholder_replaced = false;
                 let existing = self.archive.message(&id, &row.id).ok().flatten();
                 // A transcript already on screen is not paged again, so a
                 // status history moves forward, such as a voice message the
@@ -7656,6 +7657,10 @@ impl Worker {
                         (&existing.content, &row.content),
                         (Content::LiveLocation { .. }, Content::LiveLocation { .. })
                     ) && existing.content != row.content;
+                    // A transcript on screen is not paged again, so a message
+                    // it shows as unreadable is sent once history can read it.
+                    placeholder_replaced =
+                        existing.content.is_placeholder() && !row.content.is_placeholder();
                 }
                 if let Err(error) = self
                     .archive
@@ -7664,7 +7669,7 @@ impl Worker {
                     failed += 1;
                     log::warn!("could not store a history message: {error}");
                 } else {
-                    if live_location_changed || status_advanced {
+                    if live_location_changed || status_advanced || placeholder_replaced {
                         self.emit_message(&id, &row.id);
                     }
                     self.retire_local_call_twins(&row);
@@ -31444,7 +31449,7 @@ mod bot_stream_tests {
 
     #[test]
     fn phone_history_still_replaces_a_bot_reply_this_device_could_not_open() {
-        let (mut worker, _events, _inbox, _wa) = worker();
+        let (mut worker, events, _inbox, _wa) = worker();
         worker.archive.ensure_chat(BOT, "Muse").unwrap();
         worker
             .archive
@@ -31476,10 +31481,20 @@ mod bot_stream_tests {
             )
             .unwrap();
 
+        while events.try_recv().is_ok() {}
         phone_history(&mut worker, "bot-reply-1", "Readable reply");
 
         let stored = worker.archive.message(BOT, "bot-reply-1").unwrap().unwrap();
         assert_eq!(stored.content, Content::text("Readable reply"));
+        assert!(
+            std::iter::from_fn(|| events.try_recv().ok()).any(|event| matches!(
+                event,
+                Event::MessageUpdated(message)
+                    if message.id == "bot-reply-1"
+                        && message.content == Content::text("Readable reply")
+            )),
+            "the open transcript is told the readable reply"
+        );
     }
 
     #[test]
