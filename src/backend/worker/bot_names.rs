@@ -98,9 +98,8 @@ impl Worker {
             // Muse's bot profile is often empty; its name is in an A/B prop,
             // which may arrive after USync answers. It is filed apart, so the
             // other names do not wait for it.
-            if let Some(id) = muse
-                && let Some(name) = muse_profile(&client).await.and_then(|p| p.name)
-            {
+            if let Some(id) = muse {
+                let name = muse_profile(&client).await.and_then(|p| p.name);
                 let _ = commands.send(Command::MuseName {
                     generation,
                     id,
@@ -112,11 +111,20 @@ impl Worker {
 
     /// Files Muse's name from its A/B prop, only while its chat has no name:
     /// a name from its bot profile, even one filed by a later query, wins.
-    pub(super) fn muse_name(&mut self, generation: u64, id: String, name: String) {
-        let name = name.trim();
-        if generation != self.privacy_generation || name.is_empty() {
+    /// Without one, Muse is asked again on the next connection, when the
+    /// prop may have come.
+    pub(super) fn muse_name(&mut self, generation: u64, id: String, name: Option<String>) {
+        if generation != self.privacy_generation {
             return;
         }
+        let Some(name) = name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            self.bot_names_asked.remove(&id);
+            return;
+        };
         let Ok(Some(chat)) = self.archive.chat(&id) else {
             return;
         };
@@ -233,7 +241,8 @@ mod tests {
     }
 
     /// Muse's A/B prop name names its chat only while the chat has none, so
-    /// a bot profile name filed by a later query is never overwritten.
+    /// a bot profile name filed by a later query is never overwritten; a
+    /// missing one is asked for again.
     #[tokio::test]
     async fn muses_prop_name_never_replaces_a_profile_name() {
         let (mut worker, _events, _inbox, _wa) = super::super::receipt_tests::worker();
@@ -241,11 +250,19 @@ mod tests {
         worker.ensure_chat(muse, None);
         let generation = worker.privacy_generation;
 
-        worker.muse_name(generation + 1, muse.to_owned(), "Stale".to_owned());
-        worker.muse_name(generation, muse.to_owned(), "  ".to_owned());
+        worker.muse_name(generation + 1, muse.to_owned(), Some("Stale".to_owned()));
         assert!(needs_bot_name(&worker.archive.chat(muse).unwrap().unwrap()));
 
-        worker.muse_name(generation, muse.to_owned(), " Muse ".to_owned());
+        // A prop that had not come, or came blank, leaves Muse to be asked
+        // again on the next connection.
+        for name in [None, Some("  ".to_owned())] {
+            worker.bot_names_asked.insert(muse.to_owned());
+            worker.muse_name(generation, muse.to_owned(), name);
+            assert!(!worker.bot_names_asked.contains(muse));
+            assert!(needs_bot_name(&worker.archive.chat(muse).unwrap().unwrap()));
+        }
+
+        worker.muse_name(generation, muse.to_owned(), Some(" Muse ".to_owned()));
         assert_eq!(worker.archive.chat(muse).unwrap().unwrap().name, "Muse");
 
         worker.bot_names(
@@ -253,7 +270,7 @@ mod tests {
             vec![(muse.to_owned(), "Profile".to_owned())],
             false,
         );
-        worker.muse_name(generation, muse.to_owned(), "Muse".to_owned());
+        worker.muse_name(generation, muse.to_owned(), Some("Muse".to_owned()));
         assert_eq!(worker.archive.chat(muse).unwrap().unwrap().name, "Profile");
     }
 
