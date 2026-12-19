@@ -9351,14 +9351,12 @@ fn vcard_tel_account(property: &str, value: &str) -> Option<String> {
     // A `tel:` URI value (`TEL;VALUE=uri:tel:+1...`) names the account
     // the same way once its scheme and any URI parameters (`;ext=...`)
     // are stripped; a local `tel:` number without a country code still
-    // names none. The digits must pass the international rules **Add**
-    // applies (`util::international_phone`: 7 to 15 digits, none of
-    // them a leading zero) before **Chat** or **Add** is offered for
-    // them; an invalid `waid` falls back to the written number, and
-    // failing both leaves the card copyable only.
-    let valid_account = |account: String| {
-        ((7..=15).contains(&account.len()) && !account.starts_with('0')).then_some(account)
-    };
+    // names none. The digits must pass the same international rules
+    // **Add** enforces before **Chat** or **Add** is offered for them;
+    // an invalid `waid` falls back to the written number, and failing
+    // both leaves the card copyable only. Digits alone carry no
+    // home-region reading, so the plain international check is the one.
+    let valid_account = |account: String| crate::util::international_phone(&account);
     let number = vcard_tel_subscriber(value);
     waid.and_then(valid_account).or_else(|| {
         number
