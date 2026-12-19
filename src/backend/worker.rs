@@ -3808,6 +3808,8 @@ impl Worker {
                 abprops::web::AURA_PINNED_CHATS_BENEFIT_ACTIVE,
                 abprops::web::ENABLE_WEB_CALLING,
                 abprops::web::ENABLE_WEB_GROUP_CALLING,
+                // Muse's name and picture (`Bots::hatch_profile`).
+                abprops::web::AI_HATCH_INTEGRATION_BOT_PROFILE,
             ]);
         let builder = match crate::proxy::for_whatsapp() {
             Some(proxy) => {
@@ -12216,6 +12218,16 @@ impl Worker {
         let community = self.archive.is_community(&id);
         tokio::spawn(async move {
             let fetched = async {
+                // Muse has no profile picture to look up: WhatsApp gives its
+                // picture in an A/B prop, fetched on each connection.
+                if candidates.iter().any(whatsapp_rust::is_muse_bot_jid)
+                    && let Some(url) = muse_picture_url(&client).await
+                {
+                    match download_avatar(url, path.clone()).await {
+                        Ok(path) => return Ok(Some(path)),
+                        Err(error) => log::debug!("Muse picture download failed: {error}"),
+                    }
+                }
                 let mut picture = None;
                 let mut failed = false;
                 'lookup: for jid in &candidates {
@@ -15005,6 +15017,21 @@ fn last_avatar(path: &Path) -> Option<PathBuf> {
 /// unknown age is due, as a forced lookup always is.
 fn avatar_lookup_due(age: Option<Duration>, force: bool) -> bool {
     force || age.is_none_or(|age| age >= AVATAR_FRESH)
+}
+
+/// Muse's picture URL from its A/B prop. The props are fetched just after
+/// the connection opens, so a lookup made at once waits a few seconds for
+/// them.
+async fn muse_picture_url(client: &Client) -> Option<String> {
+    for attempt in 0..10 {
+        if let Some(profile) = client.bots().hatch_profile().await {
+            return profile.profile_thumb;
+        }
+        if attempt < 9 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+    None
 }
 
 async fn download_avatar(url: String, path: PathBuf) -> Result<PathBuf, String> {

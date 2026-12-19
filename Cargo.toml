@@ -87,13 +87,15 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 # (#1870, #1880, #1883); ZapFast #1052. Since 0.8.0 it decodes MLow's low-rate
 # frames (#2067), holds the peer's last video rotation (#2161), keeps pictures
 # the depacketizer was splitting or dropping (#2162), and leaves a Bot
-# placeholder for a bot reply it cannot open (#2163). Timestamps are its own
+# placeholder for a bot reply it cannot open (#2163). Since 0.9.0 it reads
+# Muse's name and picture from the `ai_hatch_integration_bot_profile` A/B
+# prop (`Bots::hatch_profile`, #2434). Timestamps are its own
 # `Timestamp` instead of chrono (#1926), and protobuf encoding is
 # `waproto::protobuf` instead of Buffa (#2122). Without default features the
 # TLS adapters need `ring` named. Back to crates.io once released. `voip` is
 # the call stack: signaling, the sans-IO media engine with MLOW and libopus
 # codecs, and the native UDP relay transport.
-whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "8d17998a49e08ffbc3d7ff24ba0df88819928572", default-features = false, features = ["sqlite-storage", "tokio-transport", "tokio-runtime", "ureq-client", "tokio-native", "voip", "ring"] }
+whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "c46796c8e964a0c06d57754544e45e1c754ec5c0", default-features = false, features = ["sqlite-storage", "tokio-transport", "tokio-runtime", "ureq-client", "tokio-native", "voip", "ring"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "fs", "net", "io-util"] }
 # Queue between the call's audio streams and the engine.
 async-channel = "2.5"

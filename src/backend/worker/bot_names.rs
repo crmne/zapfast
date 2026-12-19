@@ -47,6 +47,10 @@ impl Worker {
                 UsyncProtocolResult, UsyncQuery, UsyncUser,
             };
             let asked = jids.len();
+            let muse = jids
+                .iter()
+                .find(|jid| whatsapp_rust::is_muse_bot_jid(jid))
+                .map(|jid| jid.to_non_ad().to_string());
             let query = match UsyncQuery::new(
                 UsyncMode::Query,
                 UsyncContext::Interactive,
@@ -71,7 +75,7 @@ impl Worker {
                     return;
                 }
             };
-            let names: Vec<(String, String)> = response
+            let mut names: Vec<(String, String)> = response
                 .users
                 .iter()
                 .filter_map(|user| {
@@ -84,6 +88,13 @@ impl Worker {
                     }
                 })
                 .collect();
+            // Muse's bot profile is often empty; its name is in an A/B prop.
+            if let Some(muse) = muse
+                && !names.iter().any(|(id, _)| *id == muse)
+                && let Some(name) = client.bots().hatch_profile().await.and_then(|p| p.name)
+            {
+                names.push((muse, name));
+            }
             log::info!("bot names: {} of {asked} named", names.len());
             let _ = commands.send(Command::BotNames {
                 generation,
