@@ -7374,6 +7374,12 @@ impl Worker {
                 chat.messages.retain(|message| message.timestamp > through);
                 // Nothing newer than the deletion: leave the chat deleted.
                 if existing.is_none() && chat.messages.is_empty() {
+                    // A streamed reply's final chunk may still be on its way.
+                    if crate::model::is_bot(&id) {
+                        for revoked in &chat.revoked {
+                            self.remember_bot_stream_revoke(&id, revoked);
+                        }
+                    }
                     continue;
                 }
             }
@@ -31513,6 +31519,34 @@ mod bot_stream_tests {
             &last_info,
         );
 
+        assert!(
+            worker
+                .archive
+                .message(BOT, "bot-reply-1")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_deletion_from_phone_history_for_a_deleted_chat_drops_a_later_final_chunk() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        worker.archive.ensure_chat(BOT, "Muse").unwrap();
+        worker.archive.remove_chat_through(BOT, 102, true).unwrap();
+        phone_history_message(
+            &mut worker,
+            "revoke-1",
+            (*revoke_protocol_message("bot-reply-1")).clone(),
+        );
+
+        let last_info =
+            bot_info_stanza("chunk-1", 105, Some(BotEditType::Last), Some("bot-reply-1"));
+        worker.ingest(
+            &edit_protocol_message(Some("bot-reply-1"), "Final reply"),
+            &last_info,
+        );
+
+        assert!(worker.archive.chat(BOT).unwrap().is_none());
         assert!(
             worker
                 .archive
