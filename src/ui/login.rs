@@ -37,7 +37,7 @@ pub(super) fn card(
             let card_width = (460.0_f32.min(rect.width() - 24.0)).max(0.0);
             // Center the card using its previous height. Its content determines
             // the next frame's height.
-            let height_id = ui.id().with(format!("{salt}-card-height"));
+            let height_id = ui.scope_id().with(format!("{salt}-card-height"));
             let known_height = ui
                 .ctx()
                 .data(|data| data.get_temp::<f32>(height_id))

@@ -22,7 +22,7 @@ use tokio::net::TcpStream;
 use whatsapp_rust::transport::{
     Connector, Transport, TransportEvent, TransportFactory, default_tls_connector, from_websocket,
 };
-use whatsapp_rust::wacore::net::{WHATSAPP_WEB_ORIGIN, WHATSAPP_WEB_WS_URL};
+use whatsapp_rust::wacore::net::{TransportError, WHATSAPP_WEB_ORIGIN, WHATSAPP_WEB_WS_URL};
 
 /// How long one address gets before the next one is tried, as RFC 8305 asks.
 ///
@@ -167,7 +167,12 @@ where
                 // answer can still arrive.
                 None => in_flight = 0,
             },
-            _ = tokio::time::sleep_until(next_start) => {}
+            // Once every address has started, nothing waits on the head start
+            // any more, and `next_start` stays in the past: sleeping until it
+            // would return at once on every pass and spin a core until the
+            // last attempt gives up, which an unplugged network makes the
+            // system's connect timeout, minutes away (crmne/zapfast#1331).
+            _ = tokio::time::sleep_until(next_start), if !exhausted => {}
         }
     }
 }
@@ -210,7 +215,13 @@ impl Default for HappyEyeballsTransportFactory {
 
 #[whatsapp_rust::async_trait]
 impl TransportFactory for HappyEyeballsTransportFactory {
-    async fn create_transport(&self) -> Result<Link, anyhow::Error> {
+    async fn create_transport(&self) -> Result<Link, TransportError> {
+        Ok(self.dial().await?)
+    }
+}
+
+impl HappyEyeballsTransportFactory {
+    async fn dial(&self) -> Result<Link, anyhow::Error> {
         let uri: http::Uri = self.url.parse()?;
         let host = uri.host().unwrap_or("web.whatsapp.com").to_owned();
         let port = uri.port_u16().unwrap_or(443);
@@ -251,16 +262,19 @@ pub async fn websocket(
     stream: TcpStream,
     via: &str,
 ) -> Result<Link, anyhow::Error> {
-    let stream = connector
-        .get_or_init(default_tls_connector)
-        .wrap(host, stream)
-        .await
-        .map_err(|error| {
-            // The library's own line about this is reduced to a category, so
-            // the TLS error itself is kept here, under our own target.
-            log::warn!("TLS {via} failed: {error}");
-            anyhow::anyhow!("TLS {via} failed: {error}")
-        })?;
+    let connector = match connector.get() {
+        Some(connector) => connector,
+        None => {
+            let fresh = default_tls_connector()?;
+            connector.get_or_init(|| fresh)
+        }
+    };
+    let stream = connector.wrap(host, stream).await.map_err(|error| {
+        // The library's own line about this is reduced to a category, so
+        // the TLS error itself is kept here, under our own target.
+        log::warn!("TLS {via} failed: {error}");
+        anyhow::anyhow!("TLS {via} failed: {error}")
+    })?;
     let (ws, _) = tokio_websockets::ClientBuilder::from_uri(uri)
         .add_header(
             http::header::ORIGIN,
@@ -343,6 +357,29 @@ mod tests {
             started.elapsed() < Duration::from_secs(2),
             "the second address waited for the first instead of racing it"
         );
+    }
+
+    /// While the last address is still connecting, the race waits for its
+    /// answer instead of waking itself over and over (#1331): a dial that
+    /// waits out a system connect timeout once spun a core for minutes.
+    #[tokio::test]
+    async fn waits_quietly_for_the_last_address() {
+        let race = race(vec![v4(1)], HEAD_START, |addr| async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            Ok(addr)
+        });
+        let mut race = std::pin::pin!(race);
+        let mut polls = 0u32;
+        let (_, addr) = std::future::poll_fn(|cx| {
+            polls += 1;
+            std::future::Future::poll(race.as_mut(), cx)
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(addr, v4(1));
+        // The first poll, the head start running out, and the answer.
+        assert!(polls <= 10, "the race was polled {polls} times in a second");
     }
 
     #[tokio::test]

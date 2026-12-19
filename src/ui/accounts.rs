@@ -22,7 +22,7 @@ const BELL: f32 = 28.0;
 
 /// Stable id of the switcher button, for tests and the demo.
 pub fn button_id() -> egui::Id {
-    egui::Id::new("account-switcher")
+    egui::Id::unique("account-switcher")
 }
 
 /// Our avatar as the switcher's button. A dot on it says another account has
@@ -30,7 +30,10 @@ pub fn button_id() -> egui::Id {
 pub fn avatar_button(app: &mut App, ui: &mut egui::Ui, size: f32) -> egui::Response {
     let palette = app.palette;
     let me = app.me.clone().unwrap_or_default();
-    let name = app.me_name.clone().unwrap_or_else(|| "You".to_owned());
+    let name = app
+        .me_name
+        .clone()
+        .unwrap_or_else(|| gettext(app.locale, "You").into_owned());
     let picture = app.avatar(&me);
     let label = gettext(app.locale, "Switch account");
     let response = ui
@@ -201,7 +204,7 @@ fn account_row(app: &App, ui: &mut egui::Ui, entry: &Entry) -> Option<RowClick> 
     theme::reveal_focus(&bell);
     bell.widget_info(|| {
         egui::WidgetInfo::selected(
-            egui::WidgetType::Checkbox,
+            egui::Role::CheckBox,
             ui.is_enabled(),
             entry.muted,
             gettext(app.locale, "Mute notifications"),
@@ -210,7 +213,7 @@ fn account_row(app: &App, ui: &mut egui::Ui, entry: &Entry) -> Option<RowClick> 
     theme::reveal_focus(&response);
     response.widget_info(|| {
         egui::WidgetInfo::selected(
-            egui::WidgetType::RadioButton,
+            egui::Role::RadioButton,
             ui.is_enabled(),
             entry.current,
             row_label(app, entry),
@@ -418,7 +421,7 @@ pub fn corner(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let inset = theme::traffic_light_inset(ctx);
-    egui::Area::new(egui::Id::new("account-switcher-corner"))
+    egui::Area::new(egui::Id::unique("account-switcher-corner"))
         .anchor(Align2::LEFT_TOP, vec2(14.0 + inset, 12.0))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {

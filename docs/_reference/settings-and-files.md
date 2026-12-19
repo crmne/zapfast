@@ -27,6 +27,10 @@ On Linux:
 Back up the archive if you need its history. WhatsApp sends only recent
 history to a new device, although ZapFast can request some older messages from
 the phone. Clearing the media cache makes ZapFast download attachments again.
+A message deleted for everyone, or deleted for you, takes its downloaded file
+out of the media cache, unless another message uses the same file; a deleted
+for everyone message also keeps no copy of its original in the archive. Files
+in a download folder you chose stay.
 Expired attachments may still be available through the phone.
 If a downloaded file has gone when you try to open it, ZapFast says so and its
 message offers the download again, without a restart.
@@ -142,8 +146,10 @@ name or description, in the interface language or in English.
   without doodles.
 - **Zoom**: interface scale, also `Ctrl+Plus`, `Ctrl+Minus` and `Ctrl+0`.
 - **Language**: the interface language, or **Auto** to follow the system.
-  Brazilian Portuguese, German, Spanish, Italian, French, Russian, Simplified
-  Chinese, Traditional Chinese, Turkish, Indonesian, and Dutch are available; otherwise English.
+  Brazilian Portuguese, European Portuguese, German, Spanish, Italian, French,
+  Russian, Simplified Chinese, Traditional Chinese, Turkish, Indonesian,
+  Javanese, Sundanese, Dutch, and Polish are available; otherwise English. Auto picks Brazilian Portuguese
+  for a Brazilian system and European Portuguese for any other Portuguese one.
   Message contents, names, and logs are never translated.
 - **Custom title bar** (Windows and Linux, off by default): ZapFast draws
   its own title bar instead of the desktop's. The window buttons sit in the
@@ -213,6 +219,30 @@ name or description, in the interface language or in English.
   chat, here or on another device, starts over. In groups, a mention of you or a reply to you always
   notifies. Settings for this account.
 
+**Audio and video**
+
+- **Microphone**: what voice messages record from and calls send. **System
+  default** follows the system's own default microphone as it changes.
+- **Speaker**: what voice messages, videos, calls, their ringing, and the
+  notification sounds ZapFast plays itself play through (the system sound,
+  and on macOS every sound that plays with a notification, follow the
+  system). The change waits until nothing plays: a sound already playing,
+  or a video left paused, keeps the previous speaker until it ends or is
+  closed, and the sounds after it use the new one. The next call starts on it.
+- **Camera**: what video calls send. **First camera** is the first camera the
+  machine reports, since cameras have no system default.
+
+Each is kept in `settings.json` by the system's own id for the device, which
+is what finds it again, so a renamed device keeps its place, together with the
+name it was listed under. One that is unplugged stays picked and is shown by
+that name as not connected (a choice saved by an older version shows its id
+until the device is seen again, and a device seen under a new name takes it);
+until it comes back the default stands in for it, and a call says so, by name.
+The menus on the arrows of the call screen's mute, camera and speaker buttons
+change only the call that is running, and the speaker button silences that
+call here without changing anything saved. The lists are read again each time
+Settings opens.
+
 **Privacy**
 
 - **Send read receipts**: the blue ticks others see, subject to the account
@@ -269,8 +299,8 @@ Some choices are made where they are used and remembered in `settings.json`:
 the shortcut hints bar under the composer (its × hides it, and **Show shortcut
 hints under the message box** in the Keyboard shortcuts dialog brings it back),
 **Also save to your phone's contacts** in the new-contact dialog, voice
-playback speed, the skin tone picked for an emoji, and the chat list and
-search pane widths.
+playback speed, the last picker tab, the skin tone picked for each emoji,
+and the chat list and search pane widths.
 
 Development builds also remember the window's size, position, and maximized
 state in `settings.json`, including when reopening from the tray or a

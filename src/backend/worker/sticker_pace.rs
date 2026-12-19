@@ -71,17 +71,25 @@ impl Pace {
     }
 }
 
+/// Whether a download error names this HTTP status, in either of the
+/// library's spellings: `status: 403` in a plain message, or
+/// `http_status: Some(403)` in its `MediaFailure` diagnostic (#888).
+fn names_status(error: &str, code: u16) -> bool {
+    error.contains(&format!("status: {code}"))
+        || error.contains(&format!("http_status: Some({code})"))
+}
+
 /// Whether a download error is the server's rate limit.
 pub(super) fn rate_limited(error: &str) -> bool {
-    error.contains("rate-overlimit") || error.contains("code=429") || error.contains("status: 429")
+    error.contains("rate-overlimit") || error.contains("code=429") || names_status(error, 429)
 }
 
 /// Whether a download error means the file is gone from the servers, so
 /// asking again soon cannot help.
 pub(super) fn gone(error: &str) -> bool {
-    ["status: 403", "status: 404", "status: 410"]
+    [403, 404, 410]
         .iter()
-        .any(|status| error.contains(status))
+        .any(|&code| names_status(error, code))
 }
 
 #[cfg(test)]
@@ -131,5 +139,32 @@ mod tests {
             "received a server error response: code=429, text='rate-overlimit'"
         ));
         assert!(!rate_limited("Download failed with status: 403"));
+    }
+
+    /// A media failure prints its status the way the library's
+    /// `MediaFailure` diagnostic does, which once read as neither gone nor
+    /// rate limited, so a favorite every host refused was asked for again
+    /// on every connection (#888).
+    #[test]
+    fn media_failure_diagnostics_are_read_too() {
+        let failure = |status: &str| {
+            format!(
+                "the CDN rejected the media reference: MediaFailure {{ preparation: None, \
+                 iq_kind: None, iq_code: None, http_status: {status}, io_kind: None, \
+                 media_validation: false, .. }}"
+            )
+        };
+        for code in ["403", "404", "410"] {
+            let error = failure(&format!("Some({code})"));
+            assert!(gone(&error), "{code} is gone");
+            assert!(!rate_limited(&error), "{code} is not a rate limit");
+        }
+        let limited = format!("every media host failed: {}", failure("Some(429)"));
+        assert!(rate_limited(&limited));
+        assert!(!gone(&limited));
+        assert!(!gone(&failure("Some(500)")));
+        assert!(!gone(&failure("Some(4030)")));
+        assert!(!gone(&failure("None")));
+        assert!(!rate_limited(&failure("None")));
     }
 }

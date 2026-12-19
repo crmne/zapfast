@@ -1,9 +1,9 @@
 //! Presentation of interactive payloads decoded by whatsapp-rust.
 //! Never expose flow JSON, internal ids, or template substitution parameters.
 
-use super::{Content, MessageExt, Worker, forwarded_of, recorded_mention_ids, wa};
+use super::{BaseMessage, Content, MessageExt, Worker, forwarded_of, recorded_mention_ids, wa};
 use crate::model::{InteractiveAction, InteractiveButton, InteractiveCard, InteractiveOption};
-use whatsapp_rust::waproto::buffa::Message as _;
+use whatsapp_rust::waproto::protobuf::Message as _;
 
 mod replies;
 
@@ -515,7 +515,7 @@ impl Worker {
                 let Ok(message) = wa::Message::decode_from_slice(&raw) else {
                     continue;
                 };
-                let base = message.get_base_message();
+                let base = message.base_message();
                 let Some(mut content) = classify(base) else {
                     continue;
                 };
@@ -557,7 +557,7 @@ mod tests {
     fn readable(message: &wa::Message) -> String {
         let wire = message.encode_to_vec();
         let decoded = wa::Message::decode_from_slice(&wire).unwrap();
-        match super::super::classify(decoded.get_base_message()) {
+        match super::super::classify(decoded.base_message()) {
             Some(Content::Interactive { text, .. }) => text,
             other => panic!("unexpected classification: {other:?}"),
         }

@@ -150,7 +150,17 @@
                 libx11
               ]
             );
+            # reqwest 0.13's verifier loads the system's CA certificates when a
+            # client is built, and the build sandbox has none, so the updater's
+            # test needs cacert's (its setup hook sets SSL_CERT_FILE).
+            nativeCheckInputs = [ pkgs.cacert ];
             ZAPFAST_TEST_RTL_FONT = "${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSans.ttf";
+
+            # Newer nixpkgs' cargoSetupHook (NixOS/nixpkgs#537108) sets
+            # OPENSSL_NO_VENDOR and LIBSQLITE3_SYS_USE_PKG_CONFIG, which would
+            # make rusqlite look for a system SQLCipher and OpenSSL instead of
+            # building its bundled SQLCipher with vendored OpenSSL.
+            dontCargoUseSystemLibs = true;
 
             # The vendored OpenSSL (through rusqlite's bundled SQLCipher) embeds
             # its build line, compiler path included, in the binary. The app

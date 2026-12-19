@@ -58,6 +58,19 @@ impl Archive {
         ids.collect()
     }
 
+    /// The ids of ZapFast's own call entries in one chat.
+    pub fn local_call_entries(&self, chat: &str) -> Result<Vec<String>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id FROM messages
+             WHERE chat = ?1 AND substr(id, 1, length(?2)) = ?2
+             AND json_extract(content, '$.kind') = 'call'",
+        )?;
+        let ids = statement.query_map(params![chat, crate::model::CALL_ENTRY_PREFIX], |row| {
+            row.get(0)
+        })?;
+        ids.collect()
+    }
+
     /// The account's call entries, newest first.
     pub fn call_log(&self, limit: usize) -> Result<Vec<Message>> {
         let mut statement = self.connection.prepare(

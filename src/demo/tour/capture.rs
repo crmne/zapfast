@@ -2,14 +2,18 @@
 //! can be assembled from them without recording the screen.
 
 use anyhow::{Context, Result};
-use egui::{ColorImage, Event};
+use egui::ColorImage;
 use image::{
     ExtendedColorType, ImageEncoder,
     codecs::png::{CompressionType, FilterType, PngEncoder},
 };
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -28,6 +32,10 @@ const SETTLE: u64 = 45;
 const WRITERS: usize = 8;
 
 type Job = (u64, Arc<ColorImage>);
+/// The writers' queue, shared with the screenshot callbacks still pending;
+/// emptied once the tour is saved, so the writers finish even if a callback
+/// never runs.
+type Queue = Arc<Mutex<Option<mpsc::SyncSender<Job>>>>;
 
 pub(super) struct Frames {
     fps: u32,
@@ -37,8 +45,8 @@ pub(super) struct Frames {
     /// How far the capture fell behind real time in total.
     slipped: Duration,
     requested: u64,
-    received: u64,
-    queue: Option<mpsc::SyncSender<Job>>,
+    received: Arc<AtomicU64>,
+    queue: Queue,
     writers: Vec<JoinHandle<Result<()>>>,
     done: bool,
 }
@@ -73,41 +81,20 @@ impl Frames {
             started: None,
             slipped: Duration::ZERO,
             requested: 0,
-            received: 0,
-            queue: Some(queue),
+            received: Arc::default(),
+            queue: Arc::new(Mutex::new(Some(queue))),
             writers,
             done: false,
         })
     }
 
-    /// Hands the screenshots that arrived to the writers, holds the frame
-    /// until its moment in real time, and sets the virtual clock. Returns the
-    /// tour time of this frame, or `None` while settling.
+    /// Holds the frame until its moment in real time and sets the virtual
+    /// clock. Returns the tour time of this frame, or `None` while settling.
     ///
     /// Real time is kept in step because video playback, the recorder and
     /// typing indicators run on the wall clock. A frame that takes longer
     /// than its share pushes the rest back rather than hurrying them.
     pub(super) fn begin(&mut self, input: &mut egui::RawInput) -> Option<f32> {
-        input.events.retain(|event| {
-            let Event::Screenshot {
-                user_data, image, ..
-            } = event
-            else {
-                return true;
-            };
-            let Some(&frame) = user_data
-                .data
-                .as_ref()
-                .and_then(|data| data.downcast_ref::<u64>())
-            else {
-                return true;
-            };
-            if let Some(queue) = &self.queue {
-                let _ = queue.send((frame, Arc::clone(image)));
-            }
-            self.received += 1;
-            false
-        });
         let interval = Duration::from_secs(1) / self.fps;
         let now = Instant::now();
         let started = *self.started.get_or_insert(now);
@@ -146,20 +133,27 @@ impl Frames {
         let frame = (f64::from(at) * f64::from(self.fps)).round() as u64;
         let last = (f64::from(duration) * f64::from(self.fps)) as u64;
         if !failed && frame < last {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::new(
-                frame,
-            )));
+            // The picture goes straight to the writers.
+            let queue = Arc::clone(&self.queue);
+            let received = Arc::clone(&self.received);
+            ctx.request_screenshot(move |image| {
+                if let Some(queue) = &*queue.lock().unwrap_or_else(|p| p.into_inner()) {
+                    let _ = queue.send((frame, image));
+                }
+                received.fetch_add(1, Ordering::Relaxed);
+            });
             self.requested += 1;
             return false;
         }
         // A picture comes back with the next frame; stop waiting after a
         // few seconds in case the window stopped drawing.
         let waited = frame.saturating_sub(last) > u64::from(self.fps) * 5;
-        if self.received < self.requested && !waited {
+        let received = self.received.load(Ordering::Relaxed);
+        if received < self.requested && !waited {
             return false;
         }
         self.done = true;
-        self.queue = None;
+        self.queue.lock().unwrap_or_else(|p| p.into_inner()).take();
         for writer in self.writers.drain(..) {
             match writer.join() {
                 Ok(Ok(())) => {}
@@ -169,7 +163,7 @@ impl Frames {
         }
         log::info!(
             "saved {} of {} tour frames at {} fps, {:.1} s behind real time",
-            self.received,
+            received,
             self.requested,
             self.fps,
             self.slipped.as_secs_f32()
@@ -179,9 +173,9 @@ impl Frames {
 }
 
 fn save(path: &std::path::Path, image: &ColorImage) -> Result<()> {
-    let [width, height] = image.size;
+    let [width, height] = image.resolution();
     let pixels: Vec<u8> = image
-        .pixels
+        .pixels()
         .iter()
         .flat_map(|pixel| {
             let [r, g, b, _] = pixel.to_srgba_unmultiplied();

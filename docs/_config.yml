@@ -1,5 +1,5 @@
 title: ZapFast
-zapfast_version: "0.21.3"
+zapfast_version: "0.22.1"
 release_asset_prefix: zapfast
 release_app_name: ZapFast
 description: A fast, lightweight WhatsApp app for Linux, macOS, and Windows.
@@ -71,6 +71,9 @@ jekyll_vitepress:
       Covers installation, phone linking, everyday use, settings, and the
       WhatsApp connection. Source is on
       [GitHub](https://github.com/crmne/zapfast).
+  nav_cta:
+    text: Get started
+    url: /getting-started/
   branding:
     site_title: ZapFast
     logo:

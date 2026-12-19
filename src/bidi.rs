@@ -5,26 +5,26 @@
 //! runs are mirrored. It still places the shaped runs in logical order, left
 //! to right.
 //!
-//! After line breaking, this module resolves each row with its paragraph's
-//! bidi levels, moves shaped runs into visual order, and keeps the glyph
-//! vector in logical order so copy, links, and carets use character indices.
-//! Glyph positions are the visual ones. epaint hit-testing reads the `rtl`
-//! flag set here.
+//! After line breaking, fastframe-ui's `bidi::reorder`, which began here,
+//! resolves each row with its paragraph's bidi levels, moves shaped runs into
+//! visual order, and keeps the glyph vector in logical order so copy, links,
+//! and carets use character indices. Glyph positions are the visual ones.
+//! epaint hit-testing reads the `rtl` flag it sets. It reorders only in a
+//! build that sets `FASTFRAME_EGUI_BIDI` for the egui fork, as
+//! `.cargo/config.toml` does; a test fails without it.
 
-use std::ops::Range;
 use std::sync::Arc;
 
-use egui::epaint::text::{Galley, Glyph, TextFormat};
-use egui::epaint::{Mesh, Rect, Vec2};
+#[cfg(test)]
+use egui::epaint::text::Glyph;
+use egui::epaint::text::{Galley, TextFormat};
 use icu_properties::{CodePointMapData, props::BidiClass};
+#[cfg(test)]
 use unicode_bidi::BidiInfo;
 
-/// Lays out `job` and reorders each line with the Unicode bidi algorithm.
-pub fn layout_job(ui: &egui::Ui, job: egui::text::LayoutJob) -> Arc<Galley> {
-    let mut galley = ui.painter().layout_job(job);
-    reorder_rtl_runs(Arc::make_mut(&mut galley));
-    galley
-}
+pub use fastframe_ui::bidi::{
+    base_rtl, char_bounds, char_bounds_by_row, layout_field, layout_job, message_rtl,
+};
 
 /// Lays out editor text without changing the logical buffer.
 ///
@@ -47,275 +47,20 @@ pub fn layout_editor(
             section.format.line_height = Some(line_height);
         }
     }
-    let mut galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-    reorder_rtl_runs(Arc::make_mut(&mut galley));
+    let galley = fastframe_ui::bidi::reorder(ui.fonts_mut(|fonts| fonts.layout_job(job)));
     (galley, clusters)
 }
 
-/// Single-line field galley. Emoji stay visible; the logical buffer is unchanged.
-pub fn layout_field(ui: &egui::Ui, text: &str, format: &TextFormat, wrap: f32) -> Arc<Galley> {
-    let mut format = format.clone();
-    let line_height = ui.fonts_mut(|fonts| fonts.row_height(&format.font_id));
-    format.line_height = Some(line_height);
-    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), format);
-    job.wrap.max_width = wrap;
-    job.break_on_newline = false;
-    job.keep_trailing_whitespace = true;
-    let mut galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-    reorder_rtl_runs(Arc::make_mut(&mut galley));
-    galley
-}
-
-/// Visual bounds of the glyphs covering the logical character range.
-///
-/// The start caret of a right-to-left cluster is to the right of the end
-/// caret, so callers must not assume the first cursor is the left edge.
-pub fn char_bounds(galley: &Galley, start: usize, end: usize) -> Option<Rect> {
-    let mut rect: Option<Rect> = None;
-    for (_, bounds) in char_bounds_by_row(galley, start, end) {
-        rect = Some(rect.map_or(bounds, |rect| rect.union(bounds)));
-    }
-    rect
-}
-
-/// Visual bounds of a logical character range, kept separate for each row.
-pub fn char_bounds_by_row(galley: &Galley, start: usize, end: usize) -> Vec<(usize, Rect)> {
-    let mut bounds = Vec::new();
-    let mut index = 0usize;
-    for (row_index, placed) in galley.rows.iter().enumerate() {
-        let mut rect: Option<Rect> = None;
-        for glyph in &placed.row.glyphs {
-            if index >= start && index < end && glyph.advance_width > 0.01 {
-                let glyph_rect = glyph.logical_rect().translate(placed.pos.to_vec2());
-                rect = Some(match rect {
-                    Some(rect) => rect.union(glyph_rect),
-                    None => glyph_rect,
-                });
-            }
-            index += 1;
-        }
-        if placed.ends_with_newline {
-            index += 1;
-        }
-        if let Some(rect) = rect {
-            bounds.push((row_index, rect));
-        }
-    }
-    bounds
-}
-
-/// Whether the first paragraph's base direction is right to left.
-pub fn base_rtl(text: &str) -> bool {
-    let info = BidiInfo::new(text, None);
-    info.paragraphs
-        .first()
-        .is_some_and(|paragraph| paragraph.level.is_rtl())
-}
-
-/// Whether the first strong character, in any paragraph, is right to left.
-///
-/// This picks the side a multi-line message is aligned to.
-pub fn message_rtl(text: &str) -> bool {
-    unicode_bidi::get_base_direction_full(text) == unicode_bidi::Direction::Rtl
-}
-
-/// Places each line in visual order and records logical caret direction.
+/// Places each line of `galley` in visual order and records logical caret
+/// direction: fastframe-ui's `bidi::reorder`, for a galley held by value.
 pub fn reorder_rtl_runs(galley: &mut Galley) {
-    if !galley.text().chars().any(is_strong_rtl) {
-        return;
-    }
-    // A later paint can widen the galley for selection. Running alignment and
-    // bound refresh again would change that rect without moving any glyphs.
-    if galley
-        .rows
-        .iter()
-        .all(|placed| placed.row.glyphs.is_empty() || already_visual(&placed.row.glyphs))
-    {
-        return;
-    }
-    let text = galley.job.text.clone();
-    let overflow = galley.job.wrap.overflow_character;
-    let decorated: Vec<Range<usize>> = galley
-        .job
-        .sections
-        .iter()
-        .filter(|section| {
-            let format = &section.format;
-            !format.underline.is_empty()
-                || !format.strikethrough.is_empty()
-                || format.background != egui::Color32::TRANSPARENT
-        })
-        .map(|section| section.byte_range.start.0..section.byte_range.end.0)
-        .collect();
-    let mut paragraph = None;
-    for placed in &mut galley.rows {
-        let row = Arc::make_mut(&mut placed.row);
-        reorder_row(row, &text, &decorated, &mut paragraph, overflow);
-    }
-    if message_rtl(&text) {
-        align_right(galley);
-    }
-    refresh_bounds(galley);
+    let reordered = fastframe_ui::bidi::reorder(Arc::new(galley.clone()));
+    *galley = Arc::unwrap_or_clone(reordered);
 }
 
-/// The bidi paragraph last used, keyed by its byte offset in the galley text.
-type ParagraphCache<'a> = Option<(usize, BidiInfo<'a>)>;
-
-/// `decorated` holds the byte ranges of sections that draw an underline,
-/// strikethrough, or background, which has to move with its glyphs.
-fn reorder_row<'a>(
-    row: &mut egui::epaint::text::Row,
-    text: &'a str,
-    decorated: &[Range<usize>],
-    paragraph: &mut ParagraphCache<'a>,
-    overflow: Option<char>,
-) {
-    if row.glyphs.is_empty() || already_visual(&row.glyphs) {
-        return;
-    }
-    let Some((start, end)) = line_span(&row.glyphs, text) else {
-        return;
-    };
-    let (levels, base_rtl, end) = line_levels(paragraph, text, start, end);
-    let line = &text[start..end];
-    let visual_of_logical = visual_indices(&levels);
-    let char_at_byte = char_starts(line);
-
-    let visual_keys: Vec<usize> = row
-        .glyphs
-        .iter()
-        .map(|glyph| {
-            if is_overflow_replacement(glyph, text, overflow) {
-                return usize::MAX;
-            }
-            let byte = glyph.cluster as usize;
-            byte.checked_sub(start)
-                .and_then(|offset| char_at_byte.get(offset).copied())
-                .map(|logical| visual_of_logical.get(logical).copied().unwrap_or(logical))
-                .unwrap_or(usize::MAX)
-        })
-        .collect();
-    let replacement: Vec<usize> = row
-        .glyphs
-        .iter()
-        .enumerate()
-        .filter(|(_, glyph)| is_overflow_replacement(glyph, text, overflow))
-        .map(|(index, _)| index)
-        .collect();
-    let atoms = split_atoms(&row.glyphs, &visual_keys, &replacement);
-    let mut placed: Vec<AtomPlace> = atoms
-        .into_iter()
-        .filter_map(|atom| {
-            let glyphs = &row.glyphs[atom.clone()];
-            let key = glyphs
-                .iter()
-                .filter_map(|glyph| {
-                    let byte = glyph.cluster as usize;
-                    if byte < start {
-                        return None;
-                    }
-                    char_at_byte.get(byte - start).copied()
-                })
-                .map(|logical| visual_of_logical.get(logical).copied().unwrap_or(logical))
-                .min()?;
-            let min_x = glyphs
-                .iter()
-                .map(|glyph| glyph.pos.x)
-                .fold(f32::INFINITY, f32::min);
-            let max_x = glyphs
-                .iter()
-                .map(Glyph::max_x)
-                .fold(f32::NEG_INFINITY, f32::max);
-            (min_x.is_finite() && max_x.is_finite()).then_some(AtomPlace {
-                glyphs: atom,
-                key,
-                min_x,
-                width: (max_x - min_x).max(0.0),
-            })
-        })
-        .collect();
-    placed.sort_by(|a, b| a.key.cmp(&b.key).then(a.glyphs.start.cmp(&b.glyphs.start)));
-
-    let glyph_vertices = row.visuals.glyph_vertex_range.clone();
-    let mut cursor = 0.0f32;
-    let mut deco: Vec<Moved> = Vec::new();
-    for atom in &placed {
-        let delta = cursor - atom.min_x;
-        if delta.abs() > 0.01 {
-            for glyph in &mut row.glyphs[atom.glyphs.clone()] {
-                glyph.pos.x += delta;
-                shift_glyph_mesh(&mut row.visuals.mesh, glyph, egui::vec2(delta, 0.0));
-            }
-        }
-        deco.push(Moved {
-            min: atom.min_x,
-            max: atom.min_x + atom.width,
-            delta,
-            decorated: row.glyphs[atom.glyphs.clone()].iter().any(|glyph| {
-                decorated
-                    .iter()
-                    .any(|range| range.contains(&(glyph.cluster as usize)))
-            }),
-        });
-        cursor += atom.width;
-    }
-    if base_rtl && !replacement.is_empty() {
-        let extra: f32 = replacement
-            .iter()
-            .map(|&index| row.glyphs[index].advance_width)
-            .sum();
-        if extra > 0.01 {
-            for item in &mut deco {
-                item.delta += extra;
-            }
-            for (index, glyph) in row.glyphs.iter_mut().enumerate() {
-                if replacement.contains(&index) {
-                    continue;
-                }
-                glyph.pos.x += extra;
-                shift_glyph_mesh(&mut row.visuals.mesh, glyph, egui::vec2(extra, 0.0));
-            }
-            let mut pen = 0.0f32;
-            for index in replacement {
-                let glyph = &mut row.glyphs[index];
-                let delta = pen - glyph.pos.x;
-                glyph.pos.x = pen;
-                shift_glyph_mesh(&mut row.visuals.mesh, glyph, egui::vec2(delta, 0.0));
-                pen += glyph.advance_width;
-            }
-            cursor += extra;
-        }
-    }
-    shift_decorations(&mut row.visuals.mesh, &glyph_vertices, &deco);
-
-    for glyph in &mut row.glyphs {
-        let byte = glyph.cluster as usize;
-        let logical = byte
-            .checked_sub(start)
-            .and_then(|offset| char_at_byte.get(offset).copied());
-        glyph.rtl = logical
-            .and_then(|index| levels.get(index))
-            .is_some_and(|level| level.is_rtl());
-    }
-
-    let mut order: Vec<usize> = (0..row.glyphs.len()).collect();
-    order.sort_by(|&left, &right| {
-        row.glyphs[left]
-            .cluster
-            .cmp(&row.glyphs[right].cluster)
-            .then(left.cmp(&right))
-    });
-    let glyphs = std::mem::take(&mut row.glyphs);
-    row.glyphs = order.into_iter().map(|index| glyphs[index]).collect();
-    repack_glyph_vertices(row);
-    let content_right = row.glyphs.iter().map(Glyph::max_x).fold(0.0_f32, f32::max);
-    row.size.x = row.size.x.max(content_right).max(cursor);
-}
-
-/// The overflow glyph epaint appends when a line is cut short.
-///
-/// Its cluster still belongs to a removed character, so it must not follow that
-/// character's bidi position. A typed ellipsis keeps its own cluster and stays.
+/// Whether `glyph` is the overflow mark egui put in place of cut text, not
+/// one the text itself holds.
+#[cfg(test)]
 fn is_overflow_replacement(glyph: &Glyph, text: &str, overflow: Option<char>) -> bool {
     let Some(mark) = overflow else {
         return false;
@@ -327,360 +72,10 @@ fn is_overflow_replacement(glyph: &Glyph, text: &str, overflow: Option<char>) ->
     text.get(byte..).and_then(|rest| rest.chars().next()) != Some(mark)
 }
 
-struct AtomPlace {
-    glyphs: Range<usize>,
-    key: usize,
-    min_x: f32,
-    width: f32,
-}
-
-/// True when a previous pass already stored logical order and bidi levels.
-fn already_visual(glyphs: &[Glyph]) -> bool {
-    glyphs.iter().any(|glyph| glyph.rtl)
-        && glyphs
-            .windows(2)
-            .all(|pair| pair[0].cluster <= pair[1].cluster)
-}
-
-fn line_span(glyphs: &[Glyph], text: &str) -> Option<(usize, usize)> {
-    let start = glyphs.iter().map(|glyph| glyph.cluster as usize).min()?;
-    if start > text.len() {
-        return None;
-    }
-    let mut end = start;
-    for glyph in glyphs {
-        let byte = glyph.cluster as usize;
-        let next = text.get(byte..)?.chars().next()?.len_utf8();
-        end = end.max(byte + next);
-    }
-    if end > text.len() {
-        return None;
-    }
-    Some((start, end))
-}
-
-/// Levels of the characters in `text[start..end]`, whether their paragraph is
-/// right to left, and the end clipped to that paragraph.
-///
-/// Levels come from the whole paragraph, so a wrapped row keeps the
-/// paragraph's base direction instead of guessing one from its own first word.
-fn line_levels<'a>(
-    cache: &mut ParagraphCache<'a>,
-    text: &'a str,
-    start: usize,
-    end: usize,
-) -> (Vec<unicode_bidi::Level>, bool, usize) {
-    let paragraph_start = text[..start].rfind('\n').map_or(0, |at| at + 1);
-    let paragraph_end = text[start..].find('\n').map_or(text.len(), |at| start + at);
-    let end = end.min(paragraph_end);
-    if cache.as_ref().is_none_or(|(at, _)| *at != paragraph_start) {
-        let info = BidiInfo::new(&text[paragraph_start..paragraph_end], None);
-        *cache = Some((paragraph_start, info));
-    }
-    let Some((_, info)) = cache.as_ref() else {
-        return (Vec::new(), false, end);
-    };
-    let line = start - paragraph_start..end - paragraph_start;
-    let mut by_byte = vec![unicode_bidi::Level::ltr(); line.len()];
-    let mut base_rtl = false;
-    for paragraph in &info.paragraphs {
-        let overlap = paragraph.range.start.max(line.start)..paragraph.range.end.min(line.end);
-        if overlap.is_empty() {
-            continue;
-        }
-        if paragraph.range.contains(&line.start) {
-            base_rtl = paragraph.level.is_rtl();
-        }
-        let levels = info.reordered_levels(paragraph, overlap.clone());
-        by_byte[overlap.start - line.start..overlap.end - line.start]
-            .copy_from_slice(&levels[overlap]);
-    }
-    let levels = text[start..end]
-        .char_indices()
-        .map(|(byte, _)| by_byte[byte])
-        .collect();
-    (levels, base_rtl, end)
-}
-
-fn char_starts(text: &str) -> Vec<usize> {
-    let mut starts = vec![0; text.len() + 1];
-    for (index, (byte, _)) in text.char_indices().enumerate() {
-        starts[byte] = index;
-    }
-    starts
-}
-
-fn visual_indices(levels: &[unicode_bidi::Level]) -> Vec<usize> {
-    let map = BidiInfo::reorder_visual(levels);
-    let mut logical_to_visual = vec![0; map.len()];
-    for (visual, &logical) in map.iter().enumerate() {
-        if logical < logical_to_visual.len() {
-            logical_to_visual[logical] = visual;
-        }
-    }
-    logical_to_visual
-}
-
-/// Shaped runs to move as a block.
-///
-/// A descending cluster sequence is one font run that harfrust already shaped
-/// right to left. Splitting it would reverse Arabic letters a second time.
-/// A single Hebrew letter has no descent, so it stays its own run and can
-/// still move relative to the neighbouring space.
-fn split_atoms(glyphs: &[Glyph], visual_keys: &[usize], skip: &[usize]) -> Vec<Range<usize>> {
-    let mut atoms = Vec::new();
-    let mut index = 0;
-    while index < glyphs.len() {
-        if skip.contains(&index) {
-            index += 1;
-            continue;
-        }
-        if let Some(end) = rtl_run_end(glyphs, visual_keys, index) {
-            atoms.push(index..end);
-            index = end;
-            continue;
-        }
-        if is_strong_rtl(glyphs[index].chr) {
-            let end = same_cluster_end(glyphs, index);
-            atoms.push(index..end);
-            index = end;
-            continue;
-        }
-        // Keep a left-to-right run together only while its visual order matches
-        // the buffer. A space before a number is earlier in the buffer and later
-        // on screen, so it has to move on its own. So does the space a row wraps
-        // after, which ends the row however far the word before it sits.
-        let start = index;
-        let mut previous = visual_keys.get(index).copied().unwrap_or(usize::MAX);
-        index += 1;
-        while index < glyphs.len()
-            && rtl_run_end(glyphs, visual_keys, index).is_none()
-            && !is_strong_rtl(glyphs[index].chr)
-        {
-            let key = visual_keys.get(index).copied().unwrap_or(usize::MAX);
-            let adjacent = key == previous || previous.checked_add(1) == Some(key);
-            if key != usize::MAX && !adjacent {
-                break;
-            }
-            previous = key;
-            index += 1;
-        }
-        atoms.push(start..index);
-    }
-    atoms
-}
-
-/// End of the shaped cluster starting at `start`.
-///
-/// A ligature such as لا or لى is one glyph followed by zero-width continuation
-/// glyphs for the letters it absorbed. Those carry their own letters' byte
-/// offsets, which are higher than the ligature's, so they belong to the
-/// cluster before them rather than breaking a descending right-to-left run.
-fn same_cluster_end(glyphs: &[Glyph], start: usize) -> usize {
-    let mut end = start + 1;
-    while end < glyphs.len()
-        && (glyphs[end].cluster == glyphs[start].cluster || is_continuation(&glyphs[end]))
-    {
-        end += 1;
-    }
-    end
-}
-
-/// A zero-width stand-in epaint emits for a character its shaped cluster covers.
-fn is_continuation(glyph: &Glyph) -> bool {
-    glyph.advance_width == 0.0 && glyph.uv_rect.is_nothing()
-}
-
-/// End of the run the shaper laid right to left from `start`: clusters that
-/// descend in the buffer while they advance on screen.
-///
-/// The space a row wraps after is shaped with the word before it, but ends the
-/// row at the paragraph's own level. In a left-to-right paragraph that puts it
-/// at the far side of the word, so it is not part of the word's run.
-fn rtl_run_end(glyphs: &[Glyph], visual_keys: &[usize], start: usize) -> Option<usize> {
-    let follows = |previous: usize, next: usize| {
-        glyphs[next].cluster < glyphs[previous].cluster && visual_keys[next] > visual_keys[previous]
-    };
-    let mut previous = start;
-    let mut end = same_cluster_end(glyphs, start);
-    if end >= glyphs.len() || !follows(previous, end) {
-        return None;
-    }
-    while end < glyphs.len() && follows(previous, end) {
-        previous = end;
-        end = same_cluster_end(glyphs, end);
-    }
-    Some(end)
-}
-
-/// Right-aligns every row, including left-to-right paragraphs.
-///
-/// Official WhatsApp aligns a message to the side of its first strong
-/// character while each paragraph keeps its own base direction, so an English
-/// line inside a Hebrew message still reads left to right, flush right.
-fn align_right(galley: &mut Galley) {
-    // Align the ink, not `row.size.x`. Shaping can leave the row box a fraction
-    // of a pixel wider than the last glyph, and that slack depends on the font.
-    let width = galley
-        .rows
-        .iter()
-        .map(|placed| content_right(&placed.row.glyphs))
-        .fold(0.0_f32, f32::max);
-    if width <= 0.0 {
-        return;
-    }
-    for placed in &mut galley.rows {
-        let row = Arc::make_mut(&mut placed.row);
-        let delta = width - content_right(&row.glyphs);
-        if delta > 0.01 {
-            shift_all(row, delta);
-            row.size.x = (row.size.x + delta).max(width);
-        }
-    }
-}
-
+/// Where a row's drawn glyphs end on the right.
+#[cfg(test)]
 fn content_right(glyphs: &[Glyph]) -> f32 {
     glyphs.iter().map(Glyph::max_x).fold(0.0_f32, f32::max)
-}
-
-fn shift_all(row: &mut egui::epaint::text::Row, delta: f32) {
-    for glyph in &mut row.glyphs {
-        glyph.pos.x += delta;
-        shift_glyph_mesh(&mut row.visuals.mesh, glyph, egui::vec2(delta, 0.0));
-    }
-    let glyphs = row.visuals.glyph_vertex_range.clone();
-    for (index, vertex) in row.visuals.mesh.vertices.iter_mut().enumerate() {
-        if !glyphs.contains(&index) {
-            vertex.pos.x += delta;
-        }
-    }
-}
-
-fn refresh_bounds(galley: &mut Galley) {
-    let mut rect: Option<Rect> = None;
-    let mut mesh_bounds: Option<Rect> = None;
-    for placed in &mut galley.rows {
-        let row = Arc::make_mut(&mut placed.row);
-        row.visuals.mesh_bounds = row.visuals.mesh.calc_bounds();
-        let row_rect = Rect::from_min_size(placed.pos, row.size);
-        rect = Some(match rect {
-            Some(rect) => rect.union(row_rect),
-            None => row_rect,
-        });
-        let moved = row.visuals.mesh_bounds.translate(placed.pos.to_vec2());
-        mesh_bounds = Some(match mesh_bounds {
-            Some(bounds) => bounds.union(moved),
-            None => moved,
-        });
-    }
-    if let Some(rect) = rect {
-        galley.rect = rect;
-    }
-    if let Some(bounds) = mesh_bounds {
-        galley.mesh_bounds = bounds;
-    }
-}
-
-fn shift_glyph_mesh(mesh: &mut Mesh, glyph: &Glyph, delta: Vec2) {
-    if glyph.uv_rect.is_nothing() || delta == Vec2::ZERO {
-        return;
-    }
-    let start = glyph.first_vertex as usize;
-    let end = (start + 4).min(mesh.vertices.len());
-    for vertex in &mut mesh.vertices[start..end] {
-        vertex.pos += delta;
-    }
-}
-
-/// Where an atom sat before reordering and how far it moved.
-struct Moved {
-    min: f32,
-    max: f32,
-    delta: f32,
-    /// Whether its glyphs belong to a section that draws decorations.
-    decorated: bool,
-}
-
-/// Moves underline, strikethrough, and background vertices with their atom.
-///
-/// A decoration's end vertex sits on the boundary it shares with the next
-/// atom. An atom whose section draws decorations claims it before a plain one,
-/// so a link's underline does not stretch under the space beside it.
-fn shift_decorations(mesh: &mut Mesh, glyph_vertices: &Range<usize>, moved: &[Moved]) {
-    if moved.iter().all(|atom| atom.delta.abs() <= 0.01) {
-        return;
-    }
-    let pad = 1.5;
-    for (index, vertex) in mesh.vertices.iter_mut().enumerate() {
-        if glyph_vertices.contains(&index) {
-            continue;
-        }
-        let mut best: Option<(bool, f32, f32)> = None;
-        for atom in moved {
-            if vertex.pos.x >= atom.min - pad && vertex.pos.x <= atom.max + pad {
-                let distance = (vertex.pos.x - (atom.min + atom.max) * 0.5).abs();
-                let better = best.is_none_or(|(decorated, best_distance, _)| {
-                    (atom.decorated && !decorated)
-                        || (atom.decorated == decorated && distance < best_distance)
-                });
-                if better {
-                    best = Some((atom.decorated, distance, atom.delta));
-                }
-            }
-        }
-        if let Some((_, _, delta)) = best {
-            vertex.pos.x += delta;
-        }
-    }
-}
-
-/// Pack glyph quads into logical order so selection vertex ranges stay contiguous.
-fn repack_glyph_vertices(row: &mut egui::epaint::text::Row) {
-    let range = row.visuals.glyph_vertex_range.clone();
-    if range.start > range.end || range.end > row.visuals.mesh.vertices.len() {
-        return;
-    }
-    let mut packed = Vec::new();
-    let mut remap = vec![u32::MAX; row.visuals.mesh.vertices.len()];
-    for (index, slot) in remap.iter_mut().enumerate().take(range.start) {
-        *slot = index as u32;
-    }
-    for glyph in &mut row.glyphs {
-        let source = glyph.first_vertex as usize;
-        let count = if glyph.uv_rect.is_nothing() { 0 } else { 4 };
-        glyph.first_vertex = (range.start + packed.len()) as u32;
-        if count == 0 || source.saturating_add(count) > row.visuals.mesh.vertices.len() {
-            continue;
-        }
-        for offset in 0..count {
-            remap[source + offset] = (range.start + packed.len()) as u32;
-            packed.push(row.visuals.mesh.vertices[source + offset]);
-        }
-    }
-    let old_len = range.end - range.start;
-    let shift = packed.len() as i32 - old_len as i32;
-    for (index, slot) in remap.iter_mut().enumerate().skip(range.end) {
-        *slot = (index as i32 + shift) as u32;
-    }
-    let mut vertices =
-        Vec::with_capacity(range.start + packed.len() + remap.len().saturating_sub(range.end));
-    vertices.extend_from_slice(&row.visuals.mesh.vertices[..range.start]);
-    vertices.extend(packed);
-    vertices.extend_from_slice(&row.visuals.mesh.vertices[range.end..]);
-    row.visuals.mesh.vertices = vertices;
-    for index in &mut row.visuals.mesh.indices {
-        if let Some(mapped) = remap.get(*index as usize)
-            && *mapped != u32::MAX
-        {
-            *index = *mapped;
-        }
-    }
-    let glyph_len = row
-        .glyphs
-        .iter()
-        .map(|glyph| usize::from(!glyph.uv_rect.is_nothing()) * 4)
-        .sum::<usize>();
-    row.visuals.glyph_vertex_range = range.start..range.start + glyph_len;
 }
 
 pub(crate) fn is_strong_rtl(c: char) -> bool {
@@ -793,7 +188,8 @@ fn ink_leans_right(atlas: &egui::ColorImage, glyph: &Glyph) -> bool {
         let mut moment = 0.0f32;
         for y in rows {
             for x in left..right {
-                let alpha = f32::from(atlas.pixels[y as usize * atlas.size[0] + x as usize].a());
+                let alpha =
+                    f32::from(atlas.pixels()[y as usize * atlas.resolution()[0] + x as usize].a());
                 mass += alpha;
                 moment += alpha * f32::from(x);
             }
@@ -828,6 +224,19 @@ pub(crate) fn assert_right_aligned(galley: &Galley) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// fastframe-ui reorders only when `.cargo/config.toml` sets
+    /// `FASTFRAME_EGUI_BIDI`; without it every right-to-left line would
+    /// read backwards.
+    #[test]
+    fn this_build_reorders_right_to_left_text() {
+        const {
+            assert!(
+                fastframe_ui::bidi::REORDERS,
+                "build with FASTFRAME_EGUI_BIDI=1, as .cargo/config.toml sets"
+            );
+        }
+    }
     use egui::text::{CCursor, FontData, FontDefinitions, FontFamily, LayoutJob};
     use egui::{Color32, FontId, Pos2, vec2};
     use std::path::PathBuf;
@@ -899,26 +308,34 @@ mod tests {
     }
 
     /// A button's label is not drawn through the message path, so it needs
-    /// the same reordering of its own.
+    /// the same reordering of its own: fastframe-ui's button gives it.
     #[test]
     fn a_button_label_reads_right_to_left() {
         let ctx = egui::Context::default();
         install_fonts(&ctx);
+        let palette = crate::theme::Palette::dark();
+        crate::ui::look::install(&ctx, &palette);
         for text in ["שלום", "مرحبا"] {
-            let galley = std::cell::RefCell::new(None);
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(480.0, 160.0))),
                     ..Default::default()
                 },
                 |ui| {
-                    let font = FontId::proportional(13.0);
-                    let label = crate::theme::button_label(ui, text, font, Color32::WHITE);
-                    *galley.borrow_mut() = Some(label);
+                    crate::theme::pill_button(ui, &palette, text, true);
                 },
             );
             output.textures_delta.clear();
-            let galley = galley.into_inner().expect("a label");
+            let galley = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(shape) if shape.galley.job.text == text => {
+                        Some(shape.galley.clone())
+                    }
+                    _ => None,
+                })
+                .expect("the button draws its label");
             assert_eq!(visual_chars(&galley), drawn_in_order(&galley, text));
         }
     }
@@ -1444,7 +861,7 @@ mod tests {
             },
             |ui| {
                 let mut job = LayoutJob {
-                    wrap: wrap.clone(),
+                    wrap,
                     ..Default::default()
                 };
                 job.append(

@@ -169,9 +169,9 @@ mod tests {
         ] {
             let pixels = [80, 120, 180, 100].repeat(width * height);
             let result = preview(width, height, &pixels).unwrap();
-            assert_eq!(result.size, expected);
+            assert_eq!(result.resolution(), expected);
             assert_eq!(
-                result.pixels[0],
+                result.pixels()[0],
                 egui::Color32::from_rgba_unmultiplied(80, 120, 180, 100)
             );
             assert_eq!(&pixels[..4], &[80, 120, 180, 100]);
@@ -191,8 +191,8 @@ mod tests {
         };
         let blue = preview(2048, 1, &pixels([0, 0, 255, 0])).unwrap();
         let black = preview(2048, 1, &pixels([0, 0, 0, 0])).unwrap();
-        assert_eq!(blue.pixels, black.pixels);
-        for pixel in blue.pixels {
+        assert_eq!(blue.pixels(), black.pixels());
+        for pixel in blue.pixels() {
             let [red, green, blue, alpha] = pixel.to_array();
             assert_eq!(red, alpha);
             assert_eq!((green, blue), (0, 0));

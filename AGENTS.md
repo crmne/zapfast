@@ -87,14 +87,21 @@ protocol. These notes are for coding agents and new contributors.
   Views draw the active account through `App`'s `Deref` to `Account`.
   A navigation rail (`src/ui/rail.rs`) runs down the left of the chat list
   on every platform, 52 points wide and a shade darker than the list:
-  Chats and Calls at the top, the one on screen lit (Calls and Starred
-  are left through Chats or Escape, never toggled); Starred, Archived and
+  Chats, Calls, Updates and Communities at the top, the one on screen lit
+  (Calls, Updates, Communities and Starred are left through Chats or Escape,
+  never toggled); Starred, Archived and
   Locked (while there are such chats; they open in the list column),
   Settings and our own avatar at the bottom. While the list is hidden the
   chats' avatars fill it between the two (`chats::compact_list`); beside the
   list they would only repeat it. On macOS the traffic lights reach
   past it over the header beside it, which leaves `rail::lights_overhang`
-  free; a narrow window hides the rail with the list. The Calls tab keeps
+  free (their footprint already ends AppKit's gap after them, so headers do
+  not add their own margin again); beside the list, wherever the window's
+  buttons sit over the rail (the lights, or GNOME's drawn on the left), the
+  rail's top 60 points take the list's colour, one title bar with the
+  headers. The first plate sits as far under whatever is above it (that
+  bar, the lights' strip, the buttons' row, or the window's top) as from the
+  rail's side (`rail::buttons_row`); a narrow window hides the rail with the list. The Calls tab keeps
   the open chat beside its history (`App::chat_view`), and a picked call row
   opens its chat there. Our avatar opens the account switcher
   (`src/ui/accounts.rs`): only the accounts (picture, name or number, unread
@@ -125,6 +132,11 @@ protocol. These notes are for coding agents and new contributors.
   size (#839). Archive transactions are `archive::Batch`es, savepoints that
   nest inside such a batch, never `unchecked_transaction` on the worker's
   connection. `write_batching::history_write_bench` (ignored) measures it.
+  Each message a group receives refreshes its chat row, and with it the unread
+  mention (`Archive::unread_mention`). That counts out the unread window on the
+  `messages_incoming` index and reads only rows in `messages_mentioning`:
+  reading the window's rows made a long catch-up quadratic.
+  `catch_up_bench::catch_up_bench` (ignored) measures a catch-up.
 - `src/model.rs` holds the app's own types. Views never touch a protobuf;
   the worker translates in `classify()` and `parse_conversation()`.
 - A motion photo is a photo plus a short clip sent as a second message in an
@@ -134,6 +146,10 @@ protocol. These notes are for coding agents and new contributors.
   carries `motion`; the badge downloads the clip on a click
   (`Command::DownloadMotion`, cache only, same limit) and plays it muted through
   `animation::frame`; the image preview plays it through `Action::ExpandVideo`. Other wrapped children are not handled.
+  An audio sticker (`audioStickerMessage`) reuses the same plumbing:
+  `Content::Sticker` carries `audio`, `DownloadMotion` fetches the sticker's
+  `AudioMessage` from the raw message into the cache, and the sound plays
+  through the voice player at 1x, with no played receipt and no voice run.
 - Individual **Delete for me** uses `Command::DeleteLocal` to send through
   `chat_actions().delete_message_for_me`, removing the local copy only after
   WhatsApp accepts it. `DeleteMessageForMeUpdate` applies deletions from other
@@ -288,8 +304,22 @@ protocol. These notes are for coding agents and new contributors.
   A group's voice call cannot gain video. Call
   updates are withheld during privacy recovery like other private content,
   and a locked chat's call shows only "Locked chat" until its folder opens.
-  Calls open the system default devices; the call screen's pickers apply to
-  the running call only and are not saved. Video: `src/camera.rs` reads
+  Settings > Audio and video saves a microphone, speaker and camera by the
+  system's id, with the name each was listed under for showing one that is
+  unplugged (`settings::DevicePreferences`; matched by id only, names
+  refreshed from each device list; `None` is the system default, the first
+  camera for video). `audio::set_preferred` hands the sound pair
+  to voice recording and the shared output, which moves to a new speaker
+  only once nothing plays; `Command::SetPreferredDevices` hands all three to
+  every account's worker, which starts each call on them
+  (`preferred_call_devices`, checked with `calls::resolve_devices`, so an
+  unplugged one falls back and is named) and gives a ringing call them
+  (`Call::prefer_devices`); a voice call's camera is checked only when video
+  starts. The arrows on the call screen's mute, camera and speaker buttons
+  open one menu each (`ui::call::device_menu`) and move the running call
+  only, never Settings. The speaker button silences the call's playback here
+  (`AudioOutput::set_muted`, the peer is not told); it lives in that call's
+  `AudioOutput`, so the next call starts with sound. Video: `src/camera.rs` reads
   cameras through linuxvideo on Linux (pure Rust, no build-time bindings) and
   nokhwa on macOS and Windows, converts every layout to YUV 4:2:0, and the
   call's capture thread encodes it with openh264 (Constrained Baseline, 720p
@@ -327,6 +357,20 @@ protocol. These notes are for coding agents and new contributors.
   and the phone's own message, filed later, retires it
   (`retire_local_call_twins`); local entries are never sent, read-receipted, reacted to or forwarded. The
   Calls page reads `archive::call_log` per account.
+- Status updates (the Updates page, `src/ui/updates.rs`; the worker's
+  `backend/worker/statuses.rs`) are filed in the archive's `statuses` table
+  for their 24 hours, with each post's raw protobuf so its media can be
+  downloaded again. A picture downloads on arrival; a video only once the
+  viewer reaches its post (`Action::FetchStatusVideo`, asked once per post
+  through `status_videos_asked`), without the automatic size limit. It plays
+  in the card through the shared `video::Player`, owned by the post
+  (`App::video_status`) rather than a chat: `tick_video` stops it once the
+  viewer leaves that post, and it starts by itself once per visit. Posting goes through `client.status()` to the audience
+  the phone's synced status privacy names, never a wider one: an unsynced
+  audience, a restricted one that resolves to nobody, or a deny list naming
+  a privacy id with no known number refuses the post. The viewer marks a
+  post seen (`Action::MarkStatusViewed`) only while the person sees it, and
+  its receipt follows the account's read-receipt setting and privacy.
 - Poll creation, voting, and decryption use whatsapp-rust's `Client::polls()`.
   `backend/worker/polls.rs` retains the original creator identity and key in the
   encrypted archive; `archive/polls.rs` keeps each voter's latest timestamp and
@@ -526,10 +570,11 @@ protocol. These notes are for coding agents and new contributors.
   showing without saying so (Hyprland does for a window covered by a
   fullscreen or maximized one, #190), and a vsync swap there blocks the event
   loop and its ping replies, so the compositor calls the app unresponsive.
-  The shared egui fork (crmne/egui apps-0.36.2, emilk/egui#8631) presents
-  without a blocking swap on Wayland, paces frames by frame callbacks, and
-  runs only `App::logic` when a redraw is 250 ms overdue; the winit fork
-  (apps-0.30, rust-windowing/winit#4709) reports `suspended` as `Occluded`.
+  egui 0.37 (emilk/egui#8631) presents without a blocking swap on Wayland,
+  paces frames by frame callbacks, and runs only `App::logic` when a redraw
+  is 250 ms overdue; the shared egui fork (crmne/egui apps-0.37) lets winit
+  commit for an occluded window, and the winit fork (apps-0.30,
+  rust-windowing/winit#4709) reports `suspended` as `Occluded`.
   Vsync stays on elsewhere. Spotifast, RekordFlash and TonePush pin the same
   two revisions; move them together. Repaints are event-driven, so nothing
   spins.
@@ -585,14 +630,17 @@ protocol. These notes are for coding agents and new contributors.
   on sets `hide_intent`, the window is destroyed, and a headless loop keeps
   calling `App::background_frame` (the link, the archive, the tray) until
   the tray, a clicked notification, or another launch sets `wants_show`,
-  when a new window is made. `Shell::run` marks its thread as the UI thread,
+  when a new window is made. Between ticks the shell sleeps until a repaint
+  the tick asked for is due (at most 30 s) or the waker wakes it, so work
+  only the clock brings due asks for a repaint at its deadline
+  (`App::next_clock_deadline`). `Shell::run` marks its thread as the UI thread,
   where `fastframe_file::write` panics in debug: settings and the roster go
   through `App::files` (a `fastframe_file::Writer`) with `save_to`, flushed
   in `App::shutdown` and before a suspend is acknowledged, and `StallWatch`
   in `main` logs any update of 250 ms or more. The tray item is
   fastframe-tray (ksni on Linux, tray-icon on Windows and macOS; on macOS
-  made with the first window and pumped by `fastframe_tray::idle` while none
-  exists), and `src/macos.rs` hands its menu events to `fastframe_tray::claim_menu_event` first.
+  made with the first window and served by fastframe-shell's headless
+  sleep while none exists), and `src/macos.rs` hands its menu events to `fastframe_tray::claim_menu_event` first.
   The process Dock icon and unread badge use fastframe-dock; a Cargo run
   gets the embedded icon, while a packaged app keeps its bundle icon. The
   unread-chat count stays in ZapFast and survives window replacement.
@@ -646,6 +694,10 @@ protocol. These notes are for coding agents and new contributors.
   recipient. Never promote a group from one reader, apply a receipt to earlier
   messages, or infer a historical audience from current membership. History
   trusts the phone's aggregate status, not a partial `user_receipt` list.
+  An edit goes out under a stanza id of its own, and receipts may name only
+  that id: `edit_ids` maps it to the edited message, for edits made here or
+  on another of our devices (live or from history), and moves any receipts
+  that arrived first. Learning an edit's id never gives a message an audience.
 - The app lock (`src/app_lock.rs`, `ui/lock.rs`) is a local screen lock, not
   encryption, and independent of the locked-chats code. Settings keep only a
   salted PBKDF2 verifier, checked and made on a thread. While locked,
@@ -688,9 +740,14 @@ protocol. These notes are for coding agents and new contributors.
   one it cannot open is not filed.
   Count-only diagnostics can distinguish malformed snapshots from storage failures.
 - Scrolling comes from fastframe-scroll: `App::scrolling.apply` runs first
-  in each unlocked frame and sets the wheel step (120 points a notch), and on
-  Linux scales touchpad gestures, glides after the lift, and holds a gesture
-  to its axis (Shift turns it sideways). `App::route_scroll` then keeps a
+  in each unlocked frame and sets the wheel step (Chrome's: 120 points a
+  notch on Linux, 100 on Windows, 40 a line on macOS), and on Linux glides
+  touchpad gestures after the lift and holds them to their axis (Shift turns
+  them sideways). The egui fork scrolls a Wayland touchpad as far as GTK 4
+  (emilk/egui#8985), so fastframe-scroll no longer scales it. egui's own
+  kinetic scrolling and rubber-banding apply only to drags and to macOS
+  trackpads, which report their source; Linux wheels and glides stop at the
+  edge. `App::route_scroll` then keeps a
   gesture, glide included, with the pane it began over (`ScrollRoute`, #274),
   asking `Scrolling::gliding`; the image preview pans with a touchpad and
   zooms with a wheel by `Scrolling::from_trackpad`.

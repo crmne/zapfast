@@ -595,7 +595,7 @@ fn coming_back_to_the_window_with_nothing_focused_lands_in_the_field() {
     assert_eq!(trace.last().egui, None);
     trace.window("window lost", false);
     trace.window("window back", true);
-    assert_eq!(trace.last().egui, Some(egui::Id::new("composer-text")));
+    assert_eq!(trace.last().egui, Some(egui::Id::unique("composer-text")));
 }
 
 /// Unlocking counts as coming back to the window: the lock screen's field
@@ -609,11 +609,11 @@ fn unlocking_lands_in_the_message_field() {
     trace.settle("locked", 3);
     assert_eq!(
         trace.last().egui,
-        Some(egui::Id::new(crate::ui::lock::PASSWORD_ID))
+        Some(egui::Id::unique(crate::ui::lock::PASSWORD_ID))
     );
     trace.app.app_lock.unlocked(true);
     trace.settle("unlocked", 3);
-    assert_eq!(trace.last().egui, Some(egui::Id::new("composer-text")));
+    assert_eq!(trace.last().egui, Some(egui::Id::unique("composer-text")));
 }
 
 /// A notification for the open chat, clicked while the window is away,
@@ -813,7 +813,7 @@ fn the_image_preview_with_the_pointer_is_as_before() {
     render(&mut app, &ctx);
     assert_eq!(
         ctx.memory(|memory| memory.focused()),
-        Some(egui::Id::new("composer-text"))
+        Some(egui::Id::unique("composer-text"))
     );
 }
 
@@ -1187,7 +1187,7 @@ fn the_pickers_open_without_a_window_frame() {
         egui::Modifiers::NONE,
     );
     trace.assert_clean(from, "the emoji picker, closed");
-    assert_eq!(trace.last().egui, Some(egui::Id::new("composer-text")));
+    assert_eq!(trace.last().egui, Some(egui::Id::unique("composer-text")));
 }
 
 /// A long chat whose newest message replies to message `target`.

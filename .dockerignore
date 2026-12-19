@@ -1,0 +1,3 @@
+# The Dockerfile copies nothing in, so send Docker no build context at all
+# (the checkout and its target/ would otherwise be sent on every build).
+*

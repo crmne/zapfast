@@ -10,8 +10,10 @@
 
 use super::*;
 
-/// Archive marker: the contacts were replayed with their first names.
-pub(super) const FIRST_NAMES_RECOVERED: &str = "contact_first_names_recovered_v1";
+/// Archive marker: the contacts were replayed with their first names, and
+/// with whether each is saved (v2), which status audiences read: an archive
+/// from before the saved flag knows no contact as saved until this replay.
+pub(super) const FIRST_NAMES_RECOVERED: &str = "contact_first_names_recovered_v2";
 
 impl Worker {
     /// Replays the phone's contacts once, so each brings its first name.
