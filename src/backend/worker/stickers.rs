@@ -343,9 +343,13 @@ impl Worker {
                 }
             }
         }
+        self.sticker_raws.clear();
         match self.archive.recent_stickers(80, true) {
             Ok(rows) => {
                 for sticker in rows {
+                    if let Some(raw) = &sticker.raw {
+                        self.sticker_raws.insert(sticker.path.clone(), raw.clone());
+                    }
                     let hash = archived_hash(&sticker);
                     if !hidden(&hash, sticker.last_used) && seen.insert(hash.clone()) {
                         list.push((sticker.last_used, sticker.path, hash));
@@ -378,7 +382,12 @@ impl Worker {
                 Ok(rows) => rows
                     .into_iter()
                     .filter(|sticker| seen.insert(archived_hash(sticker)))
-                    .map(|sticker| sticker.path)
+                    .map(|sticker| {
+                        if let Some(raw) = sticker.raw {
+                            self.sticker_raws.insert(sticker.path.clone(), raw);
+                        }
+                        sticker.path
+                    })
                     .take(RECEIVED_SHELF)
                     .collect(),
                 Err(error) => {
@@ -2026,13 +2035,8 @@ mod tests {
     /// the picture once more; an old upload, or another picture, is not used.
     #[tokio::test]
     async fn a_recent_upload_of_the_same_picture_is_reused() {
-        let (worker, root, _events, _commands) = sticker_worker();
+        let (mut worker, root, _events, _commands) = sticker_worker();
         let fresh = uploaded_sticker_in_archive(&worker, root.path(), "fresh", b"fresh", 60);
-        let reused = worker.uploaded_sticker(&fresh).expect("reused");
-        assert_eq!(
-            reused.direct_path.as_deref(),
-            Some("/v/t62.15575-24/fresh.enc")
-        );
         let old = uploaded_sticker_in_archive(
             &worker,
             root.path(),
@@ -2040,9 +2044,25 @@ mod tests {
             b"old",
             STICKER_REUSE_FOR + 60,
         );
-        assert!(worker.uploaded_sticker(&old).is_none(), "too old to trust");
+        worker.emit_stickers();
+        let listed = worker.listed_sticker_message(&fresh).expect("listed");
+        let reused = worker.uploaded_sticker(&listed).expect("reused");
+        assert_eq!(
+            reused.direct_path.as_deref(),
+            Some("/v/t62.15575-24/fresh.enc")
+        );
+        let listed = worker.listed_sticker_message(&old).expect("listed");
+        assert!(
+            worker.uploaded_sticker(&listed).is_none(),
+            "too old to trust"
+        );
         let other = root.path().join("other.webp");
         std::fs::write(&other, b"other").expect("writes");
-        assert!(worker.uploaded_sticker(&other).is_none());
+        assert!(worker.listed_sticker_message(&other).is_none());
+        std::fs::write(&fresh, b"changed").expect("writes");
+        assert!(
+            worker.listed_sticker_message(&fresh).is_none(),
+            "the file no longer holds the listed picture"
+        );
     }
 }
