@@ -2654,18 +2654,14 @@ impl Worker {
     }
 
     /// The time a streamed `@bot` reply is filed at once its final chunk
-    /// arrives: when it began, if its earlier chunks were seen.
-    fn finish_bot_stream(&mut self, chat: &str, id: &str, last: i64) -> i64 {
-        let Some(index) = self
-            .bot_stream_starts
-            .iter()
-            .position(|(started_chat, started_id, _)| started_chat == chat && started_id == id)
-        else {
-            return last;
-        };
+    /// arrives: when it began, if its earlier chunks were seen. The start
+    /// stays remembered, so a final chunk delivered again is filed at the
+    /// same time and a chat removed since the reply began stays without it.
+    fn bot_stream_time(&self, chat: &str, id: &str, last: i64) -> i64 {
         self.bot_stream_starts
-            .remove(index)
-            .map_or(last, |(_, _, start)| start.min(last))
+            .iter()
+            .find(|(started_chat, started_id, _)| started_chat == chat && started_id == id)
+            .map_or(last, |(_, _, start)| (*start).min(last))
     }
 
     /// Whether a streamed `@bot` reply's final chunk must be dropped: the
@@ -2681,11 +2677,14 @@ impl Worker {
                 true
             }
         };
-        stored_revoked
-            || self
-                .bot_stream_revokes
-                .iter()
-                .any(|(revoked_chat, revoked_id)| revoked_chat == chat && revoked_id == id)
+        stored_revoked || self.bot_revoked_without_row(chat, id)
+    }
+
+    /// Whether a `@bot` message was deleted here while it had no row.
+    fn bot_revoked_without_row(&self, chat: &str, id: &str) -> bool {
+        self.bot_stream_revokes
+            .iter()
+            .any(|(revoked_chat, revoked_id)| revoked_chat == chat && revoked_id == id)
     }
 
     /// [`confirmed_download`], and a file whose message was deleted or
@@ -6178,7 +6177,7 @@ impl Worker {
                         let existing = self.archive.message(&chat, &target).ok().flatten();
                         if bot_edit_type == Some(BotEditType::Last) {
                             let timestamp =
-                                self.finish_bot_stream(&chat, &target, info.timestamp.as_secs());
+                                self.bot_stream_time(&chat, &target, info.timestamp.as_secs());
                             if self.bot_stream_revoked(&chat, &target) {
                                 return;
                             }
@@ -6284,7 +6283,7 @@ impl Worker {
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| info.id.to_string());
         let timestamp = if bot_edit_type == Some(BotEditType::Last) {
-            self.finish_bot_stream(&chat, &row_id, info.timestamp.as_secs())
+            self.bot_stream_time(&chat, &row_id, info.timestamp.as_secs())
         } else {
             info.timestamp.as_secs()
         };
@@ -7620,15 +7619,28 @@ impl Worker {
                 // What the info panel listed for this row before it lands,
                 // so a change to its pictures, documents or links is told.
                 let before = existing.as_ref().map(|existing| existing.content.clone());
+                // A bot reply deleted live before it had a row stays deleted
+                // when the phone's history brings its body.
+                if existing.is_none() && !row.from_me && self.bot_revoked_without_row(&id, &row.id)
+                {
+                    row.content = Content::Revoked;
+                    row.edited = false;
+                    row.quoted = None;
+                    row.mentions = Vec::new();
+                    row.thumbnail = None;
+                    keep_raw = true;
+                }
                 if let Some(existing) = existing {
                     existed = true;
                     row.content.keep_local_paths(&existing.content);
                     keep_live_location_notice(&mut row.content, &existing);
                     // A repeated original must not undo a later edit or revoke,
                     // nor an older chunk a streamed bot reply's final one,
-                    // which is not marked edited.
+                    // which is not marked edited. A placeholder for a reply
+                    // this device could not open may still be replaced.
                     let bot_reply = !existing.from_me
-                        && (crate::model::is_bot(&id) || crate::model::is_bot(&existing.sender));
+                        && (crate::model::is_bot(&id) || crate::model::is_bot(&existing.sender))
+                        && !existing.content.is_placeholder();
                     if (existing.edited && !row.edited)
                         || (bot_reply && !row.edited)
                         || matches!(existing.content, Content::Revoked)
@@ -31361,10 +31373,13 @@ mod bot_stream_tests {
 
         let last_info =
             bot_info_stanza("chunk-2", 105, Some(BotEditType::Last), Some("bot-reply-1"));
-        worker.ingest(
-            &edit_protocol_message(Some("bot-reply-1"), "Final reply"),
-            &last_info,
-        );
+        // Delivered twice: the second copy is filed at the stream's start too.
+        for _ in 0..2 {
+            worker.ingest(
+                &edit_protocol_message(Some("bot-reply-1"), "Final reply"),
+                &last_info,
+            );
+        }
 
         assert!(worker.archive.chat(BOT).unwrap().is_none());
         assert!(
@@ -31387,15 +31402,23 @@ mod bot_stream_tests {
             &last_info,
         );
 
+        phone_history(&mut worker, "bot-reply-1", "Par");
+
+        let stored = worker.archive.message(BOT, "bot-reply-1").unwrap().unwrap();
+        assert_eq!(stored.content, Content::text("Final reply"));
+        assert!(!stored.edited);
+    }
+
+    fn phone_history(worker: &mut Worker, id: &str, text: &str) {
         let parsed = parse_conversation({
             let mut proto = wa::Conversation::default();
             proto.id = BOT.into();
             proto.messages = vec![super::receipt_tests::history_entry(
                 BOT,
-                "bot-reply-1",
+                id,
                 false,
                 None,
-                wa::Message::text("Par"),
+                wa::Message::text(text),
                 Vec::new(),
                 None,
             )];
@@ -31410,9 +31433,59 @@ mod bot_stream_tests {
             },
             true,
         );
+    }
+
+    #[test]
+    fn phone_history_still_replaces_a_bot_reply_this_device_could_not_open() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        worker.archive.ensure_chat(BOT, "Muse").unwrap();
+        worker
+            .archive
+            .insert_message(
+                &Message {
+                    id: "bot-reply-1".into(),
+                    chat: BOT.into(),
+                    sender: BOT.into(),
+                    sender_name: Some("Muse".into()),
+                    from_me: false,
+                    timestamp: 100,
+                    content: Content::PhoneOnly {
+                        view_once: false,
+                        live_location: false,
+                        once: None,
+                    },
+                    status: Delivery::None,
+                    delivered_at: None,
+                    read_at: None,
+                    quoted: None,
+                    reactions: Vec::new(),
+                    history_order: None,
+                    edited: false,
+                    mentions: Vec::new(),
+                    forwarded: false,
+                    thumbnail: None,
+                },
+                None,
+            )
+            .unwrap();
+
+        phone_history(&mut worker, "bot-reply-1", "Readable reply");
 
         let stored = worker.archive.message(BOT, "bot-reply-1").unwrap().unwrap();
-        assert_eq!(stored.content, Content::text("Final reply"));
-        assert!(!stored.edited);
+        assert_eq!(stored.content, Content::text("Readable reply"));
+    }
+
+    #[test]
+    fn phone_history_keeps_a_bot_reply_deleted_before_it_had_a_row_deleted() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        worker.ingest(
+            &revoke_protocol_message("bot-reply-1"),
+            &bot_info_stanza("revoke-1", 101, None, None),
+        );
+
+        phone_history(&mut worker, "bot-reply-1", "Deleted reply");
+
+        let stored = worker.archive.message(BOT, "bot-reply-1").unwrap().unwrap();
+        assert_eq!(stored.content, Content::Revoked);
     }
 }
