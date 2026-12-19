@@ -343,9 +343,13 @@ impl Worker {
                 }
             }
         }
+        self.sticker_raws.clear();
         match self.archive.recent_stickers(80, true) {
             Ok(rows) => {
                 for sticker in rows {
+                    if let Some(raw) = &sticker.raw {
+                        self.sticker_raws.insert(sticker.path.clone(), raw.clone());
+                    }
                     let hash = archived_hash(&sticker);
                     if !hidden(&hash, sticker.last_used) && seen.insert(hash.clone()) {
                         list.push((sticker.last_used, sticker.path, hash));
@@ -378,7 +382,12 @@ impl Worker {
                 Ok(rows) => rows
                     .into_iter()
                     .filter(|sticker| seen.insert(archived_hash(sticker)))
-                    .map(|sticker| sticker.path)
+                    .map(|sticker| {
+                        if let Some(raw) = sticker.raw {
+                            self.sticker_raws.insert(sticker.path.clone(), raw);
+                        }
+                        sticker.path
+                    })
                     .take(RECEIVED_SHELF)
                     .collect(),
                 Err(error) => {
@@ -1977,6 +1986,83 @@ mod tests {
         assert_eq!(
             redacted("HTTP 410 for https://mmg.whatsapp.net/v/t62/x?oh=1"),
             "HTTP 410 for <link>"
+        );
+    }
+
+    /// Archives a sticker whose picture is `bytes`, uploaded `age` seconds ago.
+    fn uploaded_sticker_in_archive(
+        worker: &Worker,
+        root: &Path,
+        id: &str,
+        bytes: &[u8],
+        age: i64,
+    ) -> PathBuf {
+        use crate::model::{Content, Media, MediaState};
+        use sha2::{Digest, Sha256};
+        let path = root.join(format!("{id}.webp"));
+        std::fs::write(&path, bytes).expect("writes");
+        let chat = "a@s.whatsapp.net";
+        let mut message = crate::archive::tests::message(chat, id, 100, true);
+        message.content = Content::Sticker {
+            media: Media {
+                mime: "image/webp".into(),
+                size: bytes.len() as u64,
+                width: Some(512),
+                height: Some(512),
+                album: None,
+                path: Some(path.clone()),
+                state: MediaState::Idle,
+            },
+            animated: false,
+            audio: None,
+        };
+        let mut sticker = wa::message::StickerMessage::default();
+        sticker.direct_path = Some(format!("/v/t62.15575-24/{id}.enc"));
+        sticker.media_key = Some(vec![1; 32]);
+        sticker.file_enc_sha256 = Some(vec![2; 32]);
+        sticker.file_sha256 = Some(Sha256::digest(bytes).to_vec());
+        sticker.media_key_timestamp = Some(crate::util::now() - age);
+        let mut raw = wa::Message::default();
+        raw.sticker_message = MessageField::some(sticker);
+        worker
+            .archive
+            .insert_message(&message, Some(&raw.encode_to_vec()))
+            .expect("inserted");
+        path
+    }
+
+    /// A sticker sent again points at its recent upload instead of uploading
+    /// the picture once more; an old upload, or another picture, is not used.
+    #[tokio::test]
+    async fn a_recent_upload_of_the_same_picture_is_reused() {
+        let (mut worker, root, _events, _commands) = sticker_worker();
+        let fresh = uploaded_sticker_in_archive(&worker, root.path(), "fresh", b"fresh", 60);
+        let old = uploaded_sticker_in_archive(
+            &worker,
+            root.path(),
+            "old",
+            b"old",
+            STICKER_REUSE_FOR + 60,
+        );
+        worker.emit_stickers();
+        let listed = worker.listed_sticker_message(&fresh).expect("listed");
+        let reused = worker.uploaded_sticker(&listed).expect("reused");
+        assert_eq!(
+            reused.direct_path.as_deref(),
+            Some("/v/t62.15575-24/fresh.enc")
+        );
+        let listed = worker.listed_sticker_message(&old).expect("listed");
+        assert!(
+            worker.uploaded_sticker(&listed).is_none(),
+            "too old to trust"
+        );
+        let other = root.path().join("other.webp");
+        std::fs::write(&other, b"other").expect("writes");
+        assert!(worker.listed_sticker_message(&other).is_none());
+        std::fs::write(&fresh, b"changed").expect("writes");
+        assert!(
+            worker.listed_sticker_message(&fresh).is_none(),
+            "the file no longer holds the listed picture"
         );
     }
 }
