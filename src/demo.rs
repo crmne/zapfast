@@ -27274,6 +27274,68 @@ mod tests {
         }
     }
 
+    #[test]
+    fn holding_an_emoji_changes_its_tone_and_clicking_inserts_it() {
+        use egui::accesskit::Role;
+
+        // Exercise both a plain cell and a toned variant left in Recent.
+        for initial in ["👍", "👍🏻"] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            app.attach(&ctx);
+            app.settings.recent_emoji = vec![initial.into()];
+            if initial != "👍" {
+                app.settings.skin_tones.insert("👍".into(), initial.into());
+            }
+            apply_flags(&mut app, Some("picker"));
+            render(&mut app, &ctx);
+            let cell = accessible_nodes(&mut app, &ctx, Vec::new())
+                .into_iter()
+                .find(|(name, role, _)| name == initial && *role == Role::Button)
+                .expect("the thumb in Recent")
+                .2;
+            for tone in ["👍🏽", "👍🏿", "👍"] {
+                let before = app.composer.clone();
+                let start = ctx.input(|i| i.time) + 0.1;
+                frame_at(
+                    &mut app,
+                    &ctx,
+                    vec![egui::Event::PointerMoved(cell), primary(cell, true)],
+                    start,
+                );
+                frame_at(&mut app, &ctx, Vec::new(), start + 0.55);
+                frame_at(&mut app, &ctx, vec![primary(cell, false)], start + 0.6);
+                render(&mut app, &ctx);
+                press_labelled(&mut app, &ctx, tone, Role::Button);
+                assert_eq!(
+                    app.settings
+                        .skin_tones
+                        .get("👍")
+                        .map_or("👍", String::as_str),
+                    tone
+                );
+                assert_eq!(
+                    app.composer, before,
+                    "holding and choosing only set the tone"
+                );
+
+                press_at(&mut app, &ctx, cell);
+                assert_eq!(
+                    app.composer,
+                    format!("{before}{tone}"),
+                    "a click inserts the chosen variant once"
+                );
+                assert!(
+                    !accessible_nodes(&mut app, &ctx, Vec::new())
+                        .iter()
+                        .any(|(name, _, _)| name == "Skin tone"),
+                    "a click leaves the selector closed"
+                );
+            }
+        }
+    }
+
     /// Sending from the emoji picker's Recent row leaves the row in its
     /// order until the picker opens again, so the same emoji can be sent
     /// twice from where it was (#294).
