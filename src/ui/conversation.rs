@@ -5831,6 +5831,37 @@ fn player_controls_id(chat: &str, message: &str) -> egui::Id {
 }
 
 /// Stable message-bubble id used by interaction tests.
+/// Where to draw a sticker we just sent: it grows from 80% to its full size
+/// over a fifth of a second the first time it is drawn, so a click in the
+/// picker answers at once. Anything older is drawn where it lies.
+fn send_pop(ui: &egui::Ui, message: &Message, rect: Rect) -> Rect {
+    let fresh = message.from_me
+        && matches!(message.status, Delivery::Pending)
+        && message.timestamp >= crate::util::now() - 10;
+    if !fresh {
+        return rect;
+    }
+    let id = bubble_id(&message.chat, &message.id).with("send-pop");
+    let now = ui.input(|input| input.time);
+    let start = ui
+        .ctx()
+        .data_mut(|data| *data.get_temp_mut_or_insert_with(id, || now));
+    let grown = pop_scale(now - start);
+    if grown < 1.0 {
+        ui.ctx().request_repaint();
+    }
+    Rect::from_center_size(rect.center(), rect.size() * grown)
+}
+
+/// How large a sticker sent `elapsed` seconds ago is drawn: 80% at first,
+/// easing out to its full size after [`POP_SECONDS`].
+fn pop_scale(elapsed: f64) -> f32 {
+    let t = (elapsed / POP_SECONDS).clamp(0.0, 1.0) as f32;
+    0.8 + 0.2 * (1.0 - (1.0 - t).powi(3))
+}
+
+const POP_SECONDS: f64 = 0.18;
+
 pub fn bubble_id(chat: &str, message: &str) -> egui::Id {
     egui::Id::unique(("bubble", chat, message))
 }
@@ -11196,7 +11227,7 @@ fn picture(
                     animation::Frame::Ready(texture) => {
                         ui.painter().image(
                             texture.id(),
-                            rect,
+                            send_pop(ui, message, rect),
                             Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
                             Color32::WHITE,
                         );
@@ -11255,12 +11286,19 @@ fn picture(
                         .data_mut(|data| data.insert_temp(pixels_id, texture.size));
                 }
                 let size = fit(texture.size);
-                let response = ui.add(
-                    image
-                        .fit_to_exact_size(size)
-                        .corner_radius(if sticker.is_some() { 0.0 } else { radius })
-                        .sense(Sense::click()),
-                );
+                let response = if sticker.is_some() {
+                    // A sticker just sent grows into place.
+                    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                    image.paint_at(ui, send_pop(ui, message, rect));
+                    response
+                } else {
+                    ui.add(
+                        image
+                            .fit_to_exact_size(size)
+                            .corner_radius(radius)
+                            .sense(Sense::click()),
+                    )
+                };
                 let rect = response.rect;
                 if response
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -13009,6 +13047,14 @@ fn chat_of(chat: &ChatId) -> &str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_sent_sticker_grows_into_place() {
+        assert_eq!(pop_scale(0.0), 0.8);
+        assert!(pop_scale(POP_SECONDS / 2.0) > 0.9, "eases out");
+        assert_eq!(pop_scale(POP_SECONDS), 1.0);
+        assert_eq!(pop_scale(5.0), 1.0);
+    }
+
     /// A participant named like a placeholder of the header's line goes in
     /// as they are, whoever else is typing or recording.
     #[test]
