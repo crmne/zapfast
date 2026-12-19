@@ -579,6 +579,14 @@ pub enum Command {
     SetCallSpeakerMuted(bool),
     /// Turns the current call's camera on or off.
     SetCallCamera(bool),
+    /// Starts sharing our screen in the current call, which first asks the system what to share,
+    /// or stops sharing it.
+    SetCallScreenShare(bool),
+    /// Internal: the system's dialog for what to share closed, for the call of this generation.
+    CallScreenPicked {
+        generation: u64,
+        picked: Result<crate::screen::Selection, crate::screen::PickError>,
+    },
     /// Rebinds the current call's microphone; `None` is the system default.
     SetCallMicrophone(Option<String>),
     /// Rebinds the current call's speaker; `None` is the system default.

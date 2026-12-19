@@ -8383,6 +8383,7 @@ impl App {
             | Action::SetCallMuted(_)
             | Action::SetCallSpeakerMuted(_)
             | Action::SetCallCamera(_)
+            | Action::SetCallScreenShare(_)
             | Action::SetCallMicrophone(_)
             | Action::SetCallSpeaker(_)
             | Action::SetCallCameraDevice(_)

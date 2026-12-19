@@ -321,6 +321,18 @@ pub fn respond(app: &mut App) {
                 update_call(app, |call| call.speaker_muted = muted);
             }
             Command::SetCallCamera(on) => update_call(app, |call| call.camera_on = on),
+            // The camera gives way to the screen and comes back after it, as in a call.
+            Command::SetCallScreenShare(on) => update_call(app, |call| {
+                use std::sync::atomic::Ordering;
+                if on && !call.sharing_screen {
+                    call.video = true;
+                    CAMERA_BEFORE_SHARE.store(call.camera_on, Ordering::Relaxed);
+                    call.camera_on = false;
+                } else if !on && call.sharing_screen {
+                    call.camera_on = CAMERA_BEFORE_SHARE.swap(false, Ordering::Relaxed);
+                }
+                call.sharing_screen = on;
+            }),
             Command::AnswerCall => update_call(app, |call| {
                 call.phase = crate::calls::CallPhase::Active;
                 call.started = Some(std::time::Instant::now());
@@ -364,6 +376,10 @@ fn link_preview(url: &str) -> Option<crate::model::ComposedPreview> {
 
 /// Delivers the call on screen, changed by `change`, as the worker's next
 /// word on it.
+/// Whether the demo call's camera was on when its screen share began, to turn it back on after.
+static CAMERA_BEFORE_SHARE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 pub(super) fn update_call(app: &mut App, change: impl FnOnce(&mut crate::calls::CallUpdate)) {
     let Some(mut call) = app.call.clone().filter(|call| call.phase.is_live()) else {
         return;

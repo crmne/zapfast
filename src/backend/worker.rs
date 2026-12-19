@@ -8166,6 +8166,10 @@ impl Worker {
             Command::SetCallMuted(muted) => self.set_call_muted(muted).await,
             Command::SetCallSpeakerMuted(muted) => self.set_call_speaker_muted(muted),
             Command::SetCallCamera(on) => self.set_call_camera(on).await,
+            Command::SetCallScreenShare(on) => self.set_call_screen_share(on).await,
+            Command::CallScreenPicked { generation, picked } => {
+                self.call_screen_picked(generation, picked).await;
+            }
             Command::SetCallMicrophone(device) => self.set_call_microphone(device),
             Command::SetCallSpeaker(device) => self.set_call_speaker(device),
             Command::SetCallCameraDevice(device) => self.set_call_camera_device(device).await,
