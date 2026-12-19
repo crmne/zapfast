@@ -286,6 +286,19 @@ struct State {
     ended: Option<String>,
 }
 
+impl State {
+    /// What the wait for the first picture found: its shape, or why there is none. A capture
+    /// that ended, even after a picture (a window closed at once), has nothing to send, so the
+    /// share fails rather than starting with no picture behind it.
+    fn first_picture(&self) -> Result<(usize, usize), String> {
+        match (&self.ended, self.any) {
+            (Some(reason), _) => Err(reason.clone()),
+            (None, false) => Err("the screen sent no picture".to_owned()),
+            (None, true) => Ok((self.waiting.width, self.waiting.height)),
+        }
+    }
+}
+
 impl Shared {
     fn new() -> Arc<Self> {
         Arc::new(Self {
@@ -395,11 +408,7 @@ impl Source {
                     !state.any && state.ended.is_none()
                 })
                 .unwrap_or_else(PoisonError::into_inner);
-            match (&guard.ended, guard.any) {
-                (Some(reason), false) => Err(reason.clone()),
-                (_, false) => Err("the screen sent no picture".to_owned()),
-                _ => Ok((guard.waiting.width, guard.waiting.height)),
-            }
+            guard.first_picture()
         };
         match first {
             Ok(shape) => {
@@ -626,6 +635,21 @@ mod tests {
         shared.end("later");
         assert!(shared.ended());
         assert_eq!(shared.lock().ended.as_deref(), Some("the window closed"));
+    }
+
+    /// A capture that ends right after its first picture (a window closed at once) does not open:
+    /// there is nothing to send behind the share.
+    #[test]
+    fn a_capture_that_ended_does_not_open() {
+        let shared = Shared::new();
+        assert!(shared.lock().first_picture().is_err(), "nothing yet");
+        shared.offer(4, 4, 16, Order::Bgr, &[255u8; 64]);
+        assert_eq!(shared.lock().first_picture(), Ok((4, 4)));
+        shared.end("the window closed");
+        assert_eq!(
+            shared.lock().first_picture(),
+            Err("the window closed".to_owned())
+        );
     }
 
     /// A threefold reduction, as a 4K monitor gets at the smallest step, keeps a one-pixel line

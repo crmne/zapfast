@@ -143,9 +143,29 @@ impl PickerObserver {
     }
 
     /// Sends the first answer and takes this observer off the picker. The picker is shared by
-    /// the whole process, so it is put away only by the request that still owns it: a request a
-    /// later one replaced leaves the later one's picker alone.
+    /// the whole process, so it is put away only by the request that still owns it, and the
+    /// ownership check and the deactivation happen under the same lock a new request takes the
+    /// picker under: a request a later one replaced never deactivates the later one's picker.
     fn answer(&self, picker: &SCContentSharingPicker, answer: Result<Selection, PickError>) {
+        self.reply(answer);
+        unsafe { picker.removeObserver(ProtocolObject::from_ref(self)) };
+        let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+        if kept
+            .as_ref()
+            .is_some_and(|kept| std::ptr::eq(&*kept.0, self))
+        {
+            unsafe { picker.setActive(false) };
+            // Released later on the main queue: this observer is the one running now, and the
+            // last reference to it must not go while its own method is still on the stack.
+            if let Some(owned) = kept.take() {
+                drop(kept);
+                DispatchQueue::main().exec_async(move || drop(owned));
+            }
+        }
+    }
+
+    /// Sends the first answer, if none was sent yet.
+    fn reply(&self, answer: Result<Selection, PickError>) {
         let sender = self
             .ivars()
             .answer
@@ -154,17 +174,6 @@ impl PickerObserver {
             .take();
         if let Some(sender) = sender {
             let _ = sender.send(answer);
-        }
-        unsafe { picker.removeObserver(ProtocolObject::from_ref(self)) };
-        let owned = {
-            let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
-            let owner = kept
-                .as_ref()
-                .is_some_and(|kept| std::ptr::eq(&*kept.0, self));
-            owner.then(|| kept.take())
-        };
-        if owned.is_some() {
-            unsafe { picker.setActive(false) };
         }
     }
 }
@@ -185,18 +194,24 @@ fn present_picker(answer: Answer) {
     let observer = PickerObserver::new(answer);
     unsafe {
         let picker = SCContentSharingPicker::sharedPicker();
-        let earlier = KEPT.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if let Some(Kept(earlier)) = earlier {
-            earlier.answer(&picker, Err(PickError::Cancelled));
-        }
         let configuration = SCContentSharingPickerConfiguration::new();
         configuration.setAllowedPickerModes(
             SCContentSharingPickerMode::SingleDisplay | SCContentSharingPickerMode::SingleWindow,
         );
         picker.setDefaultConfiguration(&configuration);
-        picker.addObserver(ProtocolObject::from_ref(&*observer));
-        picker.setActive(true);
-        *KEPT.lock().unwrap_or_else(PoisonError::into_inner) = Some(Kept(observer));
+        // The earlier request gives the picker up and the new one takes it under one lock, so no
+        // answer of the earlier one can come between them.
+        let earlier = {
+            let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+            let earlier = kept.replace(Kept(observer.clone()));
+            picker.addObserver(ProtocolObject::from_ref(&*observer));
+            picker.setActive(true);
+            earlier
+        };
+        if let Some(Kept(earlier)) = earlier {
+            earlier.reply(Err(PickError::Cancelled));
+            picker.removeObserver(ProtocolObject::from_ref(&*earlier));
+        }
         picker.present();
     }
 }
