@@ -17,6 +17,7 @@ use crate::model::{Action, Dialog, PickerTab, StickerPack, StickerShelf};
 use crate::theme::{self, Icon, Palette};
 
 use super::conversation;
+use super::keys::{take_exact, take_plain};
 use super::widgets;
 
 const WIDTH: f32 = 420.0;
@@ -42,6 +43,8 @@ struct SkinMenu {
     base: &'static str,
     /// The cell the popup points at.
     anchor: Rect,
+    /// Start on the saved tone until an arrow moves the highlight.
+    highlighted: Option<usize>,
 }
 
 fn skin_menu_id() -> egui::Id {
@@ -497,29 +500,6 @@ fn resolve_jump(jump: Option<&'static str>, rows: &[Row]) -> Option<&'static str
         .find(|name| header_row(rows, name).is_some())
 }
 
-fn take_plain_key(ui: &mut egui::Ui, key: Key) -> bool {
-    ui.input_mut(|input| {
-        let mut taken = false;
-        input.events.retain(|event| {
-            if taken {
-                return true;
-            }
-            let matches = matches!(
-                event,
-                egui::Event::Key {
-                    key: found,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } if *found == key && *modifiers == Modifiers::NONE
-            );
-            taken |= matches;
-            !matches
-        });
-        taken
-    })
-}
-
 fn move_emoji_selection(selected: usize, count: usize, columns: usize, key: Key) -> usize {
     if count == 0 {
         return 0;
@@ -792,19 +772,25 @@ fn emoji_grid(
     let newly_opened = app.picker_focus;
     let search_active =
         app.picker_focus || ui.memory(|memory| memory.has_focus(egui::Id::unique(search_id)));
-    let movement = search_active
-        .then(|| {
-            [
-                Key::ArrowLeft,
-                Key::ArrowRight,
-                Key::ArrowUp,
-                Key::ArrowDown,
-            ]
-            .into_iter()
-            .find(|key| take_plain_key(ui, *key))
-        })
-        .flatten();
-    let submit = search_active && take_plain_key(ui, Key::Enter);
+    let menu_open = ui.data(|data| data.get_temp::<SkinMenu>(skin_menu_id()).is_some());
+    // Route the keys before the search box can take them for text editing.
+    let (movement, submit, open_tones) = ui.input_mut(|input| {
+        if !search_active && !menu_open {
+            return (None, false, false);
+        }
+        let movement = [
+            Key::ArrowLeft,
+            Key::ArrowRight,
+            Key::ArrowUp,
+            Key::ArrowDown,
+        ]
+        .into_iter()
+        .find(|key| take_plain(input, *key));
+        let submit = take_plain(input, Key::Enter);
+        let open = take_exact(input, Modifiers::SHIFT, Key::F10);
+        (movement, submit, open && !menu_open)
+    });
+    let grid_movement = movement.filter(|_| !menu_open);
     let mut search = app.picker_search.clone();
     let search_hint = gettext(app.locale, "Search emoji");
     let response = search_box(
@@ -817,6 +803,7 @@ fn emoji_grid(
     );
     let query_changed = search != app.picker_search;
     if query_changed {
+        dismiss_skin_tones(ui.ctx());
         app.picker_search = search;
         app.emoji_selected = 0;
     }
@@ -849,7 +836,7 @@ fn emoji_grid(
             Row::Emoji { values, .. } => values.len(),
         })
         .sum();
-    if let Some(key) = movement {
+    if let Some(key) = grid_movement {
         app.emoji_selected = move_emoji_selection(app.emoji_selected, emoji_count, columns, key);
     } else if emoji_count == 0 {
         app.emoji_selected = 0;
@@ -857,7 +844,7 @@ fn emoji_grid(
         app.emoji_selected = app.emoji_selected.min(emoji_count - 1);
     }
     let row_height = CELL;
-    let mut picked = (submit && emoji_count > 0).then(|| {
+    let mut picked = (submit && !menu_open && emoji_count > 0).then(|| {
         let base = rows
             .iter()
             .filter_map(|row| match row {
@@ -883,7 +870,7 @@ fn emoji_grid(
         grid = grid.vertical_scroll_offset(row as f32 * row_height);
     } else if newly_opened || query_changed {
         grid = grid.vertical_scroll_offset(0.0);
-    } else if movement.is_some()
+    } else if (grid_movement.is_some() || open_tones)
         && let Some(row) = rows.iter().position(|row| match row {
             Row::Header(_) => false,
             Row::Emoji { first, values } => {
@@ -922,6 +909,12 @@ fn emoji_grid(
             visible_label,
         );
     });
+    // Escape can dismiss the menu while the button is still down. Remember
+    // the gesture independently through its release, including a release
+    // reported as a click. A new press always starts a fresh gesture.
+    let hold_id = skin_menu_id().with("hold");
+    let mut held = !ui.input(|i| i.pointer.primary_pressed())
+        && ui.data(|data| data.get_temp::<bool>(hold_id).unwrap_or(false));
     grid.show_rows(ui, row_height, rows.len(), |ui, range| {
         for row in &rows[range] {
             match row {
@@ -984,24 +977,27 @@ fn emoji_grid(
                                 line.paint(ui, rect.center() - line.size() / 2.0, palette.text);
                             }
                             if let Some(base) = base
-                                && held_for_tone(&response)
+                                && !menu_open
+                                && !held
+                                && ((open_tones && selected) || held_for_tone(&response))
                             {
-                                ui.ctx().data_mut(|data| {
+                                held = !open_tones;
+                                ui.data_mut(|data| {
                                     data.insert_temp(
                                         skin_menu_id(),
-                                        SkinMenu { base, anchor: rect },
+                                        SkinMenu {
+                                            base,
+                                            anchor: rect,
+                                            highlighted: None,
+                                        },
                                     );
                                 });
                             }
-                            // egui can report the release of a hold as a click.
-                            // Only that gesture owns the popup, not the next click.
                             if response
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .clicked()
-                                && ui
-                                    .ctx()
-                                    .data(|data| data.get_temp::<SkinMenu>(skin_menu_id()))
-                                    .is_none()
+                                && !held
+                                && !menu_open
                             {
                                 app.emoji_selected = *first + offset;
                                 picked = Some(shown.to_owned());
@@ -1012,15 +1008,23 @@ fn emoji_grid(
             }
         }
     });
-    skin_tone_popup(app, ui, palette);
+    let still_held = held && ui.input(|i| i.pointer.primary_down());
+    ui.data_mut(|data| data.insert_temp(hold_id, still_held));
+    skin_tone_popup(app, ui, palette, movement, menu_open && submit);
     picked
 }
 
 /// Draws the skin-tone popup. A chosen tone becomes the emoji's default; it
 /// is not inserted here, so the next click on the emoji inserts it.
-fn skin_tone_popup(app: &mut App, ui: &egui::Ui, palette: &Palette) {
+fn skin_tone_popup(
+    app: &mut App,
+    ui: &egui::Ui,
+    palette: &Palette,
+    movement: Option<Key>,
+    submit: bool,
+) {
     let id = skin_menu_id();
-    let Some(menu) = ui.ctx().data(|data| data.get_temp::<SkinMenu>(id)) else {
+    let Some(mut menu) = ui.ctx().data(|data| data.get_temp::<SkinMenu>(id)) else {
         return;
     };
     let variants: Vec<&'static emojis::Emoji> = emoji::skin_tones(menu.base)
@@ -1046,8 +1050,19 @@ fn skin_tone_popup(app: &mut App, ui: &egui::Ui, palette: &Palette) {
     let max_x = (screen.right() - width - 8.0).max(screen.left() + 8.0);
     pos.x = pos.x.min(max_x).max(screen.left() + 8.0);
     let locale = app.locale;
-    let selected = picker_emoji(app, menu.base).1;
-    let mut chosen = None;
+    let mut highlighted = menu.highlighted.unwrap_or_else(|| {
+        let saved = picker_emoji(app, menu.base).1;
+        variants
+            .iter()
+            .position(|v| v.as_str() == saved)
+            .unwrap_or(0)
+    });
+    if let Some(key) = movement {
+        highlighted = move_emoji_selection(highlighted, variants.len(), columns, key);
+        menu.highlighted = Some(highlighted);
+        ui.data_mut(|data| data.insert_temp(id, menu));
+    }
+    let mut chosen = submit.then(|| variants[highlighted].as_str().to_owned());
     egui::Area::new(id.with("area"))
         .order(egui::Order::Tooltip)
         .fixed_pos(pos)
@@ -1080,7 +1095,7 @@ fn skin_tone_popup(app: &mut App, ui: &egui::Ui, palette: &Palette) {
                                         variant.as_str(),
                                     )
                                 });
-                                if variant.as_str() == selected {
+                                if index == highlighted {
                                     ui.painter().rect_filled(
                                         rect.shrink(1.0),
                                         5.0,

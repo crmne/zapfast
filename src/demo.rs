@@ -27274,7 +27274,7 @@ mod tests {
         }
     }
 
-    fn hold_emoji(app: &mut App, ctx: &egui::Context, cell: egui::Pos2) {
+    fn start_emoji_hold(app: &mut App, ctx: &egui::Context, cell: egui::Pos2) {
         let start = ctx.input(|i| i.time) + 0.1;
         frame_at(
             app,
@@ -27283,7 +27283,11 @@ mod tests {
             start,
         );
         frame_at(app, ctx, Vec::new(), start + 0.55);
-        frame_at(app, ctx, vec![primary(cell, false)], start + 0.6);
+    }
+
+    fn release_emoji(app: &mut App, ctx: &egui::Context, cell: egui::Pos2) {
+        let time = ctx.input(|i| i.time) + 0.05;
+        frame_at(app, ctx, vec![primary(cell, false)], time);
         render(app, ctx);
     }
 
@@ -27303,7 +27307,7 @@ mod tests {
                 .find(|(name, role, _)| name == "👍" && *role == egui::accesskit::Role::Button)
                 .expect("the first thumb")
                 .2;
-            hold_emoji(&mut app, &ctx, cell);
+            start_emoji_hold(&mut app, &ctx, cell);
             let menu_open = |app: &mut App| {
                 accessible_nodes(app, &ctx, Vec::new())
                     .iter()
@@ -27317,11 +27321,75 @@ mod tests {
                 "{page}"
             );
             release_key(&mut app, &ctx, egui::Key::Escape);
+            release_emoji(&mut app, &ctx, cell);
+            assert!(app.composer.is_empty());
+            assert!(app.picker.is_some() || app.reaction_target.is_some());
+            assert!(!menu_open(&mut app), "{page}");
+
+            // A fresh hold still works. This time dismiss after release.
+            start_emoji_hold(&mut app, &ctx, cell);
+            release_emoji(&mut app, &ctx, cell);
+            assert!(menu_open(&mut app), "{page}");
+            press_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+            assert!(!menu_open(&mut app), "{page}");
+            assert!(app.picker.is_some() || app.reaction_target.is_some());
+            release_key(&mut app, &ctx, egui::Key::Escape);
             press_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
             assert!(
                 app.picker.is_none() && app.reaction_target.is_none(),
                 "{page}"
             );
+        }
+    }
+
+    #[test]
+    fn keyboard_tone_choice_keeps_enter_for_insertion_in_both_pickers() {
+        use egui::{Key, Modifiers};
+        for page in ["picker", "react-picker"] {
+            let mut app = app();
+            app.backend.record_demo_commands();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            apply_flags(&mut app, Some(page));
+            app.settings.recent_emoji = vec!["👍".into()];
+            app.settings.reaction_emoji = vec![("👍".into(), 1)];
+            app.picker_focus = true;
+            render(&mut app, &ctx);
+            let tap = |app: &mut App, key, modifiers| {
+                press_key(app, &ctx, key, modifiers);
+                release_key(app, &ctx, key);
+            };
+            for (arrow, expected) in [
+                (Key::ArrowRight, Some("👍🏻")),
+                (Key::ArrowLeft, None),
+                (Key::ArrowRight, Some("👍🏻")),
+            ] {
+                tap(&mut app, Key::F10, Modifiers::SHIFT);
+                tap(&mut app, arrow, Modifiers::NONE);
+                tap(&mut app, Key::Enter, Modifiers::NONE);
+                assert_eq!(
+                    app.settings.skin_tones.get("👍").map(String::as_str),
+                    expected,
+                    "{page}"
+                );
+                assert!(app.composer.is_empty());
+                assert!(app.picker.is_some() || app.reaction_target.is_some());
+            }
+            tap(&mut app, Key::Enter, Modifiers::NONE);
+            if page == "picker" {
+                assert_eq!(app.composer, "👍🏻");
+            } else {
+                assert!(app.reaction_target.is_none());
+                assert!(
+                    app.backend
+                        .take_demo_commands()
+                        .iter()
+                        .any(|command| matches!(
+                            command,
+                            crate::backend::Command::React { emoji, .. } if emoji == "👍🏻"
+                        ))
+                );
+            }
         }
     }
 
@@ -27348,7 +27416,8 @@ mod tests {
                 .2;
             for tone in ["👍🏽", "👍🏿", "👍"] {
                 let before = app.composer.clone();
-                hold_emoji(&mut app, &ctx, cell);
+                start_emoji_hold(&mut app, &ctx, cell);
+                release_emoji(&mut app, &ctx, cell);
                 press_labelled(&mut app, &ctx, tone, Role::Button);
                 assert_eq!(
                     app.settings
