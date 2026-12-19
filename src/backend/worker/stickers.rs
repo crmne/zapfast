@@ -346,9 +346,13 @@ impl Worker {
                 }
             }
         }
+        self.sticker_raws.clear();
         match self.archive.recent_stickers(80, true) {
             Ok(rows) => {
                 for sticker in rows {
+                    if let Some(raw) = &sticker.raw {
+                        self.sticker_raws.insert(sticker.path.clone(), raw.clone());
+                    }
                     let hash = archived_hash(&sticker);
                     // Audio and Lottie stickers were once known by their file
                     // here, and removed from Recent under it.
@@ -390,7 +394,12 @@ impl Worker {
                 Ok(rows) => rows
                     .into_iter()
                     .filter(|sticker| seen.insert(archived_hash(sticker)))
-                    .map(|sticker| sticker.path)
+                    .map(|sticker| {
+                        if let Some(raw) = sticker.raw {
+                            self.sticker_raws.insert(sticker.path.clone(), raw);
+                        }
+                        sticker.path
+                    })
                     .take(RECEIVED_SHELF)
                     .collect(),
                 Err(error) => {
@@ -2102,5 +2111,52 @@ mod tests {
         });
         assert_eq!(archived_hash(&copies[0]), "ab".repeat(32));
         assert_eq!(archived_hash(&copies[0]), archived_hash(&copies[1]));
+    }
+
+    /// An audio sticker the picker lists gives its sound to the copy sent
+    /// from it; a file whose picture changed since gives none.
+    #[tokio::test]
+    async fn a_listed_audio_sticker_lends_its_sound() {
+        use crate::model::{Content, Media, MediaState};
+        use sha2::{Digest, Sha256};
+        let (mut worker, root, _events, _commands) = sticker_worker();
+        let path = root.path().join("loud.webp");
+        std::fs::write(&path, b"loud").expect("writes");
+        let mut message = crate::archive::tests::message("a@s.whatsapp.net", "loud", 100, true);
+        message.content = Content::Sticker {
+            media: Media {
+                mime: "image/webp".into(),
+                size: 4,
+                width: Some(512),
+                height: Some(512),
+                album: None,
+                path: Some(path.clone()),
+                state: MediaState::Idle,
+            },
+            animated: false,
+            audio: None,
+        };
+        let mut audio = wa::message::AudioMessage::default();
+        audio.mimetype = Some("audio/ogg; codecs=opus".to_owned());
+        let mut sticker = wa::message::StickerMessage::default();
+        sticker.file_sha256 = Some(Sha256::digest(b"loud").to_vec());
+        sticker.audio = Some(wa::message::sticker_message::Audio::AudioMessage(Box::new(
+            audio,
+        )));
+        let mut nested = wa::Message::default();
+        nested.sticker_message = MessageField::some(sticker);
+        let mut wrapper = wa::message::FutureProofMessage::default();
+        wrapper.message = MessageField::some(nested);
+        let mut raw = wa::Message::default();
+        raw.audio_sticker_message = MessageField::some(wrapper);
+        worker
+            .archive
+            .insert_message(&message, Some(&raw.encode_to_vec()))
+            .expect("inserted");
+        worker.emit_stickers();
+        let sound = worker.sticker_sound(&path).expect("sound");
+        assert_eq!(sound.mimetype.as_deref(), Some("audio/ogg; codecs=opus"));
+        std::fs::write(&path, b"quiet").expect("writes");
+        assert!(worker.sticker_sound(&path).is_none());
     }
 }
