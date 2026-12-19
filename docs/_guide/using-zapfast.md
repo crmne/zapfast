@@ -23,6 +23,9 @@ blinking; it starts blinking again when you use the window.
 The emoji picker stays open while you choose emoji and closes when you send
 the text. Its search field finds emoji by name, by shortcode, and by
 English keyword.
+Typing `:` and part of a name suggests emoji above the composer; Enter or Tab
+picks the highlighted one. `:)`, `:(`, `:D`, `:P` and `:O` suggest 🙂, 🙁, 😃,
+😛 and 😮 first.
 `*bold*`, `_italic_`, `~strike~`, and ```` ```monospace ```` ```` format
 like WhatsApp, and a message of nothing but emoji shows large. Right-click in
 the composer (or press Shift+F10 while it is focused) for **Cut**, **Copy**,
