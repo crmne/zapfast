@@ -27,6 +27,9 @@ pub(super) struct CallRuntime {
     pub(super) frames: Option<async_channel::Receiver<VideoTick>>,
     /// Whether the media-plane watcher was started for this call's handle.
     watching: bool,
+    /// Whether the system's dialog for what to share is open, so a second press does not open
+    /// another.
+    picking_screen: bool,
     /// The snapshot the UI was last handed, so the periodic check publishes only real changes.
     last: CallUpdate,
 }
@@ -54,6 +57,7 @@ impl CallRuntime {
             events,
             frames,
             watching: false,
+            picking_screen: false,
             last,
         }
     }
@@ -70,6 +74,7 @@ impl CallRuntime {
             events,
             frames,
             watching: false,
+            picking_screen: false,
             last,
         }
     }
@@ -613,6 +618,90 @@ impl Worker {
         }
     }
 
+    /// Starts or stops sharing our screen. Starting opens the system's own dialog for what to
+    /// share, on a task of its own: the dialog stays open for as long as the person takes, and the
+    /// worker has messages and the call itself to serve meanwhile. Its answer comes back as
+    /// [`Command::CallScreenPicked`].
+    pub(super) async fn set_call_screen_share(&mut self, on: bool) {
+        let Some(runtime) = self.call.as_mut() else {
+            return;
+        };
+        if !on {
+            let Some(client) = self.client.clone() else {
+                return;
+            };
+            match runtime.call.stop_screen_share(&client).await {
+                Ok(update) => self.emit_call(update),
+                Err(error) => {
+                    log::error!("[CALL] the screen share could not be stopped: {error}");
+                    self.emit(Event::Error(error.to_string()));
+                }
+            }
+            return;
+        }
+        if runtime.picking_screen || !runtime.call.phase().is_connected() {
+            return;
+        }
+        runtime.picking_screen = true;
+        let generation = runtime.call.generation();
+        let commands = self.commands.clone();
+        tokio::spawn(async move {
+            let picked = crate::screen::pick().await;
+            let _ = commands.send(Command::CallScreenPicked { generation, picked });
+        });
+    }
+
+    /// The system's dialog closed: share what it chose, if the call it was opened for is still
+    /// the one up. A dialog dismissed without choosing changes nothing and says nothing.
+    pub(super) async fn call_screen_picked(
+        &mut self,
+        generation: u64,
+        picked: Result<crate::screen::Selection, crate::screen::PickError>,
+    ) {
+        let Some(runtime) = self.call.as_mut() else {
+            return;
+        };
+        if runtime.call.generation() != generation {
+            // The call this was for ended: dropping the choice lets the system's session go.
+            return;
+        }
+        runtime.picking_screen = false;
+        let selection = match picked {
+            Ok(selection) => selection,
+            Err(crate::screen::PickError::Cancelled) => return,
+            Err(crate::screen::PickError::Failed(reason)) => {
+                log::warn!("[CALL] the screen could not be chosen: {reason}");
+                self.emit(Event::Error(
+                    crate::i18n::gettext(self.locale, "The screen could not be shared: {error}")
+                        .replace("{error}", &reason),
+                ));
+                return;
+            }
+        };
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if !runtime.call.phase().is_live() {
+            return;
+        }
+        match runtime.call.start_screen_share(&client, selection).await {
+            Ok(frames) => {
+                if frames.is_some() {
+                    runtime.frames = frames;
+                }
+                let update = runtime.call.update();
+                self.emit_call(update);
+            }
+            Err(error) => {
+                log::error!("[CALL] the screen could not be shared: {error}");
+                self.emit(Event::Error(
+                    crate::i18n::gettext(self.locale, "The screen could not be shared: {error}")
+                        .replace("{error}", &error.to_string()),
+                ));
+            }
+        }
+    }
+
     /// The devices a call starts on: those picked in Settings, checked against what the machine
     /// has, so one that is unplugged falls back to the default and the call screen says so. A
     /// voice call takes no camera.
@@ -1016,6 +1105,13 @@ impl Worker {
                 && let Err(error) = runtime.call.set_camera(false).await
             {
                 log::warn!("[CALL] the peer was not told the camera stopped: {error}");
+            }
+            // The desktop's own stop control ends a share without a word to us.
+            if runtime.call.screen_stalled()
+                && let Some(client) = self.client.clone()
+                && let Err(error) = runtime.call.stop_screen_share(&client).await
+            {
+                log::warn!("[CALL] the screen share ended badly: {error}");
             }
         }
         if !lost.is_empty() {

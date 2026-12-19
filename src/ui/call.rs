@@ -241,9 +241,25 @@ fn live(
         let line =
             ui.painter()
                 .layout_no_wrap(status(locale, call), theme::medium(13.0), Color32::WHITE);
+        // A peer sharing their screen says so on the plate: what is shown is a screen, all of it.
+        let sharing = if call.peer_screen {
+            Some(gettext(locale, "Sharing their screen").into_owned())
+        } else if call.sharing_screen {
+            Some(gettext(locale, "Sharing your screen").into_owned())
+        } else {
+            None
+        }
+        .map(|text| {
+            ui.painter()
+                .layout_no_wrap(text, theme::medium(12.5), Color32::WHITE)
+        });
+        let sharing_height = sharing.as_ref().map_or(0.0, |line| line.size().y);
         let inner = vec2(
-            name.size().x.max(line.size().x),
-            name.size().y + line.size().y,
+            name.size()
+                .x
+                .max(line.size().x)
+                .max(sharing.as_ref().map_or(0.0, |line| line.size().x)),
+            name.size().y + line.size().y + sharing_height,
         );
         let plate = Rect::from_center_size(
             egui::pos2(area.center().x, area.top() + 4.0 + inner.y / 2.0 + 6.0),
@@ -259,9 +275,19 @@ fn live(
         );
         ui.painter().galley(
             egui::pos2(plate.center().x - line.size().x / 2.0, top + name.size().y),
-            line,
+            line.clone(),
             Color32::WHITE,
         );
+        if let Some(sharing) = sharing {
+            ui.painter().galley(
+                egui::pos2(
+                    plate.center().x - sharing.size().x / 2.0,
+                    top + name.size().y + line.size().y,
+                ),
+                sharing,
+                Color32::WHITE,
+            );
+        }
         let below = Rect::from_min_max(
             egui::pos2(area.left(), plate.bottom() + 6.0),
             egui::pos2(area.right(), plate.bottom() + 60.0),
@@ -323,10 +349,11 @@ fn corner_buttons(
     });
 }
 
-/// Our own camera, in the top corner at its own shape and mirrored.
+/// Our own camera, in the top corner at its own shape and mirrored; our shared screen the same
+/// way, but never mirrored, since a mirrored screen reads backwards.
 fn own_preview(ui: &mut egui::Ui, app: &mut App, call: &CallUpdate, palette: &Palette, area: Rect) {
     if call.video
-        && call.camera_on
+        && (call.camera_on || call.sharing_screen)
         && let Some(image) = app.call_local_frame.clone()
     {
         let bounds = vec2(area.width(), area.height()) * PREVIEW_SHARE;
@@ -339,7 +366,11 @@ fn own_preview(ui: &mut egui::Ui, app: &mut App, call: &CallUpdate, palette: &Pa
             &image,
         );
         egui::Image::new((texture, size))
-            .uv(mirrored(WHOLE_PICTURE))
+            .uv(if call.sharing_screen {
+                WHOLE_PICTURE
+            } else {
+                mirrored(WHOLE_PICTURE)
+            })
             .corner_radius(CornerRadius::same(12))
             .paint_at(ui, at);
         ui.painter().rect_stroke(
@@ -505,7 +536,9 @@ fn controls(ui: &mut egui::Ui, app: &mut App, call: &CallUpdate, palette: &Palet
     // library refuses to turn a group's voice call into one, so no button
     // offers it.
     let camera = call.group.is_none() || call.video;
-    let buttons = if camera { 4.0 } else { 3.0 };
+    // Sharing the screen is offered in one-to-one calls, where the system can capture one.
+    let share = crate::screen::SUPPORTED && call.group.is_none();
+    let buttons = 3.0 + f32::from(u8::from(camera)) + f32::from(u8::from(share));
     {
         ui.spacing_mut().item_spacing.x = CONTROL_GAP;
         let width = buttons * CONTROL + (buttons - 1.0) * CONTROL_GAP;
@@ -558,11 +591,48 @@ fn controls(ui: &mut egui::Ui, app: &mut App, call: &CallUpdate, palette: &Palet
             )
         };
         if camera {
-            let toggle = control(ui, icon, fill, tint, &tip, call.phase.is_connected());
+            // The screen has the picture while it is shared; the camera comes back when it ends.
+            let toggle = control(
+                ui,
+                icon,
+                fill,
+                tint,
+                &tip,
+                call.phase.is_connected() && !call.sharing_screen,
+            );
             if toggle.clicked() {
                 app.actions.push(Action::SetCallCamera(!call.camera_on));
             }
             device_menu(ui, app, &toggle, DeviceKind::Camera, call, palette);
+        }
+
+        // The screen: opens the system's own dialog for what to share, or ends the share.
+        if share {
+            let (fill, tint, tip) = if call.sharing_screen {
+                (
+                    palette.accent,
+                    palette.on_accent,
+                    gettext(locale, "Stop sharing your screen"),
+                )
+            } else {
+                (
+                    palette.surface_active,
+                    palette.text,
+                    gettext(locale, "Share your screen"),
+                )
+            };
+            let screen = control(
+                ui,
+                Icon::Monitor,
+                fill,
+                tint,
+                &tip,
+                call.phase.is_connected(),
+            );
+            if screen.clicked() {
+                app.actions
+                    .push(Action::SetCallScreenShare(!call.sharing_screen));
+            }
         }
 
         // The speaker: silences what this computer plays of the call, or
@@ -1025,8 +1095,12 @@ fn group_live(
                     if let Some(kept) = kept {
                         app.call_member_textures.insert(person.id.clone(), kept);
                     }
-                    let uv = cover_uv(image_size(&image), rect.size());
-                    video_tile(ui, &person.name, texture, uv, rect);
+                    if person.screen {
+                        screen_tile(ui, palette, locale, &person.name, texture, &image, rect);
+                    } else {
+                        let uv = cover_uv(image_size(&image), rect.size());
+                        video_tile(ui, &person.name, texture, uv, rect);
+                    }
                 }
                 None => person_tile(ui, locale, palette, person, rect),
             },
@@ -1122,6 +1196,38 @@ fn video_tile(ui: &mut egui::Ui, name: &str, texture: egui::TextureId, uv: Rect,
         .uv(uv)
         .corner_radius(CornerRadius::same(14))
         .paint_at(ui, rect);
+    name_plate(ui, name, rect);
+}
+
+/// A member's tile while they share their screen: all of it, at its own shape, on the tile's
+/// ground. A crop to the tile's shape, as a camera gets, would cut off the edges of a screen,
+/// where its menus and its text are.
+fn screen_tile(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    locale: Locale,
+    name: &str,
+    texture: egui::TextureId,
+    image: &egui::ColorImage,
+    rect: Rect,
+) {
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(14), tile_fill(palette));
+    let at = fit_inside(rect, image_size(image));
+    egui::Image::new((texture, at.size()))
+        .uv(WHOLE_PICTURE)
+        .corner_radius(CornerRadius::same(6))
+        .paint_at(ui, at);
+    name_plate(ui, &screen_sharing_text(locale, name), rect);
+}
+
+/// What the call says of someone sharing their screen.
+fn screen_sharing_text(locale: Locale, name: &str) -> String {
+    gettext(locale, "{name} is sharing their screen").replace("{name}", name)
+}
+
+/// The name on a plate in the corner of a tile.
+fn name_plate(ui: &mut egui::Ui, name: &str, rect: Rect) {
     let label = ui
         .painter()
         .layout_no_wrap(name.to_owned(), theme::semibold(13.0), Color32::WHITE);

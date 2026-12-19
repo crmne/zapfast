@@ -357,6 +357,25 @@ protocol. These notes are for coding agents and new contributors.
   and the phone's own message, filed later, retires it
   (`retire_local_call_twins`); local entries are never sent, read-receipted, reacted to or forwarded. The
   Calls page reads `archive::call_log` per account.
+- Sharing your own screen in a one-to-one call is Linux only so far
+  (`screen::SUPPORTED`; the button is not drawn elsewhere, nor in groups).
+  `src/screen.rs` asks the ScreenCast portal (ashpd) what to share, in the
+  system's own dialog, and reads PipeWire frames from the node it names;
+  without a modifier the compositor shares memory, never a GPU buffer. The pick
+  runs on a task of its own and returns as `Command::CallScreenPicked`, bound
+  to the call's generation. `screen::Source` and the camera both implement
+  `camera::Input`, so the capture thread and encoder in `calls.rs` do not care
+  which feeds them; it is paced at `screen::FPS` and repeats the newest picture
+  while the screen is still, since a compositor sends only changes and a peer
+  asking for a keyframe would get nothing. A share takes over the call's one
+  `FrameLine` from the camera (the engine keeps its video direction), and its
+  steps are `video_rate::SCREEN_TIERS` (same bitrates as the camera's, 720p to
+  1080p at 15 fps). The peer is told with the library's own `<screen_share>`
+  stanza (`build_screen_share`, sent with `Client::send_node`, addressed like
+  `<mute_v2>`): the library has no 1:1 sender, and whether phones take it from a
+  linked device is unconfirmed. Stopping returns the camera if it was sending.
+  The desktop's own stop control ends the capture, which the worker's device
+  check turns into a stopped share (`Call::screen_stalled`).
 - Status updates (the Updates page, `src/ui/updates.rs`; the worker's
   `backend/worker/statuses.rs`) are filed in the archive's `statuses` table
   for their 24 hours, with each post's raw protobuf so its media can be

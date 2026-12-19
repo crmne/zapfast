@@ -65,7 +65,7 @@ Feature requests can be discussed within the project's
 [product boundaries](https://github.com/crmne/zapfast/blob/main/CONTRIBUTING.md#before-opening-an-issue).
 ZapFast does not currently support:
 
-- Creating call links and screen sharing; status posts, creating new
+- Sharing your own screen in a call on Windows and macOS or in a group call (Linux shares it in one-to-one calls; you can see a screen the other side shares), and creating call links; status posts, creating new
   communities, and publishing to channels. Group calls work, as an experiment
   (see the guide).
 - Playing videos outside the supported H.264 MP4 format in the app; they open

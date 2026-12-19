@@ -321,6 +321,13 @@ pub fn respond(app: &mut App) {
                 update_call(app, |call| call.speaker_muted = muted);
             }
             Command::SetCallCamera(on) => update_call(app, |call| call.camera_on = on),
+            Command::SetCallScreenShare(on) => update_call(app, |call| {
+                call.sharing_screen = on;
+                if on {
+                    call.video = true;
+                    call.camera_on = false;
+                }
+            }),
             Command::AnswerCall => update_call(app, |call| {
                 call.phase = crate::calls::CallPhase::Active;
                 call.started = Some(std::time::Instant::now());

@@ -644,6 +644,19 @@ so and the same button answers. A computer without a camera, or with one another
 program is using, still takes part in a video call: you see the other side, and
 your camera stays off.
 
+When the other side shares their screen, the call says so and shows all of it,
+never cropped; in a group call that person's tile shows their whole screen.
+
+**Share your screen** (the monitor button on a one-to-one call, on Linux): the
+system's own dialog asks which monitor or window to share, and nothing is
+captured until you choose. The picture goes out larger and slower than a
+camera's, up to 1080p at 15 frames a second, and the desktop shows its own
+sharing indicator while it lasts. Press the button again, or use the desktop's
+stop control, to end it; your camera returns if it was on. It needs your
+desktop's screen sharing portal (`xdg-desktop-portal` with the backend for your
+desktop) and PipeWire. Sharing from Windows and macOS, and in group calls, is
+not available yet, and the button is not shown where it is not.
+
 Your picture follows the connection. A call starts at a moderate quality and
 rises to 720p at 25 frames a second while the other side reports a clean
 connection; when it reports loss, or receives much less than ZapFast sends, or

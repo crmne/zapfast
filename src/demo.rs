@@ -3167,6 +3167,28 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             // A group's video call: three members' cameras on, Tom's off, and
             // ours in the corner.
             "call-group-video" => group_call_sample(app, false, true),
+            // We share our screen: the button is lit and the plate says so.
+            "call-sharing" => {
+                call_sample(app, false, true);
+                if let Some(call) = app.call.as_mut() {
+                    call.camera_on = false;
+                    call.sharing_screen = true;
+                }
+                // The corner shows the screen going out, landscape and unmirrored.
+                app.call_local_frame = Some(std::sync::Arc::new(stock_frame(stock::VENUE, 320)));
+            }
+            // One member shares their screen: their tile shows all of it.
+            "call-group-screen" => {
+                group_call_sample(app, false, true);
+                if let Some(person) = app
+                    .call
+                    .as_mut()
+                    .and_then(|call| call.group.as_mut())
+                    .and_then(|group| group.participants.get_mut(1))
+                {
+                    person.screen = true;
+                }
+            }
             // A call we started in the group: nobody has joined yet, so
             // everyone on it reads Invited while it rings.
             "call-group-calling" => {
@@ -3320,6 +3342,15 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 }
             }
             "call-video" => call_sample(app, false, true),
+            // The peer shares their screen: a landscape picture shown whole, with the plate
+            // saying so.
+            "call-screen" => {
+                call_sample(app, false, true);
+                if let Some(call) = app.call.as_mut() {
+                    call.peer_screen = true;
+                }
+                app.call_remote_frame = Some(std::sync::Arc::new(stock_frame(stock::VENUE, 720)));
+            }
             "call-video-incoming" => call_sample(app, true, true),
             "call-video-off" => {
                 call_sample(app, false, true);
@@ -5153,9 +5184,11 @@ pub fn call_sample(app: &mut App, incoming: bool, video: bool) {
             .then(|| std::time::Instant::now() - std::time::Duration::from_secs(221)),
         muted: false,
         camera_on: video,
+        sharing_screen: false,
         speaker_muted: false,
         remote_video: video && !incoming,
         video_requested: false,
+        peer_screen: false,
         outcome: None,
         peer_audio: None,
         lost_devices: Vec::new(),
@@ -5201,6 +5234,7 @@ pub fn group_call_sample(app: &mut App, incoming: bool, video: bool) {
                     id: (*id).to_owned(),
                     joined: *joined,
                     video: sending(id),
+                    screen: false,
                 })
                 .collect(),
         });
@@ -10873,6 +10907,7 @@ mod tests {
             "call-group",
             "call-group-active",
             "call-group-video",
+            "call-group-screen",
             "call-group-muted",
             "call-group-calling",
             "call-group-on-phone",
@@ -10881,6 +10916,8 @@ mod tests {
             "call-link-confirm-video",
             "calls-link",
             "call-video",
+            "call-screen",
+            "call-sharing",
             "call-video,light",
             "call-video-incoming",
             "call-video-off",
@@ -11045,6 +11082,10 @@ mod tests {
             ("call-group-active", narrow),
             ("call-group-video", wide),
             ("call-group-video", narrow),
+            ("call-group-screen", wide),
+            ("call-screen", wide),
+            ("call-sharing", wide),
+            ("call-screen", narrow),
             ("call-group-muted", wide),
             ("call-group-calling", wide),
             ("call-group-on-phone", wide),
@@ -29855,6 +29896,79 @@ mod call_preview_tests {
         for (id, kept) in &screen.call_member_textures {
             let uv = pictures[&kept.texture.id()];
             assert!(uv.left() < uv.right(), "{id} as sent: {uv:?}");
+        }
+    }
+}
+
+/// A shared screen is shown whole, never cropped as a camera is.
+#[cfg(test)]
+mod screen_share_tests {
+    use super::tests::app;
+    use super::*;
+
+    /// A group member's camera fills their tile, cropped; the same member sharing their screen
+    /// has the whole picture in it, and the plate says so.
+    #[test]
+    fn a_shared_screen_is_painted_whole_in_a_group_tile() {
+        let ctx = egui::Context::default();
+        let mut screen = app();
+        group_call_sample(&mut screen, false, true);
+        screen.attach(&ctx);
+        super::tests::render(&mut screen, &ctx);
+        let share = |screen: &mut App| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1180.0, 780.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let ctx = ui.ctx().clone();
+                    screen.background_frame(&ctx);
+                    screen.frame_ui(ui);
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(shape) => shape
+                        .brush
+                        .as_ref()
+                        .map(|brush| (brush.fill_texture_id, brush.uv)),
+                    _ => None,
+                })
+                .collect::<HashMap<_, _>>()
+        };
+        let cropped = share(&mut screen);
+        let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        assert!(
+            cropped.values().any(|uv| *uv != whole),
+            "a camera is cropped to its tile"
+        );
+
+        // Each member in turn shares: their picture is then the whole one.
+        let ids: Vec<String> = screen
+            .call
+            .as_ref()
+            .and_then(|call| call.group.as_ref())
+            .map(|group| group.participants.iter().map(|p| p.id.clone()).collect())
+            .unwrap();
+        for id in ids {
+            if !screen.call_member_frames.contains_key(&id) {
+                continue;
+            }
+            if let Some(group) = screen.call.as_mut().and_then(|call| call.group.as_mut()) {
+                for person in &mut group.participants {
+                    person.screen = person.id == id;
+                }
+            }
+            let pictures = share(&mut screen);
+            let texture = screen.call_member_textures[&id].texture.id();
+            assert_eq!(pictures[&texture], whole, "{id} shows the whole screen");
         }
     }
 }

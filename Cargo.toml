@@ -317,6 +317,12 @@ libc = "0.2"
 # The camera for video calls, through Video4Linux, in Rust: no build-time
 # bindings, so building on Linux needs nothing new.
 linuxvideo = "0.3.5"
+# Screen sharing in calls on Linux: the desktop's ScreenCast portal asks which
+# screen or window to share, and PipeWire delivers its frames. Both are the
+# system's own, so nothing is captured without the portal's dialog.
+# pipewire is already in the tree through fastframe-audio's audio backend.
+ashpd = { version = "0.13.13", default-features = false, features = ["tokio", "screencast"] }
+pipewire = "0.10.1"
 # Tells a Wayland window, which the compositor can blur behind the Messages
 # theme, from an X11 one. Already in the tree through eframe.
 raw-window-handle = "0.6"
