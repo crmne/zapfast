@@ -91,7 +91,7 @@ impl Worker {
             // Muse's bot profile is often empty; its name is in an A/B prop,
             // which may arrive after USync answers.
             if let Some(muse) = muse
-                && !names.iter().any(|(id, _)| *id == muse)
+                && !has_name(&names, &muse)
                 && let Some(name) = muse_profile(&client).await.and_then(|p| p.name)
             {
                 names.push((muse, name));
@@ -133,6 +133,14 @@ impl Worker {
             }
         }
     }
+}
+
+/// Whether the bot profiles gave this bot a name; a blank one is no name,
+/// as `Worker::bot_names` drops it.
+fn has_name(names: &[(String, String)], id: &str) -> bool {
+    names
+        .iter()
+        .any(|(named, name)| named == id && !name.trim().is_empty())
 }
 
 /// Whether a chat is a bot's still showing no name from its profile: none,
@@ -202,5 +210,21 @@ mod tests {
         worker.bot_names_asked.insert("1@bot".to_owned());
         worker.bot_names(worker.privacy_generation, Vec::new(), true);
         assert!(worker.bot_names_asked.is_empty());
+    }
+
+    /// Only a bot profile with a name keeps Muse's A/B prop name out: a
+    /// missing or blank one, which `bot_names` would drop, does not.
+    #[test]
+    fn a_blank_profile_name_is_no_name() {
+        let muse = "1807055946647697@bot";
+        let named = |name: &str| vec![(muse.to_owned(), name.to_owned())];
+        assert!(has_name(&named("Muse"), muse));
+        assert!(!has_name(&named("  "), muse));
+        assert!(!has_name(&named(""), muse));
+        assert!(!has_name(&[], muse));
+        assert!(!has_name(
+            &[("867051314767696@bot".to_owned(), "Meta AI".to_owned())],
+            muse
+        ));
     }
 }
