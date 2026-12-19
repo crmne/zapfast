@@ -162,7 +162,7 @@ impl Palette {
             outline: Color32::from_rgb(0x1c, 0x1c, 0x1e),
             text: Color32::from_rgb(0xf5, 0xf5, 0xf7),
             secondary: Color32::from_rgb(0xae, 0xae, 0xb2),
-            dim: Color32::from_rgb(0x8e, 0x8e, 0x93),
+            dim: Color32::from_rgb(0xa6, 0xa6, 0xab),
             accent: Color32::from_rgb(0x0a, 0x84, 0xff),
             accent_hover: Color32::from_rgb(0x40, 0x9c, 0xff),
             on_accent: Color32::WHITE,
@@ -1682,6 +1682,7 @@ mod tests {
             ("dark", Palette::dark()),
             ("light", Palette::light()),
             ("messages", Palette::messages()),
+            ("messages OLED", Palette::messages_oled()),
             ("messages light", Palette::messages_light()),
         ] {
             let mut pairs = Vec::new();
@@ -1713,6 +1714,15 @@ mod tests {
                 .collect();
             assert_readable(name, &pairs, 4.5);
         }
+        let oled = Palette::messages_oled();
+        assert_readable(
+            "messages OLED",
+            &[
+                ("dim on hovered row", oled.dim, oled.surface_hover),
+                ("dim on selected row", oled.dim, oled.surface_active),
+            ],
+            4.5,
+        );
         let light = Palette::light();
         assert_readable(
             "light",
@@ -1728,7 +1738,11 @@ mod tests {
     /// secondary text.
     #[test]
     fn links_read_on_messages_bubbles() {
-        for palette in [Palette::messages(), Palette::messages_light()] {
+        for palette in [
+            Palette::messages(),
+            Palette::messages_light(),
+            Palette::messages_oled(),
+        ] {
             let fill = palette.bubble_in;
             let inside = palette.on_bubble(false);
             for (what, color) in [("link", inside.link), ("secondary", inside.secondary)] {
