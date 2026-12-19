@@ -549,8 +549,9 @@ fn require_video(requested: bool, pipeline: bool) -> Result<()> {
 /// One frame on its way to the UI.
 #[derive(Clone, Debug)]
 pub enum VideoTick {
-    /// Our own camera, for the corner preview.
-    Local(Arc<ColorImage>),
+    /// Our own picture for the corner preview, and whether it is a shared screen rather than the
+    /// camera, so a frame left over from the other source is never shown as this one.
+    Local(Arc<ColorImage>, bool),
     /// The peer's picture, on a one-to-one call.
     Remote(Arc<ColorImage>),
     /// One member's picture on a group call, by the sender the media named, so the call screen
@@ -823,6 +824,9 @@ struct OwnScreen {
     id: u32,
     /// Whether the share ended without the peer being told yet.
     stop_unsent: bool,
+    /// Whether the share's video direction ended without the peer being told yet, which leaves
+    /// the last picture of the screen on their side until they are.
+    video_stop_unsent: bool,
 }
 
 /// The longest a screen share's signaling is waited for. The capture never waits on it.
@@ -1505,7 +1509,10 @@ fn capture_frames(
             // Our own frames arrive upright from the camera: there is no rotation to undo.
             0,
         );
-        let _ = ticks.try_send(VideoTick::Local(Arc::new(image)));
+        let _ = ticks.try_send(VideoTick::Local(
+            Arc::new(image),
+            plan.picture == Picture::Screen,
+        ));
     }
 }
 
@@ -3748,6 +3755,8 @@ impl Call {
                 return Err(anyhow!("the camera could not be enabled: {error}"));
             }
             self.camera_wanted = true;
+            // The camera is the picture now: a stop left over from a screen share must not end it.
+            self.own_screen.video_stop_unsent = false;
         } else {
             // The local capture is what must not outlive the press, so it is stopped whatever the
             // engine says. A failure to tell the peer is still surfaced, but it cannot be allowed
@@ -3806,7 +3815,14 @@ impl Call {
                 Capture::Camera(device) => device.clone(),
                 Capture::Screen(_) => self.camera.clone(),
             };
-            let (pipe, frames) = VideoPipeline::start_with(what, &self.call_id).await?;
+            let (pipe, frames) = match VideoPipeline::start_with(what, &self.call_id).await {
+                Ok(started) => started,
+                Err(error) => {
+                    // Nothing was answered: the peer's request is still there for the camera.
+                    self.peer_video_request = request;
+                    return Err(error);
+                }
+            };
             self.media_stream_changed();
             self.camera_wanted = pipe.capture_running();
             self.video_pipe = Some(pipe);
@@ -3908,11 +3924,16 @@ impl Call {
         self.camera_wanted = true;
         self.own_screen.on = true;
         self.own_screen.stop_unsent = false;
+        self.own_screen.video_stop_unsent = false;
         self.own_screen.camera_before = camera_before;
         self.own_screen.id = self.own_screen.id.wrapping_add(1).max(1);
-        if let Err(error) = self
-            .announce_screen_share(client, ScreenShareState::Started)
-            .await
+        // Bounded, as the worker serving Stop and Hang Up waits on it.
+        if let Err(error) = tokio::time::timeout(
+            SIGNAL_WAIT,
+            self.announce_screen_share(client, ScreenShareState::Started),
+        )
+        .await
+        .unwrap_or_else(|_| Err(anyhow!("it took too long")))
         {
             // The picture is going out all the same; the peer shows it as video.
             log::warn!("[CALL] the peer was not told of the screen share: {error}");
@@ -3923,10 +3944,11 @@ impl Call {
     }
 
     /// Ends our screen share. The capture is let go first, whatever the network does: the camera
-    /// comes back on the same frame line if it was sending before the share, else the video
-    /// direction stops. Only then is the peer told, for at most `SIGNAL_WAIT`, and without a
-    /// connection at all the share still ends here. A stop the peer was not told of is sent again
-    /// by [`Call::retry_screen_stop`], so their screen does not keep saying we share.
+    /// comes back on the same frame line if it was sending before the share, else (or if it
+    /// cannot reopen) the video direction stops. Only then is the peer told, each message for at
+    /// most `SIGNAL_WAIT`, and without a connection at all the share still ends here. What the
+    /// peer was not told is sent again by [`Call::retry_screen_stop`], so their side does not keep
+    /// the last picture of the screen, nor go on saying we share.
     pub async fn stop_screen_share(&mut self, client: Option<&Client>) -> Result<CallUpdate> {
         if !self.own_screen.on {
             return Ok(self.update());
@@ -3940,36 +3962,53 @@ impl Call {
             let device = self.camera.clone();
             if let Some(pipe) = self.video_pipe.as_mut() {
                 restored = pipe.resume_camera(device).await;
-                self.camera_wanted = pipe.capture_running();
             }
-        } else {
+        }
+        let back = camera && restored.is_ok();
+        if !back {
             if let Some(pipe) = self.video_pipe.as_mut() {
                 pipe.pause_camera();
             }
-            self.camera_wanted = false;
+            self.own_screen.video_stop_unsent = true;
         }
+        self.camera_wanted = self
+            .video_pipe
+            .as_ref()
+            .is_some_and(VideoPipeline::capture_running);
         self.media_stream_changed();
         log::info!("[CALL] screen share stopped call_id={}", self.call_id);
-        if !camera && let Some(handle) = self.handle.clone() {
-            match tokio::time::timeout(SIGNAL_WAIT, handle.stop_video()).await {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    log::warn!("[CALL] the peer was not told our video stopped: {error}")
-                }
-                Err(_) => log::warn!("[CALL] telling the peer our video stopped took too long"),
-            }
-        }
         self.own_screen.stop_unsent = true;
-        if let Some(client) = client {
-            self.retry_screen_stop(client).await;
-        }
+        self.retry_screen_stop(client).await;
         restored.map(|()| self.update())
     }
 
-    /// Tells the peer our screen share ended, when an earlier attempt could not. Waits at most
-    /// `SIGNAL_WAIT`; the next try is the worker's next check.
-    pub async fn retry_screen_stop(&mut self, client: &Client) {
-        if !self.own_screen.stop_unsent || self.own_screen.on {
+    /// Tells the peer what an ended screen share left untold: that our video stopped, and that
+    /// the share ended. Each waits at most `SIGNAL_WAIT`; what still fails is tried at the worker's
+    /// next check. Without a connection, the video direction is still stopped here.
+    pub async fn retry_screen_stop(&mut self, client: Option<&Client>) {
+        if self.own_screen.on {
+            return;
+        }
+        if self.own_screen.video_stop_unsent {
+            match self.handle.clone() {
+                Some(handle) => {
+                    match tokio::time::timeout(SIGNAL_WAIT, handle.stop_video()).await {
+                        Ok(Ok(())) => self.own_screen.video_stop_unsent = false,
+                        Ok(Err(error)) => {
+                            log::warn!("[CALL] the peer was not told our video stopped: {error}");
+                        }
+                        Err(_) => {
+                            log::warn!("[CALL] telling the peer our video stopped took too long")
+                        }
+                    }
+                }
+                None => self.own_screen.video_stop_unsent = false,
+            }
+        }
+        let Some(client) = client else {
+            return;
+        };
+        if !self.own_screen.stop_unsent {
             return;
         }
         match tokio::time::timeout(
@@ -3984,6 +4023,12 @@ impl Call {
             }
             Err(_) => log::warn!("[CALL] telling the peer the screen share ended took too long"),
         }
+    }
+
+    /// Whether our screen is the call's picture by intent: the share was started and not stopped
+    /// here, even if its capture has just ended on its own.
+    pub fn sharing_screen(&self) -> bool {
+        self.own_screen.on
     }
 
     /// Says to the peer of a one-to-one call that our screen share began or ended, in the stanza
@@ -4646,7 +4691,10 @@ mod tests {
             .await
             .expect("the camera delivers within five seconds")
             .expect("the preview channel is open");
-        assert!(matches!(frame, VideoTick::Local(_)), "our own preview");
+        assert!(
+            matches!(frame, VideoTick::Local(_, false)),
+            "our own preview"
+        );
         pipe.pause_camera();
         assert!(!pipe.camera_running(), "a pause reads as off at once");
         pipe.resume_camera(Some(device))
@@ -5749,6 +5797,7 @@ mod tests {
 
         let again = call.stop_screen_share(None).await.expect("nothing to stop");
         assert!(!again.sharing_screen);
+        assert!(!call.sharing_screen());
     }
 
     /// A peer who stops their video before any picture of it arrived has stopped sharing their

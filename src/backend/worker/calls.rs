@@ -576,6 +576,16 @@ impl Worker {
     }
 
     pub(super) async fn set_call_camera(&mut self, on: bool) {
+        // The screen has the picture while it is shared, and the camera button is off then; a
+        // press queued before the window knew of the share must not take the capture over.
+        if self
+            .call
+            .as_ref()
+            .is_some_and(|runtime| runtime.call.sharing_screen())
+        {
+            log::info!("[CALL] camera press ignored while the screen is shared");
+            return;
+        }
         let outcome = match self.call.as_mut() {
             Some(runtime) => {
                 if on && !runtime.call.is_video() {
@@ -819,7 +829,15 @@ impl Worker {
                     handle.request_peer_keyframe(KeyframeUrgency::Coalesced);
                 }
             }
-            VideoTick::Local(image) => {
+            VideoTick::Local(image, screen) => {
+                // A frame still queued from the source the call just left is not this one.
+                let sharing = self
+                    .call
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.call.sharing_screen());
+                if screen != sharing {
+                    return;
+                }
                 self.emit(Event::CallVideo {
                     local: Some(image),
                     remote: None,
@@ -1107,14 +1125,15 @@ impl Worker {
             }
             // The desktop's own stop control ends a share without a word to us.
             let client = self.client.clone();
-            if runtime.call.screen_stalled()
-                && let Err(error) = runtime.call.stop_screen_share(client.as_deref()).await
-            {
-                log::warn!("[CALL] the screen share ended badly: {error}");
-            }
-            // A stop the peer was not told of, told again while the call lasts.
-            if let Some(client) = client.as_deref() {
-                runtime.call.retry_screen_stop(client).await;
+            if runtime.call.screen_stalled() {
+                // This tells the peer too; what it cannot tell waits for the next check rather
+                // than a second wait now.
+                if let Err(error) = runtime.call.stop_screen_share(client.as_deref()).await {
+                    log::warn!("[CALL] the screen share ended badly: {error}");
+                }
+            } else {
+                // What an ended share left untold, told again while the call lasts.
+                runtime.call.retry_screen_stop(client.as_deref()).await;
             }
         }
         if !lost.is_empty() {

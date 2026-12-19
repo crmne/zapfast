@@ -330,8 +330,13 @@ impl App {
         if !update.remote_video || other_account {
             self.call_remote_frame = None;
         }
-        // Our screen is our picture while it is shared, though the camera reads as off.
-        if !(update.camera_on || update.sharing_screen) || other_account {
+        // Our screen is our picture while it is shared, though the camera reads as off; the last
+        // picture of one source is never shown as the other's.
+        let source_changed = self
+            .call
+            .as_ref()
+            .is_some_and(|call| call.sharing_screen != update.sharing_screen);
+        if !(update.camera_on || update.sharing_screen) || source_changed || other_account {
             self.call_local_frame = None;
         }
         // Likewise a member whose video stopped, or who left: their tile goes back to their photo.

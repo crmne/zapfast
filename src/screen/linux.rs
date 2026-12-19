@@ -384,13 +384,14 @@ fn keep_picture(stream: &pw::stream::Stream, listener: &mut Listener) {
     let Some(bytes) = data.data() else {
         return;
     };
-    // The picture is the chunk's range of the buffer, which need not start at its first byte.
-    let Some(bytes) = offset
-        .checked_add(size)
-        .and_then(|end| bytes.get(offset..end))
-    else {
+    // The picture is the chunk's range of the buffer, which need not start at its first byte:
+    // SPA gives the offset modulo the buffer's size, and the size within what is left of it.
+    if bytes.is_empty() {
         return;
-    };
+    }
+    let offset = offset % bytes.len();
+    let size = size.min(bytes.len() - offset);
+    let bytes = &bytes[offset..offset + size];
     let video = listener.info.size();
     let (width, height) = (video.width as usize, video.height as usize);
     let stride = usize::try_from(stride).unwrap_or(0);
