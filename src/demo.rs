@@ -27274,6 +27274,57 @@ mod tests {
         }
     }
 
+    fn hold_emoji(app: &mut App, ctx: &egui::Context, cell: egui::Pos2) {
+        let start = ctx.input(|i| i.time) + 0.1;
+        frame_at(
+            app,
+            ctx,
+            vec![egui::Event::PointerMoved(cell), primary(cell, true)],
+            start,
+        );
+        frame_at(app, ctx, Vec::new(), start + 0.55);
+        frame_at(app, ctx, vec![primary(cell, false)], start + 0.6);
+        render(app, ctx);
+    }
+
+    #[test]
+    fn escape_closes_the_tone_selector_before_the_picker() {
+        for page in ["picker", "react-picker"] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            app.attach(&ctx);
+            apply_flags(&mut app, Some(page));
+            app.settings.recent_emoji = vec!["👍".into()];
+            app.settings.reaction_emoji = vec![("👍".into(), 1)];
+            render(&mut app, &ctx);
+            let cell = accessible_nodes(&mut app, &ctx, Vec::new())
+                .into_iter()
+                .find(|(name, role, _)| name == "👍" && *role == egui::accesskit::Role::Button)
+                .expect("the first thumb")
+                .2;
+            hold_emoji(&mut app, &ctx, cell);
+            let menu_open = |app: &mut App| {
+                accessible_nodes(app, &ctx, Vec::new())
+                    .iter()
+                    .any(|(name, _, _)| name == "👍🏽")
+            };
+            assert!(menu_open(&mut app), "{page}");
+            press_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+            assert!(!menu_open(&mut app), "{page}");
+            assert!(
+                app.picker.is_some() || app.reaction_target.is_some(),
+                "{page}"
+            );
+            release_key(&mut app, &ctx, egui::Key::Escape);
+            press_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+            assert!(
+                app.picker.is_none() && app.reaction_target.is_none(),
+                "{page}"
+            );
+        }
+    }
+
     #[test]
     fn holding_an_emoji_changes_its_tone_and_clicking_inserts_it() {
         use egui::accesskit::Role;
@@ -27297,16 +27348,7 @@ mod tests {
                 .2;
             for tone in ["👍🏽", "👍🏿", "👍"] {
                 let before = app.composer.clone();
-                let start = ctx.input(|i| i.time) + 0.1;
-                frame_at(
-                    &mut app,
-                    &ctx,
-                    vec![egui::Event::PointerMoved(cell), primary(cell, true)],
-                    start,
-                );
-                frame_at(&mut app, &ctx, Vec::new(), start + 0.55);
-                frame_at(&mut app, &ctx, vec![primary(cell, false)], start + 0.6);
-                render(&mut app, &ctx);
+                hold_emoji(&mut app, &ctx, cell);
                 press_labelled(&mut app, &ctx, tone, Role::Button);
                 assert_eq!(
                     app.settings

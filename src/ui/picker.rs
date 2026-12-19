@@ -48,8 +48,14 @@ fn skin_menu_id() -> egui::Id {
     egui::Id::unique("skin-tone-menu")
 }
 
-pub(crate) fn dismiss_skin_tones(ctx: &egui::Context) {
-    ctx.data_mut(|data| data.remove::<SkinMenu>(skin_menu_id()));
+/// Returns whether Escape dismissed a selector above the picker.
+pub(crate) fn dismiss_skin_tones(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|data| {
+        let id = skin_menu_id();
+        let open = data.get_temp::<SkinMenu>(id).is_some();
+        data.remove::<SkinMenu>(id);
+        open
+    })
 }
 
 /// A press inside the tone selector belongs to it, even when it extends
@@ -1120,8 +1126,6 @@ fn skin_tone_popup(app: &mut App, ui: &egui::Ui, palette: &Palette) {
             base: menu.base.to_owned(),
             variant,
         });
-        dismiss_skin_tones(ui.ctx());
-    } else if ui.input(|i| i.key_pressed(Key::Escape)) {
         dismiss_skin_tones(ui.ctx());
     }
 }
