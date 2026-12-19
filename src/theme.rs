@@ -1165,6 +1165,15 @@ pub fn keyboard_focus_id() -> egui::Id {
     egui::Id::unique("keyboard-focus")
 }
 
+/// While set, [`reveal_focus`] also scrolls the widget that already
+/// has focus, not only the one that just gained it. A container that
+/// changes its scroll mode (the message menu gaining its outer scroll
+/// area when the window shrinks) sets this for the pass that first
+/// draws in the new mode, so the focused row is revealed there too.
+pub fn reveal_focused_id() -> egui::Id {
+    egui::Id::unique("reveal-focused-row")
+}
+
 /// The visible control may be larger than its text editor, or circular rather
 /// than rectangular. Keep its outline geometry with the current frame only.
 #[derive(Clone, Copy, Debug)]
@@ -1238,9 +1247,14 @@ fn reveal_focus_aligned(response: &Response, align: Option<egui::Align>) {
     let keyboard = response
         .ctx
         .data(|data| data.get_temp::<bool>(keyboard_focus_id()).unwrap_or(false));
+    let reveal_focused = response
+        .ctx
+        .data(|data| data.get_temp::<bool>(reveal_focused_id()).unwrap_or(false));
     // Once per focus change: scrolling again before the first scroll lands
-    // would overshoot.
-    if keyboard && response.gained_focus() && response.interact_rect != response.rect {
+    // would overshoot. A `reveal_focused` pass is the exception: the
+    // focused widget kept its focus but its scroll area just changed.
+    let reveal = response.gained_focus() || (reveal_focused && response.has_focus());
+    if keyboard && reveal && response.interact_rect != response.rect {
         // Jump rather than glide: the focus should be visible at once.
         // A small margin avoids subpixel clipping when scroll offsets round to
         // device pixels, and leaves room for the focus stroke.

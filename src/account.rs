@@ -447,6 +447,21 @@ impl Account {
         None
     }
 
+    /// Returns or requests a cached full-size profile picture.
+    pub fn avatar_full(&mut self, id: &str) -> Option<PathBuf> {
+        if let Some(known) = self.avatars_full.get(id) {
+            return known.clone();
+        }
+        if self.avatar_full_requests.insert(id.to_owned()) {
+            self.backend.send(crate::backend::Command::FetchAvatar {
+                id: id.to_owned(),
+                full: true,
+                force: false,
+            });
+        }
+        None
+    }
+
     /// Asks WhatsApp for a chat's picture again when the remembered copy is
     /// old, so a picture changed on the phone shows without waiting out the
     /// cache. A forced lookup shows the cached picture first, and opening the

@@ -3056,6 +3056,10 @@ pub enum Action {
     ToggleCallFullscreen,
     /// Creates and opens a chat for a contact without one.
     StartChat {
+        /// The account whose chat to open, when queued by that
+        /// account's view; `None` is whichever account stands active
+        /// at apply time, as before.
+        account: Option<AccountId>,
         id: ChatId,
         name: String,
         dismiss_dialog: bool,
@@ -3142,6 +3146,26 @@ pub enum Action {
     },
     /// Requests messages older than the local archive, for the reader.
     FetchOlder(ChatId),
+    /// Asks for a profile picture that is not in the cache yet. Views
+    /// queue this instead of asking from inside a frame; applying it
+    /// asks the named account's backend once per id and size, even if
+    /// another account is on screen by then.
+    FetchAvatar {
+        account: AccountId,
+        id: String,
+        full: bool,
+    },
+    /// Asks again for a profile picture an earlier lookup missed (the
+    /// cached result is known to be a miss), at most once per
+    /// revalidation interval per id and size. Views queue this for
+    /// people whose bubble shows initials from a cached miss, so a
+    /// picture that has since become available replaces them without
+    /// waiting for a restart or the person's own chat to open.
+    RevalidateAvatar {
+        account: AccountId,
+        id: String,
+        full: bool,
+    },
     ReloadHistory {
         chat: ChatId,
         message: String,
@@ -3453,10 +3477,24 @@ pub enum Action {
     /// `to_phone` is the dialog's "Save to phone" choice; `None` uses the
     /// last one.
     NewContact {
+        /// The account to save the contact in, when queued by that
+        /// account's view; `None` is whichever account stands active
+        /// at apply time, as before.
+        account: Option<AccountId>,
         phone: String,
         first: String,
         last: String,
         to_phone: Option<bool>,
+    },
+    /// Opens the new-contact editor with this number (and any name
+    /// already known) filled in, for a contact that has no name to
+    /// save yet. Dropped when the named account is no longer on
+    /// screen at apply time.
+    OpenNewContactEditor {
+        account: AccountId,
+        phone: String,
+        first: String,
+        last: String,
     },
     /// Searches GIFs or lists trending results for an empty query.
     SearchGifs(String),

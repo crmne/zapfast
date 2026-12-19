@@ -871,7 +871,13 @@ person is not already in ZapFast's contacts, **Add** saves them, adding them to
 your phone's contacts if you chose that for the last contact you added. Under the
 name the card shows the WhatsApp number those buttons use, which is the one
 WhatsApp attached to the card even where the card writes another; a card with
-only a local number shows that number.
+only a local number shows that number. A message sharing several contacts
+shows the first name and how many more with a usable number follow, and
+**View all** lists each of them. A card without a usable number is skipped: it
+adds nothing to that count and appears nowhere in the list. With the message
+focused, press **Shift+F10** and use **Tab** to reach
+each name and number. Choose a number to copy it. Contacts with a WhatsApp
+account also have the same **Chat** and **Add** actions as on the card.
 
 Profile pictures are cached on this computer. Opening a chat asks WhatsApp
 for the chat's small picture again when the cached copy is more than 15
