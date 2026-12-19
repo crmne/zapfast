@@ -1820,21 +1820,7 @@ mod tests {
         click(&mut app, &mut tour, &ctx, "Dark");
         // Light sits at the top of the menu, above every palette.
         let menu_pos = tour.labels["Light"];
-        for name in [
-            "Follow system",
-            "Light",
-            "Dark",
-            "Alucard",
-            "Catppuccin Latte",
-            "Catppuccin",
-            "Dracula",
-            "Nord",
-            "Ristretto",
-            "Tokyo Night",
-            "Rose Pine",
-            "Rose Pine Moon",
-            "Rose Pine Dawn",
-        ] {
+        let reveal = |app: &mut App, tour: &mut Tour, name: &str, delta: f32| {
             // The bundled choices now exceed the popup's visible height.
             // Scroll over the menu, as a user would, to reveal later entries.
             for _ in 0..20 {
@@ -1842,14 +1828,14 @@ mod tests {
                     break;
                 }
                 frame(
-                    &mut app,
-                    &mut tour,
+                    app,
+                    tour,
                     &ctx,
                     vec![
                         Event::PointerMoved(menu_pos),
                         Event::MouseWheel {
                             unit: egui::MouseWheelUnit::Point,
-                            delta: vec2(0.0, -30.0),
+                            delta: vec2(0.0, delta),
                             modifiers: Modifiers::NONE,
                             phase: egui::TouchPhase::Move,
                             source: egui::MouseWheelSource::Unknown,
@@ -1861,29 +1847,29 @@ mod tests {
                 tour.labels.contains_key(name),
                 "missing theme choice {name}"
             );
+        };
+        for name in [
+            "Follow system",
+            "Light",
+            "Dark",
+            "Messages",
+            "Messages OLED",
+            "Alucard",
+            "Catppuccin Latte",
+            "Catppuccin",
+            "Dracula",
+            "Nord",
+            "Ristretto",
+            "Tokyo Night",
+            "Rose Pine",
+            "Rose Pine Moon",
+            "Rose Pine Dawn",
+        ] {
+            reveal(&mut app, &mut tour, name, -30.0);
         }
-        for _ in 0..20 {
-            if tour.labels.contains_key("Follow system") {
-                break;
-            }
-            frame(
-                &mut app,
-                &mut tour,
-                &ctx,
-                vec![
-                    Event::PointerMoved(menu_pos),
-                    Event::MouseWheel {
-                        unit: egui::MouseWheelUnit::Point,
-                        delta: vec2(0.0, 30.0),
-                        modifiers: Modifiers::NONE,
-                        phase: egui::TouchPhase::Move,
-                        source: egui::MouseWheelSource::Unknown,
-                    },
-                ],
-            );
-        }
-        // Back at the top, Catppuccin is in full view (Nord can sit at the
-        // menu's cut edge now that it lists more palettes).
+        // With Messages OLED in the menu, Catppuccin can be clipped at
+        // the bottom when scrolled all the way back to Follow system.
+        reveal(&mut app, &mut tour, "Messages OLED", 30.0);
         click(&mut app, &mut tour, &ctx, "Catppuccin");
         assert_eq!(
             app.settings.custom_theme.as_deref(),
@@ -1894,6 +1880,12 @@ mod tests {
             egui::Color32::from_rgb(0x1e, 0x1e, 0x2e)
         );
         click(&mut app, &mut tour, &ctx, "Catppuccin");
+        reveal(&mut app, &mut tour, "Follow system", 30.0);
+        click(&mut app, &mut tour, &ctx, "Messages OLED");
+        assert_eq!(app.settings.theme, ThemeChoice::MessagesOled);
+        assert_eq!(app.palette.window, egui::Color32::BLACK);
+        assert!(!app.palette.vibrant());
+        click(&mut app, &mut tour, &ctx, "Messages OLED");
         click(&mut app, &mut tour, &ctx, "Follow system");
         assert!(app.settings.custom_theme.is_none());
         assert_eq!(app.settings.theme, ThemeChoice::System);
