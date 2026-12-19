@@ -88,10 +88,11 @@ impl Worker {
                     }
                 })
                 .collect();
-            // Muse's bot profile is often empty; its name is in an A/B prop.
+            // Muse's bot profile is often empty; its name is in an A/B prop,
+            // which may arrive after USync answers.
             if let Some(muse) = muse
                 && !names.iter().any(|(id, _)| *id == muse)
-                && let Some(name) = client.bots().hatch_profile().await.and_then(|p| p.name)
+                && let Some(name) = muse_profile(&client).await.and_then(|p| p.name)
             {
                 names.push((muse, name));
             }
