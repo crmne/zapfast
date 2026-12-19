@@ -7760,7 +7760,10 @@ impl Worker {
                 {
                     media_changed_in.insert(id.clone());
                 }
-                self.revoke_here(&id, &revoked);
+                if !self.revoke_here(&id, &revoked) && crate::model::is_bot(&id) {
+                    // A streamed reply's final chunk may still be on its way.
+                    self.remember_bot_stream_revoke(&id, &revoked);
+                }
             }
             for clip in chat.clips {
                 let sender = if clip.from_me {
@@ -31410,6 +31413,10 @@ mod bot_stream_tests {
     }
 
     fn phone_history(worker: &mut Worker, id: &str, text: &str) {
+        phone_history_message(worker, id, wa::Message::text(text));
+    }
+
+    fn phone_history_message(worker: &mut Worker, id: &str, message: wa::Message) {
         let parsed = parse_conversation({
             let mut proto = wa::Conversation::default();
             proto.id = BOT.into();
@@ -31418,7 +31425,7 @@ mod bot_stream_tests {
                 id,
                 false,
                 None,
-                wa::Message::text(text),
+                message,
                 Vec::new(),
                 None,
             )];
@@ -31473,6 +31480,31 @@ mod bot_stream_tests {
 
         let stored = worker.archive.message(BOT, "bot-reply-1").unwrap().unwrap();
         assert_eq!(stored.content, Content::text("Readable reply"));
+    }
+
+    #[test]
+    fn a_deletion_from_phone_history_drops_a_later_final_chunk() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        phone_history_message(
+            &mut worker,
+            "revoke-1",
+            (*revoke_protocol_message("bot-reply-1")).clone(),
+        );
+
+        let last_info =
+            bot_info_stanza("chunk-1", 105, Some(BotEditType::Last), Some("bot-reply-1"));
+        worker.ingest(
+            &edit_protocol_message(Some("bot-reply-1"), "Final reply"),
+            &last_info,
+        );
+
+        assert!(
+            worker
+                .archive
+                .message(BOT, "bot-reply-1")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
