@@ -35,6 +35,94 @@ enum Row {
     },
 }
 
+/// The little skin-tone popup a person or hand emoji opened.
+#[derive(Clone, Copy)]
+struct SkinMenu {
+    /// The emoji's default (yellow) form.
+    base: &'static str,
+    /// The cell the popup points at.
+    anchor: Rect,
+}
+
+fn skin_menu_id() -> egui::Id {
+    egui::Id::unique("skin-tone-menu")
+}
+
+/// Returns whether Escape dismissed a selector above the picker.
+pub(crate) fn dismiss_skin_tones(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|data| {
+        let id = skin_menu_id();
+        let open = data.get_temp::<SkinMenu>(id).is_some();
+        data.remove::<SkinMenu>(id);
+        open
+    })
+}
+
+/// A press inside the tone selector belongs to it, even when it extends
+/// beyond the picker. Dismiss on the next outside press, never on the
+/// release of the hold that opened it.
+fn picker_press(ctx: &egui::Context) -> Option<egui::Pos2> {
+    let pos = ctx.input(|i| {
+        i.pointer
+            .any_pressed()
+            .then(|| i.pointer.interact_pos())
+            .flatten()
+    })?;
+    let id = skin_menu_id();
+    if ctx.data(|data| data.get_temp::<SkinMenu>(id)).is_some() {
+        if ctx
+            .memory(|m| m.area_rect(id.with("area")))
+            .is_some_and(|rect| rect.contains(pos))
+        {
+            return None;
+        }
+        dismiss_skin_tones(ctx);
+    }
+    Some(pos)
+}
+
+fn held_for_tone(response: &egui::Response) -> bool {
+    if response.long_touched() {
+        return true;
+    }
+    if !response.is_pointer_button_down_on() || !response.contains_pointer() {
+        return false;
+    }
+    let Some(elapsed) = response.ctx.input(|i| {
+        let start = i.pointer.press_start_time()?;
+        i.pointer.primary_down().then_some(i.time - start)
+    }) else {
+        return false;
+    };
+    const HOLD_SECONDS: f64 = 0.5;
+    if elapsed >= HOLD_SECONDS {
+        return true;
+    }
+    // A stationary mouse need not produce another frame on its own.
+    response
+        .ctx
+        .request_repaint_after(std::time::Duration::from_secs_f64(HOLD_SECONDS - elapsed));
+    false
+}
+
+/// Recent and Frequently Used may already contain a toned emoji. Look up
+/// the preference by its yellow form, just as in search and the main grid.
+fn picker_emoji(app: &App, text: &'static str) -> (Option<&'static str>, &'static str) {
+    let Some(mut tones) = emoji::skin_tones(text) else {
+        return (None, text);
+    };
+    let Some(base) = tones.next().map(|emoji| emoji.as_str()) else {
+        return (None, text);
+    };
+    let shown = app
+        .settings
+        .skin_tones
+        .get(base)
+        .and_then(|saved| tones.find(|e| e.as_str() == saved && emoji::offered(e)))
+        .map_or(base, |e| e.as_str());
+    (Some(base), shown)
+}
+
 /// The picker's `Area`, the layer it is drawn on.
 pub(crate) fn area_id() -> egui::Id {
     egui::Id::unique("picker")
@@ -90,6 +178,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .left()
         .clamp(screen.left() + 8.0, (screen.right() - WIDTH - 8.0).max(8.0));
     let y = (anchor.top() - HEIGHT - 10.0).max(screen.top() + 8.0);
+    let pressed = picker_press(ctx);
     let area = egui::Area::new(area_id())
         .fixed_pos(pos2(x, y))
         .order(egui::Order::Foreground)
@@ -125,13 +214,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let rect = area.response.rect;
     let clicked_outside = !egui::Popup::is_any_open(ctx)
         && app.dialog.is_none()
-        && ctx.input(|input| {
-            input.pointer.any_pressed()
-                && input
-                    .pointer
-                    .interact_pos()
-                    .is_some_and(|pos| !rect.contains(pos) && !anchor.contains(pos))
-        });
+        && pressed.is_some_and(|pos| !rect.contains(pos) && !anchor.contains(pos));
     if clicked_outside {
         app.actions.push(Action::ClosePicker);
     }
@@ -514,6 +597,7 @@ fn reaction_picker(app: &mut App, ctx: &egui::Context) {
                 message.content.summary_in(app.locale),
             )
         });
+    let pressed = picker_press(ctx);
     let area = egui::Area::new(reaction_area_id())
         .fixed_pos(pos)
         .order(egui::Order::Foreground)
@@ -617,12 +701,8 @@ fn reaction_picker(app: &mut App, ctx: &egui::Context) {
         });
     let rect = area.response.rect;
     ctx.data_mut(|data| data.insert_temp(egui::Id::unique("reaction-picker-rect"), rect));
-    let clicked_outside = ctx.input(|input| {
-        input.pointer.any_pressed()
-            && input.pointer.interact_pos().is_some_and(|pos| {
-                !rect.contains(pos) && !menu.is_some_and(|menu| menu.contains(pos))
-            })
-    });
+    let clicked_outside = pressed
+        .is_some_and(|pos| !rect.contains(pos) && !menu.is_some_and(|menu| menu.contains(pos)));
     if clicked_outside {
         app.actions.push(Action::ClosePicker);
     }
@@ -778,7 +858,8 @@ fn emoji_grid(
     }
     let row_height = CELL;
     let mut picked = (submit && emoji_count > 0).then(|| {
-        rows.iter()
+        let base = rows
+            .iter()
             .filter_map(|row| match row {
                 Row::Header(_) => None,
                 Row::Emoji { values, .. } => Some(values.as_slice()),
@@ -786,8 +867,8 @@ fn emoji_grid(
             .flatten()
             .nth(app.emoji_selected)
             .copied()
-            .expect("emoji selection is in range")
-            .to_owned()
+            .expect("emoji selection is in range");
+        picker_emoji(app, base).1.to_owned()
     });
     // `show_rows` must use the same zero spacing as the grid.
     ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -861,10 +942,18 @@ fn emoji_grid(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
                         for (offset, emoji) in values.iter().enumerate() {
+                            let (base, shown) = picker_emoji(app, emoji);
                             let selected = *first + offset == app.emoji_selected;
                             let (rect, response) =
                                 ui.allocate_exact_size(vec2(cell, row_height), Sense::click());
                             if ui.is_rect_visible(rect) {
+                                response.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::Role::Button,
+                                        ui.is_enabled(),
+                                        shown,
+                                    )
+                                });
                                 if selected {
                                     ui.painter().rect_filled(
                                         rect.shrink(2.0),
@@ -886,7 +975,7 @@ fn emoji_grid(
                                 }
                                 let line = widgets::line(
                                     ui,
-                                    emoji,
+                                    shown,
                                     theme::regular(24.0),
                                     palette.text,
                                     cell,
@@ -894,12 +983,28 @@ fn emoji_grid(
                                 );
                                 line.paint(ui, rect.center() - line.size() / 2.0, palette.text);
                             }
+                            if let Some(base) = base
+                                && held_for_tone(&response)
+                            {
+                                ui.ctx().data_mut(|data| {
+                                    data.insert_temp(
+                                        skin_menu_id(),
+                                        SkinMenu { base, anchor: rect },
+                                    );
+                                });
+                            }
+                            // egui can report the release of a hold as a click.
+                            // Only that gesture owns the popup, not the next click.
                             if response
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .clicked()
+                                && ui
+                                    .ctx()
+                                    .data(|data| data.get_temp::<SkinMenu>(skin_menu_id()))
+                                    .is_none()
                             {
                                 app.emoji_selected = *first + offset;
-                                picked = Some((*emoji).to_owned());
+                                picked = Some(shown.to_owned());
                             }
                         }
                     });
@@ -907,7 +1012,122 @@ fn emoji_grid(
             }
         }
     });
+    skin_tone_popup(app, ui, palette);
     picked
+}
+
+/// Draws the skin-tone popup. A chosen tone becomes the emoji's default; it
+/// is not inserted here, so the next click on the emoji inserts it.
+fn skin_tone_popup(app: &mut App, ui: &egui::Ui, palette: &Palette) {
+    let id = skin_menu_id();
+    let Some(menu) = ui.ctx().data(|data| data.get_temp::<SkinMenu>(id)) else {
+        return;
+    };
+    let variants: Vec<&'static emojis::Emoji> = emoji::skin_tones(menu.base)
+        .map(|tones| tones.filter(|emoji| emoji::offered(emoji)).collect())
+        .unwrap_or_default();
+    if variants.len() <= 1 {
+        dismiss_skin_tones(ui.ctx());
+        return;
+    }
+    let columns = variants.len().min(6);
+    let cell = 30.0;
+    let gap = 4.0;
+    let rows = variants.len().div_ceil(columns);
+    let grid_width = columns as f32 * cell + columns.saturating_sub(1) as f32 * gap;
+    let grid_height = rows as f32 * cell + rows.saturating_sub(1) as f32 * gap;
+    let width = grid_width + 12.0;
+    let height = grid_height + 30.0;
+    let screen = ui.ctx().content_rect();
+    let mut pos = pos2(menu.anchor.left(), menu.anchor.bottom() + 6.0);
+    if pos.y + height > screen.bottom() - 8.0 {
+        pos.y = (menu.anchor.top() - height - 6.0).max(screen.top() + 8.0);
+    }
+    let max_x = (screen.right() - width - 8.0).max(screen.left() + 8.0);
+    pos.x = pos.x.min(max_x).max(screen.left() + 8.0);
+    let locale = app.locale;
+    let selected = picker_emoji(app, menu.base).1;
+    let mut chosen = None;
+    egui::Area::new(id.with("area"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(pos)
+        .show(ui.ctx(), |ui| {
+            Frame::new()
+                .fill(palette.overlay)
+                .stroke(Stroke::new(1.0, palette.outline))
+                .corner_radius(CornerRadius::same(theme::RADIUS + 2))
+                .inner_margin(Margin::same(6))
+                .shadow(palette.float_shadow())
+                .show(ui, |ui| {
+                    ui.set_width(grid_width);
+                    theme::text(
+                        ui,
+                        gettext(locale, "Skin tone"),
+                        theme::semibold(12.0),
+                        palette.secondary,
+                    );
+                    ui.add_space(4.0);
+                    egui::Grid::new(id.with("grid"))
+                        .spacing(vec2(gap, gap))
+                        .show(ui, |ui| {
+                            for (index, variant) in variants.iter().enumerate() {
+                                let (rect, response) =
+                                    ui.allocate_exact_size(vec2(cell, cell), Sense::click());
+                                response.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::Role::Button,
+                                        ui.is_enabled(),
+                                        variant.as_str(),
+                                    )
+                                });
+                                if variant.as_str() == selected {
+                                    ui.painter().rect_filled(
+                                        rect.shrink(1.0),
+                                        5.0,
+                                        palette.accent.gamma_multiply(0.22),
+                                    );
+                                    ui.painter().rect_stroke(
+                                        rect.shrink(1.0),
+                                        5.0,
+                                        Stroke::new(1.0, palette.accent),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                } else if response.hovered() {
+                                    ui.painter().rect_filled(
+                                        rect.shrink(1.0),
+                                        5.0,
+                                        palette.surface_hover,
+                                    );
+                                }
+                                let line = widgets::line(
+                                    ui,
+                                    variant.as_str(),
+                                    theme::regular(22.0),
+                                    palette.text,
+                                    cell,
+                                    1,
+                                );
+                                line.paint(ui, rect.center() - line.size() / 2.0, palette.text);
+                                if response
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    chosen = Some(variant.as_str().to_owned());
+                                }
+                                if (index + 1) % columns == 0 && index + 1 < variants.len() {
+                                    ui.end_row();
+                                }
+                            }
+                        });
+                });
+        });
+    if let Some(variant) = chosen {
+        app.actions.push(Action::SetSkinTone {
+            base: menu.base.to_owned(),
+            variant,
+        });
+        dismiss_skin_tones(ui.ctx());
+    }
 }
 
 #[cfg(test)]

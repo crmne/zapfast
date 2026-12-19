@@ -21,8 +21,11 @@ to make Enter add a line and send with Ctrl+Enter (Command+Enter on macOS).
 After five seconds without input, the text cursor stays visible without
 blinking; it starts blinking again when you use the window.
 The emoji picker stays open while you choose emoji and closes when you send
-the text. Its search field finds emoji by name, by shortcode, and by
-English keyword.
+the text. It reopens on the tab you used last. Search by name, shortcode
+or English keyword. Hold a person or hand emoji to choose a skin tone,
+including the yellow default. Click the same emoji to insert it in that
+tone, or hold it again to change the tone. The composer and reaction
+pickers share the choice for each emoji.
 `*bold*`, `_italic_`, `~strike~`, and ```` ```monospace ```` ```` format
 like WhatsApp, and a message of nothing but emoji shows large. Right-click in
 the composer (or press Shift+F10 while it is focused) for **Cut**, **Copy**,
