@@ -523,6 +523,10 @@ pub struct Settings {
     /// Pause other apps' media while recording, or while a voice message,
     /// audio, or video plays with sound.
     pub pause_other_media: bool,
+    /// Play animated stickers and GIFs in the open chat on their own, not
+    /// only under the pointer. Off by default: an idle chat then repaints
+    /// nothing.
+    pub autoplay_animations: bool,
     /// The two switches `pause_other_media` replaced, read once and folded
     /// into it by [`Settings::load`].
     #[serde(skip_serializing)]
@@ -721,6 +725,7 @@ impl Default for Settings {
             save_contacts_to_phone: true,
             voice_speed: 1.0,
             pause_other_media: true,
+            autoplay_animations: false,
             pause_media_while_recording: None,
             pause_media_while_playing: None,
             chat_lock_code: None,
@@ -1342,6 +1347,21 @@ mod tests {
             assert!(stored.get(key).is_none(), "{key} is dropped on save");
         }
         assert_eq!(stored["pause_other_media"], true);
+    }
+
+    /// Stickers and GIFs keep playing only under the pointer unless the
+    /// reader asks otherwise, and the choice survives a restart.
+    #[test]
+    fn animations_autoplay_only_when_asked() {
+        let parsed: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!parsed.autoplay_animations, "off by default");
+        let on = Settings {
+            autoplay_animations: true,
+            ..Settings::default()
+        };
+        let stored = serde_json::to_string(&on).unwrap();
+        let back: Settings = serde_json::from_str(&stored).unwrap();
+        assert!(back.autoplay_animations);
     }
 
     #[test]

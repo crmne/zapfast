@@ -484,6 +484,14 @@ fn sections(app: &App) -> Vec<Section> {
         ),
         |settings| &mut settings.history_prefetch,
     );
+    chats.toggle(
+        translated(locale, "Play stickers and GIFs automatically"),
+        translated(
+            locale,
+            "When off, they move only under the pointer, which saves power.",
+        ),
+        |settings| &mut settings.autoplay_animations,
+    );
     // macOS has no public API to pause other apps' media.
     if crate::media_pause::SUPPORTED {
         chats.toggle(

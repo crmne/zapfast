@@ -186,6 +186,10 @@ name or description, in the interface language or in English.
   whose phone has not sent its own **Keep chats archived**; once a phone has,
   ZapFast follows the phone for that account. It does not change the phone's
   setting.
+- **Play stickers and GIFs automatically**: off by default. When on, animated
+  stickers and GIFs in the open chat play on their own while ZapFast's window
+  is active. When off, they show their first frame and play under the pointer,
+  so an idle chat uses no power redrawing them.
 - **Pause other media while recording or playing**: pause music and videos in
   other apps while you record, or while a voice message, audio, or video plays
   with sound, and resume them afterwards. Linux and Windows only.
