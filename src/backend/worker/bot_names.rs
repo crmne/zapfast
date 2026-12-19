@@ -111,25 +111,25 @@ impl Worker {
 
     /// Files Muse's name from its A/B prop, only while its chat has no name:
     /// a name from its bot profile, even one filed by a later query, wins.
-    /// Without one, Muse is asked again on the next connection, when the
-    /// prop may have come.
+    /// Without one, or when it could not be filed, Muse is asked again on the
+    /// next connection, when the prop may have come.
     pub(super) fn muse_name(&mut self, generation: u64, id: String, name: Option<String>) {
         if generation != self.privacy_generation {
             return;
         }
-        let Some(name) = name
+        let name = name
             .as_deref()
             .map(str::trim)
-            .filter(|name| !name.is_empty())
-        else {
-            self.bot_names_asked.remove(&id);
-            return;
-        };
-        let Ok(Some(chat)) = self.archive.chat(&id) else {
-            return;
-        };
-        if needs_bot_name(&chat) && self.archive.rename_chat(&id, name).is_ok() {
-            self.emit_chat(&id);
+            .filter(|name| !name.is_empty());
+        let chat = self.archive.chat(&id);
+        match (name, chat) {
+            (Some(_), Ok(Some(chat))) if !needs_bot_name(&chat) => {}
+            (Some(name), Ok(Some(_))) if self.archive.rename_chat(&id, name).is_ok() => {
+                self.emit_chat(&id);
+            }
+            _ => {
+                self.bot_names_asked.remove(&id);
+            }
         }
     }
 
@@ -247,8 +247,15 @@ mod tests {
     async fn muses_prop_name_never_replaces_a_profile_name() {
         let (mut worker, _events, _inbox, _wa) = super::super::receipt_tests::worker();
         let muse = "1807055946647697@bot";
-        worker.ensure_chat(muse, None);
         let generation = worker.privacy_generation;
+
+        // A name that could not be filed, here for a chat not in the
+        // archive, leaves Muse to be asked again.
+        worker.bot_names_asked.insert(muse.to_owned());
+        worker.muse_name(generation, muse.to_owned(), Some("Muse".to_owned()));
+        assert!(!worker.bot_names_asked.contains(muse));
+
+        worker.ensure_chat(muse, None);
 
         worker.muse_name(generation + 1, muse.to_owned(), Some("Stale".to_owned()));
         assert!(needs_bot_name(&worker.archive.chat(muse).unwrap().unwrap()));
@@ -270,8 +277,13 @@ mod tests {
             vec![(muse.to_owned(), "Profile".to_owned())],
             false,
         );
+        worker.bot_names_asked.insert(muse.to_owned());
         worker.muse_name(generation, muse.to_owned(), Some("Muse".to_owned()));
         assert_eq!(worker.archive.chat(muse).unwrap().unwrap().name, "Profile");
+        assert!(
+            worker.bot_names_asked.contains(muse),
+            "a named chat is not asked again"
+        );
     }
 
     /// Only a bot profile with a name keeps Muse's A/B prop name out: a
