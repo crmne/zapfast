@@ -8637,6 +8637,11 @@ impl Worker {
                 names,
                 failed,
             } => self.bot_names(generation, names, failed),
+            Command::MuseName {
+                generation,
+                id,
+                name,
+            } => self.muse_name(generation, id, name),
             Command::StarsRecovered { complete } => self.stars_recovered(complete),
             Command::ImportStickerUrl { url } => {
                 let commands = self.commands.clone();
@@ -12221,19 +12226,22 @@ impl Worker {
                 let mut picture = None;
                 let mut failed = false;
                 // Muse has no profile picture to look up: WhatsApp gives its
-                // picture in an A/B prop, fetched on each connection. A failed
-                // download is retried like a failed lookup.
-                if candidates.iter().any(whatsapp_rust::is_muse_bot_jid)
-                    && let Some(url) = muse_profile(&client)
+                // picture in an A/B prop, fetched on each connection. A prop
+                // not there yet or a failed download is retried like a
+                // failed lookup.
+                if candidates.iter().any(whatsapp_rust::is_muse_bot_jid) {
+                    match muse_profile(&client)
                         .await
                         .and_then(|profile| profile.profile_thumb)
-                {
-                    match download_avatar(url, path.clone()).await {
-                        Ok(path) => return Ok(Some(path)),
-                        Err(error) => {
-                            log::debug!("Muse picture download failed: {error}");
-                            failed = true;
-                        }
+                    {
+                        Some(url) => match download_avatar(url, path.clone()).await {
+                            Ok(path) => return Ok(Some(path)),
+                            Err(error) => {
+                                log::debug!("Muse picture download failed: {error}");
+                                failed = true;
+                            }
+                        },
+                        None => failed = true,
                     }
                 }
                 'lookup: for jid in &candidates {
