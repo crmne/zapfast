@@ -63,6 +63,61 @@ pub const TIERS: [Tier; 3] = [
     },
 ];
 
+/// The steps for a shared screen, in step with [`TIERS`]: the same rates, so the rate control
+/// moves between them as it does for a camera, but a larger picture at a lower frame rate. A screen
+/// is text and edges that a 720p picture blurs past reading, and it is mostly still, so frames
+/// are cheap and smooth motion is not what it is judged on.
+pub const SCREEN_TIERS: [Tier; 3] = [
+    Tier {
+        long_side: 1280,
+        short_side: 720,
+        fps: 15,
+        max_bitrate: TIERS[0].max_bitrate,
+        name: "screen 720p",
+    },
+    Tier {
+        long_side: 1600,
+        short_side: 900,
+        fps: 15,
+        max_bitrate: TIERS[1].max_bitrate,
+        name: "screen 900p",
+    },
+    Tier {
+        long_side: 1920,
+        short_side: 1080,
+        fps: 15,
+        max_bitrate: TIERS[2].max_bitrate,
+        name: "screen 1080p",
+    },
+];
+
+/// What a call's picture is, which decides how large and how fast a step of the rate control is
+/// sent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Picture {
+    #[default]
+    Camera,
+    Screen,
+}
+
+impl Picture {
+    /// The step `setting` names, for this kind of picture.
+    pub fn tier(self, setting: Setting) -> Tier {
+        match self {
+            Self::Camera => TIERS[setting.tier],
+            Self::Screen => SCREEN_TIERS[setting.tier],
+        }
+    }
+
+    /// The largest picture of this kind that is ever sent.
+    pub fn top(self) -> Tier {
+        match self {
+            Self::Camera => TIERS[TIERS.len() - 1],
+            Self::Screen => SCREEN_TIERS[SCREEN_TIERS.len() - 1],
+        }
+    }
+}
+
 /// Below this a picture is not worth sending at any size here.
 pub const MIN_BITRATE: u32 = 200_000;
 /// Where a call starts: enough for a clean 540p picture, well under what the path is assumed to
