@@ -177,6 +177,7 @@ CREATE TABLE IF NOT EXISTS status_mutes (
     muted INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     replayed INTEGER NOT NULL,
+    untimed_live INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (sender, owner)
 );
 -- Status (story) updates of the account, kept for their 24-hour life.
@@ -370,6 +371,7 @@ const MIGRATIONS: &[(&str, &str, &str)] = &[
     // whether the last download failed.
     ("statuses", "raw", "BLOB"),
     ("statuses", "download_failed", "INTEGER NOT NULL DEFAULT 0"),
+    ("status_mutes", "untimed_live", "INTEGER NOT NULL DEFAULT 0"),
     // The broadcast list a received message came through, for its receipts.
     ("messages", "broadcast_list", "TEXT"),
     // WhatsApp Community hierarchy metadata on group chats.
@@ -1681,15 +1683,26 @@ impl Archive {
             "DELETE FROM pending_message_removals WHERE chat = ?1",
             params![lid_chat],
         )?;
-        // Keep the newer status preference, even when it was an unmute.
+        // Compare in arrival order when the last change had no clock.
+        // Keep the highest timestamp on either identity to reject old replays.
         self.connection.execute(
-            "INSERT INTO status_mutes (owner, sender, muted, updated_at, replayed)
-             SELECT owner, ?2, muted, updated_at, replayed FROM status_mutes WHERE sender = ?1
-             ON CONFLICT(sender, owner) DO UPDATE SET muted = excluded.muted,
-                 updated_at = excluded.updated_at, replayed = excluded.replayed
-             WHERE excluded.updated_at > status_mutes.updated_at
-                OR (excluded.updated_at = status_mutes.updated_at
-                    AND status_mutes.replayed AND NOT excluded.replayed)",
+            "WITH merged AS (
+                SELECT CASE
+                    WHEN pn.rowid IS NULL THEN lid.rowid
+                    WHEN lid.untimed_live AND lid.rowid > pn.rowid THEN lid.rowid
+                    WHEN pn.untimed_live AND pn.rowid > lid.rowid THEN pn.rowid
+                    WHEN lid.updated_at > pn.updated_at THEN lid.rowid
+                    WHEN lid.updated_at = pn.updated_at AND pn.replayed AND NOT lid.replayed THEN lid.rowid
+                    ELSE pn.rowid END AS winner,
+                    MAX(lid.updated_at, COALESCE(pn.updated_at, lid.updated_at)) AS latest
+                FROM status_mutes lid LEFT JOIN status_mutes pn
+                    ON pn.owner = lid.owner AND pn.sender = ?2
+                WHERE lid.sender = ?1
+             )
+             INSERT OR REPLACE INTO status_mutes
+                (rowid, owner, sender, muted, updated_at, replayed, untimed_live)
+             SELECT winner, owner, ?2, muted, latest, replayed, untimed_live
+             FROM merged JOIN status_mutes ON status_mutes.rowid = winner",
             params![lid_chat, phone_chat],
         )?;
         self.connection.execute(
@@ -3449,10 +3462,12 @@ impl Archive {
     ) -> Result<bool> {
         // A live change without a clock keeps the last known timestamp.
         // A snapshot without one cannot displace a dated preference.
+        // Give accepted changes a fresh rowid so the merge knows which arrived last.
         let changed = self.connection.execute(
-            "INSERT INTO status_mutes (owner, sender, muted, updated_at, replayed)
-             VALUES (?1, ?2, ?3, COALESCE(?4, 0), ?5)
+            "INSERT INTO status_mutes (owner, sender, muted, updated_at, replayed, untimed_live)
+             VALUES (?1, ?2, ?3, COALESCE(?4, 0), ?5, ?4 IS NULL AND NOT ?5)
              ON CONFLICT(sender, owner) DO UPDATE SET muted = excluded.muted,
+                 rowid = excluded.rowid, untimed_live = excluded.untimed_live,
                  updated_at = MAX(status_mutes.updated_at, excluded.updated_at),
                  replayed = excluded.replayed
              WHERE excluded.updated_at > status_mutes.updated_at
@@ -7640,6 +7655,43 @@ pub(crate) mod tests {
                 .and_then(|media| media.path.as_deref()),
             Some(clip)
         );
+    }
+
+    #[test]
+    fn status_mutes_keep_untimed_live_changes_and_the_latest_clock_after_a_merge() {
+        let phone = "15550000001@s.whatsapp.net";
+        for (live, replay) in [(phone, "42@lid"), ("42@lid", phone)] {
+            let archive = Archive::in_memory().unwrap();
+            archive
+                .set_status_muted("owner", live, true, Some(50), true)
+                .unwrap();
+            archive
+                .set_status_muted("owner", replay, true, Some(100), true)
+                .unwrap();
+            archive
+                .set_status_muted("owner", live, false, None, false)
+                .unwrap();
+            archive.put_lid("42", "15550000001").unwrap();
+            let state: (bool, i64) = archive
+                .connection
+                .query_row(
+                    "SELECT muted, updated_at FROM status_mutes WHERE sender = ?1",
+                    [phone],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(state, (false, 100));
+            assert!(
+                !archive
+                    .set_status_muted("owner", phone, true, Some(100), true)
+                    .unwrap()
+            );
+            assert!(
+                archive
+                    .set_status_muted("owner", phone, true, Some(101), true)
+                    .unwrap()
+            );
+        }
     }
 
     #[test]

@@ -66,9 +66,10 @@ impl Worker {
             log::warn!("stars and status mutes not read yet; retrying on the next connection");
             return;
         }
-        self.stars_recovered = true;
         if let Err(error) = self.archive.set_meta(STARS_RECOVERED, "complete") {
             log::warn!("could not record the star and status mute replay: {error}");
+        } else {
+            self.stars_recovered = true;
         }
         // Replayed stars were filed one by one; the list shows them all now.
         self.emit_starred();
@@ -79,6 +80,57 @@ impl Worker {
 mod tests {
     use super::super::receipt_tests::{PEER, worker};
     use super::*;
+
+    #[tokio::test]
+    async fn status_mutes_retry_after_a_rolled_back_replay_batch() {
+        let (mut worker, _events, _inbox, mut waiting) = worker();
+        worker.stars_recovered = false;
+        worker.stars_recovering = true;
+        let batched = worker.open_batch();
+        worker
+            .archive
+            .set_status_muted("owner", PEER, true, Some(100), true)
+            .unwrap();
+        worker.archive.execute_for_tests("ROLLBACK");
+        worker.close_batch(batched);
+        worker
+            .runtime_events(
+                RuntimeEvent::StarsRecovered {
+                    generation: worker.privacy_generation,
+                    complete: true,
+                },
+                &mut waiting,
+            )
+            .await;
+        assert!(!worker.stars_recovered && !worker.stars_recovering);
+        assert_eq!(worker.archive.meta(STARS_RECOVERED).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn status_mutes_need_a_committed_recovery_marker() {
+        let (mut worker, _events, _inbox, mut waiting) = worker();
+        worker.stars_recovered = false;
+        worker.stars_recovering = true;
+        // The marker insert succeeds inside a batch, but its commit fails.
+        worker.archive.execute_for_tests(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE parent(id INTEGER PRIMARY KEY);
+             CREATE TABLE child(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+             CREATE TRIGGER reject_marker AFTER INSERT ON meta
+             BEGIN INSERT INTO child VALUES (1); END;",
+        );
+        worker
+            .runtime_events(
+                RuntimeEvent::StarsRecovered {
+                    generation: worker.privacy_generation,
+                    complete: true,
+                },
+                &mut waiting,
+            )
+            .await;
+        assert!(!worker.stars_recovered && !worker.stars_recovering);
+        assert_eq!(worker.archive.meta(STARS_RECOVERED).unwrap(), None);
+    }
 
     #[test]
     fn the_snapshot_replay_brings_stars_made_before_they_were_followed() {

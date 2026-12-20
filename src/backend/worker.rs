@@ -1606,16 +1606,19 @@ impl Worker {
         waiting: &mut mpsc::UnboundedReceiver<RuntimeEvent>,
     ) {
         let batched = self.open_batch();
-        self.runtime_event(first).await;
         let started = Instant::now();
-        for _ in 1..EVENT_BATCH {
+        let events = std::iter::once(first).chain(std::iter::from_fn(|| waiting.try_recv().ok()));
+        for event in events.take(EVENT_BATCH) {
+            // Recovery can only be recorded once all preceding writes are durable.
+            if matches!(event, RuntimeEvent::StarsRecovered { .. }) {
+                self.close_batch(batched);
+                self.runtime_event(event).await;
+                return;
+            }
+            self.runtime_event(event).await;
             if started.elapsed() >= EVENT_BATCH_TIME {
                 break;
             }
-            let Ok(event) = waiting.try_recv() else {
-                break;
-            };
-            self.runtime_event(event).await;
         }
         self.close_batch(batched);
     }
@@ -7188,7 +7191,7 @@ impl Worker {
         }
     }
 
-    fn close_batch(&self, batched: bool) {
+    fn close_batch(&mut self, batched: bool) {
         if !batched {
             return;
         }
@@ -7201,6 +7204,7 @@ impl Worker {
         match self.archive.end_batch() {
             Ok(()) => self.drop_cached_media(&drops),
             Err(error) => {
+                self.status_mute_replay_failed |= self.stars_recovering;
                 log::warn!("could not commit a batch of archive writes: {error}");
             }
         }
@@ -29833,7 +29837,7 @@ mod missing_attachment_tests {
 
     #[test]
     fn a_revoke_takes_its_cached_file_once_the_batch_commits() {
-        let (worker, _, _, _) = receipt_tests::worker();
+        let (mut worker, _, _, _) = receipt_tests::worker();
         let cache = worker.dirs.media_cache_dir();
         std::fs::create_dir_all(&cache).unwrap();
         let file = cache.join("revoked.jpg");
