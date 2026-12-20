@@ -11046,14 +11046,18 @@ fn paint_tile_notice(
     );
 }
 
-pub(crate) fn thumbnail_uri(ctx: &egui::Context, chat: &str, id: &str, bytes: &[u8]) -> String {
-    let uri = format!(
+pub(crate) fn thumbnail_uri_key(chat: &str, id: &str) -> String {
+    format!(
         "bytes://thumb-{}-{}",
         chat.chars()
             .filter(char::is_ascii_alphanumeric)
             .collect::<String>(),
         id
-    );
+    )
+}
+
+pub(crate) fn thumbnail_uri(ctx: &egui::Context, chat: &str, id: &str, bytes: &[u8]) -> String {
+    let uri = thumbnail_uri_key(chat, id);
     crate::image_cache::include(ctx, &uri, bytes);
     uri
 }

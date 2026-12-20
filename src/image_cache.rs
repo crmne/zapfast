@@ -91,6 +91,33 @@ pub fn touch(ctx: &egui::Context, uri: &str) {
     }
 }
 
+/// Whether `uri` is currently tracked as resident in the image cache, without
+/// updating its recency or triggering a load.
+pub(crate) fn is_resident(ctx: &egui::Context, uri: &str) -> bool {
+    ctx.data(|data| data.get_temp::<Registry>(egui::Id::unique("image-cache")))
+        .is_some_and(|registry| {
+            registry
+                .0
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains_key(uri)
+        })
+}
+
+/// Drops `uri` from the residency table without clearing loader-side caches,
+/// so a failed prefetch is neither pinned nor retried against disk every frame.
+pub(crate) fn untrack(ctx: &egui::Context, uri: &str) {
+    if let Some(registry) =
+        ctx.data(|data| data.get_temp::<Registry>(egui::Id::unique("image-cache")))
+    {
+        registry
+            .0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(uri);
+    }
+}
+
 /// Records how many bytes of pixels the image under `uri` decoded to, so
 /// [`sweep`] can weigh it. The decoder calls this off the UI thread; an image
 /// forgotten while it decoded stays forgotten.
@@ -368,5 +395,31 @@ mod tests {
         );
         assert_eq!(allocated(&ctx), shown - 8);
         empty.textures_delta.clear();
+    }
+
+    #[test]
+    fn is_resident_and_untrack_reflect_cache_membership() {
+        let ctx = context();
+        let u = uri(42);
+        assert!(!is_resident(&ctx, &u));
+
+        include(&ctx, &u, b"image bytes");
+        assert!(is_resident(&ctx, &u));
+
+        untrack(&ctx, &u);
+        assert!(
+            !is_resident(&ctx, &u),
+            "untrack removes residency without forgetting loader caches"
+        );
+        assert!(
+            registered(&ctx, &u),
+            "loader state remains intact after untrack"
+        );
+
+        touch(&ctx, &u);
+        assert!(is_resident(&ctx, &u));
+        forget(&ctx, &u);
+        assert!(!is_resident(&ctx, &u));
+        assert!(!registered(&ctx, &u));
     }
 }
