@@ -3562,11 +3562,9 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     let wheel_over_list = ui.input(|input| {
         (input.smooth_scroll_delta.y != 0.0
             || (route_owner == Some(crate::app::ScrollPane::Messages)
-                && input
-                    .raw
-                    .events
-                    .iter()
-                    .any(|event| matches!(event, egui::Event::MouseWheel { .. }))))
+                && input.raw.events.iter().any(|event| {
+                    matches!(event, egui::Event::MouseWheel { delta, .. } if delta.y != 0.0)
+                })))
             && input
                 .pointer
                 .hover_pos()
