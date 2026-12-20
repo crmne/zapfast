@@ -16624,7 +16624,15 @@ mod tests {
         render(&mut app, &ctx);
         app.actions
             .push(crate::model::Action::PreviewSticker(path.clone()));
-        let drawn = |app: &mut App| {
+        // An animation reuses one playback GPU texture and updates its pixels
+        // in place (`textures_delta.set` with `pos: None`) as frames advance,
+        // so group whole-frame non-atlas uploads by texture id and require a
+        // single drawn texture to receive at least 3 distinct frames.
+        let mut uploads: std::collections::HashMap<
+            egui::TextureId,
+            std::collections::HashSet<Vec<egui::Color32>>,
+        > = std::collections::HashMap::new();
+        let mut step = |app: &mut App| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -16639,25 +16647,43 @@ mod tests {
                     app.frame_ui(ui);
                 },
             );
-            output.textures_delta.clear();
-            output
+            let drawn_ids: std::collections::HashSet<_> = output
                 .shapes
                 .iter()
                 .map(|clipped| clipped.shape.texture_id())
-                .collect::<std::collections::HashSet<_>>()
+                .collect();
+            for (id, deltas) in &output.textures_delta.set {
+                if *id == egui::TextureId::Managed(0) || !drawn_ids.contains(id) {
+                    continue;
+                }
+                for delta in deltas {
+                    if delta.pos.is_some() {
+                        continue;
+                    }
+                    let egui::ImageData::Color(image) = &delta.image;
+                    uploads
+                        .entry(*id)
+                        .or_default()
+                        .insert(image.pixels().to_vec());
+                }
+            }
+            output.textures_delta.clear();
+            uploads
+                .values()
+                .map(std::collections::HashSet::len)
+                .max()
+                .unwrap_or(0)
         };
-        let first = drawn(&mut app);
+        let mut max_frames = step(&mut app);
         assert!(app.sticker_view.as_ref().expect("open").animated());
-        let mut seen = std::collections::HashSet::new();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while seen.len() < 3 && std::time::Instant::now() < deadline {
+        while max_frames < 3 && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(30));
-            seen.extend(drawn(&mut app).difference(&first).copied());
+            max_frames = step(&mut app);
         }
         assert!(
-            seen.len() >= 3,
-            "the viewer showed {} new frames",
-            seen.len()
+            max_frames >= 3,
+            "the viewer's playback texture showed only {max_frames} distinct frames"
         );
     }
 
