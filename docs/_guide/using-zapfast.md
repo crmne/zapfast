@@ -633,7 +633,9 @@ the call into a frameless compact floating window pinned above other windows,
 with an overlapping close button in its top-right corner, so you can keep
 watching or controlling the call while reading chats or using other apps. Borderless edge resizing of the compact window is supported on Windows and Linux. In compact mode, a voice call shows
 the contact's picture, name, timer, pin toggle, and quick controls (mute,
-camera in 1:1 calls; group voice calls cannot switch to video, expand, hang up); a video call, or a 1:1 voice call once you turn the
+camera in 1:1 calls, expand, and hang up). Group voice calls cannot switch to
+video, so the camera control is omitted while expand and hang up remain
+available. A video call, or a 1:1 voice call once you turn the
 camera on mid-call, shows the video feed, your own small corner preview, and the
 same controls, scaling smoothly as you resize it. After a short pause without
 pointer movement (outside the controls, and while no video switch request is pending), the controls fade out until you hover over the window again
@@ -643,8 +645,9 @@ supported, each call opens in its own window alongside your chats, the pin
 button in the top corner toggles always-on-top where the window manager supports it (ignored on Wayland), closing the call window hangs
 up (or declines an incoming call), and minimizing or closing the main chat
 window keeps the call window open. A locked chat's call stays in the discreet
-strip at the bottom of the window until you open its folder. Escape shrinks the
-call to the compact window, and leaves full screen first if active. A call you
+strip at the bottom of the window until you open its folder. For a full-screen
+call, the first Escape exits full screen and the second switches to compact
+mode. Otherwise, Escape switches a live call to the compact window. A call you
 hang up or decline leaves the screen at once; one the other side ends, declines,
 or misses, or one that could not connect, says so for a second and a half.
 

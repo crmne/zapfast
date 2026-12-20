@@ -182,7 +182,7 @@ impl App {
         let Some(call) = self.call.as_ref() else {
             return crate::i18n::gettext(self.locale, "ZapFast call").into_owned();
         };
-        if self.call_is_private() {
+        if self.call_chat_is_locked() || self.app_lock.is_locked() {
             return crate::i18n::gettext(self.locale, "ZapFast call").into_owned();
         }
         if call.group.as_ref().is_some_and(|group| group.link) {
@@ -394,7 +394,9 @@ impl App {
             // One call at a time: an offer to another account while a call is
             // up is declined there, and its later updates are not this call's.
             if update.phase == CallPhase::Incoming {
-                self.backend.send(Command::DeclineCall);
+                self.backend.send(Command::DeclineCall {
+                    generation: update.generation,
+                });
             }
             return;
         }
@@ -837,11 +839,15 @@ impl App {
                 }
             }
             Action::DeclineCall => {
-                self.send_call_command(Command::DeclineCall);
+                if let Some(generation) = self.call.as_ref().map(|call| call.generation) {
+                    self.send_call_command(Command::DeclineCall { generation });
+                }
                 self.dismiss_call();
             }
             Action::HangupCall => {
-                self.send_call_command(Command::HangupCall);
+                if let Some(generation) = self.call.as_ref().map(|call| call.generation) {
+                    self.send_call_command(Command::HangupCall { generation });
+                }
                 self.dismiss_call();
             }
             Action::SetCallMuted(muted) => self.send_call_command(Command::SetCallMuted(muted)),
@@ -1072,14 +1078,14 @@ mod tests {
         assert!(
             !sent(&mut commands)
                 .iter()
-                .any(|command| matches!(command, Command::HangupCall)),
+                .any(|command| matches!(command, Command::HangupCall { .. })),
             "none of that hangs up"
         );
         app.apply(Action::HangupCall, &ctx);
         assert!(
             sent(&mut commands)
                 .iter()
-                .any(|command| matches!(command, Command::HangupCall)),
+                .any(|command| matches!(command, Command::HangupCall { .. })),
             "the hang-up button does"
         );
     }
@@ -1132,6 +1138,11 @@ mod tests {
         assert_eq!(app.dialog, Some(Dialog::UnlockLockedChats));
         app.apply(Action::UnlockLockedFolder("test-code".into()), &ctx);
         assert_eq!(app.call_name(), "Ada");
+        assert_eq!(
+            app.floating_call_title(),
+            "ZapFast call",
+            "native window title stays generic for locked chats even while folder is open"
+        );
         app.apply(Action::ReturnToCall, &ctx);
         assert!(!app.call_surface_hidden);
         // Closing the folder sends the call back behind the strip.
@@ -1201,7 +1212,7 @@ mod tests {
         assert!(
             !sent
                 .iter()
-                .any(|command| matches!(command, Command::DeclineCall)),
+                .any(|command| matches!(command, Command::DeclineCall { .. })),
             "nothing is declined: {sent:?}"
         );
         let said =
@@ -1401,7 +1412,7 @@ mod tests {
         app.active = 0;
         assert!(matches!(
             sent(&mut second).as_slice(),
-            [Command::DeclineCall]
+            [Command::DeclineCall { generation: 2 }]
         ));
         assert_eq!(app.call.as_ref().map(|call| call.generation), Some(1));
         assert_eq!(app.call_account, Some(AccountId::first()));
@@ -1582,7 +1593,7 @@ mod tests {
         assert!(
             sent(&mut commands)
                 .iter()
-                .any(|command| matches!(command, Command::HangupCall)),
+                .any(|command| matches!(command, Command::HangupCall { generation: g } if *g == generation)),
             "and to end it if the offer already went"
         );
         assert!(app.call.is_none(), "the screen goes at once");
@@ -1686,7 +1697,7 @@ mod tests {
         assert!(
             sent(&mut commands)
                 .iter()
-                .any(|command| matches!(command, Command::DeclineCall))
+                .any(|command| matches!(command, Command::DeclineCall { generation: 1 }))
         );
         assert!(app.call.is_none());
         assert_eq!(app.call_tone(), None);
@@ -1814,7 +1825,7 @@ mod tests {
         assert!(
             sent(&mut commands)
                 .iter()
-                .any(|cmd| matches!(cmd, Command::HangupCall)),
+                .any(|cmd| matches!(cmd, Command::HangupCall { generation: 1 })),
             "must send HangupCall"
         );
         app.attach(&ctx);
@@ -2281,6 +2292,65 @@ mod tests {
                 .get(&egui::ViewportId::ROOT)
                 .is_some_and(|vp| vp.commands.contains(&egui::ViewportCommand::CancelClose)),
             "stale close must cancel instead of declining replacement call"
+        );
+    }
+
+    #[test]
+    fn standalone_call_window_updates_title_when_successor_replaces_farewell() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = app(directory.path());
+        app.chats.push(Chat::new(
+            "15550000002@s.whatsapp.net".into(),
+            "Bob".into(),
+        ));
+        let ctx = egui::Context::default();
+        app.window_kind = crate::app::WindowKind::Call;
+        app.pending_window_kind = crate::app::WindowKind::Call;
+        app.handle_call_update(update(1, CallPhase::Active));
+        app.handle_call_update(ended(1, CallOutcome::Answered));
+
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.window_logic(ui.ctx());
+        });
+        out.textures_delta.clear();
+        assert!(
+            out.viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|vp| vp
+                    .commands
+                    .contains(&egui::ViewportCommand::Title("Ada".into()))),
+            "initial title should match Ada"
+        );
+
+        let mut bob = update(2, CallPhase::Incoming);
+        bob.chat = "15550000002@s.whatsapp.net".into();
+        app.handle_call_update(bob);
+
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.window_logic(ui.ctx());
+        });
+        out.textures_delta.clear();
+        assert!(
+            out.viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|vp| vp
+                    .commands
+                    .contains(&egui::ViewportCommand::Title("Bob".into()))),
+            "successor call must refresh native window title"
+        );
+
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.window_logic(ui.ctx());
+        });
+        out.textures_delta.clear();
+        assert!(
+            !out.viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|vp| vp
+                    .commands
+                    .iter()
+                    .any(|cmd| matches!(cmd, egui::ViewportCommand::Title(_)))),
+            "unchanged title must not be resent every frame"
         );
     }
 }

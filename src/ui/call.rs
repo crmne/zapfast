@@ -93,7 +93,7 @@ fn clear_floating_hover(ctx: &egui::Context) {
     });
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct CallViewportState {
     open_geom: Option<(Vec2, Option<egui::Pos2>)>,
     pub(crate) mode_applied: Option<bool>,
@@ -101,14 +101,16 @@ pub(crate) struct CallViewportState {
     pub(crate) level_applied: Option<egui::viewport::WindowLevel>,
     pub(crate) fullscreen_applied: bool,
     pub(crate) titlebar_applied: Option<bool>,
+    pub(crate) title_applied: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct CallViewportTarget {
+pub(crate) struct CallViewportTarget<'a> {
     pub(crate) compact: bool,
     pub(crate) live_non_incoming: bool,
     pub(crate) call_fullscreen: bool,
     pub(crate) custom_bar: bool,
+    pub(crate) title: &'a str,
     pub(crate) target_min: Vec2,
     pub(crate) target_size: Vec2,
     pub(crate) target_level: egui::viewport::WindowLevel,
@@ -130,7 +132,7 @@ pub(crate) struct CallViewportSync {
 pub(crate) fn sync_call_viewport(
     ctx: &egui::Context,
     state: &mut CallViewportState,
-    target: CallViewportTarget,
+    target: CallViewportTarget<'_>,
 ) -> CallViewportSync {
     let mut out = CallViewportSync::default();
     let (minimized, maximized, native_fullscreen, inner_size, outer_pos) = ctx.input(|input| {
@@ -174,6 +176,10 @@ pub(crate) fn sync_call_viewport(
     if state.level_applied != Some(target.target_level) {
         state.level_applied = Some(target.target_level);
         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(target.target_level));
+    }
+    if state.title_applied.as_deref() != Some(target.title) {
+        state.title_applied = Some(target.title.to_owned());
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(target.title.to_owned()));
     }
     let fullscreen_changed = state.fullscreen_applied != target.call_fullscreen;
     if fullscreen_changed {
@@ -760,13 +766,13 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         state
             .open_geom
             .get_or_insert((target_size, app.call_floating_pos));
-        *state
+        std::mem::take(state)
     });
     let (init_size, init_pos) = vp_state
         .open_geom
         .unwrap_or((target_size, app.call_floating_pos));
     let mut builder = egui::ViewportBuilder::default()
-        .with_title(title)
+        .with_title(title.as_str())
         .with_inner_size(init_size.max(target_min))
         .with_min_inner_size(target_min)
         .with_decorations(!compact && !custom_bar)
@@ -807,6 +813,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     live_non_incoming: call.phase.is_live() && call.phase != CallPhase::Incoming,
                     call_fullscreen: app.call_fullscreen,
                     custom_bar,
+                    title: &title,
                     target_min,
                     target_size,
                     target_level,
@@ -1196,6 +1203,13 @@ fn floating_contents(ui: &mut egui::Ui, app: &mut App) {
             egui::Id::unique(FLOATING_VIEWPORT).with("close"),
             close_sense,
         );
+        close_res.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::Button,
+                controls_interactive,
+                close_tip.as_ref(),
+            )
+        });
         if controls_interactive {
             close_res = close_res
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -2524,6 +2538,7 @@ mod tests {
                     live_non_incoming: true,
                     call_fullscreen: false,
                     custom_bar: false,
+                    title: "ZapFast call",
                     target_min: FLOATING_MIN,
                     target_size: same_size,
                     target_level: egui::viewport::WindowLevel::AlwaysOnTop,
@@ -2552,6 +2567,7 @@ mod tests {
                     live_non_incoming: true,
                     call_fullscreen: false,
                     custom_bar: false,
+                    title: "ZapFast call",
                     target_min: FLOATING_MIN,
                     target_size: same_size,
                     target_level: egui::viewport::WindowLevel::AlwaysOnTop,
@@ -2666,5 +2682,56 @@ mod tests {
         out.textures_delta.clear();
         assert!(take_window_input(&ctx));
         assert!(!take_window_input(&ctx));
+    }
+
+    #[test]
+    fn floating_close_button_exposes_accessible_name_and_role() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(
+            crate::paths::AppDirs::under(dir.path()),
+            crate::settings::Settings::default(),
+        );
+        app.call_account = Some(app.account().id.clone());
+        app.call_surface_hidden = true;
+        app.call = Some(CallUpdate {
+            generation: 1,
+            chat: "15550000000@s.whatsapp.net".into(),
+            direction: crate::model::CallDirection::Outgoing,
+            video: false,
+            phase: CallPhase::Active,
+            started: Some(Instant::now()),
+            outcome: None,
+            muted: false,
+            speaker_muted: false,
+            camera_on: false,
+            remote_video: false,
+            video_requested: false,
+            peer_audio: None,
+            lost_devices: Vec::new(),
+            microphone: None,
+            speaker: None,
+            camera: None,
+            group: None,
+        });
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.set_embed_viewports(true);
+        crate::theme::install(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, CALL_WINDOW_DEFAULT)),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input.clone(), |ui| window(&mut app, ui.ctx()));
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(input, |ui| window(&mut app, ui.ctx()));
+        out.textures_delta.clear();
+        let tree = out.platform_output.accesskit_update.unwrap();
+        let close = tree
+            .nodes
+            .iter()
+            .find_map(|(_, node)| (node.label() == Some("Close")).then_some(node));
+        let close = close.expect("floating Close control must expose accessible name");
+        assert_eq!(close.role(), egui::accesskit::Role::Button);
     }
 }

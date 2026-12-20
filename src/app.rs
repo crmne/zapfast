@@ -8084,7 +8084,8 @@ impl App {
                             app.call_window_size.max(crate::ui::call::CALL_WINDOW_MIN),
                         )
                     };
-                    let mut vp_state = app.call_viewport;
+                    let title = app.floating_call_title();
+                    let mut vp_state = std::mem::take(&mut app.call_viewport);
                     let sync = crate::ui::call::sync_call_viewport(
                         ctx,
                         &mut vp_state,
@@ -8096,6 +8097,7 @@ impl App {
                             }),
                             call_fullscreen: app.call_fullscreen,
                             custom_bar: fastframe_titlebar::enabled(),
+                            title: &title,
                             target_min,
                             target_size,
                             target_level: app.call_window_level(),

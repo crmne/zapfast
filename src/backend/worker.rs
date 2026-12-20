@@ -8161,8 +8161,10 @@ impl Worker {
                 cancel,
             } => self.join_call_link(token, video, generation, cancel).await,
             Command::AnswerCall => self.answer_call().await,
-            Command::DeclineCall => self.decline_call().await,
-            Command::HangupCall => self.hangup_call().await,
+            Command::DeclineCall { generation } => {
+                self.decline_call(generation).await;
+            }
+            Command::HangupCall { generation } => self.hangup_call(generation).await,
             Command::SetCallMuted(muted) => self.set_call_muted(muted).await,
             Command::SetCallSpeakerMuted(muted) => self.set_call_speaker_muted(muted),
             Command::SetCallCamera(on) => self.set_call_camera(on).await,
