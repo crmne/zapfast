@@ -190,6 +190,82 @@ const VOICE_FETCH_HOLD: Duration = Duration::from_secs(10);
 /// check runs here, not in the per-frame lookups, so repaints never wait on it.
 pub(crate) const PICTURE_CHECK: Duration = Duration::from_secs(5);
 
+/// One account's cached profile pictures to verify against the disk.
+type AccountPictures = (AccountId, Vec<(String, bool, PathBuf)>);
+
+/// Outcome of a background vanished-picture sweep: completion time and
+/// per-account entries whose files vanished.
+type PictureCheckResult = (Instant, Vec<AccountPictures>);
+
+/// Whether a `std::fs::metadata` result means a cached picture file vanished.
+/// Only `NotFound` or a non-file entry counts as vanished; transient I/O or
+/// permission errors keep the cached entry instead of triggering a refetch storm.
+fn picture_vanished(metadata: std::io::Result<bool>) -> bool {
+    match metadata {
+        Ok(is_file) => !is_file,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Lazily spawned background worker that checks cached profile pictures against
+/// the disk off the UI thread, keeping at most one sweep in flight at a time.
+struct PictureChecker {
+    tx: std::sync::mpsc::Sender<Vec<AccountPictures>>,
+    rx: std::sync::mpsc::Receiver<PictureCheckResult>,
+    /// Keys updated on the UI thread while a sweep is in flight (`Some`), so
+    /// stale results cannot clobber freshly downloaded same-path replacements.
+    in_flight: Option<HashSet<(AccountId, String, bool)>>,
+}
+
+impl PictureChecker {
+    fn spawn(waker: Waker) -> Option<Self> {
+        let (work_tx, work_rx) = std::sync::mpsc::channel::<Vec<AccountPictures>>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<PictureCheckResult>();
+        match std::thread::Builder::new()
+            .name("picture-check".into())
+            .spawn(move || {
+                while let Ok(batch) = work_rx.recv() {
+                    let mut vanished = Vec::new();
+                    for (account, entries) in batch {
+                        let missing: Vec<_> = entries
+                            .into_iter()
+                            .filter(|(_, _, path)| {
+                                picture_vanished(std::fs::metadata(path).map(|m| m.is_file()))
+                            })
+                            .collect();
+                        if !missing.is_empty() {
+                            vanished.push((account, missing));
+                        }
+                    }
+                    let found = !vanished.is_empty();
+                    let finished = Instant::now();
+                    if done_tx.send((finished, vanished)).is_err() {
+                        break;
+                    }
+                    if found {
+                        waker.wake();
+                    }
+                }
+            }) {
+            Ok(_) => Some(Self {
+                tx: work_tx,
+                rx: done_rx,
+                in_flight: None,
+            }),
+            Err(error) => {
+                log::warn!("failed to spawn picture-check thread: {error}");
+                None
+            }
+        }
+    }
+
+    fn note_updated(&mut self, account: AccountId, key: String, full: bool) {
+        if let Some(updated) = &mut self.in_flight {
+            updated.insert((account, key, full));
+        }
+    }
+}
+
 /// Loaded chat history and paging state.
 #[derive(Default)]
 pub struct Conversation {
@@ -552,6 +628,8 @@ pub struct App {
     stale_images: Vec<String>,
     /// When remembered profile pictures were last checked against the disk.
     pictures_checked: Instant,
+    /// Lazily spawned background worker checking vanished profile picture files.
+    picture_checker: Option<PictureChecker>,
     pub composer: String,
     composer_mentions: Vec<ComposerMention>,
     /// The link preview above the composer.
@@ -1795,6 +1873,7 @@ impl App {
             scroll_chats_to_top: false,
             stale_images: Vec::new(),
             pictures_checked: Instant::now(),
+            picture_checker: None,
             composer: String::new(),
             composer_mentions: Vec::new(),
             composer_preview: None,
@@ -4222,6 +4301,7 @@ impl App {
     /// Registers an existing profile picture, used by demo data.
     pub fn adopt_avatar(&mut self, id: &str, path: PathBuf) {
         self.avatars.insert(id.to_owned(), Some(path));
+        self.note_avatar_updated(id, false);
     }
 
     pub fn avatar(&mut self, id: &str) -> Option<PathBuf> {
@@ -5188,6 +5268,7 @@ impl App {
                 path,
                 changed,
             } => {
+                self.note_avatar_updated(&id, full);
                 let previous = if full {
                     self.avatar_full_requests.remove(&id);
                     self.avatars_full.insert(id, path.clone())
@@ -12162,20 +12243,126 @@ impl App {
         self.sync_badge();
     }
 
+    /// Whether a background check for vanished profile pictures is in flight.
+    fn picture_check_in_flight(&self) -> bool {
+        self.picture_checker
+            .as_ref()
+            .is_some_and(|checker| checker.in_flight.is_some())
+    }
+
+    /// Records that a profile picture entry on the current account changed
+    /// while a background check may be inspecting its path on disk.
+    fn note_avatar_updated(&mut self, key: &str, full: bool) {
+        if self.picture_check_in_flight() {
+            let account = self.account().id.clone();
+            if let Some(checker) = &mut self.picture_checker {
+                checker.note_updated(account, key.to_owned(), full);
+            }
+        }
+    }
+
+    /// Drains any completed background check for vanished profile pictures.
+    fn drain_vanished_pictures(&mut self) {
+        let Some(checker) = self.picture_checker.as_mut() else {
+            return;
+        };
+        if checker.in_flight.is_none() {
+            return;
+        }
+        match checker.rx.try_recv() {
+            Ok((finished, vanished)) => {
+                let updated = checker.in_flight.take().unwrap_or_default();
+                self.pictures_checked = self.pictures_checked.max(finished);
+                self.apply_vanished_pictures(vanished, &updated);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                log::warn!("picture-check thread disconnected unexpectedly");
+                self.picture_checker = None;
+            }
+        }
+    }
+
+    /// Removes vanished profile picture entries that were not updated while
+    /// the check was in flight and still point to the vanished path.
+    fn apply_vanished_pictures(
+        &mut self,
+        vanished: Vec<AccountPictures>,
+        updated: &HashSet<(AccountId, String, bool)>,
+    ) {
+        for (account_id, entries) in vanished {
+            let Some(account) = self
+                .accounts
+                .iter_mut()
+                .find(|account| account.id == account_id)
+            else {
+                continue;
+            };
+            for (key, full, path) in entries {
+                if !updated.is_empty() && updated.contains(&(account_id.clone(), key.clone(), full))
+                {
+                    continue;
+                }
+                let pictures = if full {
+                    &mut account.avatars_full
+                } else {
+                    &mut account.avatars
+                };
+                if matches!(
+                    pictures.get(&key),
+                    Some(Some(current)) if *current == path
+                ) {
+                    pictures.remove(&key);
+                }
+            }
+        }
+    }
+
     /// Forgets remembered profile pictures whose file is gone, in every
     /// account, so the next lookup fetches them again. The cache folder can
     /// be emptied while the app runs (macOS purges it under disk pressure,
     /// and cleaners delete it), and a forgotten path would draw initials
     /// until a restart.
+    ///
+    /// Disk checks run on a lazily spawned background thread with at most one
+    /// check in flight at a time, waking the window only when vanished files
+    /// are found.
     fn forget_vanished_pictures(&mut self, now: Instant) {
-        if now.duration_since(self.pictures_checked) < PICTURE_CHECK {
+        self.drain_vanished_pictures();
+        if self.picture_check_in_flight()
+            || now.duration_since(self.pictures_checked) < PICTURE_CHECK
+        {
             return;
         }
         self.pictures_checked = now;
-        for account in &mut self.accounts {
-            for pictures in [&mut account.avatars, &mut account.avatars_full] {
-                pictures.retain(|_, path| path.as_ref().is_none_or(|path| path.is_file()));
+        let mut batch = Vec::new();
+        for account in &self.accounts {
+            let mut entries = Vec::new();
+            for (full, pictures) in [(false, &account.avatars), (true, &account.avatars_full)] {
+                for (key, path) in pictures {
+                    if let Some(path) = path {
+                        entries.push((key.clone(), full, path.clone()));
+                    }
+                }
             }
+            if !entries.is_empty() {
+                batch.push((account.id.clone(), entries));
+            }
+        }
+        if batch.is_empty() {
+            return;
+        }
+        if self.picture_checker.is_none() {
+            self.picture_checker = PictureChecker::spawn(self.waker.clone());
+        }
+        let Some(checker) = self.picture_checker.as_mut() else {
+            return;
+        };
+        if checker.tx.send(batch).is_ok() {
+            checker.in_flight = Some(HashSet::new());
+        } else {
+            log::warn!("picture-check thread stopped unexpectedly");
+            self.picture_checker = None;
         }
     }
 
@@ -28289,12 +28476,19 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         let start = app.pictures_checked;
         app.forget_vanished_pictures(start + PICTURE_CHECK / 2);
+        assert!(!app.picture_check_in_flight());
         assert_eq!(
             app.avatar(group),
             Some(path.clone()),
             "lookups never touch the disk; only the periodic check does"
         );
         app.forget_vanished_pictures(start + PICTURE_CHECK);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.picture_check_in_flight() {
+            assert!(Instant::now() < deadline, "picture check never finished");
+            std::thread::sleep(Duration::from_millis(2));
+            app.forget_vanished_pictures(start + PICTURE_CHECK);
+        }
         assert_eq!(app.avatar(group), None);
         assert_eq!(app.avatar_full(group), None);
         for full in [false, true] {
@@ -28313,6 +28507,243 @@ mod tests {
             commands.try_recv().is_err(),
             "a picture already asked for is not asked for again"
         );
+    }
+
+    /// Vanished cached avatars are checked off the UI thread on a reusable
+    /// worker, preserve same-path and new-path replacements arriving while a
+    /// sweep is in flight, ignore removed accounts, and wake the window only
+    /// when a file actually vanished.
+    #[test]
+    fn vanished_pictures_are_pruned_asynchronously_without_clobbering_replacements() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::under(dir.path());
+        let mut app = App::headless(dirs.clone(), Settings::default()).0;
+        let ctx = egui::Context::default();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wakes_cb = Arc::clone(&wakes);
+        ctx.set_request_repaint_callback(move |_| {
+            wakes_cb.fetch_add(1, Ordering::Release);
+        });
+        app.waker.attach(&ctx);
+
+        // With no cached picture paths, no background worker is spawned.
+        let t0 = app.pictures_checked + PICTURE_CHECK;
+        app.forget_vanished_pictures(t0);
+        assert!(app.picture_checker.is_none());
+
+        let kept_path = dir.path().join("kept.jpg");
+        let vanished_path = dir.path().join("vanished.jpg");
+        let same_path = dir.path().join("same-path.jpg");
+        let replaced_old = dir.path().join("replaced-old.jpg");
+        let replaced_new = dir.path().join("replaced-new.jpg");
+        let removed_account_path = dir.path().join("removed-account.jpg");
+        for path in [
+            &kept_path,
+            &vanished_path,
+            &same_path,
+            &replaced_old,
+            &replaced_new,
+            &removed_account_path,
+        ] {
+            std::fs::write(path, b"picture").unwrap();
+        }
+
+        let kept_id = "kept@s.whatsapp.net";
+        let vanished_id = "vanished@s.whatsapp.net";
+        let same_path_id = "same-path@s.whatsapp.net";
+        let replaced_id = "replaced@s.whatsapp.net";
+        let none_id = "none@s.whatsapp.net";
+        app.avatars.insert(kept_id.into(), Some(kept_path.clone()));
+        app.avatars
+            .insert(vanished_id.into(), Some(vanished_path.clone()));
+        app.avatars_full
+            .insert(vanished_id.into(), Some(vanished_path.clone()));
+        app.avatars
+            .insert(same_path_id.into(), Some(same_path.clone()));
+        app.avatars_full
+            .insert(same_path_id.into(), Some(same_path.clone()));
+        app.avatars
+            .insert(replaced_id.into(), Some(replaced_old.clone()));
+        app.avatars.insert(none_id.into(), None);
+
+        let (mut second, _second_events) = Account::detached(
+            &dirs,
+            AccountId::parse("2").unwrap(),
+            crate::settings::AccountSettings::default(),
+        )
+        .unwrap();
+        second
+            .avatars
+            .insert(vanished_id.into(), Some(removed_account_path.clone()));
+        app.accounts.push(second);
+
+        // First check: every file exists on disk, so nothing is pruned, the
+        // window is not woken needlessly, and the worker stays alive for reuse.
+        let t1 = t0 + PICTURE_CHECK;
+        app.forget_vanished_pictures(t1);
+        assert!(app.picture_check_in_flight());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.picture_check_in_flight() {
+            assert!(Instant::now() < deadline, "intact check never finished");
+            std::thread::sleep(Duration::from_millis(2));
+            app.forget_vanished_pictures(t1);
+        }
+        assert!(
+            app.picture_checker.is_some(),
+            "worker thread is reused across sweeps"
+        );
+        assert_eq!(
+            wakes.load(Ordering::Acquire),
+            0,
+            "intact files must not wake the window"
+        );
+
+        // Delete files and start an asynchronous check.
+        std::fs::remove_file(&vanished_path).unwrap();
+        std::fs::remove_file(&same_path).unwrap();
+        std::fs::remove_file(&replaced_old).unwrap();
+        std::fs::remove_file(&removed_account_path).unwrap();
+        let t2 = t1 + PICTURE_CHECK;
+        app.forget_vanished_pictures(t2);
+        assert!(
+            app.picture_check_in_flight(),
+            "disk checks run asynchronously off the UI thread"
+        );
+        assert_eq!(
+            app.avatars.get(vanished_id),
+            Some(&Some(vanished_path)),
+            "starting the check does not block to prune entries synchronously"
+        );
+
+        // Wait until the worker has observed all deleted files and queued its
+        // vanished list, then deliver a same-path Event::Avatar replacement, a
+        // new-path adopt_avatar replacement, and remove the second account
+        // before draining.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while wakes.load(Ordering::Acquire) == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "vanished files never woke the UI"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        std::fs::write(&same_path, b"fresh picture").unwrap();
+        app.apply_backend_event(
+            Event::Avatar {
+                id: same_path_id.into(),
+                full: false,
+                path: Some(same_path.clone()),
+                changed: true,
+            },
+            true,
+        );
+        app.adopt_avatar(replaced_id, replaced_new.clone());
+        app.accounts.pop();
+
+        app.forget_vanished_pictures(t2);
+        assert!(
+            !app.picture_check_in_flight(),
+            "waking the UI happens after the vanished list is ready to drain"
+        );
+        assert_eq!(app.avatars.get(kept_id), Some(&Some(kept_path)));
+        assert_eq!(app.avatars.get(none_id), Some(&None));
+        assert!(!app.avatars.contains_key(vanished_id));
+        assert!(!app.avatars_full.contains_key(vanished_id));
+        assert_eq!(
+            app.avatars.get(same_path_id),
+            Some(&Some(same_path)),
+            "same-path replacement arriving while a check is in flight must not be clobbered"
+        );
+        assert!(
+            !app.avatars_full.contains_key(same_path_id),
+            "unreplaced full-size entry for the same chat is still pruned"
+        );
+        assert_eq!(
+            app.avatars.get(replaced_id),
+            Some(&Some(replaced_new)),
+            "a freshly downloaded replacement path must not be pruned"
+        );
+
+        // An in-flight check prevents overlapping sweeps even after another
+        // interval elapses, and a disconnected worker clears cleanly.
+        let (work_tx, _work_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        app.picture_checker = Some(PictureChecker {
+            tx: work_tx,
+            rx: done_rx,
+            in_flight: Some(HashSet::new()),
+        });
+        let checked_before = app.pictures_checked;
+        app.forget_vanished_pictures(t2 + PICTURE_CHECK * 2);
+        assert_eq!(app.pictures_checked, checked_before);
+        assert!(app.picture_check_in_flight());
+        drop(done_tx);
+        app.drain_vanished_pictures();
+        assert!(app.picture_checker.is_none());
+
+        // A worker whose work receiver disappeared while idle clears cleanly
+        // when the next sweep tries to send.
+        let (dead_tx, dead_rx) = std::sync::mpsc::channel();
+        drop(dead_rx);
+        let (_unused_done_tx, unused_done_rx) = std::sync::mpsc::channel();
+        app.picture_checker = Some(PictureChecker {
+            tx: dead_tx,
+            rx: unused_done_rx,
+            in_flight: None,
+        });
+        app.forget_vanished_pictures(t2 + PICTURE_CHECK * 2);
+        assert!(app.picture_checker.is_none());
+    }
+
+    /// A slow disk sweep delays the next sweep by a full `PICTURE_CHECK` after
+    /// its completion timestamp rather than respawning immediately.
+    #[test]
+    fn vanished_pictures_cooldown_tracks_completion_time() {
+        let mut app = app();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kept.jpg");
+        std::fs::write(&path, b"picture").unwrap();
+        app.avatars.insert("kept@s.whatsapp.net".into(), Some(path));
+
+        let started = app.pictures_checked;
+        let finished = started + PICTURE_CHECK * 2;
+        let (work_tx, _work_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        done_tx.send((finished, Vec::new())).unwrap();
+        app.picture_checker = Some(PictureChecker {
+            tx: work_tx,
+            rx: done_rx,
+            in_flight: Some(HashSet::new()),
+        });
+
+        app.forget_vanished_pictures(finished + Duration::from_millis(10));
+        assert_eq!(app.pictures_checked, finished);
+        assert!(
+            !app.picture_check_in_flight(),
+            "cooldown runs from check completion, not check start"
+        );
+
+        app.forget_vanished_pictures(finished + PICTURE_CHECK);
+        assert!(app.picture_check_in_flight());
+    }
+
+    /// Only `NotFound` and non-file metadata count as vanished; transient I/O
+    /// or permission errors keep the cached picture entry intact.
+    #[test]
+    fn vanished_pictures_only_prune_not_found_or_non_file() {
+        use std::io::{Error, ErrorKind};
+
+        assert!(!picture_vanished(Ok(true)));
+        assert!(picture_vanished(Ok(false)));
+        assert!(picture_vanished(Err(Error::from(ErrorKind::NotFound))));
+        assert!(!picture_vanished(Err(Error::from(
+            ErrorKind::PermissionDenied
+        ))));
+        assert!(!picture_vanished(Err(Error::from(ErrorKind::Other))));
+        assert!(!picture_vanished(Err(Error::from(ErrorKind::Interrupted))));
     }
 
     /// Opening a chat asks WhatsApp for a picture whose cached copy is old,
