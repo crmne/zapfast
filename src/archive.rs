@@ -1692,7 +1692,8 @@ impl Archive {
                     WHEN lid.untimed_live AND lid.rowid > pn.rowid THEN lid.rowid
                     WHEN pn.untimed_live AND pn.rowid > lid.rowid THEN pn.rowid
                     WHEN lid.updated_at > pn.updated_at THEN lid.rowid
-                    WHEN lid.updated_at = pn.updated_at AND pn.replayed AND NOT lid.replayed THEN lid.rowid
+                    WHEN lid.updated_at = pn.updated_at AND NOT lid.replayed
+                         AND (pn.replayed OR lid.rowid > pn.rowid) THEN lid.rowid
                     ELSE pn.rowid END AS winner,
                     MAX(lid.updated_at, COALESCE(pn.updated_at, lid.updated_at)) AS latest
                 FROM status_mutes lid LEFT JOIN status_mutes pn
@@ -7695,15 +7696,49 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn status_mutes_break_live_ties_by_arrival_not_mapping_order() {
+        let phone = "15550000001@s.whatsapp.net";
+        for aliases in [["42", "43"], ["43", "42"]] {
+            let archive = Archive::in_memory().unwrap();
+            archive
+                .set_status_muted("owner", phone, true, Some(100), true)
+                .unwrap();
+            archive
+                .set_status_muted("owner", "42@lid", false, None, false)
+                .unwrap();
+            archive
+                .set_status_muted("owner", "43@lid", true, Some(100), false)
+                .unwrap();
+            for alias in aliases {
+                archive.put_lid(alias, "15550000001").unwrap();
+            }
+            let muted: bool = archive
+                .connection
+                .query_row(
+                    "SELECT muted FROM status_mutes WHERE sender = ?1",
+                    [phone],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(muted);
+        }
+    }
+
+    #[test]
     fn status_mutes_prefer_live_changes_on_either_side_of_a_merge() {
         let archive = Archive::in_memory().unwrap();
         let phone = "15550000001@s.whatsapp.net";
-        for (live, replay) in [(phone, "42@lid"), ("42@lid", phone)] {
+        for (first, last, replayed) in [
+            (phone, "42@lid", true),
+            ("42@lid", phone, true),
+            (phone, "42@lid", false),
+            ("42@lid", phone, false),
+        ] {
             archive
-                .set_status_muted("owner", replay, true, Some(100), true)
+                .set_status_muted("owner", first, true, Some(100), replayed)
                 .unwrap();
             archive
-                .set_status_muted("owner", live, false, Some(100), false)
+                .set_status_muted("owner", last, false, Some(100), false)
                 .unwrap();
             archive.put_lid("42", "15550000001").unwrap();
             assert!(
