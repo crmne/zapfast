@@ -11665,6 +11665,19 @@ impl App {
 
     /// Processes app state shared by windowed and headless modes.
     pub fn background_frame(&mut self, ctx: &egui::Context) {
+        // A SIGTERM/SIGINT request (Unix) takes the ordinary quit
+        // path: flag it (the headless tick then answers Quit, the
+        // windowed path closes the viewport into the same Resident
+        // shutdown), so settings flush and backends stop bounded
+        // instead of the process dying mid-write by signal.
+        #[cfg(unix)]
+        if crate::signal_shutdown::requested() && !self.quit_requested {
+            self.quit_requested = true;
+            if !self.window_hidden {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            ctx.request_repaint();
+        }
         // Events are drained before frame_ui observes focus. Losing focus in
         // this frame must take effect before an incoming chat update can read it.
         if self.window_hidden || ctx.input(|input| input.viewport().focused) == Some(false) {

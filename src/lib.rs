@@ -51,6 +51,8 @@ pub mod proxy;
 pub mod qr;
 pub mod safety;
 pub mod settings;
+#[cfg(unix)]
+pub mod signal_shutdown;
 pub mod single_instance;
 pub mod sticker_meta;
 pub mod sticker_search;
