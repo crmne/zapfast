@@ -4573,10 +4573,11 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     let finger_scrolled = ui.ctx().is_being_dragged(drag_id)
         && ui.input(|input| input.any_touches() && input.pointer.is_decidedly_dragging());
     // The reader's own scrolling of the transcript: its wheel, a finger on
-    // it, or its scrollbar. A wheel over another pane is not the messages
-    // moving.
+    // it, the inertia of a gesture that began over it, or its scrollbar. A
+    // wheel over another pane is not the messages moving.
     let reader_scrolled = wheel_over_list
         || finger_scrolled
+        || carried != 0.0
         || ui.input(|input| {
             input.pointer.primary_down()
                 && input
@@ -4688,6 +4689,9 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     if reader_scrolled {
         key_scroll = None;
     }
+    // The frame a key scroll completes still counts as the reader's, so tell
+    // it apart before the done check clears it.
+    let keyboard_scrolled = key_scroll.is_some() || pending_scroll.is_some();
     if let Some(scroll) = key_scroll
         && scroll.done()
     {
@@ -4789,7 +4793,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
             reader_scrolled,
             // Home, End and the page keys ease the list through `KeyScroll`;
             // they are the reader moving, even while the link holds the focus.
-            key_scroll.is_some() || pending_scroll.is_some(),
+            keyboard_scrolled,
         );
     // A reader reaching the top while an automatic request waits claims it.
     let claim = fetching && explicit && !fetching_explicit;
