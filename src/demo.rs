@@ -23417,10 +23417,20 @@ mod tests {
             .expect("the link is a Tab stop");
         ctx.memory_mut(|memory| memory.request_focus(link));
         app.backend.record_demo_commands();
+        assert_eq!(
+            ctx.memory(|memory| memory.focused()),
+            Some(link),
+            "the link holds the focus before Home"
+        );
         frame_with(
             &mut app,
             &ctx,
             vec![key(egui::Key::Home, egui::Modifiers::NONE)],
+        );
+        assert_eq!(
+            ctx.memory(|memory| memory.focused()),
+            Some(link),
+            "the link keeps the focus through Home"
         );
         for _ in 0..40 {
             frame_with(&mut app, &ctx, Vec::new());

@@ -4572,20 +4572,18 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     }
     let finger_scrolled = ui.ctx().is_being_dragged(drag_id)
         && ui.input(|input| input.any_touches() && input.pointer.is_decidedly_dragging());
-    let reader_scrolled = ui.input(|input| {
-        finger_scrolled
-            || input.smooth_scroll_delta.y != 0.0
-            || input
-                .raw
-                .events
-                .iter()
-                .any(|event| matches!(event, egui::Event::MouseWheel { .. }))
-            || (input.pointer.primary_down()
+    // The reader's own scrolling of the transcript: its wheel, a finger on
+    // it, or its scrollbar. A wheel over another pane is not the messages
+    // moving.
+    let reader_scrolled = wheel_over_list
+        || finger_scrolled
+        || ui.input(|input| {
+            input.pointer.primary_down()
                 && input
                     .pointer
                     .interact_pos()
-                    .is_some_and(|pos| bar.contains(pos)))
-    });
+                    .is_some_and(|pos| bar.contains(pos))
+        });
     let complete = conversation.complete;
     let loading = conversation.loading_older;
     let fetching = conversation.fetching_phone;
@@ -4659,6 +4657,19 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     // the end instead.
     if first_show && pinned && !redo && (output.state.clamped_offset().y - offset).abs() >= 0.5 {
         ui.ctx().request_discard("scrolled to the end");
+    }
+    // A link focused with Tab reveals itself at the top, and that reveal is
+    // the program placing the view, not the reader moving it (#842): forget
+    // an earlier move, so leaving the link does not turn the reveal into an
+    // explicit ask. A real scroll or key sets it again below.
+    let link_focused = focus::focused(ui.ctx(), Stop::HistoryLink);
+    if link_focused
+        && ui.ctx().data(|data| {
+            data.get_temp::<bool>(theme::keyboard_focus_id())
+                .unwrap_or(false)
+        })
+    {
+        conversation.reader_moved = false;
     }
     // The reader moved the view this frame, as opposed to the program placing
     // it (the end, the unread divider, a jump, a page landing above).
@@ -4774,7 +4785,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
             near_top,
             fits,
             scroll_to_bottom,
-            focus::focused(ui.ctx(), Stop::HistoryLink),
+            link_focused,
             reader_scrolled,
             // Home, End and the page keys ease the list through `KeyScroll`;
             // they are the reader moving, even while the link holds the focus.
