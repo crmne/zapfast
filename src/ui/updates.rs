@@ -219,7 +219,12 @@ fn section_header(
     expanded: Option<&mut bool>,
 ) {
     Frame::new()
-        .inner_margin(Margin::symmetric(16, 10))
+        .inner_margin(Margin {
+            left: 21,
+            right: 14,
+            top: 15,
+            bottom: 12,
+        })
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 theme::subtle(ui, palette, title);
@@ -256,8 +261,7 @@ fn section_header(
         });
 }
 
-/// What a poster's row says under their name: how many posts, and how many
-/// of them are new.
+/// Keep post counts in the accessible name even though the ring shows them.
 fn row_summary(locale: Locale, group: &Group) -> String {
     let count = group.statuses.len();
     let summary = if count == 1 {
@@ -274,9 +278,7 @@ fn row_summary(locale: Locale, group: &Group) -> String {
     }
 }
 
-/// One poster's row, laid out as a chat row is: their picture with a ring
-/// split by post, their name, what they posted,
-/// and when.
+/// The poster's avatar, name and time of their latest update.
 fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action>) {
     use super::chats::row_layout as layout;
     let palette = app.palette;
@@ -289,8 +291,10 @@ fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action
         .interact(rect, row_id(&group.sender), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     theme::reveal_focus(&response);
-    let unseen = group.unseen() > 0;
-    let stamp = crate::util::chat_stamp(locale, group.latest());
+    let latest = group.latest();
+    let stamp = gettext(locale, "{date} at {time}")
+        .replace("{date}", &crate::util::day_label(locale, latest))
+        .replace("{time}", &crate::util::clock(latest));
     let summary = row_summary(locale, group);
     let name = group.title(locale);
     let spoken = format!("{name}, {summary}, {stamp}");
@@ -315,7 +319,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action
     }
     let avatar_rect = Rect::from_center_size(
         pos2(rect.left() + layout::AVATAR_CENTER, rect.center().y),
-        Vec2::splat(layout::AVATAR),
+        Vec2::splat(40.0),
     );
     let picture = app.avatar(&group.sender);
     widgets::paint_avatar(
@@ -340,45 +344,30 @@ fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action
         ));
     }
     let left = rect.left() + layout::TEXT_LEFT;
-    let right = rect.right() - layout::RIGHT_INSET;
-    let (stamp_color, line_color) = if unseen {
-        (palette.accent, palette.secondary)
-    } else {
-        (palette.dim, palette.dim)
-    };
-    let stamp = ui
-        .painter()
-        .layout_no_wrap(stamp, theme::regular(layout::STAMP_SIZE), stamp_color);
-    let name_top = rect.top() + layout::NAME_TOP;
-    ui.painter().galley(
-        pos2(right - stamp.size().x, name_top + 1.0),
-        stamp.clone(),
-        stamp_color,
-    );
-    let name_font = if unseen {
-        theme::semibold(layout::NAME_SIZE)
-    } else {
-        theme::medium(layout::NAME_SIZE)
-    };
-    let name_width = (right - stamp.size().x - 8.0 - left).max(0.0);
-    widgets::line(ui, &name, name_font, palette.text, name_width, 1).paint(
+    let width = (rect.right() - layout::RIGHT_INSET - left).max(0.0);
+    let name = widgets::line(
         ui,
-        pos2(left, name_top),
+        &name,
+        theme::medium(layout::NAME_SIZE),
         palette.text,
-    );
-    widgets::line(
-        ui,
-        &summary,
-        theme::regular(layout::LINE_SIZE),
-        line_color,
-        (right - left).max(0.0),
+        width,
         1,
-    )
-    .paint(ui, pos2(left, rect.top() + layout::LINE_TOP), line_color);
+    );
+    let time = widgets::line(
+        ui,
+        &stamp,
+        theme::regular(layout::LINE_SIZE),
+        palette.secondary,
+        width,
+        1,
+    );
+    let top = rect.center().y - (name.size().y + time.size().y + 2.0) / 2.0;
+    name.paint(ui, pos2(left, top), palette.text);
+    time.paint(ui, pos2(left, top + name.size().y + 2.0), palette.secondary);
 }
 
 /// The ring around a poster's picture: its width, and its gap to the picture.
-const RING_WIDTH: f32 = 2.0;
+const RING_WIDTH: f32 = 1.5;
 const RING_GAP: f32 = 2.0;
 
 /// One segment per post, clockwise from twelve in playback order.
@@ -392,7 +381,7 @@ fn ring_segment(avatar: Rect, index: usize, count: usize, color: Color32) -> egu
     }
     let span = TAU / count as f32;
     // Shrink the gap for long runs so it never consumes a whole segment.
-    let gap = (4.0 / radius).min(span / 3.0);
+    let gap = (3.0 / radius).min(span / 3.0);
     let start = index as f32 * span - FRAC_PI_2 + gap / 2.0;
     let steps = 64_usize.div_ceil(count);
     let points = (0..=steps)

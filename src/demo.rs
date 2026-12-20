@@ -12646,17 +12646,15 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        let seen = egui::epaint::PathStroke::new(2.0, app.palette.dim);
-        let new = egui::epaint::PathStroke::new(2.0, app.palette.accent);
+        let seen = egui::epaint::PathStroke::new(1.5, app.palette.dim);
+        let new = egui::epaint::PathStroke::new(1.5, app.palette.accent);
         assert_eq!(strokes(0), [seen.clone(), new]);
         assert_eq!(strokes(5), vec![seen; 3]);
         assert!(strokes(7).is_empty(), "one post keeps a continuous ring");
     }
 
-    /// A poster's row in Updates puts its picture, name and the line under
-    /// it where a chat row does, the name clear of the line under it.
     #[test]
-    fn updates_rows_lay_out_as_chat_rows() {
+    fn updates_rows_show_the_day_and_time_below_the_name() {
         use crate::ui::chats::row_layout as layout;
         let (ctx, drawn) = painted_texts("updates");
         let find = |text: &str| {
@@ -12672,11 +12670,18 @@ mod tests {
             .rect;
         assert_eq!(row.height(), crate::theme::ROW_HEIGHT);
         let name = find(SAMPLES[0].name);
-        let line = find("2 updates · 1 new");
+        let line = drawn
+            .iter()
+            .find_map(|(label, rect)| {
+                (row.contains(rect.center())
+                    && (label.starts_with("Today at ") || label.starts_with("Yesterday at ")))
+                .then_some(*rect)
+            })
+            .expect("the latest post's day and time");
+        assert!(!drawn.iter().any(|(label, _)| label == "2 updates · 1 new"));
         assert_eq!(name.left(), row.left() + layout::TEXT_LEFT);
-        assert_eq!(name.top(), row.top() + layout::NAME_TOP);
-        assert_eq!(line.left(), row.left() + layout::TEXT_LEFT);
-        assert_eq!(line.top(), row.top() + layout::LINE_TOP);
+        assert_eq!(line.left(), name.left());
+        assert!(name.top() >= row.top());
         assert!(name.bottom() <= line.top(), "{name:?} over {line:?}");
         assert!(line.bottom() <= row.bottom());
         // Ours come first, as "My status".
