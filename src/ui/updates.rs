@@ -275,7 +275,7 @@ fn row_summary(locale: Locale, group: &Group) -> String {
 }
 
 /// One poster's row, laid out as a chat row is: their picture with a ring
-/// (the accent's while something is unseen), their name, what they posted,
+/// split by post, their name, what they posted,
 /// and when.
 fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action>) {
     use super::chats::row_layout as layout;
@@ -326,19 +326,19 @@ fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action
         &group.sender,
         picture.as_deref(),
     );
-    // The ring stands clear of the picture, inside the row's highlight.
-    ui.painter().circle_stroke(
-        avatar_rect.center(),
-        layout::AVATAR / 2.0 + RING_GAP + RING_WIDTH / 2.0,
-        (
-            RING_WIDTH,
-            if unseen {
-                palette.accent
-            } else {
-                palette.outline
-            },
-        ),
-    );
+    for (index, post) in group.statuses.iter().enumerate() {
+        let color = if post.viewed {
+            palette.dim
+        } else {
+            palette.accent
+        };
+        ui.painter().add(ring_segment(
+            avatar_rect,
+            index,
+            group.statuses.len(),
+            color,
+        ));
+    }
     let left = rect.left() + layout::TEXT_LEFT;
     let right = rect.right() - layout::RIGHT_INSET;
     let (stamp_color, line_color) = if unseen {
@@ -380,6 +380,29 @@ fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action
 /// The ring around a poster's picture: its width, and its gap to the picture.
 const RING_WIDTH: f32 = 2.0;
 const RING_GAP: f32 = 2.0;
+
+/// One segment per post, clockwise from twelve in playback order.
+fn ring_segment(avatar: Rect, index: usize, count: usize, color: Color32) -> egui::Shape {
+    use std::f32::consts::{FRAC_PI_2, TAU};
+    let center = avatar.center();
+    let radius = avatar.width() / 2.0 + RING_GAP + RING_WIDTH / 2.0;
+    let stroke = (RING_WIDTH, color);
+    if count == 1 {
+        return egui::Shape::circle_stroke(center, radius, stroke);
+    }
+    let span = TAU / count as f32;
+    // Shrink the gap for long runs so it never consumes a whole segment.
+    let gap = (4.0 / radius).min(span / 3.0);
+    let start = index as f32 * span - FRAC_PI_2 + gap / 2.0;
+    let steps = 64_usize.div_ceil(count);
+    let points = (0..=steps)
+        .map(|step| {
+            let angle = start + (span - gap) * step as f32 / steps as f32;
+            center + Vec2::angled(angle) * radius
+        })
+        .collect();
+    egui::Shape::line(points, stroke)
+}
 
 /// The pane beside the list: the viewer, the composer, or what Updates is.
 pub fn show(app: &mut App, ui: &mut egui::Ui) {

@@ -1817,7 +1817,7 @@ fn message_info_sample(app: &mut App, recorded: bool) {
 
 /// The Updates page's sample: our own post, a person with one post seen
 /// and one new, a muted poster's new picture, a picture that could not be
-/// downloaded, a new video, and a person whose only post was seen.
+/// downloaded, a new video, and a person with three viewed posts.
 fn statuses_sample(app: &mut App) {
     use crate::model::StatusUpdate;
     use crate::ui::updates::BACKGROUNDS;
@@ -1900,6 +1900,20 @@ fn statuses_sample(app: &mut App) {
         ),
         failed,
         status("status-yael", 7, 40, video, false),
+        status(
+            "status-margaret-1",
+            5,
+            620,
+            Content::text("At the launch pad"),
+            true,
+        ),
+        status(
+            "status-margaret-2",
+            5,
+            610,
+            Content::text("Counting down"),
+            true,
+        ),
         status("status-margaret", 5, 600, Content::text("Launch day"), true),
     ];
     app.muted_posters.insert(SAMPLES[2].id.to_owned());
@@ -12607,6 +12621,36 @@ mod tests {
                     .any(|post| post.id == "status-grace" && !post.viewed)
             );
         }
+    }
+
+    #[test]
+    fn updates_rows_split_the_ring_by_post_and_seen_state() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("updates"));
+        render(&mut app, &ctx);
+        let shapes = info_frame(&mut app, &ctx, (1180.0, 780.0), Vec::new());
+        let strokes = |index: usize| {
+            let row = ctx
+                .read_response(crate::ui::updates::row_id(SAMPLES[index].id))
+                .unwrap()
+                .rect;
+            shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Path(path) if !path.closed && row.contains(path.points[0]) => {
+                        Some(path.stroke.clone())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let seen = egui::epaint::PathStroke::new(2.0, app.palette.dim);
+        let new = egui::epaint::PathStroke::new(2.0, app.palette.accent);
+        assert_eq!(strokes(0), [seen.clone(), new]);
+        assert_eq!(strokes(5), vec![seen; 3]);
+        assert!(strokes(7).is_empty(), "one post keeps a continuous ring");
     }
 
     /// A poster's row in Updates puts its picture, name and the line under

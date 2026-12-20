@@ -730,8 +730,9 @@ under their group, named by who called; they are started on the phone.
 
 **Updates** in the rail (`Ctrl+Shift+3`, Command on macOS) shows the
 number's status updates, the stories WhatsApp keeps for 24 hours. **My status**
-comes first. **Recent** lists people with posts you haven't seen yet, marked
-with a green ring. Once you've seen all of someone's posts, they move to
+comes first. **Recent** lists people with posts you haven't seen yet.
+The ring around each picture has one segment per post, green for new posts
+and grey for ones you've seen. Once you've seen all of someone's posts, they move to
 **Viewed**. Each section shows the newest updates first.
 
 Choose **Show** beside **Hidden** to see people whose status updates you
