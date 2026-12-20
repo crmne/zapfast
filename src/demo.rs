@@ -22783,6 +22783,9 @@ mod tests {
         // The archive holds the whole chat; only the phone may have more.
         conversation.complete = true;
         conversation.phone_exhausted = false;
+        // Automatic phone requests only exist with Fetch older history on
+        // (#842); this test is about the unread divider not claiming one.
+        app.account_mut().settings.history_prefetch = true;
         let ctx = egui::Context::default();
         app.attach(&ctx);
         render(&mut app, &ctx);
