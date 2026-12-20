@@ -320,12 +320,31 @@ fn sound_position(base: Duration, played: Duration, factor: f32) -> Duration {
     base + played.mul_f32(factor)
 }
 
+type Mp4File = mp4::Mp4Reader<std::io::BufReader<std::fs::File>>;
+
+/// Opens `path` as an MP4 and returns the reader with its first audio track's
+/// id and formatted codec name, or `None` when the file is unreadable or has no
+/// sound track.
+fn open_audio_track(path: &Path) -> Option<(Mp4File, u32, String)> {
+    let file = std::fs::File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    let mp4 = mp4::Mp4Reader::read_header(std::io::BufReader::new(file), size).ok()?;
+    let (track_id, codec) = {
+        let track = mp4
+            .tracks()
+            .values()
+            .find(|track| track.track_type().ok() == Some(mp4::TrackType::Audio))?;
+        (track.track_id(), format_sound_codec(track))
+    };
+    Some((mp4, track_id, codec))
+}
+
 fn sound_decoder(path: &Path, from: Duration) -> Option<AacTrack> {
     // A video without a sound track stays quiet without a word. A sound
     // track that does not open, such as HE-AAC, is worth naming when a
     // video plays silently.
-    let codec = sound_codec(path)?;
-    match AacTrack::open(path, from) {
+    let (mp4, track_id, codec) = open_audio_track(path)?;
+    match AacTrack::open(mp4, track_id, from) {
         Ok(track) => Some(track),
         Err(error) => {
             log::debug!("video plays without sound: its {codec} track did not open: {error}");
@@ -339,7 +358,7 @@ fn sound_decoder(path: &Path, from: Duration) -> Option<AacTrack> {
 /// sound of the videos WhatsApp sends, whose `esds` carries a custom
 /// SLConfigDescriptor (#265), so the track is read the way the picture is.
 struct AacTrack {
-    mp4: mp4::Mp4Reader<std::io::BufReader<std::fs::File>>,
+    mp4: Mp4File,
     track: u32,
     /// The next sample to decode, numbered from 1.
     next: u32,
@@ -357,18 +376,10 @@ struct AacTrack {
 }
 
 impl AacTrack {
-    fn open(path: &Path, from: Duration) -> Result<Self, String> {
+    fn open(mp4: Mp4File, track_id: u32, from: Duration) -> Result<Self, String> {
         use symphonia::core::codecs::{CODEC_TYPE_AAC, CodecParameters, Decoder, DecoderOptions};
 
-        let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
-        let size = file.metadata().map_err(|error| error.to_string())?.len();
-        let mp4 = mp4::Mp4Reader::read_header(std::io::BufReader::new(file), size)
-            .map_err(|error| error.to_string())?;
-        let track = mp4
-            .tracks()
-            .values()
-            .find(|track| track.track_type().ok() == Some(mp4::TrackType::Audio))
-            .ok_or("no sound track")?;
+        let track = mp4.tracks().get(&track_id).ok_or("no sound track")?;
         if track.media_type().ok() != Some(mp4::MediaType::AAC) {
             return Err("not AAC".to_owned());
         }
@@ -535,23 +546,22 @@ impl rodio::Source for AacTrack {
     }
 }
 
-/// The codec and profile of the MP4's sound track, such as "aac (SBR)", or
-/// `None` when there is no sound track.
-fn sound_codec(path: &Path) -> Option<String> {
-    let file = std::fs::File::open(path).ok()?;
-    let size = file.metadata().ok()?.len();
-    let mp4 = mp4::Mp4Reader::read_header(std::io::BufReader::new(file), size).ok()?;
-    let track = mp4
-        .tracks()
-        .values()
-        .find(|track| track.track_type().ok() == Some(mp4::TrackType::Audio))?;
+/// The codec and profile of an MP4 sound track, such as "aac (SBR)".
+fn format_sound_codec(track: &mp4::Mp4Track) -> String {
     let codec = track
         .media_type()
         .map_or_else(|_| "unknown".to_owned(), |media| media.to_string());
-    Some(match track.audio_profile() {
+    match track.audio_profile() {
         Ok(profile) => format!("{codec} ({profile})"),
         Err(_) => codec,
-    })
+    }
+}
+
+/// The codec and profile of the MP4's sound track, such as "aac (SBR)", or
+/// `None` when there is no sound track.
+#[cfg(test)]
+fn sound_codec(path: &Path) -> Option<String> {
+    open_audio_track(path).map(|(_, _, codec)| codec)
 }
 
 struct Session {
@@ -1061,13 +1071,28 @@ impl Player {
             ctx.request_repaint();
             return None;
         }
-        let next = session
-            .queue
-            .front()
-            .map_or(TICK, |(at, _)| at.saturating_sub(position));
-        ctx.request_repaint_after(next.clamp(Duration::from_millis(4), TICK));
+        let wait = repaint_delay(
+            session
+                .queue
+                .front()
+                .map(|(at, _)| at.saturating_sub(position)),
+            session.clock.rate(),
+        );
+        ctx.request_repaint_after(wait);
         None
     }
+}
+
+/// Wall-clock wait until the next queued video frame is due at playback `rate`.
+fn repaint_delay(until_next: Option<Duration>, rate: f64) -> Duration {
+    let wait = until_next.map_or(TICK, |delta| {
+        if rate.is_finite() && rate > 0.0 {
+            Duration::try_from_secs_f64(delta.as_secs_f64() / rate).unwrap_or(TICK)
+        } else {
+            delta
+        }
+    });
+    wait.clamp(Duration::from_millis(4), TICK)
 }
 
 /// Starts decoding `path` from `from` on its own thread. Dropping the
@@ -1311,12 +1336,13 @@ fn decode(
         frames,
         waker,
     };
+    let mut annex_b = Vec::new();
     for sample_id in timeline.first_sample(from)..=count {
         let Ok(Some(sample)) = mp4.read_sample(track_id, sample_id) else {
             break;
         };
         order.push(sample.start_time as i64 + i64::from(sample.rendering_offset));
-        let mut annex_b = Vec::with_capacity(sample.bytes.len() + 16);
+        annex_b.clear();
         crate::animation::avcc_to_annex_b(&mut annex_b, &sample.bytes);
         if let Ok(Some(yuv)) = decoder.decode(&annex_b) {
             let at = timeline.time(order.pop().unwrap_or_default());
@@ -1383,12 +1409,13 @@ impl Output<'_> {
     }
 }
 
-/// Converts a YUV 4:2:0 picture to RGB, scaled to `out` when it differs from `size`.
+/// Converts a limited-range BT.601 YUV 4:2:0 picture to RGB, scaled to `out` when it differs from
+/// `size`.
 ///
-/// Shared with the call screen, which has raw camera planes and decoded peer frames rather than a
-/// whole file to play. `turns` is quarter turns clockwise to apply while converting; a call passes
-/// [`orientation_turns`] of the peer's `device_orientation`, and `out` stays the size the picture
-/// has *before* those turns, since the rotation swaps the result's sides.
+/// Shared with the camera and call screen, which encode and exchange BT.601 camera planes rather
+/// than an MP4 video file. `turns` is quarter turns clockwise to apply while converting; a call
+/// passes [`orientation_turns`] of the peer's `device_orientation`, and `out` stays the size the
+/// picture has *before* those turns, since the rotation swaps the result's sides.
 pub(crate) fn rgb_image(
     y: &[u8],
     u: &[u8],
@@ -1408,6 +1435,7 @@ pub(crate) fn rgb_image(
         },
         out,
         turns,
+        Matrix::BT601,
     )
 }
 
@@ -1448,6 +1476,7 @@ fn picture(yuv: &openh264::decoder::DecodedYUV<'_>, turns: u8, side: u32) -> Opt
         &planes,
         (out_width as usize, out_height as usize),
         turns,
+        Matrix::for_size(width, height),
     ))
 }
 
@@ -1460,12 +1489,12 @@ struct Planes<'a> {
     size: (usize, usize),
 }
 
-/// Converts limited-range BT.601 YUV to RGB at `out` size, turned clockwise
-/// by `turns` quarter turns. Scaling happens during the conversion, one
-/// sample per output pixel, so a large video costs about as much as a small
-/// one; when scaling, luma is averaged over the first two by two source
-/// pixels each output pixel covers, which keeps downscaled edges smooth.
-fn convert(planes: &Planes<'_>, out: (usize, usize), turns: u8) -> ColorImage {
+/// Converts limited-range YUV to RGB with `matrix` at `out` size, turned
+/// clockwise by `turns` quarter turns. Scaling happens during the conversion,
+/// one sample per output pixel, so a large video costs about as much as a small
+/// one; when scaling, luma is averaged over the first two by two source pixels
+/// each output pixel covers, which keeps downscaled edges smooth.
+fn convert(planes: &Planes<'_>, out: (usize, usize), turns: u8, matrix: Matrix) -> ColorImage {
     let (width, height) = planes.size;
     let (out_width, out_height) = out;
     let turned = if turns % 2 == 1 {
@@ -1501,21 +1530,56 @@ fn convert(planes: &Planes<'_>, out: (usize, usize), turns: u8) -> ColorImage {
                 3 => (oy, out_width - 1 - ox),
                 _ => (ox, oy),
             };
-            pixels[ty * turned[0] + tx] = rgb(y as i32, i32::from(u[sx / 2]), i32::from(v[sx / 2]));
+            pixels[ty * turned[0] + tx] =
+                matrix.rgb(y as i32, i32::from(u[sx / 2]), i32::from(v[sx / 2]));
         }
     }
     ColorImage::new(turned, pixels)
 }
 
-/// One limited-range BT.601 pixel in RGB.
-fn rgb(y: i32, u: i32, v: i32) -> egui::Color32 {
-    let (c, d, e) = (298 * (y - 16), u - 128, v - 128);
-    let channel = |value: i32| ((value + 128) >> 8).clamp(0, 255) as u8;
-    egui::Color32::from_rgb(
-        channel(c + 409 * e),
-        channel(c - 100 * d - 208 * e),
-        channel(c + 516 * d),
-    )
+/// Limited-range YUV-to-RGB matrix coefficients (8-bit fractional fixed point).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Matrix {
+    rv: i32,
+    gu: i32,
+    gv: i32,
+    bu: i32,
+}
+
+impl Matrix {
+    const BT601: Self = Self {
+        rv: 409,
+        gu: -100,
+        gv: -208,
+        bu: 516,
+    };
+    const BT709: Self = Self {
+        rv: 459,
+        gu: -55,
+        gv: -136,
+        bu: 541,
+    };
+
+    /// Selects BT.709 for HD frames (720p+ in either orientation) and BT.601
+    /// for SD frames.
+    fn for_size(width: usize, height: usize) -> Self {
+        if width.max(height) >= 1280 || width.min(height) >= 720 {
+            Self::BT709
+        } else {
+            Self::BT601
+        }
+    }
+
+    #[inline]
+    fn rgb(self, y: i32, u: i32, v: i32) -> egui::Color32 {
+        let (c, d, e) = (298 * (y - 16), u - 128, v - 128);
+        let channel = |value: i32| ((value + 128) >> 8).clamp(0, 255) as u8;
+        egui::Color32::from_rgb(
+            channel(c + self.rv * e),
+            channel(c + self.gu * d + self.gv * e),
+            channel(c + self.bu * d),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -1778,6 +1842,7 @@ mod tests {
         let unreadable = directory.path().join("clip.mp4");
         std::fs::write(&unreadable, b"not a video").unwrap();
         assert_eq!(sound_codec(&unreadable), None);
+        assert!(sound_decoder(&unreadable, Duration::ZERO).is_none());
     }
 
     #[test]
@@ -2036,18 +2101,18 @@ mod tests {
         };
         let black = egui::Color32::from_rgb(0, 0, 0);
         let white = egui::Color32::from_rgb(255, 255, 255);
-        let full = convert(&planes, (4, 2), 0);
+        let full = convert(&planes, (4, 2), 0, Matrix::BT601);
         assert_eq!(full.resolution(), [4, 2]);
         assert_eq!(full.pixels()[..4], [black, black, white, white]);
-        let half = convert(&planes, (2, 1), 0);
+        let half = convert(&planes, (2, 1), 0, Matrix::BT601);
         assert_eq!(half.pixels(), [black, white]);
         // A quarter turn clockwise puts the left half on top.
-        let turned = convert(&planes, (2, 1), 1);
+        let turned = convert(&planes, (2, 1), 1, Matrix::BT601);
         assert_eq!(turned.resolution(), [1, 2]);
         assert_eq!(turned.pixels(), [black, white]);
-        let upside_down = convert(&planes, (2, 1), 2);
+        let upside_down = convert(&planes, (2, 1), 2, Matrix::BT601);
         assert_eq!(upside_down.pixels(), [white, black]);
-        let back = convert(&planes, (2, 1), 3);
+        let back = convert(&planes, (2, 1), 3, Matrix::BT601);
         assert_eq!(back.pixels(), [white, black]);
     }
 
@@ -2075,7 +2140,7 @@ mod tests {
         };
         let black = egui::Color32::from_rgb(0, 0, 0);
         let white = egui::Color32::from_rgb(255, 255, 255);
-        let upright = convert(&planes, (4, 2), orientation_turns(1));
+        let upright = convert(&planes, (4, 2), orientation_turns(1), Matrix::BT601);
         assert_eq!(
             upright.resolution(),
             [2, 4],
@@ -2086,10 +2151,10 @@ mod tests {
             [white, white, white, white, black, black, black, black]
         );
         // An upright frame is left alone, and a half turn swaps the halves without reshaping.
-        let alone = convert(&planes, (4, 2), orientation_turns(0));
+        let alone = convert(&planes, (4, 2), orientation_turns(0), Matrix::BT601);
         assert_eq!(alone.resolution(), [4, 2]);
         assert_eq!(alone.pixels()[..4], [black, black, white, white]);
-        let halves = convert(&planes, (4, 2), orientation_turns(2));
+        let halves = convert(&planes, (4, 2), orientation_turns(2), Matrix::BT601);
         assert_eq!(halves.resolution(), [4, 2]);
         assert_eq!(halves.pixels()[..4], [white, white, black, black]);
     }
@@ -2100,9 +2165,149 @@ mod tests {
             a.r().abs_diff(b[0]) <= 2 && a.g().abs_diff(b[1]) <= 2 && a.b().abs_diff(b[2]) <= 2
         };
         // Limited-range BT.601 red, green, and blue.
-        assert!(near(rgb(81, 90, 240), [255, 0, 0]));
-        assert!(near(rgb(145, 54, 34), [0, 255, 0]));
-        assert!(near(rgb(41, 240, 110), [0, 0, 255]));
+        assert!(near(Matrix::BT601.rgb(81, 90, 240), [255, 0, 0]));
+        assert!(near(Matrix::BT601.rgb(145, 54, 34), [0, 255, 0]));
+        assert!(near(Matrix::BT601.rgb(41, 240, 110), [0, 0, 255]));
+        // Limited-range BT.709 red, green, blue, black, and white.
+        assert!(near(Matrix::BT709.rgb(63, 102, 240), [255, 0, 0]));
+        assert!(near(Matrix::BT709.rgb(173, 42, 26), [0, 255, 0]));
+        assert!(near(Matrix::BT709.rgb(32, 240, 118), [0, 0, 255]));
+        assert_eq!(
+            Matrix::BT709.rgb(16, 128, 128),
+            egui::Color32::from_rgb(0, 0, 0)
+        );
+        assert_eq!(
+            Matrix::BT709.rgb(235, 128, 128),
+            egui::Color32::from_rgb(255, 255, 255)
+        );
+    }
+
+    #[test]
+    fn convert_uses_bt709_for_hd_dimensions() {
+        // Pure BT.709 red (63, 102, 240): landscape and portrait HD use BT.709,
+        // while landscape and portrait SD stay BT.601.
+        for (width, height) in [(1280usize, 720usize), (720, 1280), (1920, 1080)] {
+            assert_eq!(Matrix::for_size(width, height), Matrix::BT709);
+            let y = vec![63u8; width * height];
+            let u = vec![102u8; (width / 2) * (height / 2)];
+            let v = vec![240u8; (width / 2) * (height / 2)];
+            let hd = convert(
+                &Planes {
+                    y: &y,
+                    u: &u,
+                    v: &v,
+                    strides: (width, width / 2, width / 2),
+                    size: (width, height),
+                },
+                (2, 2),
+                0,
+                Matrix::for_size(width, height),
+            );
+            let px = hd.pixels()[0];
+            assert!(
+                px.r() >= 253 && px.g() <= 2 && px.b() <= 2,
+                "expected BT.709 red for {width}x{height}, got {px:?}"
+            );
+        }
+        for (width, height) in [
+            (480usize, 848usize),
+            (540, 960),
+            (480, 720),
+            (848, 480),
+            (4, 2),
+        ] {
+            assert_eq!(Matrix::for_size(width, height), Matrix::BT601);
+            let y = vec![63u8; width * height];
+            let u = vec![102u8; (width / 2) * (height / 2)];
+            let v = vec![240u8; (width / 2) * (height / 2)];
+            let sd = convert(
+                &Planes {
+                    y: &y,
+                    u: &u,
+                    v: &v,
+                    strides: (width, width / 2, width / 2),
+                    size: (width, height),
+                },
+                (2, 2),
+                0,
+                Matrix::for_size(width, height),
+            );
+            assert_eq!(sd.pixels()[0], Matrix::BT601.rgb(63, 102, 240));
+        }
+    }
+
+    #[test]
+    fn rgb_image_preserves_hd_camera_bt601_colours() {
+        let (width, height) = (1280usize, 720usize);
+        let mut rgb = vec![0u8; width * height * 3];
+        for row in 0..height {
+            for col in 0..width {
+                let colour = if col < 426 {
+                    [255, 0, 0]
+                } else if col < 852 {
+                    [0, 255, 0]
+                } else {
+                    [0, 0, 255]
+                };
+                let at = (row * width + col) * 3;
+                rgb[at..at + 3].copy_from_slice(&colour);
+            }
+        }
+        let i420 = crate::camera::to_i420(crate::camera::Pixel::Rgb, &rgb, width, height).unwrap();
+        let image = rgb_image(
+            &i420.y,
+            &i420.u,
+            &i420.v,
+            (width, width / 2, width / 2),
+            (width, height),
+            (width, height),
+            0,
+        );
+        let near = |px: egui::Color32, expected: [u8; 3]| {
+            px.r().abs_diff(expected[0]) <= 3
+                && px.g().abs_diff(expected[1]) <= 3
+                && px.b().abs_diff(expected[2]) <= 3
+        };
+        let mid = height / 2 * width;
+        assert!(
+            near(image.pixels()[mid + 100], [255, 0, 0]),
+            "red shifted: {:?}",
+            image.pixels()[mid + 100]
+        );
+        assert!(
+            near(image.pixels()[mid + 640], [0, 255, 0]),
+            "green shifted: {:?}",
+            image.pixels()[mid + 640]
+        );
+        assert!(
+            near(image.pixels()[mid + 1100], [0, 0, 255]),
+            "blue shifted: {:?}",
+            image.pixels()[mid + 1100]
+        );
+    }
+
+    #[test]
+    fn repaint_delay_scales_by_playback_speed() {
+        let frame = Duration::from_millis(32);
+        assert_eq!(repaint_delay(Some(frame), 1.0), Duration::from_millis(32));
+        assert_eq!(repaint_delay(Some(frame), 2.0), Duration::from_millis(16));
+        assert_eq!(
+            repaint_delay(Some(Duration::from_millis(30)), 1.5),
+            Duration::from_millis(20)
+        );
+        // Clamped to [4 ms, TICK], and falls back to TICK when the queue is empty.
+        assert_eq!(
+            repaint_delay(Some(Duration::from_millis(2)), 2.0),
+            Duration::from_millis(4)
+        );
+        assert_eq!(repaint_delay(Some(Duration::from_millis(100)), 1.0), TICK);
+        assert_eq!(repaint_delay(None, 2.0), TICK);
+        // Non-positive, non-finite, and extreme rates never panic.
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(repaint_delay(Some(frame), bad), frame);
+        }
+        assert_eq!(repaint_delay(Some(frame), 1e-300), TICK);
+        assert_eq!(repaint_delay(Some(frame), 1e300), Duration::from_millis(4));
     }
 
     #[test]
