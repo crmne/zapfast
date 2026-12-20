@@ -12570,18 +12570,27 @@ mod tests {
         apply_flags(&mut app, Some("updates"));
         render(&mut app, &ctx);
         let size = (1180.0, 780.0);
-        let toggle = info_frame(&mut app, &ctx, size, Vec::new())
-            .iter()
-            .find_map(|shape| {
-                if let egui::Shape::Text(text) = &shape.shape
-                    && text.galley.text() == "Muted updates"
-                {
-                    Some(text.pos + text.galley.size() * 0.5)
-                } else {
-                    None
-                }
-            })
-            .expect("the muted section");
+        let shapes = info_frame(&mut app, &ctx, size, Vec::new());
+        let center = |label: &str| {
+            shapes
+                .iter()
+                .find_map(|shape| {
+                    if let egui::Shape::Text(text) = &shape.shape
+                        && text.galley.text() == label
+                    {
+                        Some(text.galley.rect.translate(text.pos.to_vec2()).center())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_else(|| panic!("{label} is drawn"))
+        };
+        assert!(center("Recent").y < center(SAMPLES[0].name).y);
+        assert!(center(SAMPLES[0].name).y < center("Viewed").y);
+        assert!(center("Viewed").y < center(SAMPLES[5].name).y);
+        assert!(center(SAMPLES[5].name).y < center("Hidden").y);
+        let toggle = center("Show");
+        assert!(toggle.x > center("Hidden").x);
         let visible = |index: usize| {
             ctx.read_response(crate::ui::updates::row_id(SAMPLES[index].id))
                 .is_some()

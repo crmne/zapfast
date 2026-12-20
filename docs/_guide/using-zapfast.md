@@ -729,14 +729,17 @@ under their group, named by who called; they are started on the phone.
 ## Updates
 
 **Updates** in the rail (`Ctrl+Shift+3`, Command on macOS) shows the
-number's status updates, the stories WhatsApp keeps for 24 hours. Each person
-who posted appears once, **My status** first and the rest by their newest
-post, with a green ring while there is something you have not seen. People
-whose status updates you muted on your phone appear under **Muted updates**.
-Click that heading to show or hide them. Muting a chat leaves its status
-updates alone. Click a row to open the posts. Step through them with the
-arrows on the post or the left and right arrow keys. A post you see on
-screen is marked seen here,
+number's status updates, the stories WhatsApp keeps for 24 hours. **My status**
+comes first. **Recent** lists people with posts you haven't seen yet, marked
+with a green ring. Once you've seen all of someone's posts, they move to
+**Viewed**. Each section shows the newest updates first.
+
+Choose **Show** beside **Hidden** to see people whose status updates you
+muted on your phone. Choose **Hide** to collapse the list again. Muting a
+chat leaves its status updates alone.
+
+Click a row to open the posts. Step through them with the arrows on the
+post or the left and right arrow keys. A post you see is marked seen here,
 and the read receipt goes to the poster when read receipts are on for the
 number and its privacy setting allows them, as for chat messages. A status you
 posted from any of your devices appears under **My status**. A post's picture

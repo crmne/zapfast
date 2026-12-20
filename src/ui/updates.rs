@@ -176,33 +176,84 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
                     });
                 return;
             }
-            let mut muted = Vec::new();
+            let mut recent = Vec::new();
+            let mut viewed = Vec::new();
+            let mut hidden = Vec::new();
             for group in &groups {
-                if app.muted_posters.contains(&group.sender) && !group.ours() {
-                    muted.push(group);
-                } else {
+                if group.ours() {
                     row(app, ui, group, &mut actions);
+                } else if app.muted_posters.contains(&group.sender) {
+                    hidden.push(group);
+                } else if group.unseen() > 0 {
+                    recent.push(group);
+                } else {
+                    viewed.push(group);
                 }
             }
-            if !muted.is_empty() {
-                let open = app.show_muted_statuses;
-                let icon = if open { Icon::ChevronUp } else { Icon::ChevronDown };
-                let label = gettext(app.locale, "Muted updates");
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(8.0);
-                    if theme::soft_button(ui, &palette, Some(icon), &label, open).clicked() {
-                        app.show_muted_statuses = !open;
-                    }
-                });
-                if app.show_muted_statuses {
-                    for group in muted {
+            let locale = app.locale;
+            for (title, posters, collapsible) in [
+                (gettext(locale, "Recent"), recent, false),
+                (gettext(locale, "Viewed"), viewed, false),
+                (gettext(locale, "Hidden"), hidden, true),
+            ] {
+                if posters.is_empty() {
+                    continue;
+                }
+                let expanded = collapsible.then_some(&mut app.show_muted_statuses);
+                section_header(ui, &palette, &title, locale, expanded);
+                if !collapsible || app.show_muted_statuses {
+                    for group in posters {
                         row(app, ui, group, &mut actions);
                     }
                 }
             }
         });
     app.actions.extend(actions);
+}
+
+fn section_header(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    title: &str,
+    locale: Locale,
+    expanded: Option<&mut bool>,
+) {
+    Frame::new()
+        .inner_margin(Margin::symmetric(16, 10))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                theme::subtle(ui, palette, title);
+                let Some(open) = expanded else { return };
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (label, spoken) = if *open {
+                        (
+                            gettext(locale, "Hide"),
+                            gettext(locale, "Hide muted updates"),
+                        )
+                    } else {
+                        (
+                            gettext(locale, "Show"),
+                            gettext(locale, "Show muted updates"),
+                        )
+                    };
+                    let toggle =
+                        theme::link(ui, label.as_ref(), theme::medium(13.0), palette.accent);
+                    toggle.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::Role::Button,
+                            ui.is_enabled(),
+                            *open,
+                            spoken.as_ref(),
+                        )
+                    });
+                    theme::reveal_focus(&toggle);
+                    theme::focus_outline(ui, toggle.id, toggle.rect.expand(3.0), 4.0);
+                    if toggle.clicked() {
+                        *open = !*open;
+                    }
+                });
+            });
+        });
 }
 
 /// What a poster's row says under their name: how many posts, and how many
