@@ -221,14 +221,24 @@ pub fn install(waker: Waker) {
         // non-blocking pipe and watcher thread are already running.
         // Query each disposition with `sigaction` first so an inherited
         // `SIG_IGN` (e.g. an async child started by a non-job-control
-        // shell) is never temporarily overwritten.
+        // shell) is never temporarily overwritten, and never install a
+        // later handler after shutdown has already been requested.
         for (sig, slot) in [(SIGTERM, &INSTALLED_SIGTERM), (SIGINT, &INSTALLED_SIGINT)] {
-            if signal_is_ignored(sig) {
+            if requested() || signal_is_ignored(sig) {
                 continue;
             }
             slot.store(true, Ordering::SeqCst);
             unsafe {
                 signal(sig, handler);
+            }
+            if requested() {
+                // SAFETY: restore `SIG_DFL` if the first signal raced
+                // with installing this handler.
+                unsafe {
+                    signal(sig, SIG_DFL);
+                }
+                slot.store(false, Ordering::SeqCst);
+                break;
             }
         }
     });
