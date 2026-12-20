@@ -178,7 +178,10 @@ CREATE TABLE IF NOT EXISTS status_mutes (
     updated_at INTEGER NOT NULL,
     replayed INTEGER NOT NULL,
     untimed_live INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (sender, owner)
+    arrival INTEGER PRIMARY KEY,
+    untimed_order INTEGER NOT NULL DEFAULT 0,
+    untimed_muted INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (sender, owner)
 );
 -- Status (story) updates of the account, kept for their 24-hour life.
 -- `raw` is the post's own protobuf, kept so its picture can be downloaded
@@ -372,6 +375,16 @@ const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("statuses", "raw", "BLOB"),
     ("statuses", "download_failed", "INTEGER NOT NULL DEFAULT 0"),
     ("status_mutes", "untimed_live", "INTEGER NOT NULL DEFAULT 0"),
+    (
+        "status_mutes",
+        "untimed_order",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
+    (
+        "status_mutes",
+        "untimed_muted",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
     // The broadcast list a received message came through, for its receipts.
     ("messages", "broadcast_list", "TEXT"),
     // WhatsApp Community hierarchy metadata on group chats.
@@ -1683,27 +1696,30 @@ impl Archive {
             "DELETE FROM pending_message_removals WHERE chat = ?1",
             params![lid_chat],
         )?;
-        // Compare in arrival order when the last change had no clock.
-        // Keep the highest timestamp on either identity to reject old replays.
+        // A later alias can raise the clock past a dated change that superseded
+        // an untimed one. Keep the last untimed change independently of the winner.
         self.connection.execute(
-            "WITH merged AS (
-                SELECT CASE
-                    WHEN pn.rowid IS NULL THEN lid.rowid
-                    WHEN lid.untimed_live AND lid.rowid > pn.rowid THEN lid.rowid
-                    WHEN pn.untimed_live AND pn.rowid > lid.rowid THEN pn.rowid
-                    WHEN lid.updated_at > pn.updated_at THEN lid.rowid
-                    WHEN lid.updated_at = pn.updated_at AND NOT lid.replayed
-                         AND (pn.replayed OR lid.rowid > pn.rowid) THEN lid.rowid
-                    ELSE pn.rowid END AS winner,
-                    MAX(lid.updated_at, COALESCE(pn.updated_at, lid.updated_at)) AS latest
-                FROM status_mutes lid LEFT JOIN status_mutes pn
-                    ON pn.owner = lid.owner AND pn.sender = ?2
-                WHERE lid.sender = ?1
+            "WITH candidates AS (
+                SELECT rowid AS seq, owner, muted, updated_at, replayed,
+                       CASE WHEN untimed_live THEN rowid ELSE untimed_order END AS live_seq,
+                       CASE WHEN untimed_live THEN muted ELSE untimed_muted END AS live_muted
+                FROM status_mutes WHERE sender IN (?1, ?2)
+                  AND owner IN (SELECT owner FROM status_mutes WHERE sender = ?1)
+             ), ranked AS (
+                SELECT *, ROW_NUMBER() OVER (
+                    PARTITION BY owner ORDER BY updated_at DESC, replayed,
+                        CASE WHEN replayed THEN seq ELSE -seq END
+                ) AS rank,
+                MAX(live_seq) OVER (PARTITION BY owner) AS last_live,
+                FIRST_VALUE(live_muted) OVER (PARTITION BY owner ORDER BY live_seq DESC) AS last_muted
+                FROM candidates
              )
              INSERT OR REPLACE INTO status_mutes
-                (rowid, owner, sender, muted, updated_at, replayed, untimed_live)
-             SELECT winner, owner, ?2, muted, latest, replayed, untimed_live
-             FROM merged JOIN status_mutes ON status_mutes.rowid = winner",
+                (rowid, owner, sender, muted, updated_at, replayed, untimed_live, untimed_order, untimed_muted)
+             SELECT MAX(seq, last_live), owner, ?2,
+                    CASE WHEN last_live >= seq THEN last_muted ELSE muted END,
+                    updated_at, replayed AND last_live < seq, last_live >= seq, last_live, last_muted
+             FROM ranked WHERE rank = 1",
             params![lid_chat, phone_chat],
         )?;
         self.connection.execute(
@@ -3468,6 +3484,8 @@ impl Archive {
             "INSERT INTO status_mutes (owner, sender, muted, updated_at, replayed, untimed_live)
              VALUES (?1, ?2, ?3, COALESCE(?4, 0), ?5, ?4 IS NULL AND NOT ?5)
              ON CONFLICT(sender, owner) DO UPDATE SET muted = excluded.muted,
+                 untimed_order = CASE WHEN status_mutes.untimed_live THEN status_mutes.rowid ELSE untimed_order END,
+                 untimed_muted = CASE WHEN status_mutes.untimed_live THEN status_mutes.muted ELSE untimed_muted END,
                  rowid = excluded.rowid, untimed_live = excluded.untimed_live,
                  updated_at = MAX(status_mutes.updated_at, excluded.updated_at),
                  replayed = excluded.replayed
@@ -7696,31 +7714,54 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn status_mutes_break_live_ties_by_arrival_not_mapping_order() {
+    fn status_mutes_match_direct_application_in_either_mapping_order() {
         let phone = "15550000001@s.whatsapp.net";
-        for aliases in [["42", "43"], ["43", "42"]] {
-            let archive = Archive::in_memory().unwrap();
-            archive
-                .set_status_muted("owner", phone, true, Some(100), true)
-                .unwrap();
-            archive
-                .set_status_muted("owner", "42@lid", false, None, false)
-                .unwrap();
-            archive
-                .set_status_muted("owner", "43@lid", true, Some(100), false)
-                .unwrap();
-            for alias in aliases {
-                archive.put_lid(alias, "15550000001").unwrap();
-            }
-            let muted: bool = archive
-                .connection
-                .query_row(
-                    "SELECT muted FROM status_mutes WHERE sender = ?1",
-                    [phone],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert!(muted);
+        for changes in [
+            [
+                (phone, true, Some(100), true),
+                ("42@lid", false, None, false),
+                ("43@lid", true, Some(100), false),
+            ],
+            [
+                ("42@lid", true, Some(100), true),
+                (phone, false, None, false),
+                ("43@lid", false, Some(50), false),
+            ],
+            [
+                ("42@lid", true, Some(100), true),
+                (phone, false, None, false),
+                ("43@lid", true, Some(50), false),
+            ],
+        ] {
+            let apply = |aliases: &[&str]| {
+                let archive = Archive::in_memory().unwrap();
+                for (sender, muted, at, replayed) in changes {
+                    let id = if aliases.is_empty() { phone } else { sender };
+                    archive
+                        .set_status_muted("owner", id, muted, at, replayed)
+                        .unwrap();
+                }
+                for alias in aliases {
+                    archive.put_lid(alias, "15550000001").unwrap();
+                }
+                archive
+                    .connection
+                    .query_row(
+                        "SELECT muted, updated_at, replayed FROM status_mutes WHERE sender = ?1",
+                        [phone],
+                        |row| {
+                            Ok((
+                                row.get::<_, bool>(0)?,
+                                row.get::<_, i64>(1)?,
+                                row.get::<_, bool>(2)?,
+                            ))
+                        },
+                    )
+                    .unwrap()
+            };
+            let direct = apply(&[]);
+            assert_eq!(apply(&["42", "43"]), direct);
+            assert_eq!(apply(&["43", "42"]), direct);
         }
     }
 
