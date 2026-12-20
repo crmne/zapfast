@@ -1204,11 +1204,7 @@ fn floating_contents(ui: &mut egui::Ui, app: &mut App) {
             close_sense,
         );
         close_res.widget_info(|| {
-            egui::WidgetInfo::labeled(
-                egui::Role::Button,
-                controls_interactive,
-                close_tip.as_ref(),
-            )
+            egui::WidgetInfo::labeled(egui::Role::Button, controls_interactive, close_tip.as_ref())
         });
         if controls_interactive {
             close_res = close_res

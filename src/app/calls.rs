@@ -2299,10 +2299,8 @@ mod tests {
     fn standalone_call_window_updates_title_when_successor_replaces_farewell() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _) = app(directory.path());
-        app.chats.push(Chat::new(
-            "15550000002@s.whatsapp.net".into(),
-            "Bob".into(),
-        ));
+        app.chats
+            .push(Chat::new("15550000002@s.whatsapp.net".into(), "Bob".into()));
         let ctx = egui::Context::default();
         app.window_kind = crate::app::WindowKind::Call;
         app.pending_window_kind = crate::app::WindowKind::Call;
