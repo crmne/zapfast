@@ -166,6 +166,60 @@ fn privacy_mapping_keeps_motion_clips_with_their_photos() {
 }
 
 #[test]
+fn privacy_mapping_keeps_hd_photos_with_their_photos() {
+    for existing in 0..3 {
+        let archive = Archive::in_memory().unwrap();
+        archive.ensure_chat(LID, "Fixture").unwrap();
+        archive.insert_message(&photo(LID, "photo"), None).unwrap();
+        archive.save_hd_photo(LID, "photo", LID, b"hd").unwrap();
+        archive.save_hd_photo(LID, "later", LID, b"early").unwrap();
+        archive
+            .save_hd_photo(LID, "wrong-sender", "other@lid", b"wrong")
+            .unwrap();
+        if existing > 0 {
+            archive.ensure_chat(PHONE, "Fixture").unwrap();
+            archive
+                .insert_message(&photo(PHONE, "photo"), None)
+                .unwrap();
+            if existing == 2 {
+                archive
+                    .save_hd_photo(PHONE, "photo", PHONE, b"canonical")
+                    .unwrap();
+            }
+        }
+
+        archive.put_lid("9", "1").unwrap();
+
+        assert_eq!(
+            archive.hd_photo_raw(PHONE, "photo").unwrap().as_deref(),
+            Some(if existing == 2 {
+                &b"canonical"[..]
+            } else {
+                &b"hd"[..]
+            })
+        );
+        // An HD copy may arrive before its photo. Keep the same sender check.
+        archive
+            .insert_message(&photo(PHONE, "later"), None)
+            .unwrap();
+        assert_eq!(
+            archive.hd_photo_raw(PHONE, "later").unwrap().as_deref(),
+            Some(&b"early"[..])
+        );
+        archive
+            .insert_message(&photo(PHONE, "wrong-sender"), None)
+            .unwrap();
+        assert!(
+            archive
+                .hd_photo_raw(PHONE, "wrong-sender")
+                .unwrap()
+                .is_none()
+        );
+        assert!(archive.hd_photo_raw(LID, "photo").unwrap().is_none());
+    }
+}
+
+#[test]
 fn privacy_mapping_does_not_restore_metadata_of_removed_photos() {
     let archive = Archive::in_memory().unwrap();
     archive.ensure_chat(LID, "Fixture").unwrap();
@@ -177,6 +231,7 @@ fn privacy_mapping_does_not_restore_metadata_of_removed_photos() {
         archive.insert_message(&row, None).unwrap();
         archive.pin(LID, id, 300, 1000).unwrap();
         archive.put_motion_clip(LID, id, LID, b"clip").unwrap();
+        archive.save_hd_photo(LID, id, LID, b"hd").unwrap();
     }
     archive.delete_message(PHONE, "deleted").unwrap();
     let mut revoked = photo(PHONE, "revoked");
@@ -191,6 +246,7 @@ fn privacy_mapping_does_not_restore_metadata_of_removed_photos() {
     assert!(archive.pinned_ids(PHONE, 500).unwrap().is_empty());
     for id in ["cleared", "deleted", "revoked"] {
         assert!(archive.motion_clip(PHONE, id).unwrap().is_none());
+        assert!(archive.hd_photo_raw(PHONE, id).unwrap().is_none());
     }
 }
 
@@ -206,6 +262,7 @@ fn privacy_mapping_moves_metadata_atomically_and_survives_restart() {
         archive.star(LID, "photo", 200).unwrap();
         archive.pin(LID, "photo", 200, 1000).unwrap();
         archive.put_motion_clip(LID, "photo", LID, b"clip").unwrap();
+        archive.save_hd_photo(LID, "photo", LID, b"hd").unwrap();
         archive
             .connection
             .execute_batch(
@@ -223,7 +280,11 @@ fn privacy_mapping_moves_metadata_atomically_and_survives_restart() {
             archive.motion_clip(LID, "photo").unwrap().as_deref(),
             Some(&b"clip"[..])
         );
-        for table in ["stars", "message_pins", "motion_clips"] {
+        assert_eq!(
+            archive.hd_photo_raw(LID, "photo").unwrap().as_deref(),
+            Some(&b"hd"[..])
+        );
+        for table in ["stars", "message_pins", "motion_clips", "hd_photos"] {
             let count: i64 = archive
                 .connection
                 .query_row(
@@ -246,5 +307,9 @@ fn privacy_mapping_moves_metadata_atomically_and_survives_restart() {
     assert_eq!(
         archive.motion_clip(PHONE, "photo").unwrap().as_deref(),
         Some(&b"clip"[..])
+    );
+    assert_eq!(
+        archive.hd_photo_raw(PHONE, "photo").unwrap().as_deref(),
+        Some(&b"hd"[..])
     );
 }

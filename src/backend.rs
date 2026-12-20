@@ -1205,6 +1205,13 @@ pub enum Command {
         id: String,
         result: Result<PathBuf, String>,
     },
+    /// Internal background HD photo upgrade result.
+    HdPhotoUpgraded {
+        session: u64,
+        chat: ChatId,
+        id: String,
+        result: Result<PathBuf, String>,
+    },
     /// Internal motion-clip download result.
     MotionDownloaded {
         chat: ChatId,

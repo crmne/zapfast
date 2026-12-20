@@ -236,6 +236,12 @@ impl Archive {
                  FROM motion_clips WHERE chat = ?1 AND parent IN (SELECT value FROM json_each(?3))",
                 params![list, chat, ids, sender],
             )?;
+            transaction.execute(
+                "INSERT OR IGNORE INTO hd_photos (chat, parent, sender, raw)
+                 SELECT ?2, parent, CASE WHEN sender = ?4 THEN ?2 ELSE sender END, raw
+                 FROM hd_photos WHERE chat = ?1 AND parent IN (SELECT value FROM json_each(?3))",
+                params![list, chat, ids, sender],
+            )?;
             let mut copies = self.duplicate_copies(list, chat)?;
             copies.retain(|(id, _)| taken.iter().any(|(taken, _, _)| taken == id));
             // A person's messages in the chat with them are filed under that
@@ -488,9 +494,18 @@ mod tests {
     #[test]
     fn polls_votes_stars_and_clips_go_only_with_the_messages_that_move() {
         let archive = Archive::in_memory().unwrap();
+        let mut old_photo = received(LIST, "old-photo", 100);
+        old_photo.content = photo(None);
+        let mut moved_photo = received(LIST, "photo", 250);
+        moved_photo.content = photo(None);
         list_with(
             &archive,
-            &[received(LIST, "old", 100), received(LIST, "poll", 200)],
+            &[
+                received(LIST, "old", 100),
+                old_photo,
+                received(LIST, "poll", 200),
+                moved_photo,
+            ],
         );
         archive.ensure_chat(PEER, "Peer").unwrap();
         archive.remove_chat_through(PEER, 150, false).unwrap();
@@ -502,6 +517,11 @@ mod tests {
             archive.set_star(LIST, id, true, 300, false).unwrap();
             archive
                 .put_motion_clip(LIST, id, PEER, b"fixture clip")
+                .unwrap();
+        }
+        for id in ["old-photo", "photo"] {
+            archive
+                .save_hd_photo(LIST, id, PEER, b"fixture hd")
                 .unwrap();
         }
         let vote = |chat: &str, at: i64, choice: usize| PollVote {
@@ -543,6 +563,10 @@ mod tests {
             Some(&b"fixture clip"[..])
         );
         assert_eq!(
+            archive.hd_photo_raw(PEER, "photo").unwrap().as_deref(),
+            Some(&b"fixture hd"[..])
+        );
+        assert_eq!(
             archive
                 .starred_ids(PEER)
                 .unwrap()
@@ -555,6 +579,11 @@ mod tests {
         assert!(archive.poll_key(PEER, "old").unwrap().is_none());
         assert!(!archive.has_poll_history(PEER, "old").unwrap());
         assert!(archive.motion_clip(PEER, "old").unwrap().is_none());
+        assert!(archive.hd_photo_raw(PEER, "old-photo").unwrap().is_none());
+        assert_eq!(
+            archive.hd_photo_raw(LIST, "old-photo").unwrap().as_deref(),
+            Some(&b"fixture hd"[..])
+        );
         assert!(archive.poll_key(LIST, "old").unwrap().is_some());
         assert!(archive.starred_ids(LIST).unwrap().contains("old"));
     }

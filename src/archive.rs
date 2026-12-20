@@ -167,6 +167,16 @@ CREATE TABLE IF NOT EXISTS motion_clips (
 CREATE TRIGGER IF NOT EXISTS delete_motion_clips AFTER DELETE ON messages BEGIN
     DELETE FROM motion_clips WHERE chat = OLD.chat AND parent = OLD.id;
 END;
+CREATE TABLE IF NOT EXISTS hd_photos (
+    chat TEXT NOT NULL,
+    parent TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    raw BLOB NOT NULL,
+    PRIMARY KEY (chat, parent, sender)
+);
+CREATE TRIGGER IF NOT EXISTS delete_hd_photos AFTER DELETE ON messages BEGIN
+    DELETE FROM hd_photos WHERE chat = OLD.chat AND parent = OLD.id;
+END;
 CREATE INDEX IF NOT EXISTS messages_stickers ON messages (from_me, timestamp)
     WHERE json_extract(content, '$.kind') = 'sticker';
 CREATE INDEX IF NOT EXISTS messages_calls ON messages (timestamp)
@@ -1588,6 +1598,47 @@ impl Archive {
             .optional()
     }
 
+    /// Keeps the download keys of an HD dual-upload copy of a photo for its
+    /// parent photo. Skips photos already deleted for me or revoked.
+    pub fn save_hd_photo(&self, chat: &str, parent: &str, sender: &str, raw: &[u8]) -> Result<()> {
+        if self.message_removed(chat, parent)? {
+            return Ok(());
+        }
+        let revoked: bool = self.connection.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM messages
+                WHERE chat = ?1 AND id = ?2
+                  AND json_valid(content)
+                  AND json_extract(content, '$.kind') = 'revoked'
+             )",
+            params![chat, parent],
+            |row| row.get(0),
+        )?;
+        if revoked {
+            return Ok(());
+        }
+        self.connection.execute(
+            "INSERT OR REPLACE INTO hd_photos (chat, parent, sender, raw) VALUES (?1, ?2, ?3, ?4)",
+            params![chat, parent, sender, raw],
+        )?;
+        Ok(())
+    }
+
+    /// The raw HD image message of a dual-upload photo, from the photo's sender.
+    pub fn hd_photo_raw(&self, chat: &str, parent: &str) -> Result<Option<Vec<u8>>> {
+        self.connection
+            .query_row(
+                "SELECT c.raw FROM hd_photos c
+                 JOIN messages m ON m.chat = c.chat AND m.id = c.parent AND m.sender = c.sender
+                 WHERE c.chat = ?1 AND c.parent = ?2
+                   AND json_valid(m.content)
+                   AND json_extract(m.content, '$.kind') = 'image'",
+                params![chat, parent],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
     /// Returns whether the photo's updated path was actually written.
     pub fn put_motion_path(&self, chat: &str, id: &str, path: Option<&Path>) -> Result<bool> {
         let Some(mut message) = self.message(chat, id)? else {
@@ -2637,6 +2688,12 @@ impl Archive {
                 "DELETE FROM message_pins WHERE chat = ?1 AND id = ?2",
                 params![chat, id],
             )?;
+            // An HD copy may arrive before its parent message; drop it even
+            // when no messages row exists for the delete trigger to fire on.
+            transaction.execute(
+                "DELETE FROM hd_photos WHERE chat = ?1 AND parent = ?2",
+                params![chat, id],
+            )?;
         }
         transaction.commit()?;
         Ok(deleted > 0)
@@ -2832,6 +2889,7 @@ impl Archive {
         for table in [
             "messages",
             "motion_clips",
+            "hd_photos",
             "group_receipts",
             "edit_ids",
             "polls",
@@ -3378,8 +3436,9 @@ impl Archive {
 
     /// Lets go of what a message deleted for everyone has nothing left to
     /// serve: the original protobuf (body, media keys), the preview picture,
-    /// its pin, and a motion photo's clip with the keys to fetch it. Only a
-    /// row still shown as revoked is touched; false when there was none.
+    /// its pin, a motion photo's clip, and any HD photo copy with the keys to
+    /// fetch it. Only a row still shown as revoked is touched; false when
+    /// there was none.
     pub fn forget_revoked(&self, chat: &str, id: &str) -> Result<bool> {
         let batch = Batch::begin(&self.connection)?;
         let changed = batch.execute(
@@ -3392,6 +3451,10 @@ impl Archive {
             self.delete_pin(chat, id)?;
             batch.execute(
                 "DELETE FROM motion_clips WHERE chat = ?1 AND parent = ?2",
+                params![chat, id],
+            )?;
+            batch.execute(
+                "DELETE FROM hd_photos WHERE chat = ?1 AND parent = ?2",
                 params![chat, id],
             )?;
         }
@@ -3768,7 +3831,7 @@ impl Archive {
     /// Clears all archived data during unlinking.
     pub fn clear(&self) -> Result<()> {
         self.connection.execute_batch(
-            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM cleared_calls; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM message_pins; DELETE FROM stickers; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
+            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM cleared_calls; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM hd_photos; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM message_pins; DELETE FROM stickers; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
         )
     }
 }
@@ -5764,6 +5827,118 @@ pub(crate) mod tests {
         assert_eq!(left, 2);
     }
 
+    #[test]
+    fn only_the_sender_of_a_photo_gives_it_an_hd_copy() {
+        let archive = Archive::in_memory().expect("archive");
+        let chat = "group@g.us";
+        archive.ensure_chat(chat, "Friends").expect("chat");
+        let mut photo = message(chat, "photo", 100, false);
+        photo.sender = "alice@s.whatsapp.net".into();
+        photo.content = Content::Image {
+            motion: None,
+            caption: None,
+            media: crate::model::Media {
+                mime: "image/jpeg".into(),
+                size: 1,
+                width: None,
+                height: None,
+                album: None,
+                path: None,
+                state: crate::model::MediaState::Idle,
+            },
+        };
+        archive.insert_message(&photo, None).expect("insert");
+
+        // Another group member cannot substitute an HD copy for Alice's photo.
+        archive
+            .save_hd_photo(chat, "photo", "mallory@s.whatsapp.net", b"spoofed")
+            .expect("save spoofed");
+        assert_eq!(archive.hd_photo_raw(chat, "photo").unwrap(), None);
+
+        // Alice's own HD copy is returned.
+        archive
+            .save_hd_photo(chat, "photo", "alice@s.whatsapp.net", b"hd-alice")
+            .expect("save alice");
+        assert_eq!(
+            archive.hd_photo_raw(chat, "photo").unwrap().as_deref(),
+            Some(&b"hd-alice"[..])
+        );
+
+        // An HD copy arriving before its parent photo is found once the photo lands.
+        archive
+            .save_hd_photo(chat, "later", "alice@s.whatsapp.net", b"hd-early")
+            .expect("save early");
+        assert_eq!(archive.hd_photo_raw(chat, "later").unwrap(), None);
+        photo.id = "later".into();
+        archive.insert_message(&photo, None).expect("insert later");
+        assert_eq!(
+            archive.hd_photo_raw(chat, "later").unwrap().as_deref(),
+            Some(&b"hd-early"[..])
+        );
+
+        // Deleting the parent photo cascades via the delete_hd_photos trigger.
+        archive.delete_message(chat, "later").expect("delete");
+        assert_eq!(archive.hd_photo_raw(chat, "later").unwrap(), None);
+        let left: i64 = archive
+            .connection
+            .query_row("SELECT COUNT(*) FROM hd_photos", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(left, 2);
+    }
+
+    #[test]
+    fn hd_photo_lifecycle_guards_removed_revoked_non_image_and_clear() {
+        let archive = Archive::in_memory().expect("archive");
+        let chat = "peer@s.whatsapp.net";
+        archive.ensure_chat(chat, "Peer").expect("chat");
+        let hd_count = |archive: &Archive| -> i64 {
+            archive
+                .connection
+                .query_row("SELECT COUNT(*) FROM hd_photos", [], |row| row.get(0))
+                .unwrap()
+        };
+
+        // hd_photo_raw refuses to attach to a non-image parent message.
+        let text = message(chat, "text-1", 100, false);
+        archive.insert_message(&text, None).expect("insert text");
+        archive
+            .save_hd_photo(chat, "text-1", &text.sender, b"hd-on-text")
+            .expect("save on text");
+        assert_eq!(archive.hd_photo_raw(chat, "text-1").unwrap(), None);
+
+        // save_hd_photo skips a parent that is already revoked.
+        let mut revoked = message(chat, "revoked-1", 110, false);
+        revoked.content = Content::Revoked;
+        archive
+            .insert_message(&revoked, None)
+            .expect("insert revoked");
+        let before = hd_count(&archive);
+        archive
+            .save_hd_photo(chat, "revoked-1", &revoked.sender, b"hd-revoked")
+            .expect("save on revoked");
+        assert_eq!(hd_count(&archive), before);
+
+        // delete_message_aliases removes an orphaned HD copy even with no parent row,
+        // and records a removal barrier so a later save_hd_photo is skipped.
+        archive
+            .save_hd_photo(chat, "orphan-1", chat, b"hd-orphan")
+            .expect("save orphan");
+        assert_eq!(hd_count(&archive), before + 1);
+        archive
+            .delete_message_aliases(&[chat.to_owned()], "orphan-1")
+            .expect("delete orphan");
+        assert_eq!(hd_count(&archive), before);
+        archive
+            .save_hd_photo(chat, "orphan-1", chat, b"hd-replay")
+            .expect("save after delete");
+        assert_eq!(hd_count(&archive), before);
+
+        // Archive::clear() empties hd_photos.
+        assert!(hd_count(&archive) > 0);
+        archive.clear().expect("clear");
+        assert_eq!(hd_count(&archive), 0);
+    }
+
     fn furnished_chat(archive: &Archive, chat: &str, media: &Path) -> String {
         archive.ensure_chat(chat, "Somebody").expect("chat");
         archive
@@ -5791,6 +5966,9 @@ pub(crate) mod tests {
         archive
             .put_motion_clip(chat, "absent", chat, b"clip")
             .expect("motion clip");
+        archive
+            .save_hd_photo(chat, "absent", chat, b"hd")
+            .expect("hd photo");
         archive.set_unread(chat, 3).expect("unread");
         archive
             .connection
@@ -5843,6 +6021,9 @@ pub(crate) mod tests {
         archive
             .put_motion_clip(chat, "own", chat, b"clip")
             .expect("motion clip");
+        archive
+            .save_hd_photo(chat, "own", chat, b"hd")
+            .expect("hd photo");
         // A forward made here points at the file its original downloaded.
         image("original", "shared.jpg");
         image("forward", "shared.jpg");
@@ -5860,6 +6041,16 @@ pub(crate) mod tests {
         );
         assert_eq!(archive.raw(chat, "own").unwrap(), None);
         assert_eq!(archive.motion_clip(chat, "own").unwrap(), None);
+        assert_eq!(archive.hd_photo_raw(chat, "own").unwrap(), None);
+        let remaining_hd: i64 = archive
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM hd_photos WHERE chat = ?1 AND parent = ?2",
+                params![chat, "own"],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining_hd, 0);
         let revoked = archive.message(chat, "own").unwrap().unwrap();
         assert!(matches!(revoked.content, Content::Revoked));
         assert_eq!(revoked.thumbnail, None);
@@ -5915,9 +6106,10 @@ pub(crate) mod tests {
     }
 
     /// Every table keyed by chat besides `chats` itself.
-    const CHAT_TABLES: [&str; 8] = [
+    const CHAT_TABLES: [&str; 9] = [
         "messages",
         "motion_clips",
+        "hd_photos",
         "group_receipts",
         "polls",
         "poll_history",
