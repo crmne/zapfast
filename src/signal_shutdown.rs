@@ -28,6 +28,8 @@ use crate::backend::Waker;
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 static READ_FD: AtomicI32 = AtomicI32::new(-1);
 static WRITE_FD: AtomicI32 = AtomicI32::new(-1);
+static INSTALLED_SIGTERM: AtomicBool = AtomicBool::new(false);
+static INSTALLED_SIGINT: AtomicBool = AtomicBool::new(false);
 static INSTALLED: std::sync::Once = std::sync::Once::new();
 
 const SIGINT: i32 = 2;
@@ -68,8 +70,14 @@ const O_NONBLOCK: i32 = 0x0800;
 
 const EINTR: i32 = 4;
 
+// Oversized, word-aligned buffer for POSIX `struct sigaction`.
+// `sa_handler` is the first field on Linux, macOS, and BSD ABIs.
+#[repr(C)]
+struct SigAction([usize; 32]);
+
 unsafe extern "C" {
     fn signal(signum: i32, handler: usize) -> usize;
+    fn sigaction(signum: i32, act: *const std::ffi::c_void, oldact: *mut SigAction) -> i32;
     fn pipe(fds: *mut i32) -> i32;
     fn close(fd: i32) -> i32;
     fn read(fd: i32, buf: *mut std::ffi::c_void, count: usize) -> isize;
@@ -77,15 +85,32 @@ unsafe extern "C" {
     fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32;
 }
 
+/// Query the current disposition of `signum` without changing it.
+/// Returns `true` only when the process explicitly ignores `signum`.
+fn signal_is_ignored(signum: i32) -> bool {
+    let mut old = SigAction([0; 32]);
+    // SAFETY: `act` is null (query only) and `old` is a valid, aligned
+    // buffer larger than `struct sigaction` on supported Unix targets.
+    unsafe { sigaction(signum, std::ptr::null(), &mut old) == 0 && old.0[0] == SIG_IGN }
+}
+
 /// The whole signal handler: record the request, wake the watcher
-/// thread through the pipe, and restore `SIG_DFL` so a second
-/// SIGTERM/SIGINT still terminates the process if the main thread
-/// is stalled. Nothing else is safe here.
-extern "C" fn handle_signal(signum: i32) {
-    // SAFETY: `signal(signum, SIG_DFL)` is async-signal-safe and lets
-    // a repeated signal terminate a stalled instance.
-    unsafe {
-        signal(signum, SIG_DFL);
+/// thread through the pipe, and restore `SIG_DFL` for every shutdown
+/// signal we installed so a second SIGTERM or SIGINT still terminates
+/// the process if the main thread is stalled. Inherited `SIG_IGN`
+/// dispositions are never installed over and stay untouched.
+extern "C" fn handle_signal(_signum: i32) {
+    // SAFETY: `signal(sig, SIG_DFL)` is async-signal-safe and lets a
+    // repeated SIGTERM/SIGINT terminate a stalled instance.
+    if INSTALLED_SIGTERM.load(Ordering::SeqCst) {
+        unsafe {
+            signal(SIGTERM, SIG_DFL);
+        }
+    }
+    if INSTALLED_SIGINT.load(Ordering::SeqCst) {
+        unsafe {
+            signal(SIGINT, SIG_DFL);
+        }
     }
     record_signal_request();
 }
@@ -194,14 +219,16 @@ pub fn install(waker: Waker) {
         let handler = handle_signal as *const () as usize;
         // SAFETY: `handle_signal` is a valid extern "C" handler and the
         // non-blocking pipe and watcher thread are already running.
-        // Preserve a launcher's explicit `SIG_IGN` disposition (e.g. an
-        // async child started by a non-job-control shell).
-        for sig in [SIGTERM, SIGINT] {
+        // Query each disposition with `sigaction` first so an inherited
+        // `SIG_IGN` (e.g. an async child started by a non-job-control
+        // shell) is never temporarily overwritten.
+        for (sig, slot) in [(SIGTERM, &INSTALLED_SIGTERM), (SIGINT, &INSTALLED_SIGINT)] {
+            if signal_is_ignored(sig) {
+                continue;
+            }
+            slot.store(true, Ordering::SeqCst);
             unsafe {
-                let prev = signal(sig, handler);
-                if prev == SIG_IGN {
-                    signal(sig, SIG_IGN);
-                }
+                signal(sig, handler);
             }
         }
     });
@@ -247,5 +274,38 @@ mod tests {
         REQUESTED.store(prev, Ordering::SeqCst);
         assert!(after_first);
         assert!(after_second);
+    }
+
+    #[test]
+    fn ignored_sigint_keeps_request_unset() {
+        unsafe extern "C" {
+            fn raise(sig: i32) -> i32;
+        }
+        const CHILD_ENV: &str = "ZAPFAST_TEST_SIG_IGN_CHILD";
+        if std::env::var_os(CHILD_ENV).is_some() {
+            // SAFETY: this child process only runs this single test.
+            unsafe {
+                signal(SIGINT, SIG_IGN);
+            }
+            assert!(signal_is_ignored(SIGINT));
+            install(Waker::default());
+            assert!(!INSTALLED_SIGINT.load(Ordering::SeqCst));
+            // SAFETY: SIGINT remains SIG_IGN.
+            unsafe {
+                assert_eq!(raise(SIGINT), 0);
+            }
+            assert!(!requested());
+            return;
+        }
+        let exe = std::env::current_exe().expect("current test binary");
+        let status = std::process::Command::new(exe)
+            .env(CHILD_ENV, "1")
+            .args([
+                "--exact",
+                "signal_shutdown::tests::ignored_sigint_keeps_request_unset",
+            ])
+            .status()
+            .expect("spawn ignored-SIGINT child test");
+        assert!(status.success(), "child test exited with {status}");
     }
 }
