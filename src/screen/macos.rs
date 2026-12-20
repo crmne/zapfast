@@ -211,6 +211,10 @@ fn present_picker(answer: Answer) {
         if let Some(Kept(earlier)) = earlier {
             earlier.reply(Err(PickError::Cancelled));
             picker.removeObserver(ProtocolObject::from_ref(&*earlier));
+            // Released on a later turn of the main queue, as an answered observer is: one of its
+            // callbacks may still be running elsewhere right now.
+            let earlier = Kept(earlier);
+            DispatchQueue::main().exec_async(move || drop(earlier));
         }
         picker.present();
     }
