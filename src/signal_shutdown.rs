@@ -116,8 +116,12 @@ extern "C" fn handle_signal(_signum: i32) {
 }
 
 fn record_signal_request() {
-    REQUESTED.store(true, Ordering::SeqCst);
-    let fd = WRITE_FD.load(Ordering::SeqCst);
+    record_signal_request_to(&REQUESTED, &WRITE_FD);
+}
+
+fn record_signal_request_to(flag: &AtomicBool, write_fd: &AtomicI32) {
+    flag.store(true, Ordering::SeqCst);
+    let fd = write_fd.load(Ordering::SeqCst);
     if fd >= 0 {
         let byte = [1u8; 1];
         // SAFETY: a one-byte write to a non-blocking pipe fd is
@@ -268,22 +272,15 @@ mod tests {
 
     #[test]
     fn handler_records_request_without_installing_signals() {
-        // Hold a local mutex so repeated/parallel calls do not race on
-        // the process-wide flag, and do not publish a shared pipe fd.
-        static GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _lock = GUARD.lock().unwrap_or_else(|p| p.into_inner());
-        let prev = REQUESTED.load(Ordering::SeqCst);
-        let prev_write = WRITE_FD.swap(-1, Ordering::SeqCst);
-        REQUESTED.store(false, Ordering::SeqCst);
-        record_signal_request();
-        let after_first = requested();
-        REQUESTED.store(false, Ordering::SeqCst);
-        record_signal_request();
-        let after_second = requested();
-        WRITE_FD.store(prev_write, Ordering::SeqCst);
-        REQUESTED.store(prev, Ordering::SeqCst);
-        assert!(after_first);
-        assert!(after_second);
+        // Use local atomics so this test never mutates process-wide
+        // shutdown state shared with other parallel tests.
+        let flag = AtomicBool::new(false);
+        let write_fd = AtomicI32::new(-1);
+        record_signal_request_to(&flag, &write_fd);
+        assert!(flag.load(Ordering::SeqCst));
+        flag.store(false, Ordering::SeqCst);
+        record_signal_request_to(&flag, &write_fd);
+        assert!(flag.load(Ordering::SeqCst));
     }
 
     #[test]
