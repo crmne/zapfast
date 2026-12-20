@@ -107,7 +107,7 @@ jobs:
           ruby-version: '4.0'
       - name: Install native-packages
         if: runner.os == 'Windows'
-        run: gem install native-packages --version 0.16.1 --no-document
+        run: gem install native-packages --version 0.17.0 --no-document
       - name: Sign in to Azure for code signing
         if: runner.os == 'Windows' && vars.AZURE_SIGNING_PROFILE != ''
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
@@ -169,7 +169,7 @@ jobs:
           Copy-Item "$env:RUNNER_TEMP\windows-packages\packages\$packageTarget\msi\*.msi" dist\
           Remove-Item -Recurse $payload
       - name: Attest release packages
-        uses: crmne/native-packages/.github/actions/attest@76cc4b13f7d7cb02bfe69d520b90623bfe9c1f51 # v0.16.1
+        uses: crmne/native-packages/.github/actions/attest@7291d6b20a6f94d31b12ef995ae524ce4a46b1af # v0.17.0
         with:
           subject-path: |
             dist/*.tar.gz
@@ -228,7 +228,7 @@ jobs:
         with:
           ruby-version: '4.0'
       - name: Install native packaging
-        run: gem install native-packages --version 0.16.1 --no-document
+        run: gem install native-packages --version 0.17.0 --no-document
 
       - name: App bundle
         run: |
@@ -248,7 +248,7 @@ jobs:
         run: bash packaging/macos/verify.sh "dist/zapfast-${GITHUB_REF_NAME}-macos-universal.dmg"
 
       - name: Attest macOS package
-        uses: crmne/native-packages/.github/actions/attest@76cc4b13f7d7cb02bfe69d520b90623bfe9c1f51 # v0.16.1
+        uses: crmne/native-packages/.github/actions/attest@7291d6b20a6f94d31b12ef995ae524ce4a46b1af # v0.17.0
         with:
           subject-path: dist/*.dmg
       - uses: actions/upload-artifact@v7
@@ -288,7 +288,7 @@ jobs:
           cache: false
           upload-artifact: false
       - name: Attest Flatpak bundle
-        uses: crmne/native-packages/.github/actions/attest@76cc4b13f7d7cb02bfe69d520b90623bfe9c1f51 # v0.16.1
+        uses: crmne/native-packages/.github/actions/attest@7291d6b20a6f94d31b12ef995ae524ce4a46b1af # v0.17.0
         with:
           subject-path: "*.flatpak"
       - uses: actions/upload-artifact@v7
@@ -316,7 +316,7 @@ jobs:
         with:
           ruby-version: '4.0'
       - name: Sign update manifest
-        uses: crmne/native-packages/.github/actions/sign-release@76cc4b13f7d7cb02bfe69d520b90623bfe9c1f51 # v0.16.1
+        uses: crmne/native-packages/.github/actions/sign-release@7291d6b20a6f94d31b12ef995ae524ce4a46b1af # v0.17.0
         with:
           directory: dist
           public-key: assets/update-public-key.hex
@@ -325,7 +325,9 @@ jobs:
           ZAPFAST_UPDATE_SIGNING_KEY: ${{ secrets.ZAPFAST_UPDATE_SIGNING_KEY }}
       # Publish the reviewed notes committed before the tag, never a
       # generated summary. A stable tag without them stops here; a
-      # prerelease without them gets a short placeholder.
+      # prerelease without them gets a short placeholder. A prerelease is
+      # published, not left a draft: the packaging job below downloads the
+      # release's files by tag, which a draft does not serve.
       - name: Release notes
         run: |
           notes="packaging/release-notes/${GITHUB_REF_NAME}.md"
@@ -343,14 +345,18 @@ jobs:
           name: ZapFast ${{ github.ref_name }}
           body_path: release-notes.md
           generate_release_notes: false
-          draft: ${{ contains(github.ref_name, '-') }}
           prerelease: ${{ contains(github.ref_name, '-') }}
           make_latest: ${{ !contains(github.ref_name, '-') }}
 
+  # DEB, RPM, Arch packages and AppImages attached to the release, the
+  # repositories at pkgs.plenty.is published and the AUR and Homebrew recipes
+  # pushed. A prerelease builds the same packages, without recipes, attaches
+  # them and goes to the beta channel of those repositories alone, never to
+  # the stable one, the AUR or the Homebrew tap.
   packaging:
     permissions:
       contents: write
-    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: publish
     uses: ./.github/workflows/packaging.yml
     with:
