@@ -3448,6 +3448,13 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     message.status = crate::model::Delivery::Failed;
                 }
             }
+            // Jonas's mention in Rust Berlin, clicked: his contact info beside the group.
+            "mention-info" => {
+                app.open_chat = Some(SAMPLES[1].id.into());
+                app.scroll_to_bottom = true;
+                app.typing.clear();
+                info_sample(app, "491701111111@s.whatsapp.net", InfoView::Overview);
+            }
             "info" | "info-media" | "info-docs" | "info-links" => {
                 let view = match part {
                     "info-media" => InfoView::Media(MediaTab::Media),
@@ -10755,6 +10762,7 @@ mod tests {
             "about",
             "failed",
             "info",
+            "mention-info",
             "info-media",
             "info-docs",
             "info-links",
