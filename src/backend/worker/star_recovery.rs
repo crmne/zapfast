@@ -29,6 +29,7 @@ impl Worker {
             return;
         };
         self.stars_recovering = true;
+        self.status_mute_replay_failed = false;
         log::info!("reading starred messages and status mutes from the phone");
         // Queue completion behind the replayed changes, so we never persist
         // the marker before processing the status mutes.
@@ -61,7 +62,7 @@ impl Worker {
     /// The one-time star replay finished, or waits for the next connection.
     pub(super) fn stars_recovered(&mut self, complete: bool) {
         self.stars_recovering = false;
-        if !complete {
+        if !complete || self.status_mute_replay_failed {
             log::warn!("stars and status mutes not read yet; retrying on the next connection");
             return;
         }

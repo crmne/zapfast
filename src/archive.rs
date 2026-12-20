@@ -172,9 +172,12 @@ CREATE TABLE IF NOT EXISTS contacts (
     push_name TEXT
 );
 CREATE TABLE IF NOT EXISTS status_mutes (
-    sender TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    sender TEXT NOT NULL,
     muted INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    replayed INTEGER NOT NULL,
+    PRIMARY KEY (sender, owner)
 );
 -- Status (story) updates of the account, kept for their 24-hour life.
 -- `raw` is the post's own protobuf, kept so its picture can be downloaded
@@ -1680,10 +1683,13 @@ impl Archive {
         )?;
         // Keep the newer status preference, even when it was an unmute.
         self.connection.execute(
-            "INSERT INTO status_mutes (sender, muted, updated_at)
-             SELECT ?2, muted, updated_at FROM status_mutes WHERE sender = ?1
-             ON CONFLICT(sender) DO UPDATE SET muted = excluded.muted, updated_at = excluded.updated_at
-             WHERE excluded.updated_at > status_mutes.updated_at",
+            "INSERT INTO status_mutes (owner, sender, muted, updated_at, replayed)
+             SELECT owner, ?2, muted, updated_at, replayed FROM status_mutes WHERE sender = ?1
+             ON CONFLICT(sender, owner) DO UPDATE SET muted = excluded.muted,
+                 updated_at = excluded.updated_at, replayed = excluded.replayed
+             WHERE excluded.updated_at > status_mutes.updated_at
+                OR (excluded.updated_at = status_mutes.updated_at
+                    AND status_mutes.replayed AND NOT excluded.replayed)",
             params![lid_chat, phone_chat],
         )?;
         self.connection.execute(
@@ -3435,17 +3441,23 @@ impl Archive {
     /// Keep unmute times too, so a replay cannot mute the poster again.
     pub fn set_status_muted(
         &self,
+        owner: &str,
         sender: &str,
         muted: bool,
-        at: i64,
+        at: Option<i64>,
         replayed: bool,
     ) -> Result<bool> {
+        // A live change without a clock keeps the last known timestamp.
+        // A snapshot without one cannot displace a dated preference.
         let changed = self.connection.execute(
-            "INSERT INTO status_mutes (sender, muted, updated_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT(sender) DO UPDATE SET muted = excluded.muted, updated_at = excluded.updated_at
+            "INSERT INTO status_mutes (owner, sender, muted, updated_at, replayed)
+             VALUES (?1, ?2, ?3, COALESCE(?4, 0), ?5)
+             ON CONFLICT(sender, owner) DO UPDATE SET muted = excluded.muted,
+                 updated_at = MAX(status_mutes.updated_at, excluded.updated_at),
+                 replayed = excluded.replayed
              WHERE excluded.updated_at > status_mutes.updated_at
-                OR (excluded.updated_at = status_mutes.updated_at AND NOT ?4)",
-            params![sender, muted, at, replayed],
+                OR (NOT excluded.replayed AND (?4 IS NULL OR excluded.updated_at = status_mutes.updated_at))",
+            params![owner, sender, muted, at, replayed],
         )?;
         Ok(changed > 0)
     }
@@ -3506,13 +3518,13 @@ impl Archive {
     }
 
     /// Only send mute state for posters with posts in this feed.
-    pub fn muted_posters(&self) -> Result<std::collections::HashSet<String>> {
+    pub fn muted_posters(&self, owner: Option<&str>) -> Result<std::collections::HashSet<String>> {
         self.connection
             .prepare(
                 "SELECT DISTINCT sender FROM statuses JOIN status_mutes USING (sender)
-                 WHERE muted AND NOT from_me",
+                 WHERE owner = ?1 AND muted AND NOT from_me",
             )?
-            .query_map([], |row| row.get(0))?
+            .query_map([owner], |row| row.get(0))?
             .collect()
     }
 
@@ -7631,24 +7643,82 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn status_mutes_prefer_live_changes_on_either_side_of_a_merge() {
+        let archive = Archive::in_memory().unwrap();
+        let phone = "15550000001@s.whatsapp.net";
+        for (live, replay) in [(phone, "42@lid"), ("42@lid", phone)] {
+            archive
+                .set_status_muted("owner", replay, true, Some(100), true)
+                .unwrap();
+            archive
+                .set_status_muted("owner", live, false, Some(100), false)
+                .unwrap();
+            archive.put_lid("42", "15550000001").unwrap();
+            assert!(
+                !archive
+                    .connection
+                    .query_row(
+                        "SELECT muted FROM status_mutes WHERE sender = ?1",
+                        [phone],
+                        |row| row.get::<_, bool>(0)
+                    )
+                    .unwrap()
+            );
+            assert!(
+                archive
+                    .set_status_muted("owner", phone, true, None, false)
+                    .unwrap()
+            );
+            assert!(
+                !archive
+                    .set_status_muted("owner", phone, false, Some(99), true)
+                    .unwrap()
+            );
+            archive.clear().unwrap();
+        }
+    }
+
+    #[test]
     fn status_mutes_survive_reopening_and_follow_the_newest_identity() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("fixture.db");
         let phone = "15550000001@s.whatsapp.net";
         let archive = Archive::open_with_key(&path, &[32; 32]).unwrap();
-        archive.set_status_muted("42@lid", true, 200, true).unwrap();
-        archive.set_status_muted(phone, false, 100, false).unwrap();
+        archive
+            .set_status_muted("owner", "42@lid", true, Some(200), true)
+            .unwrap();
+        archive
+            .set_status_muted("owner", phone, false, Some(100), false)
+            .unwrap();
         drop(archive);
 
         let archive = Archive::open_with_key(&path, &[32; 32]).unwrap();
         archive.put_lid("42", "15550000001").unwrap();
         assert!(!archive.has_status_state("42@lid").unwrap());
-        assert!(!archive.set_status_muted(phone, false, 150, false).unwrap());
-        assert!(archive.set_status_muted(phone, false, 200, false).unwrap());
-        assert!(!archive.set_status_muted(phone, true, 200, true).unwrap());
-        archive.set_status_muted("43@lid", true, 100, true).unwrap();
+        assert!(
+            !archive
+                .set_status_muted("owner", phone, false, Some(150), false)
+                .unwrap()
+        );
+        assert!(
+            archive
+                .set_status_muted("owner", phone, false, Some(200), false)
+                .unwrap()
+        );
+        assert!(
+            !archive
+                .set_status_muted("owner", phone, true, Some(200), true)
+                .unwrap()
+        );
+        archive
+            .set_status_muted("owner", "43@lid", true, Some(100), true)
+            .unwrap();
         archive.put_lid("43", "15550000001").unwrap();
-        assert!(!archive.set_status_muted(phone, true, 150, true).unwrap());
+        assert!(
+            !archive
+                .set_status_muted("owner", phone, true, Some(150), true)
+                .unwrap()
+        );
         archive.clear().unwrap();
         assert!(!archive.has_status_state(phone).unwrap());
     }
@@ -7671,6 +7741,23 @@ pub(crate) mod tests {
                 download_failed: false,
             })
             .expect("stored");
+        // An interrupted unlink can leave both the post and the preference.
+        archive
+            .set_status_muted("first", "1@s.whatsapp.net", true, Some(100), true)
+            .unwrap();
+        archive.execute_for_tests(
+            "CREATE TEMP TRIGGER fail_clear BEFORE DELETE ON statuses
+             BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;",
+        );
+        assert!(archive.clear().is_err());
+        assert!(
+            archive
+                .muted_posters(Some("first"))
+                .unwrap()
+                .contains("1@s.whatsapp.net")
+        );
+        assert!(archive.muted_posters(Some("next")).unwrap().is_empty());
+        archive.execute_for_tests("DROP TRIGGER fail_clear");
         archive.clear().expect("cleared");
         assert!(archive.statuses().expect("read").is_empty());
     }

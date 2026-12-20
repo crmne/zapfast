@@ -4375,6 +4375,7 @@ impl App {
                 self.call_log = entries;
                 self.call_log_loaded = true;
             }
+            Event::StatusesFailed => self.statuses_loaded = true,
             Event::Statuses { statuses, muted } => {
                 // The viewer stays on the post it shows, even when the list
                 // around it changed. The viewer marks what it shows as it
@@ -29131,6 +29132,20 @@ mod name_tests {
         );
         let me = app.me.clone().unwrap();
         assert_eq!(app.short_name(&me, "You"), "You");
+    }
+
+    #[test]
+    fn status_mutes_survive_a_failed_refresh_and_loading_ends() {
+        let mut app = app();
+        app.statuses_loaded = false;
+        app.apply_backend_event(Event::StatusesFailed, true);
+        assert!(app.statuses_loaded);
+
+        app.statuses.push(video_status("post", None));
+        app.muted_posters.insert("1@s.whatsapp.net".into());
+        app.apply_backend_event(Event::StatusesFailed, true);
+        assert_eq!(app.statuses[0].id, "post");
+        assert!(app.muted_posters.contains("1@s.whatsapp.net"));
     }
 
     /// A status post keeps its draft until the worker answers it: a

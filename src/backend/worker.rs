@@ -1442,6 +1442,7 @@ pub async fn run(
         bot_names_asked: HashSet::new(),
         stars_recovered,
         stars_recovering: false,
+        status_mute_replay_failed: false,
         downloads: HashSet::new(),
         status_downloads: HashSet::new(),
         read_sync: ReadSync::default(),
@@ -2118,6 +2119,7 @@ struct Worker {
     stars_recovered: bool,
     /// That replay is running.
     stars_recovering: bool,
+    status_mute_replay_failed: bool,
     /// Active attachment downloads by chat, message id, and carousel card.
     downloads: HashSet<(ChatId, String, Option<usize>)>,
     /// Status pictures downloading now, by status id.
@@ -2460,6 +2462,7 @@ impl Worker {
                     | Event::ChatSharedChanged(_)
                     | Event::ChatMedia { .. }
                     | Event::Statuses { .. }
+                    | Event::StatusesFailed
             )
         {
             return;
@@ -5215,8 +5218,15 @@ impl Worker {
             }
             E::UserStatusMuteUpdate(update) => {
                 let sender = self.canonical_sync_chat(&update.jid).await;
-                let at = update.action_timestamp.map_or(0, |time| time.as_millis());
+                let Some(owner) = self.me_pn.as_deref() else {
+                    self.status_mute_replay_failed |=
+                        self.stars_recovering && update.from_full_sync;
+                    log::warn!("could not save a status mute without the account number");
+                    return;
+                };
+                let at = update.action_timestamp.map(|time| time.as_millis());
                 match self.archive.set_status_muted(
+                    owner,
                     &sender,
                     update.muted,
                     at,
@@ -5226,7 +5236,11 @@ impl Worker {
                         self.emit_statuses()
                     }
                     Ok(_) => {}
-                    Err(error) => log::warn!("could not save a status mute: {error}"),
+                    Err(error) => {
+                        self.status_mute_replay_failed |=
+                            self.stars_recovering && update.from_full_sync;
+                        log::warn!("could not save a status mute: {error}");
+                    }
                 }
             }
             E::MuteUpdate(update) => {
@@ -22917,6 +22931,7 @@ mod receipt_tests {
             bot_names_asked: HashSet::new(),
             stars_recovered: true,
             stars_recovering: false,
+            status_mute_replay_failed: false,
             downloads: HashSet::new(),
             status_downloads: HashSet::new(),
             read_sync: ReadSync::default(),

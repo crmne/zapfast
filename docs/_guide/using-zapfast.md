@@ -733,12 +733,13 @@ number's status updates, the stories WhatsApp keeps for 24 hours. **My status**
 comes first. **Recent** lists people with posts you haven't seen yet.
 The ring around each picture has one segment per post, green for new posts
 and grey for ones you've seen. The time below each name is for the newest
-post. Once you've seen all of someone's posts, they move to **Viewed**.
+post. Unmuted people move to **Viewed** once you've seen all their posts.
 Each section shows the newest updates first.
 
 Choose **Show** beside **Hidden** to see people whose status updates you
-muted on your phone. Choose **Hide** to collapse the list again. Muting a
-chat leaves its status updates alone.
+muted on your phone. They stay in **Hidden** even after you've seen all
+their posts. Choose **Hide** to collapse the list again. Muting a chat
+leaves its status updates alone.
 
 Click a row to open the posts. Step through them with the arrows on the
 post or the left and right arrow keys. A post you see is marked seen here,

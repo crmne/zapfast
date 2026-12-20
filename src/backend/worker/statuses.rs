@@ -115,10 +115,14 @@ impl Worker {
         if let Err(error) = self.archive.prune_statuses(before) {
             log::warn!("could not prune old statuses: {error}");
         }
-        match (self.archive.statuses(), self.archive.muted_posters()) {
+        match (
+            self.archive.statuses(),
+            self.archive.muted_posters(self.me_pn.as_deref()),
+        ) {
             (Ok(statuses), Ok(muted)) => self.emit(Event::Statuses { statuses, muted }),
             (Err(error), _) | (_, Err(error)) => {
-                log::warn!("could not read status updates: {error}")
+                log::warn!("could not read status updates: {error}");
+                self.emit(Event::StatusesFailed);
             }
         }
     }
@@ -674,7 +678,47 @@ mod tests {
         assert!(events.try_iter().any(|event| matches!(event,
             Event::Statuses { statuses, muted } if !statuses[0].viewed && muted.is_empty())));
         worker.handle_wa_event(update(phone, true, 100, true)).await;
-        assert!(worker.archive.muted_posters().unwrap().is_empty());
+        assert!(
+            worker
+                .archive
+                .muted_posters(worker.me_pn.as_deref())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn status_mutes_storage_errors_finish_loading_and_allow_replay_to_retry() {
+        let (mut worker, events, _commands, _wa) = super::super::receipt_tests::worker();
+        worker.archive.execute_for_tests("DROP TABLE status_mutes");
+        worker.handle_command(Command::LoadStatuses).await;
+        assert!(
+            events
+                .try_iter()
+                .any(|e| matches!(e, Event::StatusesFailed))
+        );
+        worker.stars_recovered = false;
+        worker.stars_recovering = true;
+        worker
+            .handle_wa_event(Arc::new(wa_events::Event::UserStatusMuteUpdate(
+                wa_events::UserStatusMuteUpdate::builder()
+                    .jid(jid("15550000001@s.whatsapp.net"))
+                    .muted(true)
+                    .timestamp(whatsapp_rust::wacore::time::from_secs(100).unwrap())
+                    .from_full_sync(true)
+                    .action(Box::default())
+                    .build(),
+            )))
+            .await;
+        worker.stars_recovered(true);
+        assert!(!worker.stars_recovered && !worker.stars_recovering);
+        assert!(
+            worker
+                .archive
+                .meta(super::super::star_recovery::STARS_RECOVERED)
+                .unwrap()
+                .is_none()
+        );
     }
 
     fn jid(id: &str) -> Jid {

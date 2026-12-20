@@ -1737,6 +1737,8 @@ pub enum Event {
         statuses: Vec<StatusUpdate>,
         muted: std::collections::HashSet<ChatId>,
     },
+    /// The last snapshot stays on screen if a refresh fails.
+    StatusesFailed,
     /// Our status post `attempt` went out: its draft can go.
     StatusPosted {
         attempt: u64,
