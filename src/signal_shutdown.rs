@@ -32,6 +32,8 @@ static INSTALLED: std::sync::Once = std::sync::Once::new();
 
 const SIGINT: i32 = 2;
 const SIGTERM: i32 = 15;
+const SIG_DFL: usize = 0;
+const SIG_IGN: usize = 1;
 const F_GETFL: i32 = 3;
 const F_SETFL: i32 = 4;
 const F_SETFD: i32 = 2;
@@ -75,9 +77,20 @@ unsafe extern "C" {
     fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32;
 }
 
-/// The whole signal handler: record the request and wake the
-/// watcher thread through the pipe. Nothing else is safe here.
-extern "C" fn handle_signal(_signum: i32) {
+/// The whole signal handler: record the request, wake the watcher
+/// thread through the pipe, and restore `SIG_DFL` so a second
+/// SIGTERM/SIGINT still terminates the process if the main thread
+/// is stalled. Nothing else is safe here.
+extern "C" fn handle_signal(signum: i32) {
+    // SAFETY: `signal(signum, SIG_DFL)` is async-signal-safe and lets
+    // a repeated signal terminate a stalled instance.
+    unsafe {
+        signal(signum, SIG_DFL);
+    }
+    record_signal_request();
+}
+
+fn record_signal_request() {
     REQUESTED.store(true, Ordering::SeqCst);
     let fd = WRITE_FD.load(Ordering::SeqCst);
     if fd >= 0 {
@@ -181,9 +194,15 @@ pub fn install(waker: Waker) {
         let handler = handle_signal as *const () as usize;
         // SAFETY: `handle_signal` is a valid extern "C" handler and the
         // non-blocking pipe and watcher thread are already running.
-        unsafe {
-            signal(SIGTERM, handler);
-            signal(SIGINT, handler);
+        // Preserve a launcher's explicit `SIG_IGN` disposition (e.g. an
+        // async child started by a non-job-control shell).
+        for sig in [SIGTERM, SIGINT] {
+            unsafe {
+                let prev = signal(sig, handler);
+                if prev == SIG_IGN {
+                    signal(sig, SIG_IGN);
+                }
+            }
         }
     });
 }
@@ -219,14 +238,14 @@ mod tests {
         let prev = REQUESTED.load(Ordering::SeqCst);
         let prev_write = WRITE_FD.swap(-1, Ordering::SeqCst);
         REQUESTED.store(false, Ordering::SeqCst);
-        handle_signal(SIGTERM);
-        let after_term = requested();
+        record_signal_request();
+        let after_first = requested();
         REQUESTED.store(false, Ordering::SeqCst);
-        handle_signal(SIGINT);
-        let after_int = requested();
+        record_signal_request();
+        let after_second = requested();
         WRITE_FD.store(prev_write, Ordering::SeqCst);
         REQUESTED.store(prev, Ordering::SeqCst);
-        assert!(after_term);
-        assert!(after_int);
+        assert!(after_first);
+        assert!(after_second);
     }
 }
