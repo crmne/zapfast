@@ -141,7 +141,7 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
     schedule_expiry(ui.ctx(), &app.statuses);
     let groups = grouped(&app.statuses);
     let mut actions = Vec::new();
-    // The rows start right under the header, as the chat header's line.
+    // Each heading and poster occupies one 72-point slot.
     ui.spacing_mut().item_spacing.y = 0.0;
     egui::ScrollArea::vertical()
         .id_salt("status-list")
@@ -176,6 +176,7 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
                     });
                 return;
             }
+            ui.add_space(6.0);
             let mut recent = Vec::new();
             let mut viewed = Vec::new();
             let mut hidden = Vec::new();
@@ -218,47 +219,55 @@ fn section_header(
     locale: Locale,
     expanded: Option<&mut bool>,
 ) {
-    Frame::new()
-        .inner_margin(Margin {
-            left: 21,
-            right: 14,
-            top: 15,
-            bottom: 12,
-        })
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                theme::subtle(ui, palette, title);
-                let Some(open) = expanded else { return };
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let (label, spoken) = if *open {
-                        (
-                            gettext(locale, "Hide"),
-                            gettext(locale, "Hide muted updates"),
-                        )
-                    } else {
-                        (
-                            gettext(locale, "Show"),
-                            gettext(locale, "Show muted updates"),
-                        )
-                    };
-                    let toggle =
-                        theme::link(ui, label.as_ref(), theme::medium(13.0), palette.accent);
-                    toggle.widget_info(|| {
-                        egui::WidgetInfo::selected(
-                            egui::Role::Button,
-                            ui.is_enabled(),
-                            *open,
-                            spoken.as_ref(),
-                        )
-                    });
-                    theme::reveal_focus(&toggle);
-                    theme::focus_outline(ui, toggle.id, toggle.rect.expand(3.0), 4.0);
-                    if toggle.clicked() {
-                        *open = !*open;
-                    }
-                });
-            });
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 72.0), Sense::hover());
+    let mut right = rect.right() - 10.0;
+    if let Some(open) = expanded {
+        let mut controls = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(Rect::from_min_max(rect.min, pos2(right, rect.bottom())))
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        let (label, spoken) = if *open {
+            (
+                gettext(locale, "Hide"),
+                gettext(locale, "Hide muted updates"),
+            )
+        } else {
+            (
+                gettext(locale, "Show"),
+                gettext(locale, "Show muted updates"),
+            )
+        };
+        let toggle = theme::link(
+            &mut controls,
+            label.as_ref(),
+            theme::regular(14.0),
+            palette.accent,
+        );
+        right = toggle.rect.left() - 8.0;
+        toggle.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), *open, spoken.as_ref())
         });
+        theme::reveal_focus(&toggle);
+        theme::focus_outline(ui, toggle.id, toggle.rect.expand(3.0), 4.0);
+        if toggle.clicked() {
+            *open = !*open;
+        }
+    }
+    let left = rect.left() + 26.0;
+    let label = widgets::line(
+        ui,
+        title,
+        theme::regular(14.0),
+        palette.secondary,
+        (right - left).max(0.0),
+        1,
+    );
+    label.paint(
+        ui,
+        pos2(left, rect.top() + 40.0 - label.size().y / 2.0),
+        palette.secondary,
+    );
 }
 
 /// Keep post counts in the accessible name even though the ring shows them.
@@ -280,13 +289,12 @@ fn row_summary(locale: Locale, group: &Group) -> String {
 
 /// The poster's avatar, name and time of their latest update.
 fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action>) {
-    use super::chats::row_layout as layout;
     let palette = app.palette;
     let locale = app.locale;
     let selected =
         app.status_viewer.as_deref() == Some(group.sender.as_str()) && !app.status_composing;
     let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(width, theme::ROW_HEIGHT), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 72.0), Sense::hover());
     let response = ui
         .interact(rect, row_id(&group.sender), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -318,7 +326,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action
         widgets::row_highlight(ui, &palette, rect, palette.surface_hover);
     }
     let avatar_rect = Rect::from_center_size(
-        pos2(rect.left() + layout::AVATAR_CENTER, rect.center().y),
+        pos2(rect.left() + 43.0, rect.center().y - 2.0),
         Vec2::splat(40.0),
     );
     let picture = app.avatar(&group.sender);
@@ -331,66 +339,69 @@ fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action
         picture.as_deref(),
     );
     for (index, post) in group.statuses.iter().enumerate() {
-        let color = if post.viewed {
-            palette.dim
-        } else {
-            palette.accent
-        };
-        ui.painter().add(ring_segment(
-            avatar_rect,
+        paint_segment(
+            ui.painter(),
+            avatar_rect.center(),
             index,
             group.statuses.len(),
-            color,
-        ));
+            palette.status_ring(post.viewed),
+        );
     }
-    let left = rect.left() + layout::TEXT_LEFT;
-    let width = (rect.right() - layout::RIGHT_INSET - left).max(0.0);
-    let name = widgets::line(
-        ui,
-        &name,
-        theme::medium(layout::NAME_SIZE),
-        palette.text,
-        width,
-        1,
-    );
+    let left = rect.left() + 78.0;
+    let width = (rect.right() - 25.0 - left).max(0.0);
+    let name = widgets::line(ui, &name, theme::regular(16.0), palette.text, width, 1);
     let time = widgets::line(
         ui,
         &stamp,
-        theme::regular(layout::LINE_SIZE),
+        theme::regular(14.0),
         palette.secondary,
         width,
         1,
     );
-    let top = rect.center().y - (name.size().y + time.size().y + 2.0) / 2.0;
-    name.paint(ui, pos2(left, top), palette.text);
-    time.paint(ui, pos2(left, top + name.size().y + 2.0), palette.secondary);
+    let top = rect.top() + 15.0;
+    name.paint(
+        ui,
+        pos2(left, top + (21.0 - name.size().y) / 2.0),
+        palette.text,
+    );
+    time.paint(
+        ui,
+        pos2(left, top + 23.0 + (20.0 - time.size().y) / 2.0),
+        palette.secondary,
+    );
 }
 
-/// The ring around a poster's picture: its width, and its gap to the picture.
-const RING_WIDTH: f32 = 1.5;
-const RING_GAP: f32 = 2.0;
-
-/// One segment per post, clockwise from twelve in playback order.
-fn ring_segment(avatar: Rect, index: usize, count: usize, color: Color32) -> egui::Shape {
+/// WhatsApp Web draws a 104-unit SVG in a 48-point box, with a 50-unit
+/// radius, a 4-unit stroke and a 10-unit gap between round-ended arcs.
+fn paint_segment(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    index: usize,
+    count: usize,
+    color: Color32,
+) {
     use std::f32::consts::{FRAC_PI_2, TAU};
-    let center = avatar.center();
-    let radius = avatar.width() / 2.0 + RING_GAP + RING_WIDTH / 2.0;
-    let stroke = (RING_WIDTH, color);
+    const SCALE: f32 = 48.0 / 104.0;
+    let radius = 50.0 * SCALE;
+    let width = 4.0 * SCALE;
     if count == 1 {
-        return egui::Shape::circle_stroke(center, radius, stroke);
+        // egui strokes circles outside their radius but centres strokes on paths.
+        painter.circle_stroke(center, radius - width / 2.0, (width, color));
+        return;
     }
     let span = TAU / count as f32;
-    // Shrink the gap for long runs so it never consumes a whole segment.
-    let gap = (3.0 / radius).min(span / 3.0);
+    let gap = (10.0 * SCALE / radius).min(span / 2.0);
     let start = index as f32 * span - FRAC_PI_2 + gap / 2.0;
     let steps = 64_usize.div_ceil(count);
-    let points = (0..=steps)
+    let points: Vec<_> = (0..=steps)
         .map(|step| {
             let angle = start + (span - gap) * step as f32 / steps as f32;
             center + Vec2::angled(angle) * radius
         })
         .collect();
-    egui::Shape::line(points, stroke)
+    painter.circle_filled(points[0], width / 2.0, color);
+    painter.circle_filled(points[steps], width / 2.0, color);
+    painter.add(egui::Shape::line(points, (width, color)));
 }
 
 /// The pane beside the list: the viewer, the composer, or what Updates is.

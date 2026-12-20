@@ -230,6 +230,28 @@ impl Palette {
         self.bubbles == BubbleStyle::Messages
     }
 
+    /// WhatsApp Web's ring colours on the stock themes. Custom themes
+    /// keep their own accent and a subdued version of their secondary text.
+    pub fn status_ring(&self, viewed: bool) -> Color32 {
+        if self.panel == Self::dark().panel && self.accent == Self::dark().accent {
+            if viewed {
+                Color32::from_rgb(66, 68, 69)
+            } else {
+                Color32::from_rgb(33, 192, 99)
+            }
+        } else if self.panel == Self::light().panel && self.accent == Self::light().accent {
+            if viewed {
+                Color32::from_gray(189)
+            } else {
+                Color32::from_rgb(29, 170, 97)
+            }
+        } else if viewed {
+            blend(self.panel, self.secondary, 0.45)
+        } else {
+            self.accent
+        }
+    }
+
     /// The chat list's background. Over a window's material it only darkens
     /// it a little; without one, it is the panel's own colour.
     pub fn sidebar(&self) -> Color32 {

@@ -12646,16 +12646,24 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        let seen = egui::epaint::PathStroke::new(1.5, app.palette.dim);
-        let new = egui::epaint::PathStroke::new(1.5, app.palette.accent);
+        let seen = egui::epaint::PathStroke::new(4.0 * 48.0 / 104.0, app.palette.status_ring(true));
+        let new = egui::epaint::PathStroke::new(4.0 * 48.0 / 104.0, app.palette.status_ring(false));
         assert_eq!(strokes(0), [seen.clone(), new]);
         assert_eq!(strokes(5), vec![seen; 3]);
         assert!(strokes(7).is_empty(), "one post keeps a continuous ring");
+        let row = ctx
+            .read_response(crate::ui::updates::row_id(SAMPLES[7].id))
+            .unwrap()
+            .rect;
+        let center = egui::pos2(row.left() + 43.0, row.center().y - 2.0);
+        assert!(shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Circle(ring) if ring.center == center && ring.stroke.color == app.palette.status_ring(false)
+                && (ring.radius + ring.stroke.width - 24.0).abs() < 0.01
+        )), "a single post has the same 48-point outer diameter");
     }
 
     #[test]
     fn updates_rows_show_the_day_and_time_below_the_name() {
-        use crate::ui::chats::row_layout as layout;
         let (ctx, drawn) = painted_texts("updates");
         let find = |text: &str| {
             drawn
@@ -12668,7 +12676,9 @@ mod tests {
             .read_response(crate::ui::updates::row_id(SAMPLES[0].id))
             .expect("Ada's row")
             .rect;
-        assert_eq!(row.height(), crate::theme::ROW_HEIGHT);
+        assert_eq!(row.height(), 72.0);
+        assert_eq!(find("Recent").left(), row.left() + 26.0);
+        assert_eq!(find("Viewed").top() - find("Recent").top(), 4.0 * 72.0);
         let name = find(SAMPLES[0].name);
         let line = drawn
             .iter()
@@ -12679,7 +12689,7 @@ mod tests {
             })
             .expect("the latest post's day and time");
         assert!(!drawn.iter().any(|(label, _)| label == "2 updates · 1 new"));
-        assert_eq!(name.left(), row.left() + layout::TEXT_LEFT);
+        assert_eq!(name.left(), row.left() + 78.0);
         assert_eq!(line.left(), name.left());
         assert!(name.top() >= row.top());
         assert!(name.bottom() <= line.top(), "{name:?} over {line:?}");
