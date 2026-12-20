@@ -2834,6 +2834,14 @@ struct View<'a> {
     /// Resolves mention names without replacing our name with "You".
     mention_names: &'a dyn Fn(&str) -> String,
     avatars: &'a HashMap<String, Option<PathBuf>>,
+    /// Senders whose avatar fetch is already in flight, so `View::avatar`
+    /// skips re-recording them as misses on every frame until the reply lands.
+    avatar_requests: &'a HashSet<String>,
+    /// Senders whose avatars were needed while drawing this frame and were
+    /// not yet in `avatars` or `avatar_requests`. Drained after drawing so
+    /// `App::avatar` can send fetch requests without borrowing `App` mutably
+    /// during layout.
+    avatar_misses: Option<&'a std::cell::RefCell<Vec<String>>>,
     contacts: &'a HashMap<String, crate::model::Contact>,
     now: i64,
     /// Animate media only while this window is active.
@@ -2847,6 +2855,27 @@ struct View<'a> {
     copy_rows: Option<&'a std::sync::Mutex<Vec<crate::transcript::Row>>>,
     /// How far this chat's downloading attachments have got, by message.
     download_progress: Option<&'a HashMap<String, u8>>,
+}
+
+impl View<'_> {
+    /// Returns the cached profile picture for `id`, recording a cache miss so
+    /// the caller can request it after drawing.
+    fn avatar(&self, id: &str) -> Option<&Path> {
+        match self.avatars.get(id) {
+            Some(picture) => picture.as_deref(),
+            None => {
+                if !self.avatar_requests.contains(id)
+                    && let Some(misses) = self.avatar_misses
+                {
+                    let mut misses = misses.borrow_mut();
+                    if !misses.iter().any(|seen| seen == id) {
+                        misses.push(id.to_owned());
+                    }
+                }
+                None
+            }
+        }
+    }
 }
 
 /// How far `message`'s attachment download has got, once the worker has said.
@@ -2884,55 +2913,144 @@ fn loose_picture(message: &Message) -> bool {
     ) && message.quoted.is_none()
 }
 
-/// The run of at least [`LOOSE_ALBUM_MIN`] loose pictures holding `index`:
-/// consecutive, from one sender, on one day, each following the previous one
-/// within [`LOOSE_ALBUM_GAP`].
-fn loose_run(messages: &[Message], index: usize) -> Option<std::ops::Range<usize>> {
-    messages
-        .get(index)
-        .filter(|message| loose_picture(message))?;
-    let joins = |earlier: &Message, later: &Message| {
-        loose_picture(earlier)
-            && loose_picture(later)
-            && later.from_me == earlier.from_me
-            && later.sender == earlier.sender
-            && crate::util::day_key(later.timestamp) == crate::util::day_key(earlier.timestamp)
-            && later.timestamp.abs_diff(earlier.timestamp) <= LOOSE_ALBUM_GAP as u64
-    };
-    let mut start = index;
-    while let Some(earlier) = start.checked_sub(1).and_then(|before| messages.get(before)) {
-        if !joins(earlier, &messages[start]) {
-            break;
+/// Precomputed local calendar day, or `None` for out-of-range timestamps,
+/// matching [`crate::util::day_key`].
+type DayKey = Option<jiff::civil::Date>;
+
+/// Local calendar day for `timestamp` in `tz`, matching [`crate::util::day_key`]
+/// without re-querying the system time zone.
+fn day_key_with_tz(tz: &jiff::tz::TimeZone, timestamp: i64) -> DayKey {
+    let ts = jiff::Timestamp::from_second(timestamp).ok()?;
+    Some(tz.to_datetime(ts).date())
+}
+
+/// Cached per-conversation scroll metadata owned by [`Conversation`],
+/// validated in O(1) against [`crate::app::Messages::revision`] and the active
+/// local time zone so steady-state frames avoid scanning the history.
+pub(crate) struct ScrollIndex {
+    revision: u64,
+    zone: jiff::tz::TimeZone,
+    day_keys: Vec<DayKey>,
+    /// Row starts outside selection mode (albums collapsed into their first item).
+    row_starts: Vec<usize>,
+    /// Per-message album span outside selection mode:
+    /// - `0` when the message continues a preceding album (no row of its own);
+    /// - `end > index + 1` when an album starts here covering `index..end`;
+    /// - `index + 1` for a standalone row.
+    album_end: Vec<usize>,
+}
+
+impl ScrollIndex {
+    fn for_messages(cached: Option<Self>, messages: &crate::app::Messages) -> Self {
+        let revision = messages.revision();
+        let zone = crate::util::zone();
+        if let Some(cached) = cached
+            && cached.revision == revision
+            && cached.zone == zone
+        {
+            return cached;
         }
-        start -= 1;
+        Self::build(messages, revision, zone)
     }
-    let mut end = index + 1;
-    while let Some(later) = messages.get(end) {
-        if !joins(&messages[end - 1], later) {
-            break;
+
+    fn build(messages: &[Message], revision: u64, zone: jiff::tz::TimeZone) -> Self {
+        let day_keys: Vec<DayKey> = messages
+            .iter()
+            .map(|message| day_key_with_tz(&zone, message.timestamp))
+            .collect();
+        let (row_starts, album_end) = compute_album_layout(messages, &day_keys);
+        Self {
+            revision,
+            zone,
+            day_keys,
+            row_starts,
+            album_end,
         }
-        end += 1;
     }
-    let run = start..end;
-    (run.len() >= LOOSE_ALBUM_MIN).then_some(run)
+
+    fn album_continues(&self, index: usize) -> bool {
+        self.album_end.get(index).copied() == Some(0)
+    }
+
+    fn album_run<'a>(&self, messages: &'a [Message], start: usize) -> Option<&'a [Message]> {
+        let end = *self.album_end.get(start)?;
+        (end > start + 1).then(|| &messages[start..end])
+    }
+}
+
+/// Whether two consecutive messages can belong to the same loose photo run,
+/// given their precomputed local calendar days.
+fn loose_joins(earlier: &Message, later: &Message, earlier_day: DayKey, later_day: DayKey) -> bool {
+    loose_picture(earlier)
+        && loose_picture(later)
+        && later.from_me == earlier.from_me
+        && later.sender == earlier.sender
+        && later_day == earlier_day
+        && later.timestamp.abs_diff(earlier.timestamp) <= LOOSE_ALBUM_GAP as u64
+}
+
+/// Computes `(row_starts, album_end)` in a single linear pass outside selection
+/// mode. `loose_picture` requires `media.album.is_none()`, so loose photo runs
+/// and protocol albums are disjoint.
+fn compute_album_layout(messages: &[Message], day_keys: &[DayKey]) -> (Vec<usize>, Vec<usize>) {
+    let len = messages.len();
+    let mut row_starts = Vec::with_capacity(len);
+    let mut album_end = vec![0usize; len];
+    let mut i = 0;
+    while i < len {
+        if loose_picture(&messages[i]) {
+            let mut end = i + 1;
+            while end < len
+                && loose_joins(
+                    &messages[end - 1],
+                    &messages[end],
+                    day_keys[end - 1],
+                    day_keys[end],
+                )
+            {
+                end += 1;
+            }
+            if end - i >= LOOSE_ALBUM_MIN {
+                row_starts.push(i);
+                album_end[i] = end;
+            } else {
+                for (offset, slot) in album_end[i..end].iter_mut().enumerate() {
+                    let index = i + offset;
+                    row_starts.push(index);
+                    *slot = index + 1;
+                }
+            }
+            i = end;
+        } else if let Some(album) = album_id(&messages[i]) {
+            let first = &messages[i];
+            let first_day = day_keys[i];
+            let mut end = i + 1;
+            while end < len
+                && album_id(&messages[end]) == Some(album)
+                && messages[end].from_me == first.from_me
+                && messages[end].sender == first.sender
+                && day_keys[end] == first_day
+            {
+                end += 1;
+            }
+            row_starts.push(i);
+            album_end[i] = end;
+            i = end;
+        } else {
+            row_starts.push(i);
+            album_end[i] = i + 1;
+            i += 1;
+        }
+    }
+    (row_starts, album_end)
 }
 
 /// Whether the message at `index` is drawn in the album row of the one
 /// before it, as the list draws albums outside a selection: it then has no
 /// row of its own.
+#[cfg(test)]
 fn album_continues(messages: &[Message], index: usize) -> bool {
-    let Some(previous) = index.checked_sub(1).and_then(|before| messages.get(before)) else {
-        return false;
-    };
-    let message = &messages[index];
-    if loose_run(messages, index).is_some_and(|run| run.start < index) {
-        return true;
-    }
-    album_id(message).is_some()
-        && album_id(previous) == album_id(message)
-        && previous.from_me == message.from_me
-        && previous.sender == message.sender
-        && crate::util::day_key(previous.timestamp) == crate::util::day_key(message.timestamp)
+    ScrollIndex::build(messages, 0, crate::util::zone()).album_continues(index)
 }
 
 /// The index of the first message of each row the message list draws: the
@@ -2940,9 +3058,15 @@ fn album_continues(messages: &[Message], index: usize) -> bool {
 /// row, except an album's items outside a selection, which share their
 /// first item's.
 pub fn row_starts(messages: &[Message], selecting: bool) -> Vec<usize> {
-    (0..messages.len())
-        .filter(|&index| selecting || !album_continues(messages, index))
-        .collect()
+    if selecting {
+        return (0..messages.len()).collect();
+    }
+    let zone = crate::util::zone();
+    let day_keys: Vec<DayKey> = messages
+        .iter()
+        .map(|message| day_key_with_tz(&zone, message.timestamp))
+        .collect();
+    compute_album_layout(messages, &day_keys).0
 }
 
 /// Which of `starts`' rows draws the message at `index`.
@@ -2955,24 +3079,9 @@ pub fn row_of(starts: &[usize], index: usize) -> usize {
 
 /// The consecutive messages belonging to the album beginning at `start`.
 /// A single marked item is rendered normally because there is nothing to group.
+#[cfg(test)]
 fn album_run(messages: &[Message], start: usize) -> Option<&[Message]> {
-    let first = messages.get(start)?;
-    if let Some(run) = loose_run(messages, start) {
-        return (run.start == start).then(|| &messages[run]);
-    }
-    let album = album_id(first)?;
-    let mut end = start + 1;
-    while let Some(message) = messages.get(end) {
-        if album_id(message) != Some(album)
-            || message.from_me != first.from_me
-            || message.sender != first.sender
-            || crate::util::day_key(message.timestamp) != crate::util::day_key(first.timestamp)
-        {
-            break;
-        }
-        end += 1;
-    }
-    (end > start + 1).then_some(&messages[start..end])
+    ScrollIndex::build(messages, 0, crate::util::zone()).album_run(messages, start)
 }
 
 /// A row height to assume for a message that has not been laid out yet. Rows
@@ -3023,10 +3132,15 @@ fn estimated_height(message: &Message, width: f32, new_day: bool, notices: usize
 /// The pins the transcript places, oldest first. `chat_pins` hands them over
 /// newest first, and a notice belongs above the first message that came after
 /// its pin, so the list goes back into time order before it is placed.
-fn pin_notices_in_time_order(rows: &[crate::archive::Pinned]) -> Vec<crate::archive::Pinned> {
+fn pin_notices_in_time_order(
+    rows: &[crate::archive::Pinned],
+) -> std::borrow::Cow<'_, [crate::archive::Pinned]> {
+    if rows.is_sorted_by_key(|row| row.pinned_at) {
+        return std::borrow::Cow::Borrowed(rows);
+    }
     let mut sorted = rows.to_vec();
     sorted.sort_by_key(|row| row.pinned_at);
-    sorted
+    std::borrow::Cow::Owned(sorted)
 }
 
 /// How many notices, from the front of the list, belong above a message that
@@ -3222,9 +3336,22 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     // whether that page is still on its way.
     let keep_place = conversation.keep_place.clone();
     let awaiting_older = conversation.loading_older || conversation.fetching_phone;
-    // The list's items are its rows: an album is one.
-    let starts = row_starts(&conversation.messages, app.selecting_in(&chat.id));
-    let total = starts.len();
+    // The list's items are its rows: an album is one unless selecting.
+    let selecting = app.selecting_in(&chat.id);
+    let scroll_index =
+        ScrollIndex::for_messages(conversation.scroll_index.take(), &conversation.messages);
+    let total = if selecting {
+        conversation.messages.len()
+    } else {
+        scroll_index.row_starts.len()
+    };
+    let row_index_of = |index: usize| {
+        if selecting {
+            index
+        } else {
+            row_of(&scroll_index.row_starts, index)
+        }
+    };
     // The current message: the one the cursor names, or the newest when it
     // names none, or a message that is gone. An album's item stands for its
     // row, which its first item draws.
@@ -3237,42 +3364,23 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                 .iter()
                 .position(|message| &message.id == id)
         })
-        .map(|index| starts[row_of(&starts, index)])
-        .or(starts.last().copied());
+        .map(|index| {
+            if selecting {
+                index
+            } else {
+                scroll_index.row_starts[row_of(&scroll_index.row_starts, index)]
+            }
+        })
+        .or_else(|| {
+            if selecting {
+                conversation.messages.len().checked_sub(1)
+            } else {
+                scroll_index.row_starts.last().copied()
+            }
+        });
     let cursor_id = cursor.map(|index| conversation.messages[index].id.clone());
     let typing = app.typing_in(&chat.id);
-    let mut avatars = HashMap::new();
-    let mut senders = HashSet::new();
-    if shows_sender_pictures(chat) {
-        senders.extend(
-            conversation
-                .messages
-                .iter()
-                .filter(|message| !message.from_me)
-                .map(|message| message.sender.clone()),
-        );
-        // A typing participant may not have a visible message.
-        senders.extend(typing.iter().map(|(id, _, _)| id.clone()));
-    }
-    // Reaction-only participants and our own picture appear in the popup in
-    // direct chats too, where message-sender avatars are not drawn.
-    senders.extend(
-        conversation
-            .messages
-            .iter()
-            .flat_map(|message| &message.reactions)
-            .map(|reaction| {
-                if reaction.from_me {
-                    app.me.clone().unwrap_or_else(|| reaction.sender.clone())
-                } else {
-                    reaction.sender.clone()
-                }
-            }),
-    );
-    for sender in senders {
-        let picture = app.avatar(&sender);
-        avatars.insert(sender, picture);
-    }
+    let avatar_misses = std::cell::RefCell::new(Vec::new());
     let names_or = |id: &str, hint: Option<&str>| app.display_name_or(id, hint);
     let mention_names = |id: &str| app.mention_name(id);
     let keyboard_navigation = std::cell::Cell::new(false);
@@ -3290,10 +3398,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         account_receipts_off: app.account_receipts_off,
         poll_voting: &app.poll_voting,
         interactive_pending: &app.interactive_sending,
-        selecting: app
-            .selection
-            .as_ref()
-            .is_some_and(|(selected_chat, _)| *selected_chat == chat.id),
+        selecting,
         anchor: if conversation.loading_older || conversation.fetching_phone {
             None
         } else {
@@ -3320,7 +3425,9 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         keyboard_navigation: &keyboard_navigation,
         names_or: &names_or,
         mention_names: &mention_names,
-        avatars: &avatars,
+        avatars: &app.avatars,
+        avatar_requests: &app.avatar_requests,
+        avatar_misses: Some(&avatar_misses),
         contacts: &app.contacts,
         now: crate::util::now(),
         animate: app.window_focused,
@@ -3709,22 +3816,22 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                         // WhatsApp marks every item in a media album with the
                         // same parent id. Only its first item owns a row; the
                         // remaining consecutive items are painted in that row.
-                        if selection.is_none()
-                            && album_continues(&conversation.messages, message_index)
-                        {
-                            rows.insert(
-                                message.id.clone(),
-                                RowHeight {
-                                    height: 0.0,
-                                    pass: Some(pass),
-                                },
-                            );
+                        if selection.is_none() && scroll_index.album_continues(message_index) {
+                            let entry = RowHeight {
+                                height: 0.0,
+                                pass: Some(pass),
+                            };
+                            if let Some(existing) = rows.get_mut(&message.id) {
+                                *existing = entry;
+                            } else {
+                                rows.insert(message.id.clone(), entry);
+                            }
                             previous = Some(message);
                             continue;
                         }
                         let album = selection
                             .is_none()
-                            .then(|| album_run(&conversation.messages, message_index))
+                            .then(|| scroll_index.album_run(&conversation.messages, message_index))
                             .flatten();
                         let row_contains = |id: &str| {
                             message.id == id
@@ -3738,14 +3845,17 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                         if keep_place.as_deref() == Some(message.id.as_str()) {
                             keep_top = Some(before);
                         }
-                        let new_day = previous.is_none_or(|previous| {
-                            crate::util::day_key(previous.timestamp)
-                                != crate::util::day_key(message.timestamp)
-                        });
+                        let new_day = message_index == 0
+                            || scroll_index.day_keys[message_index - 1]
+                                != scroll_index.day_keys[message_index];
                         if new_day {
                             day_separator_top = before + 8.0;
                         }
-                        let here = notices_above(&notices[placed..], message.timestamp);
+                        let here = if placed == notices.len() {
+                            0
+                        } else {
+                            notices_above(&notices[placed..], message.timestamp)
+                        };
                         let known = rows.get(&message.id).copied();
                         let height = known.map_or_else(
                             || estimated_height(message, layout_width, new_day, here),
@@ -3899,12 +4009,21 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                 {
                                     shows_sender_pictures(chat)
                                         && !message.from_me
-                                        && last_of_run(&conversation.messages, index)
+                                        && last_of_run_with_days(
+                                            &conversation.messages,
+                                            &scroll_index.day_keys,
+                                            index,
+                                        )
                                 } else {
                                     show_sender
                                 };
                                 let tailed = if palette.bubbles == theme::BubbleStyle::Messages {
-                                    last_bubble_of_run(&palette, &conversation.messages, index)
+                                    last_bubble_of_run_with_days(
+                                        &palette,
+                                        &conversation.messages,
+                                        &scroll_index.day_keys,
+                                        index,
+                                    )
                                 } else {
                                     first_in_run
                                 };
@@ -4360,7 +4479,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                 ui.ctx(),
                                 row.inner,
                                 label,
-                                row_of(&starts, index),
+                                row_index_of(index),
                                 total,
                                 row.response.rect,
                                 None,
@@ -4391,13 +4510,15 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                         if before + height <= viewport.top() {
                             grew_above += measured - height;
                         }
-                        rows.insert(
-                            message.id.clone(),
-                            RowHeight {
-                                height: measured,
-                                pass: Some(pass),
-                            },
-                        );
+                        let measured_row = RowHeight {
+                            height: measured,
+                            pass: Some(pass),
+                        };
+                        if let Some(existing) = rows.get_mut(&message.id) {
+                            *existing = measured_row;
+                        } else {
+                            rows.insert(message.id.clone(), measured_row);
+                        }
                         previous = Some(message);
                     }
                     super::list_nav::set_active(ui.ctx(), list_id, active_row);
@@ -4505,6 +4626,9 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                 ui.ctx().request_repaint();
             }
         });
+    for sender in avatar_misses.into_inner() {
+        app.avatar(&sender);
+    }
     app.scroll_route
         .place(crate::app::ScrollPane::Messages, output.inner_rect);
     ui.ctx().data_mut(|data| match text_selection {
@@ -4588,6 +4712,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         }
     }
     conversation.rows = rows;
+    conversation.scroll_index = Some(scroll_index);
     // Keep the rows on screen where they were when rows above them changed
     // height, unless this frame scrolled on purpose (to the end, a jump, or
     // the divider) or sticks to the end, where egui keeps the offset anyway.
@@ -4891,7 +5016,7 @@ fn typing_bubble(ui: &mut egui::Ui, view: &View<'_>, typers: &[(String, String, 
                         avatar,
                         name.trim_start_matches('~'),
                         id,
-                        view.avatars.get(id).and_then(|picture| picture.as_deref()),
+                        view.avatar(id),
                     );
                 }
             }
@@ -5365,6 +5490,11 @@ fn bubble(
                     {
                         actions.push(sender_info_action(message));
                     }
+                    let picture = if ui.is_visible() {
+                        view.avatar(&message.sender)
+                    } else {
+                        None
+                    };
                     if ui.is_rect_visible(rect) {
                         let name = (view.names_or)(&message.sender, message.sender_name.as_deref());
                         widgets::paint_avatar(
@@ -5373,9 +5503,7 @@ fn bubble(
                             rect,
                             name.trim_start_matches('~'),
                             &message.sender,
-                            view.avatars
-                                .get(&message.sender)
-                                .and_then(|picture| picture.as_deref()),
+                            picture,
                         );
                     }
                 });
@@ -5937,26 +6065,54 @@ fn bubbleless(palette: &Palette, message: &Message) -> bool {
 
 /// Whether `messages[index]` ends its run: the next message is from the other
 /// side, another sender, or another day.
-fn last_of_run(messages: &[Message], index: usize) -> bool {
+fn last_of_run_with_days(messages: &[Message], day_keys: &[DayKey], index: usize) -> bool {
     let message = &messages[index];
-    messages.get(index + 1).is_none_or(|next| {
-        !same_run(message, next)
-            || crate::util::day_key(message.timestamp) != crate::util::day_key(next.timestamp)
-    })
+    messages
+        .get(index + 1)
+        .is_none_or(|next| !same_run(message, next) || day_keys[index] != day_keys[index + 1])
+}
+
+/// Whether `messages[index]` ends its run: the next message is from the other
+/// side, another sender, or another day.
+#[cfg(test)]
+fn last_of_run(messages: &[Message], index: usize) -> bool {
+    let day_keys: Vec<DayKey> = messages
+        .iter()
+        .map(|message| crate::util::day_key(message.timestamp))
+        .collect();
+    last_of_run_with_days(messages, &day_keys, index)
 }
 
 /// Whether `messages[index]` is the last bubble of its run, which Messages
 /// tails: messages drawn without one after it, a lone photo or a sticker,
 /// leave the tail to it.
-fn last_bubble_of_run(palette: &Palette, messages: &[Message], index: usize) -> bool {
+fn last_bubble_of_run_with_days(
+    palette: &Palette,
+    messages: &[Message],
+    day_keys: &[DayKey],
+    index: usize,
+) -> bool {
     let message = &messages[index];
+    let day = day_keys[index];
     !messages[index + 1..]
         .iter()
-        .take_while(|next| {
-            same_run(message, next)
-                && crate::util::day_key(message.timestamp) == crate::util::day_key(next.timestamp)
+        .enumerate()
+        .take_while(|(offset, next)| {
+            same_run(message, next) && day == day_keys[index + 1 + *offset]
         })
-        .any(|next| !bubbleless(palette, next))
+        .any(|(_, next)| !bubbleless(palette, next))
+}
+
+/// Whether `messages[index]` is the last bubble of its run, which Messages
+/// tails: messages drawn without one after it, a lone photo or a sticker,
+/// leave the tail to it.
+#[cfg(test)]
+fn last_bubble_of_run(palette: &Palette, messages: &[Message], index: usize) -> bool {
+    let day_keys: Vec<DayKey> = messages
+        .iter()
+        .map(|message| crate::util::day_key(message.timestamp))
+        .collect();
+    last_bubble_of_run_with_days(palette, messages, &day_keys, index)
 }
 
 /// Whether `next` continues the run `message` belongs to: the same side,
@@ -7575,6 +7731,16 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
         Sense::click(),
     );
     if ui.is_rect_visible(rect) {
+        // Warm reactor avatars for visible reaction badges so the popup has
+        // them ready when opened, without scanning off-screen messages.
+        for reaction in &message.reactions {
+            let id = if reaction.from_me {
+                view.me.unwrap_or(&reaction.sender)
+            } else {
+                &reaction.sender
+            };
+            let _ = view.avatar(id);
+        }
         let mut shadow = palette.bubble_shadow();
         shadow.color = shadow.color.gamma_multiply(0.6);
         ui.painter()
@@ -7664,14 +7830,7 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
                                 } else {
                                     &reaction.sender
                                 };
-                                widgets::avatar(
-                                    ui,
-                                    &palette,
-                                    &who,
-                                    id,
-                                    28.0,
-                                    view.avatars.get(id).and_then(|path| path.as_deref()),
-                                );
+                                widgets::avatar(ui, &palette, &who, id, 28.0, view.avatar(id));
                                 if reaction.from_me {
                                     if ui
                                         .add_enabled(view.chat.can_send(), egui::Button::new(&who))
@@ -7902,7 +8061,6 @@ pub(crate) fn list_menu(
         .collect();
     let names_or = |id: &str, hint: Option<&str>| app.display_name_or(id, hint);
     let mention_names = |id: &str| app.mention_name(id);
-    let avatars = HashMap::new();
     let keyboard_navigation = std::cell::Cell::new(false);
     let view = View {
         palette: app.palette,
@@ -7922,7 +8080,9 @@ pub(crate) fn list_menu(
         keyboard_navigation: &keyboard_navigation,
         names_or: &names_or,
         mention_names: &mention_names,
-        avatars: &avatars,
+        avatars: &app.avatars,
+        avatar_requests: &app.avatar_requests,
+        avatar_misses: None,
         contacts: &app.contacts,
         now: crate::util::now(),
         // A row drawn outside the conversation holds still.
@@ -14662,7 +14822,6 @@ END:VCARD"
         let chat = Chat::new("1@s.whatsapp.net".into(), "Ada".into());
         let names_or = |id: &str, hint: Option<&str>| app.display_name_or(id, hint);
         let mention_names = |id: &str| app.mention_name(id);
-        let avatars = HashMap::new();
         let keyboard_navigation = std::cell::Cell::new(false);
         let view = View {
             palette: Palette::dark(),
@@ -14681,7 +14840,9 @@ END:VCARD"
             keyboard_navigation: &keyboard_navigation,
             names_or: &names_or,
             mention_names: &mention_names,
-            avatars: &avatars,
+            avatars: &app.avatars,
+            avatar_requests: &app.avatar_requests,
+            avatar_misses: None,
             contacts: &app.contacts,
             now: 0,
             animate: false,
@@ -15038,6 +15199,439 @@ END:VCARD"
         };
         assert!(offers("pregnant", "🤰"));
         assert!(offers("thumbsup", "👍"));
+    }
+
+    #[test]
+    fn day_key_with_tz_matches_util_day_key_across_timestamps() {
+        let samples = [
+            i64::MIN,
+            -86_401,
+            -86_400,
+            -1,
+            0,
+            1_700_000_000,
+            1_774_738_799,
+            1_774_738_800,
+            1_774_746_000,
+            1_792_879_199,
+            1_792_879_200,
+            1_792_890_000,
+            i64::MAX,
+        ];
+        let system = jiff::tz::TimeZone::system();
+        for timestamp in samples {
+            assert_eq!(
+                day_key_with_tz(&system, timestamp),
+                crate::util::day_key(timestamp),
+                "system tz mismatch for timestamp {timestamp}",
+            );
+        }
+        // Deterministically verify across spring-forward and fall-back DST
+        // transitions regardless of the host's local time zone.
+        let berlin = jiff::tz::TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").unwrap();
+        let _clock = crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+            now: 1_700_000_000,
+            zone: berlin.clone(),
+            twelve_hour: false,
+        });
+        for timestamp in samples {
+            assert_eq!(
+                day_key_with_tz(&berlin, timestamp),
+                crate::util::day_key(timestamp),
+                "berlin tz mismatch for timestamp {timestamp}",
+            );
+        }
+    }
+
+    #[test]
+    fn scroll_index_reuses_cache_and_invalidates_across_mutations() {
+        let utc = jiff::tz::TimeZone::UTC;
+        let _clock = crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+            now: 1_700_000_000,
+            zone: utc,
+            twelve_hour: false,
+        });
+        // 2023-11-14 22:13:20 UTC
+        let base = 1_700_000_000;
+        let mut conversation = Conversation {
+            messages: ["a", "b", "c", "d", "e", "f"]
+                .iter()
+                .enumerate()
+                .map(|(i, id)| {
+                    let mut msg = album_picture(id, (i >= 4).then_some("alb"), "alice");
+                    msg.timestamp = base + i as i64 * 10;
+                    msg
+                })
+                .collect(),
+            ..Default::default()
+        };
+
+        let refresh = |conversation: &mut Conversation| -> (*const DayKey, *const usize) {
+            let index =
+                ScrollIndex::for_messages(conversation.scroll_index.take(), &conversation.messages);
+            let ptrs = (index.day_keys.as_ptr(), index.row_starts.as_ptr());
+            conversation.scroll_index = Some(index);
+            ptrs
+        };
+
+        // Steady-state cache hit reuses the exact Vec allocations in O(1).
+        let first_ptrs = refresh(&mut conversation);
+        let second_ptrs = refresh(&mut conversation);
+        assert_eq!(first_ptrs, second_ptrs);
+        {
+            let index = conversation.scroll_index.as_ref().unwrap();
+            assert_eq!(index.row_starts, row_starts(&conversation.messages, false));
+            assert_eq!(index.row_starts, [0, 4]);
+            assert_eq!(
+                index
+                    .album_run(&conversation.messages, 0)
+                    .map(<[Message]>::len),
+                Some(4)
+            );
+            assert_eq!(
+                index
+                    .album_run(&conversation.messages, 4)
+                    .map(<[Message]>::len),
+                Some(2)
+            );
+            assert!(index.album_continues(1));
+            assert!(index.album_continues(5));
+        }
+
+        // Editing a middle loose photo's caption bumps revision and breaks the loose album.
+        let before = conversation.messages.revision();
+        if let Content::Image { caption, .. } = &mut conversation.messages[2].content {
+            *caption = Some("Look".into());
+        }
+        assert_ne!(conversation.messages.revision(), before);
+        let _ = refresh(&mut conversation);
+        assert_eq!(
+            conversation.scroll_index.as_ref().unwrap().row_starts,
+            [0, 1, 2, 3, 4]
+        );
+
+        // Clearing the caption restores the loose album.
+        if let Content::Image { caption, .. } = &mut conversation.messages[2].content {
+            *caption = None;
+        }
+        let _ = refresh(&mut conversation);
+        assert_eq!(
+            conversation.scroll_index.as_ref().unwrap().row_starts,
+            [0, 4]
+        );
+
+        // Replacing a middle protocol-album item with Content::Revoked invalidates.
+        conversation.messages[5].content = Content::Revoked;
+        let _ = refresh(&mut conversation);
+        {
+            let index = conversation.scroll_index.as_ref().unwrap();
+            assert_eq!(index.row_starts, [0, 4, 5]);
+            assert!(index.album_run(&conversation.messages, 4).is_none());
+        }
+
+        // Removing a message from the middle breaks the 4-item loose album.
+        conversation.messages.remove(1);
+        let _ = refresh(&mut conversation);
+        assert_eq!(
+            conversation.scroll_index.as_ref().unwrap().row_starts,
+            [0, 1, 2, 3, 4]
+        );
+
+        // Prepending older history invalidates and shifts all row indices.
+        let mut older = album_picture("old", None, "alice");
+        older.timestamp = base - 10;
+        conversation.messages.insert(0, older);
+        let _ = refresh(&mut conversation);
+        {
+            let index = conversation.scroll_index.as_ref().unwrap();
+            assert_eq!(index.row_starts, [0, 4, 5]);
+            assert_eq!(
+                index
+                    .album_run(&conversation.messages, 0)
+                    .map(<[Message]>::len),
+                Some(4)
+            );
+        }
+
+        // Appending protocol-album items invalidates and groups them.
+        let mut tail1 = album_picture("g", Some("alb"), "alice");
+        tail1.timestamp = base + 86_400;
+        let mut tail2 = album_picture("h", Some("alb"), "alice");
+        tail2.timestamp = base + 86_410;
+        conversation.messages.push(tail1);
+        conversation.messages.push(tail2);
+        let _ = refresh(&mut conversation);
+        assert_eq!(
+            conversation
+                .scroll_index
+                .as_ref()
+                .unwrap()
+                .album_run(&conversation.messages, 6)
+                .map(<[Message]>::len),
+            Some(2)
+        );
+
+        // Shifting a timestamp across a day boundary splits the album.
+        conversation.messages[7].timestamp = base + 2 * 86_400;
+        let _ = refresh(&mut conversation);
+        {
+            let index = conversation.scroll_index.as_ref().unwrap();
+            assert_ne!(index.day_keys[6], index.day_keys[7]);
+            assert!(index.album_run(&conversation.messages, 6).is_none());
+        }
+
+        // Replacing `messages` via `std::mem::take` gets a brand-new revision.
+        let taken = std::mem::take(&mut conversation.messages);
+        let _ = refresh(&mut conversation);
+        assert!(
+            conversation
+                .scroll_index
+                .as_ref()
+                .unwrap()
+                .row_starts
+                .is_empty()
+        );
+        conversation.messages = taken;
+        let _ = refresh(&mut conversation);
+        let utc_day0 = conversation.scroll_index.as_ref().unwrap().day_keys[0];
+
+        // Changing the active local time zone invalidates via `crate::util::zone()`.
+        let shifted = jiff::tz::TimeZone::fixed(jiff::tz::offset(2));
+        let _shifted_clock = crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+            now: 1_700_000_000,
+            zone: shifted,
+            twelve_hour: false,
+        });
+        let _ = refresh(&mut conversation);
+        let shifted_day0 = conversation.scroll_index.as_ref().unwrap().day_keys[0];
+        // 22:13 UTC + 02:00 crosses into the next local calendar day.
+        assert_ne!(utc_day0, shifted_day0);
+    }
+
+    #[test]
+    fn pin_notices_in_time_order_borrows_empty_single_and_sorted_slices() {
+        assert!(matches!(
+            pin_notices_in_time_order(&[]),
+            std::borrow::Cow::Borrowed([])
+        ));
+        let mut one = pinned("1@s.whatsapp.net", "a");
+        one.pinned_at = 100;
+        assert!(matches!(
+            pin_notices_in_time_order(std::slice::from_ref(&one)),
+            std::borrow::Cow::Borrowed([_])
+        ));
+        let mut two = pinned("1@s.whatsapp.net", "b");
+        two.pinned_at = 200;
+        assert!(matches!(
+            pin_notices_in_time_order(&[one.clone(), two.clone()]),
+            std::borrow::Cow::Borrowed([_, _])
+        ));
+        let mut tied = pinned("1@s.whatsapp.net", "c");
+        tied.pinned_at = 100;
+        assert!(matches!(
+            pin_notices_in_time_order(&[one.clone(), tied]),
+            std::borrow::Cow::Borrowed([_, _])
+        ));
+        let unsorted_rows = [two, one];
+        let unsorted = pin_notices_in_time_order(&unsorted_rows);
+        assert!(matches!(unsorted, std::borrow::Cow::Owned(_)));
+        assert_eq!(
+            unsorted.iter().map(|row| row.pinned_at).collect::<Vec<_>>(),
+            [100, 200]
+        );
+    }
+
+    #[test]
+    fn view_avatar_returns_cached_skips_in_flight_and_deduplicates_misses() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(directory.path()),
+            crate::settings::Settings::default(),
+        );
+        let cached_path = PathBuf::from("/tmp/alice.jpg");
+        app.avatars
+            .insert("alice@s.whatsapp.net".into(), Some(cached_path.clone()));
+        app.avatars.insert("bob@s.whatsapp.net".into(), None);
+        app.avatar_requests.insert("inflight@s.whatsapp.net".into());
+
+        let chat = Chat::new("1@s.whatsapp.net".into(), "Group".into());
+        let names_or = |id: &str, hint: Option<&str>| app.display_name_or(id, hint);
+        let mention_names = |id: &str| app.mention_name(id);
+        let keyboard_navigation = std::cell::Cell::new(false);
+        let misses = std::cell::RefCell::new(Vec::new());
+        let view = View {
+            palette: Palette::dark(),
+            locale: app.locale,
+            chat: &chat,
+            me: None,
+            auto_download: app.settings.auto_download,
+            connected: false,
+            poll_voting: &app.poll_voting,
+            interactive_pending: &app.interactive_sending,
+            anchor: None,
+            open_menu: None,
+            reaction: None,
+            reaction_menu: false,
+            reaction_emoji: &app.settings.reaction_emoji,
+            keyboard_navigation: &keyboard_navigation,
+            names_or: &names_or,
+            mention_names: &mention_names,
+            avatars: &app.avatars,
+            avatar_requests: &app.avatar_requests,
+            avatar_misses: Some(&misses),
+            contacts: &app.contacts,
+            now: 0,
+            animate: false,
+            player: &app.player,
+            voice_speed: app.settings.voice_speed,
+            video: &app.video,
+            account_receipts_off: false,
+            copy_rows: None,
+            download_progress: None,
+            selecting: false,
+            motion_playing: None,
+            starred: None,
+            pins: None,
+            pin_notices: &[],
+        };
+
+        assert_eq!(
+            view.avatar("alice@s.whatsapp.net"),
+            Some(cached_path.as_path())
+        );
+        assert_eq!(view.avatar("bob@s.whatsapp.net"), None);
+        assert_eq!(view.avatar("inflight@s.whatsapp.net"), None);
+        assert!(misses.borrow().is_empty());
+
+        assert_eq!(view.avatar("carol@s.whatsapp.net"), None);
+        assert_eq!(view.avatar("carol@s.whatsapp.net"), None);
+        assert_eq!(view.avatar("dave@s.whatsapp.net"), None);
+        assert_eq!(
+            *misses.borrow(),
+            ["carol@s.whatsapp.net", "dave@s.whatsapp.net"]
+        );
+    }
+
+    #[test]
+    fn messages_drains_visible_avatar_misses_without_fetching_offscreen_senders() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(directory.path()),
+            crate::settings::Settings::default(),
+        );
+        let group_id = "120363000000000000@g.us";
+        let chat = Chat::new(group_id.into(), "Team".into());
+        let base = 1_700_000_000;
+        let offscreen_top = "offscreen-top@s.whatsapp.net";
+        let offscreen_mid = "offscreen-mid@s.whatsapp.net";
+        let visible = "visible@s.whatsapp.net";
+        let middle = "middle@s.whatsapp.net";
+        let rows: Vec<Message> = (0..200)
+            .map(|index| {
+                let sender = match index {
+                    0 => offscreen_top,
+                    100 => offscreen_mid,
+                    199 => visible,
+                    _ => middle,
+                };
+                Message {
+                    id: format!("m-{index}"),
+                    chat: group_id.into(),
+                    sender: sender.into(),
+                    sender_name: None,
+                    from_me: false,
+                    timestamp: base + index as i64 * 60,
+                    content: Content::text(format!("Message number {index} in a long history")),
+                    status: Delivery::None,
+                    delivered_at: None,
+                    read_at: None,
+                    quoted: None,
+                    reactions: Vec::new(),
+                    edited: false,
+                    mentions: Vec::new(),
+                    forwarded: false,
+                    thumbnail: None,
+                    history_order: None,
+                }
+            })
+            .collect();
+        app.conversations.insert(
+            group_id.into(),
+            Conversation {
+                messages: rows.into(),
+                complete: true,
+                requested: true,
+                phone_exhausted: true,
+                ..Default::default()
+            },
+        );
+        app.scroll_to_bottom = true;
+
+        let ctx = egui::Context::default();
+        let input = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0))),
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(input(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    messages(&mut app, ui, &chat, 0.0);
+                });
+            });
+            output.textures_delta.clear();
+        }
+        assert!(
+            !app.avatar_requests.contains(offscreen_mid),
+            "far off-screen middle sender should never be eagerly fetched"
+        );
+
+        let cached_ptr = app
+            .conversations
+            .get(group_id)
+            .unwrap()
+            .scroll_index
+            .as_ref()
+            .expect("scroll_index should be cached on Conversation")
+            .row_starts
+            .as_ptr();
+
+        // With the transcript settled at the bottom, clear recorded requests
+        // and draw one steady-state frame: only visible/near senders should be
+        // requested, and ScrollIndex must be reused without reallocation.
+        app.avatar_requests.clear();
+        let mut output = ctx.run_ui(input(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                messages(&mut app, ui, &chat, 0.0);
+            });
+        });
+        output.textures_delta.clear();
+
+        assert!(
+            app.avatar_requests.contains(visible),
+            "visible uncached sender should be requested via drained avatar_misses"
+        );
+        assert!(
+            !app.avatar_requests.contains(offscreen_top),
+            "off-screen top sender should not be fetched while scrolled to bottom"
+        );
+        assert!(
+            !app.avatar_requests.contains(offscreen_mid),
+            "off-screen middle sender should not be fetched while scrolled to bottom"
+        );
+        assert_eq!(
+            app.conversations
+                .get(group_id)
+                .unwrap()
+                .scroll_index
+                .as_ref()
+                .unwrap()
+                .row_starts
+                .as_ptr(),
+            cached_ptr,
+        );
+
+        // Removing the conversation frees its cached ScrollIndex along with it.
+        assert!(app.conversations.remove(group_id).is_some());
     }
 }
 

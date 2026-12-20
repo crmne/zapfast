@@ -963,7 +963,7 @@ mod tests {
         app.chat_search_hits = app
             .conversations
             .get(&other)
-            .map(|conversation| conversation.messages.clone())
+            .map(|conversation| conversation.messages.to_vec())
             .unwrap_or_default();
         for _ in 0..3 {
             frame(&mut app, &mut tour, &ctx, Vec::new());
