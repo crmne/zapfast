@@ -105,6 +105,11 @@ impl ScrollRoute {
         self.owner.is_some()
     }
 
+    /// The pane the gesture under way began over, if any.
+    pub fn owner(&self) -> Option<ScrollPane> {
+        self.owner
+    }
+
     /// The vertical scrolling taken for `pane` from over another place this
     /// frame, for the pane to apply with `Ui::scroll_with_delta`.
     pub fn take(&mut self, pane: ScrollPane) -> f32 {
@@ -7050,6 +7055,7 @@ impl App {
                 // The reader scrolled up while an automatic request waits:
                 // the worker makes that request theirs instead of asking twice.
                 conversation.phone_explicit = true;
+                conversation.reader_moved = false;
                 account.backend.send(Command::FetchOlder {
                     chat: chat.to_owned(),
                     explicit,
@@ -7066,6 +7072,11 @@ impl App {
         }
         conversation.fetching_phone = true;
         conversation.phone_explicit = explicit;
+        if explicit {
+            // The ask is answered by this request: a stale intent must not
+            // ask again when the cooldown repaints the link (#842).
+            conversation.reader_moved = false;
+        }
         conversation.keep_place = conversation
             .messages
             .first()
@@ -18452,6 +18463,26 @@ mod tests {
         assert_eq!(asked(), [false; 0], "opening an empty chat stays quiet");
         app.fetch_older(chat, true);
         assert_eq!(asked(), [true], "the reader's link still asks");
+    }
+
+    /// The reader's scroll is spent by the request it sends: when the phone's
+    /// cooldown repaints the link, a stale intent must not ask again (#842).
+    #[test]
+    fn a_phone_request_consumes_the_readers_scroll_intent() {
+        let mut app = app();
+        let (backend, _commands) = Backend::recording();
+        app.backend = backend;
+        app.link = LinkStatus::Connected;
+        let chat = "4915700000005@s.whatsapp.net";
+        let conversation = app.conversations.entry(chat.into()).or_default();
+        conversation.complete = true;
+        conversation.reader_moved = true;
+        app.fetch_older(chat, true);
+        assert!(
+            !app.conversations[chat].reader_moved,
+            "the ask is spent once the request is sent"
+        );
+        assert!(app.conversations[chat].fetching_phone);
     }
 
     /// A short chat asks the phone by itself, once Fetch older history is on;
