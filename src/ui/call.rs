@@ -94,7 +94,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 }
             });
         });
-    ctx.move_to_top(response.response.layer_id);
+    if app.call_surface_raise {
+        app.call_surface_raise = false;
+        ctx.move_to_top(response.response.layer_id);
+    }
 }
 
 /// The strip a call keeps at the bottom of the window while the reader is

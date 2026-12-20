@@ -729,6 +729,7 @@ impl App {
             }
             Action::LeaveCallSurface => {
                 self.call_surface_hidden = true;
+                self.call_surface_raise = false;
                 self.call_device_menu_open = false;
                 ctx.request_repaint();
             }
@@ -736,6 +737,7 @@ impl App {
             // own: it asks for the code instead.
             Action::ReturnToCall if self.call.is_some() => {
                 if !self.call_is_private() {
+                    self.call_surface_raise = self.call_surface_hidden;
                     self.call_surface_hidden = false;
                     self.composer_tools_open = false;
                     self.open_message_menu = None;
@@ -1596,11 +1598,13 @@ mod tests {
         for cycle in 0..3 {
             app.apply(Action::LeaveCallSurface, &ctx);
             assert!(app.call_surface_hidden, "cycle {cycle}");
+            assert!(!app.call_surface_raise, "cycle {cycle}");
             assert!(!app.call_surface_open());
             app.composer_tools_open = true;
 
             app.apply(Action::ReturnToCall, &ctx);
             assert!(!app.call_surface_hidden, "cycle {cycle}");
+            assert!(app.call_surface_raise, "cycle {cycle}");
             assert!(app.call_surface_open());
             assert!(!app.composer_tools_open);
             let current = app.call.as_ref().unwrap();

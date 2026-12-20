@@ -29529,6 +29529,10 @@ mod call_surface_tests {
             !app.call_surface_hidden,
             "clicking Return to the call center ({pos:?}) must restore call surface"
         );
+        assert!(
+            !app.call_surface_raise,
+            "restore-only layer raise must clear after drawing the restored call surface"
+        );
 
         // Repeated leave & banner click (clicking peer/duration area outside Hang up),
         // voice<->video transitions, and state preservation (generation/started/mute/camera/speaker).

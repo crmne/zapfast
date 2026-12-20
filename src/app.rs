@@ -957,6 +957,9 @@ pub struct App {
     /// Whether the full call screen is put aside so a chat can be read while
     /// the call runs. The call itself is untouched; a bar offers the way back.
     pub call_surface_hidden: bool,
+    /// Raise the call surface layer once on the frame it is restored from
+    /// `call_surface_hidden`, without covering popups/dialogs on later frames.
+    pub call_surface_raise: bool,
     /// Whether the call surface has taken the whole screen. A window state:
     /// leaving it never touches the call, and a call that ends puts the
     /// window back itself.
@@ -1889,6 +1892,7 @@ impl App {
             call_devices: crate::calls::DeviceList::default(),
             call_device_menu_open: false,
             call_surface_hidden: false,
+            call_surface_raise: false,
             call_fullscreen: false,
             call_notified: None,
             call_rings: None,
