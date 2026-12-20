@@ -420,19 +420,43 @@ fn start_decode(ctx: &egui::Context, inbox: &Inbox, path: &Path, all: bool) -> S
 }
 
 /// MP4 playback is always available because H.264 decodes in-process.
-/// Whether a WebP file's header announces an animation, without decoding it.
-/// The format requires an animated file to start with a VP8X chunk whose
-/// flags carry the animation bit; the ANIM chunk itself can come after a
-/// colour profile, far from the start.
-pub fn webp_moves(head: &[u8]) -> bool {
-    if head.len() < 12 || &head[0..4] != b"RIFF" || &head[8..12] != b"WEBP" {
+/// Whether a WebP container's RIFF chunks announce animation (`VP8X` animation
+/// flag or an `ANIM` chunk), without decoding pixels.
+///
+/// Each chunk's length is checked against `bytes.len()` (with overflow-safe
+/// arithmetic and RIFF even-byte padding) before inspecting its payload so
+/// truncated or malformed headers return `false`.
+pub fn webp_moves(bytes: &[u8]) -> bool {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
         return false;
     }
-    let flagged = head.len() >= 21 && &head[12..16] == b"VP8X" && head[20] & 0x02 != 0;
-    flagged
-        || head[..head.len().min(64)]
-            .windows(4)
-            .any(|window| window == b"ANIM")
+    let mut pos = 12;
+    while pos + 8 <= bytes.len() {
+        let fourcc = &bytes[pos..pos + 4];
+        let size = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
+        let Some(end) = pos.checked_add(8).and_then(|p| p.checked_add(size)) else {
+            break;
+        };
+        if end > bytes.len() {
+            break;
+        }
+        if fourcc == b"ANIM" && size >= 6 {
+            return true;
+        }
+        if fourcc == b"VP8X" && size >= 10 && (bytes[pos + 8] & 0x02) != 0 {
+            return true;
+        }
+        let Some(next) = end.checked_add(size & 1) else {
+            break;
+        };
+        pos = next;
+    }
+    false
 }
 
 pub fn can_play_video() -> bool {
@@ -1885,14 +1909,53 @@ mod tests {
         let mut moving = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x22\0\0\0\0\0\0\0\0\0".to_vec();
         moving.extend_from_slice(b"ICCP\x00\x01\0\0");
         moving.extend(std::iter::repeat_n(0u8, 256));
-        moving.extend_from_slice(b"ANIM");
+        moving.extend_from_slice(b"ANIM\x06\0\0\0\0\0\0\0\0\0");
         assert!(webp_moves(&moving[..64]), "the VP8X flag is enough");
+
+        // Odd-sized ICCP chunk padding ahead of ANIM (VP8X without anim flag).
+        let mut odd_padded = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x20\0\0\0\0\0\0\0\0\0".to_vec();
+        odd_padded.extend_from_slice(b"ICCP\x03\0\0\0abc\0");
+        odd_padded.extend_from_slice(b"ANIM\x06\0\0\0\0\0\0\0\0\0");
+        assert!(webp_moves(&odd_padded), "odd chunk size padded to even");
+
         let still = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x10\0\0\0\0\0\0\0\0\0";
         assert!(!webp_moves(still), "alpha alone is not motion");
         assert!(!webp_moves(b"RIFF\0\0\0\0WEBPVP8 \0\0\0\0\x02\0\0\0"));
-        assert!(webp_moves(b"RIFF\0\0\0\0WEBPANIM"));
-        assert!(!webp_moves(b"GIF89aANIM"));
+        assert!(webp_moves(b"RIFF\0\0\0\0WEBPANIM\x06\0\0\0\0\0\0\0\0\0"));
+        assert!(!webp_moves(b"GIF89aANIM\x06\0\0\0\0\0\0\0\0\0"));
         assert!(!webp_moves(b"RIFF"));
+
+        // Hostile / truncated headers never claim animation.
+        assert!(
+            !webp_moves(b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02"),
+            "truncated VP8X payload"
+        );
+        assert!(
+            !webp_moves(b"RIFF\0\0\0\0WEBPANIM"),
+            "truncated ANIM header"
+        );
+        assert!(
+            !webp_moves(b"RIFF\0\0\0\0WEBPANIM\x06\0\0\0\0\0"),
+            "truncated ANIM payload"
+        );
+        assert!(
+            !webp_moves(b"RIFF\0\0\0\0WEBPVP8X\xff\xff\xff\xff\x02\0\0\0\0\0\0\0\0\0"),
+            "u32::MAX chunk size does not overflow or claim animation"
+        );
+
+        // Real encoded static (1-frame) vs animated (2-frame) WebP.
+        let mut static_enc = webp_animation::Encoder::new((8, 8)).unwrap();
+        let frame_a = image::RgbaImage::from_pixel(8, 8, image::Rgba([80, 120, 180, 255]));
+        static_enc.add_frame(&frame_a, 0).unwrap();
+        let static_webp = static_enc.finalize(200).unwrap().to_vec();
+        assert!(!webp_moves(&static_webp), "1-frame WebP is static");
+
+        let mut anim_enc = webp_animation::Encoder::new((8, 8)).unwrap();
+        let frame_b = image::RgbaImage::from_pixel(8, 8, image::Rgba([180, 120, 80, 255]));
+        anim_enc.add_frame(&frame_a, 0).unwrap();
+        anim_enc.add_frame(&frame_b, 100).unwrap();
+        let anim_webp = anim_enc.finalize(200).unwrap().to_vec();
+        assert!(webp_moves(&anim_webp), "2-frame WebP is animated");
     }
 
     /// An animated WebP of `count` 8x8 frames that all differ.
