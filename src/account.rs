@@ -163,6 +163,8 @@ pub struct Account {
     /// The status updates the Updates page lists, newest first, once read.
     pub statuses: Vec<StatusUpdate>,
     pub statuses_loaded: bool,
+    pub muted_posters: HashSet<ChatId>,
+    pub show_muted_statuses: bool,
     /// The poster whose statuses the viewer shows, and where in them it is.
     pub status_viewer: Option<ChatId>,
     pub status_index: usize,
@@ -334,6 +336,8 @@ impl Account {
             new_call_search: String::new(),
             statuses: Vec::new(),
             statuses_loaded: false,
+            muted_posters: HashSet::new(),
+            show_muted_statuses: false,
             status_viewer: None,
             status_index: 0,
             status_videos_asked: std::collections::HashSet::new(),

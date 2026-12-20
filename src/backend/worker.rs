@@ -1328,14 +1328,15 @@ pub async fn run(
             && archive
                 .set_meta(contact_names::FIRST_NAMES_RECOVERED, "complete")
                 .is_ok());
-    // Only stars synced before ZapFast followed them were consumed unseen.
+    // Existing links need one RegularHigh replay for stars and status mutes.
     let stars_recovered = archive
         .meta(star_recovery::STARS_RECOVERED)
         .ok()
         .flatten()
         .as_deref()
         == Some("complete")
-        || (archive.chats().is_ok_and(|chats| chats.is_empty())
+        || (archive.meta("me_pn").is_ok_and(|me| me.is_none())
+            && archive.chats().is_ok_and(|chats| chats.is_empty())
             && archive
                 .set_meta(star_recovery::STARS_RECOVERED, "complete")
                 .is_ok());
@@ -1634,6 +1635,14 @@ impl Worker {
             } => {
                 self.preferences_recovered(generation, locks, complete);
             }
+            RuntimeEvent::StarsRecovered {
+                generation,
+                complete,
+            } => {
+                if generation == self.privacy_generation {
+                    self.stars_recovered(complete);
+                }
+            }
             RuntimeEvent::FavoriteChatsRead {
                 generation,
                 complete,
@@ -1681,6 +1690,8 @@ enum RuntimeEvent {
         locks: bool,
         complete: bool,
     },
+    /// The one-time replay of stars and status mutes finished.
+    StarsRecovered { generation: u64, complete: bool },
     /// The one-time read of the phone's favorite chats finished.
     FavoriteChatsRead { generation: u64, complete: bool },
     /// The one-time read of the phone's link preview setting finished.
@@ -2448,7 +2459,7 @@ impl Worker {
                     | Event::ChatShared { .. }
                     | Event::ChatSharedChanged(_)
                     | Event::ChatMedia { .. }
-                    | Event::Statuses(_)
+                    | Event::Statuses { .. }
             )
         {
             return;
@@ -4146,10 +4157,10 @@ impl Worker {
         if self.lid_to_pn.get(lid).is_some_and(|known| known == pn) {
             return;
         }
-        // Statuses filed under the privacy id move to the number with it.
+        // A mute under the privacy id can affect posts already filed under the number.
         let statuses_moved = self
             .archive
-            .has_statuses_from(&format!("{lid}@lid"))
+            .has_status_state(&format!("{lid}@lid"))
             .unwrap_or(false);
         let changed = match self.archive.put_lid(lid, pn) {
             Ok(changed) => changed,
@@ -5202,6 +5213,22 @@ impl Worker {
                 );
                 self.emit_chat(&chat);
             }
+            E::UserStatusMuteUpdate(update) => {
+                let sender = self.canonical_sync_chat(&update.jid).await;
+                let at = update.action_timestamp.map_or(0, |time| time.as_millis());
+                match self.archive.set_status_muted(
+                    &sender,
+                    update.muted,
+                    at,
+                    update.from_full_sync,
+                ) {
+                    Ok(true) if self.archive.has_statuses_from(&sender).unwrap_or(true) => {
+                        self.emit_statuses()
+                    }
+                    Ok(_) => {}
+                    Err(error) => log::warn!("could not save a status mute: {error}"),
+                }
+            }
             E::MuteUpdate(update) => {
                 let chat = self.canonical(&update.jid);
                 // App state keeps mutes of channels long unfollowed, and a
@@ -5541,6 +5568,7 @@ impl Worker {
         self.early.clear();
         // Downloads still running belong to the account that went away.
         self.status_downloads.clear();
+        self.stars_recovering = false;
         self.privacy_reveal_at = None;
         self.privacy_attempts = 0;
         self.privacy_warned = false;
@@ -8635,7 +8663,6 @@ impl Worker {
                 names,
                 failed,
             } => self.bot_names(generation, names, failed),
-            Command::StarsRecovered { complete } => self.stars_recovered(complete),
             Command::ImportStickerUrl { url } => {
                 let commands = self.commands.clone();
                 let packs = self.packs_dir();

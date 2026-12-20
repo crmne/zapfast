@@ -176,8 +176,30 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
                     });
                 return;
             }
+            let mut muted = Vec::new();
             for group in &groups {
-                row(app, ui, group, &mut actions);
+                if app.muted_posters.contains(&group.sender) && !group.ours() {
+                    muted.push(group);
+                } else {
+                    row(app, ui, group, &mut actions);
+                }
+            }
+            if !muted.is_empty() {
+                let open = app.show_muted_statuses;
+                let icon = if open { Icon::ChevronUp } else { Icon::ChevronDown };
+                let label = gettext(app.locale, "Muted updates");
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    if theme::soft_button(ui, &palette, Some(icon), &label, open).clicked() {
+                        app.show_muted_statuses = !open;
+                    }
+                });
+                if app.show_muted_statuses {
+                    for group in muted {
+                        row(app, ui, group, &mut actions);
+                    }
+                }
             }
         });
     app.actions.extend(actions);

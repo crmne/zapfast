@@ -1,4 +1,4 @@
-//! Stars made before ZapFast followed them.
+//! Stars and status mutes made before ZapFast followed them.
 //!
 //! A star lives in the phone's RegularHigh app-state collection, and an
 //! incremental sync brings only what changed since the last one. Stars made
@@ -11,8 +11,9 @@
 
 use super::*;
 
-/// Archive marker: the phone's stars were replayed.
-pub(super) const STARS_RECOVERED: &str = "stars_recovered_v1";
+/// Version 1 consumed status mutes without saving them. Both come from
+/// RegularHigh, so one replay recovers both for existing links.
+pub(super) const STARS_RECOVERED: &str = "stars_recovered_v2";
 
 impl Worker {
     /// Replays the phone's stars once, so stars made before ZapFast followed
@@ -28,8 +29,11 @@ impl Worker {
             return;
         };
         self.stars_recovering = true;
-        log::info!("reading starred messages from the phone");
-        let commands = self.commands.clone();
+        log::info!("reading starred messages and status mutes from the phone");
+        // Queue completion behind the replayed changes, so we never persist
+        // the marker before processing the status mutes.
+        let sender = self.wa_sender.clone();
+        let generation = self.privacy_generation;
         tokio::spawn(async move {
             use whatsapp_rust::WAPatchName;
             let complete = match client
@@ -41,11 +45,16 @@ impl Worker {
             {
                 Ok(report) => report.synced.contains(&WAPatchName::RegularHigh),
                 Err(error) => {
-                    log::warn!("could not read starred messages from the phone: {error}");
+                    log::warn!(
+                        "could not read starred messages and status mutes from the phone: {error}"
+                    );
                     false
                 }
             };
-            let _ = commands.send(Command::StarsRecovered { complete });
+            let _ = sender.send(RuntimeEvent::StarsRecovered {
+                generation,
+                complete,
+            });
         });
     }
 
@@ -53,14 +62,12 @@ impl Worker {
     pub(super) fn stars_recovered(&mut self, complete: bool) {
         self.stars_recovering = false;
         if !complete {
-            log::warn!(
-                "starred messages from the phone not read yet; retrying on the next connection"
-            );
+            log::warn!("stars and status mutes not read yet; retrying on the next connection");
             return;
         }
         self.stars_recovered = true;
         if let Err(error) = self.archive.set_meta(STARS_RECOVERED, "complete") {
-            log::warn!("could not record the star replay: {error}");
+            log::warn!("could not record the star and status mute replay: {error}");
         }
         // Replayed stars were filed one by one; the list shows them all now.
         self.emit_starred();

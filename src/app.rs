@@ -4375,12 +4375,13 @@ impl App {
                 self.call_log = entries;
                 self.call_log_loaded = true;
             }
-            Event::Statuses(statuses) => {
+            Event::Statuses { statuses, muted } => {
                 // The viewer stays on the post it shows, even when the list
                 // around it changed. The viewer marks what it shows as it
                 // draws it, so a post that moved into its place is marked
                 // only once it is seen.
                 let shown = self.shown_status_id();
+                self.muted_posters = muted;
                 self.statuses = statuses;
                 self.statuses_loaded = true;
                 if let Some(id) = shown
@@ -5902,6 +5903,8 @@ impl App {
                 self.attachment_drafts.clear();
                 // So do the status feed, its viewer and the composer's draft.
                 self.statuses.clear();
+                self.muted_posters.clear();
+                self.show_muted_statuses = false;
                 self.statuses_loaded = false;
                 self.status_viewer = None;
                 self.status_index = 0;
@@ -8318,6 +8321,7 @@ impl App {
                 if page == Page::Updates {
                     self.backend.send(Command::LoadStatuses);
                     if self.page != Page::Updates {
+                        self.show_muted_statuses = false;
                         self.status_viewer = None;
                         self.status_composing = false;
                     }

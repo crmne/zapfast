@@ -115,8 +115,12 @@ impl Worker {
         if let Err(error) = self.archive.prune_statuses(before) {
             log::warn!("could not prune old statuses: {error}");
         }
-        let statuses = self.archive.statuses().unwrap_or_default();
-        self.emit(Event::Statuses(statuses));
+        match (self.archive.statuses(), self.archive.muted_posters()) {
+            (Ok(statuses), Ok(muted)) => self.emit(Event::Statuses { statuses, muted }),
+            (Err(error), _) | (_, Err(error)) => {
+                log::warn!("could not read status updates: {error}")
+            }
+        }
     }
 
     /// Files one incoming (or phone-sent) status post.
@@ -619,11 +623,58 @@ mod tests {
             .expect("there");
         assert!(stored.download_failed, "the viewer offers Try again");
         let told = events.try_iter().any(|event| {
-            matches!(&event, Event::Statuses(statuses)
+            matches!(&event, Event::Statuses { statuses, .. }
                 if statuses.iter().any(|status| status.id == "status-video" && status.download_failed))
         });
         assert!(told, "the window hears it");
         assert!(worker.status_downloads.is_empty(), "nothing is in flight");
+    }
+
+    #[tokio::test]
+    async fn status_mutes_follow_the_poster_without_muting_the_chat() {
+        let (mut worker, events, _commands, _wa) = super::super::receipt_tests::worker();
+        let phone = "15550000001@s.whatsapp.net";
+        let update = |id: &str, muted: bool, at, replayed| {
+            let timestamp = whatsapp_rust::wacore::time::from_secs(at).unwrap();
+            Arc::new(wa_events::Event::UserStatusMuteUpdate(
+                wa_events::UserStatusMuteUpdate::builder()
+                    .jid(jid(id))
+                    .muted(muted)
+                    .timestamp(timestamp)
+                    .action_timestamp(timestamp)
+                    .from_full_sync(replayed)
+                    .action(Box::default())
+                    .build(),
+            ))
+        };
+        worker
+            .handle_wa_event(update("42@lid", true, 100, true))
+            .await;
+        assert!(worker.archive.chats().unwrap().is_empty());
+        worker
+            .archive
+            .put_status(&StatusUpdate {
+                id: "post".into(),
+                sender: phone.into(),
+                sender_name: None,
+                timestamp: crate::util::now(),
+                from_me: false,
+                content: Content::text("hello"),
+                background: None,
+                viewed: false,
+                download_failed: false,
+            })
+            .unwrap();
+        worker.learn_lid("42", "15550000001");
+        assert!(events.try_iter().any(|event| matches!(event,
+            Event::Statuses { statuses, muted } if statuses.len() == 1 && muted.contains(phone))));
+        worker
+            .handle_wa_event(update("42@lid", false, 200, false))
+            .await;
+        assert!(events.try_iter().any(|event| matches!(event,
+            Event::Statuses { statuses, muted } if !statuses[0].viewed && muted.is_empty())));
+        worker.handle_wa_event(update(phone, true, 100, true)).await;
+        assert!(worker.archive.muted_posters().unwrap().is_empty());
     }
 
     fn jid(id: &str) -> Jid {

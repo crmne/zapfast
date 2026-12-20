@@ -684,11 +684,6 @@ pub enum Command {
         names: Vec<(String, String)>,
         failed: bool,
     },
-    /// Internal: the one-time replay of the phone's stars, for those made
-    /// before ZapFast followed them, finished.
-    StarsRecovered {
-        complete: bool,
-    },
     /// Internal: a favorite from the phone finished downloading.
     FavoriteFetched {
         hash: String,
@@ -1738,7 +1733,10 @@ pub enum Event {
     /// The account's call entries, newest first, for the Calls page.
     CallLog(Vec<Message>),
     /// The account's status updates, newest first, for the Updates page.
-    Statuses(Vec<StatusUpdate>),
+    Statuses {
+        statuses: Vec<StatusUpdate>,
+        muted: std::collections::HashSet<ChatId>,
+    },
     /// Our status post `attempt` went out: its draft can go.
     StatusPosted {
         attempt: u64,

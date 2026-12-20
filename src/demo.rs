@@ -1816,8 +1816,8 @@ fn message_info_sample(app: &mut App, recorded: bool) {
 }
 
 /// The Updates page's sample: our own post, a person with one post seen
-/// and one new, a new picture, a picture that could not be downloaded, a
-/// new video, and a person whose only post was seen.
+/// and one new, a muted poster's new picture, a picture that could not be
+/// downloaded, a new video, and a person whose only post was seen.
 fn statuses_sample(app: &mut App) {
     use crate::model::StatusUpdate;
     use crate::ui::updates::BACKGROUNDS;
@@ -1902,6 +1902,7 @@ fn statuses_sample(app: &mut App) {
         status("status-yael", 7, 40, video, false),
         status("status-margaret", 5, 600, Content::text("Launch day"), true),
     ];
+    app.muted_posters.insert(SAMPLES[2].id.to_owned());
     app.statuses_loaded = true;
 }
 
@@ -3295,15 +3296,19 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             // The Updates page: the list of posters, the viewer on a text
             // post, a picture, a picture that failed to download and a video,
             // and the composer for a new status.
-            "updates" | "updates-viewer" | "updates-picture" | "updates-retry"
-            | "updates-video" | "updates-composer" | "updates-rtl" => {
+            "updates" | "updates-muted" | "updates-viewer" | "updates-picture"
+            | "updates-retry" | "updates-video" | "updates-composer" | "updates-rtl" => {
                 statuses_sample(app);
                 match part {
+                    "updates-muted" => app.show_muted_statuses = true,
                     "updates-viewer" => {
                         app.status_viewer = Some(SAMPLES[0].id.to_owned());
                         app.status_index = 1;
                     }
-                    "updates-picture" => app.status_viewer = Some(SAMPLES[2].id.to_owned()),
+                    "updates-picture" => {
+                        app.show_muted_statuses = true;
+                        app.status_viewer = Some(SAMPLES[2].id.to_owned());
+                    }
                     "updates-retry" => app.status_viewer = Some(SAMPLES[3].id.to_owned()),
                     "updates-rtl" => rtl_statuses_sample(app),
                     "updates-video" => {
@@ -10885,6 +10890,7 @@ mod tests {
             "call-video-incoming",
             "call-video-off",
             "updates",
+            "updates-muted",
             "updates-viewer",
             "updates-picture",
             "updates-retry",
@@ -12554,6 +12560,44 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert_eq!(app.video_status.as_deref(), Some("status-yael"));
+    }
+
+    #[test]
+    fn muted_updates_are_hidden_until_expanded() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("updates"));
+        render(&mut app, &ctx);
+        let size = (1180.0, 780.0);
+        let toggle = info_frame(&mut app, &ctx, size, Vec::new())
+            .iter()
+            .find_map(|shape| {
+                if let egui::Shape::Text(text) = &shape.shape
+                    && text.galley.text() == "Muted updates"
+                {
+                    Some(text.pos + text.galley.size() * 0.5)
+                } else {
+                    None
+                }
+            })
+            .expect("the muted section");
+        let visible = |index: usize| {
+            ctx.read_response(crate::ui::updates::row_id(SAMPLES[index].id))
+                .is_some()
+        };
+        assert!(!visible(2));
+        for open in [true, false] {
+            info_click(&mut app, &ctx, size, toggle);
+            assert_eq!(visible(2), open);
+            assert!(visible(0));
+            assert!(app.status_viewer.is_none());
+            assert!(
+                app.statuses
+                    .iter()
+                    .any(|post| post.id == "status-grace" && !post.viewed)
+            );
+        }
     }
 
     /// A poster's row in Updates puts its picture, name and the line under

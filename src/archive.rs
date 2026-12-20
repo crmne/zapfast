@@ -171,6 +171,11 @@ CREATE TABLE IF NOT EXISTS contacts (
     full_name TEXT,
     push_name TEXT
 );
+CREATE TABLE IF NOT EXISTS status_mutes (
+    sender TEXT PRIMARY KEY,
+    muted INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 -- Status (story) updates of the account, kept for their 24-hour life.
 -- `raw` is the post's own protobuf, kept so its picture can be downloaded
 -- again while the post is live.
@@ -1671,6 +1676,18 @@ impl Archive {
         )?;
         self.connection.execute(
             "DELETE FROM pending_message_removals WHERE chat = ?1",
+            params![lid_chat],
+        )?;
+        // Keep the newer status preference, even when it was an unmute.
+        self.connection.execute(
+            "INSERT INTO status_mutes (sender, muted, updated_at)
+             SELECT ?2, muted, updated_at FROM status_mutes WHERE sender = ?1
+             ON CONFLICT(sender) DO UPDATE SET muted = excluded.muted, updated_at = excluded.updated_at
+             WHERE excluded.updated_at > status_mutes.updated_at",
+            params![lid_chat, phone_chat],
+        )?;
+        self.connection.execute(
+            "DELETE FROM status_mutes WHERE sender = ?1",
             params![lid_chat],
         )?;
         // Statuses filed under the privacy id join the phone-number poster.
@@ -3414,6 +3431,35 @@ impl Archive {
         Ok(())
     }
 
+    /// A status mute outlives the posts and is independent of the chat mute.
+    /// Keep unmute times too, so a replay cannot mute the poster again.
+    pub fn set_status_muted(
+        &self,
+        sender: &str,
+        muted: bool,
+        at: i64,
+        replayed: bool,
+    ) -> Result<bool> {
+        let changed = self.connection.execute(
+            "INSERT INTO status_mutes (sender, muted, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(sender) DO UPDATE SET muted = excluded.muted, updated_at = excluded.updated_at
+             WHERE excluded.updated_at > status_mutes.updated_at
+                OR (excluded.updated_at = status_mutes.updated_at AND NOT ?4)",
+            params![sender, muted, at, replayed],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Whether the privacy id has posts or a mute to move to the number.
+    pub fn has_status_state(&self, sender: &str) -> Result<bool> {
+        self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM status_mutes WHERE sender = ?1)
+                 OR EXISTS (SELECT 1 FROM statuses WHERE sender = ?1)",
+            params![sender],
+            |row| row.get(0),
+        )
+    }
+
     /// Whether any status update is filed under `sender`.
     pub fn has_statuses_from(&self, sender: &str) -> Result<bool> {
         self.connection.query_row(
@@ -3457,6 +3503,17 @@ impl Archive {
             ],
         )?;
         Ok(())
+    }
+
+    /// Only send mute state for posters with posts in this feed.
+    pub fn muted_posters(&self) -> Result<std::collections::HashSet<String>> {
+        self.connection
+            .prepare(
+                "SELECT DISTINCT sender FROM statuses JOIN status_mutes USING (sender)
+                 WHERE muted AND NOT from_me",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect()
     }
 
     /// Every status update in the archive, newest first.
@@ -3643,7 +3700,7 @@ impl Archive {
     /// Clears all archived data during unlinking.
     pub fn clear(&self) -> Result<()> {
         self.connection.execute_batch(
-            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
+            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM status_mutes; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
         )
     }
 }
@@ -7571,6 +7628,29 @@ pub(crate) mod tests {
                 .and_then(|media| media.path.as_deref()),
             Some(clip)
         );
+    }
+
+    #[test]
+    fn status_mutes_survive_reopening_and_follow_the_newest_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("fixture.db");
+        let phone = "15550000001@s.whatsapp.net";
+        let archive = Archive::open_with_key(&path, &[32; 32]).unwrap();
+        archive.set_status_muted("42@lid", true, 200, true).unwrap();
+        archive.set_status_muted(phone, false, 100, false).unwrap();
+        drop(archive);
+
+        let archive = Archive::open_with_key(&path, &[32; 32]).unwrap();
+        archive.put_lid("42", "15550000001").unwrap();
+        assert!(!archive.has_status_state("42@lid").unwrap());
+        assert!(!archive.set_status_muted(phone, false, 150, false).unwrap());
+        assert!(archive.set_status_muted(phone, false, 200, false).unwrap());
+        assert!(!archive.set_status_muted(phone, true, 200, true).unwrap());
+        archive.set_status_muted("43@lid", true, 100, true).unwrap();
+        archive.put_lid("43", "15550000001").unwrap();
+        assert!(!archive.set_status_muted(phone, true, 150, true).unwrap());
+        archive.clear().unwrap();
+        assert!(!archive.has_status_state(phone).unwrap());
     }
 
     /// Unlinking clears statuses with the rest of the archive, so the next
