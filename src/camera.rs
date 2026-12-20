@@ -114,16 +114,17 @@ impl Source {
         let mut taken = None;
         let converted = self.camera.read(|pixel, data, width, height, stride| {
             taken = Some(std::time::Instant::now());
-            let picture = match pixel {
-                Pixel::I420 => planar_to_i420(data, width, height, stride),
-                Pixel::Nv12 => nv12_to_i420(data, width, height, stride),
-                _ => to_i420(pixel, data, width, height),
-            };
-            let Some(picture) = picture else {
-                return false;
-            };
-            picture.scale_into(size, out);
-            true
+            match pixel {
+                Pixel::I420 => planar_into(data, width, height, stride, size, out),
+                Pixel::Nv12 => nv12_into(data, width, height, stride, size, out),
+                _ => {
+                    let Some(picture) = to_i420(pixel, data, width, height) else {
+                        return false;
+                    };
+                    picture.scale_into(size, out);
+                    true
+                }
+            }
         });
         match converted {
             Ok(true) => Read::Frame(taken.unwrap_or_else(std::time::Instant::now)),
@@ -310,8 +311,250 @@ pub fn to_i420(pixel: Pixel, data: &[u8], width: usize, height: usize) -> Option
     }
 }
 
+/// Validates `out_size` (even, `>= 2`) and splits `out` into packed Y, U, and V planes.
+fn split_out_i420(
+    out: &mut [u8],
+    out_size: (usize, usize),
+) -> Option<(&mut [u8], &mut [u8], &mut [u8])> {
+    let (out_w, out_h) = out_size;
+    if out_w < 2 || out_h < 2 || !out_w.is_multiple_of(2) || !out_h.is_multiple_of(2) {
+        return None;
+    }
+    let y_len = out_w.checked_mul(out_h)?;
+    let c_len = (out_w / 2).checked_mul(out_h / 2)?;
+    let total = y_len.checked_add(c_len.checked_mul(2)?)?;
+    let out = out.get_mut(..total)?;
+    let (y_out, rest) = out.split_at_mut(y_len);
+    let (u_out, v_out) = rest.split_at_mut(c_len);
+    Some((y_out, u_out, v_out))
+}
+
+/// Copies a strided plane into a tightly packed destination of the same dimensions.
+fn copy_plane(src: &[u8], src_stride: usize, dst: &mut [u8], width: usize, height: usize) {
+    if src_stride == width {
+        let len = width * height;
+        dst[..len].copy_from_slice(&src[..len]);
+        return;
+    }
+    for (row, dst_line) in dst.chunks_exact_mut(width).take(height).enumerate() {
+        let start = row * src_stride;
+        dst_line.copy_from_slice(&src[start..start + width]);
+    }
+}
+
+/// One axis tap for pixel-center bilinear resampling with 8-bit fixed-point weights (`0..=256`).
+#[derive(Clone, Copy)]
+struct BilinearTap {
+    x0: u32,
+    x1: u32,
+    wx: u16,
+}
+
+#[inline]
+fn bilinear_tap(dst_idx: usize, src_n: usize, dst_n: usize) -> BilinearTap {
+    debug_assert!(src_n >= 1 && dst_n >= 1);
+    let src = src_n as u64;
+    let dst = dst_n as u64;
+    let num = (2 * dst_idx as u64 + 1) * src;
+    if num <= dst {
+        return BilinearTap {
+            x0: 0,
+            x1: 0,
+            wx: 0,
+        };
+    }
+    let pos = num - dst;
+    let denom = 2 * dst;
+    let max_pos = (src - 1) * denom;
+    if pos >= max_pos {
+        let last = (src_n - 1) as u32;
+        return BilinearTap {
+            x0: last,
+            x1: last,
+            wx: 0,
+        };
+    }
+    let i0 = (pos / denom) as u32;
+    let rem = pos % denom;
+    let wx = ((rem * 256 + dst) / denom) as u16;
+    BilinearTap {
+        x0: i0,
+        x1: i0 + 1,
+        wx,
+    }
+}
+
+/// Precomputes horizontal bilinear taps on the stack for typical frame widths (up to 2048 px),
+/// falling back to a `Vec` only for wider outputs.
+fn with_bilinear_taps(src_n: usize, dst_n: usize, f: impl FnOnce(&[BilinearTap])) {
+    const STACK_TAPS: usize = 2048;
+    if dst_n <= STACK_TAPS {
+        let mut stack = [BilinearTap {
+            x0: 0,
+            x1: 0,
+            wx: 0,
+        }; STACK_TAPS];
+        for (i, tap) in stack[..dst_n].iter_mut().enumerate() {
+            *tap = bilinear_tap(i, src_n, dst_n);
+        }
+        f(&stack[..dst_n]);
+    } else {
+        let taps: Vec<BilinearTap> = (0..dst_n).map(|i| bilinear_tap(i, src_n, dst_n)).collect();
+        f(&taps);
+    }
+}
+
+/// Resamples a strided single-channel plane directly into a tightly packed destination using
+/// pixel-center bilinear filtering (exact 2x2 box average at 2:1 downscale).
+fn scale_plane_bilinear(
+    src: &[u8],
+    src_size: (usize, usize),
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_size: (usize, usize),
+) {
+    let (src_w, src_h) = src_size;
+    let (dst_w, dst_h) = dst_size;
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+        return;
+    }
+    with_bilinear_taps(src_w, dst_w, |taps| {
+        for (oy, dst_line) in dst.chunks_exact_mut(dst_w).take(dst_h).enumerate() {
+            let yt = bilinear_tap(oy, src_h, dst_h);
+            let r0 = &src[yt.x0 as usize * src_stride..yt.x0 as usize * src_stride + src_w];
+            let r1 = &src[yt.x1 as usize * src_stride..yt.x1 as usize * src_stride + src_w];
+            let wy = u32::from(yt.wx);
+            let inv_wy = 256 - wy;
+            for (out_px, tap) in dst_line.iter_mut().zip(taps) {
+                let x0 = tap.x0 as usize;
+                let x1 = tap.x1 as usize;
+                let wx = u32::from(tap.wx);
+                let inv_wx = 256 - wx;
+                let top = u32::from(r0[x0]) * inv_wx + u32::from(r0[x1]) * wx;
+                let bot = u32::from(r1[x0]) * inv_wx + u32::from(r1[x1]) * wx;
+                *out_px = ((top * inv_wy + bot * wy + 32_768) >> 16) as u8;
+            }
+        }
+    });
+}
+
+/// Resamples an interleaved NV12 UV plane directly into tightly packed U and V planes using
+/// pixel-center bilinear filtering, with zero intermediate plane allocations.
+fn scale_nv12_chroma_bilinear(
+    chroma: &[u8],
+    src_size: (usize, usize),
+    chroma_stride: usize,
+    u_dst: &mut [u8],
+    v_dst: &mut [u8],
+    dst_size: (usize, usize),
+) {
+    let (src_cw, src_ch) = src_size;
+    let (dst_cw, dst_ch) = dst_size;
+    if src_cw == 0 || src_ch == 0 || dst_cw == 0 || dst_ch == 0 {
+        return;
+    }
+    let row_bytes = src_cw * 2;
+    with_bilinear_taps(src_cw, dst_cw, |taps| {
+        for ((oy, u_line), v_line) in (0..dst_ch)
+            .zip(u_dst.chunks_exact_mut(dst_cw))
+            .zip(v_dst.chunks_exact_mut(dst_cw))
+        {
+            let yt = bilinear_tap(oy, src_ch, dst_ch);
+            let r0 =
+                &chroma[yt.x0 as usize * chroma_stride..yt.x0 as usize * chroma_stride + row_bytes];
+            let r1 =
+                &chroma[yt.x1 as usize * chroma_stride..yt.x1 as usize * chroma_stride + row_bytes];
+            let wy = u32::from(yt.wx);
+            let inv_wy = 256 - wy;
+            for ((tap, u_out), v_out) in taps.iter().zip(u_line.iter_mut()).zip(v_line.iter_mut()) {
+                let i0 = tap.x0 as usize * 2;
+                let i1 = tap.x1 as usize * 2;
+                let wx = u32::from(tap.wx);
+                let inv_wx = 256 - wx;
+                let u_top = u32::from(r0[i0]) * inv_wx + u32::from(r0[i1]) * wx;
+                let u_bot = u32::from(r1[i0]) * inv_wx + u32::from(r1[i1]) * wx;
+                *u_out = ((u_top * inv_wy + u_bot * wy + 32_768) >> 16) as u8;
+                let v_top = u32::from(r0[i0 + 1]) * inv_wx + u32::from(r0[i1 + 1]) * wx;
+                let v_bot = u32::from(r1[i0 + 1]) * inv_wx + u32::from(r1[i1 + 1]) * wx;
+                *v_out = ((v_top * inv_wy + v_bot * wy + 32_768) >> 16) as u8;
+            }
+        }
+    });
+}
+
+/// Deinterleaves one NV12 chroma row (`[U0, V0, U1, V1, ...]`) into separate `u` and `v` rows.
+fn deinterleave_uv_row(uv: &[u8], u: &mut [u8], v: &mut [u8]) {
+    let count = u.len().min(v.len()).min(uv.len() / 2);
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        deinterleave_uv_row_neon(&uv[..count * 2], &mut u[..count], &mut v[..count]);
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    {
+        deinterleave_uv_row_scalar(&uv[..count * 2], &mut u[..count], &mut v[..count]);
+    }
+}
+
+fn deinterleave_uv_row_scalar(uv: &[u8], u: &mut [u8], v: &mut [u8]) {
+    let (pairs, _) = uv.as_chunks::<2>();
+    for ((pair, u_out), v_out) in pairs.iter().zip(u.iter_mut()).zip(v.iter_mut()) {
+        *u_out = pair[0];
+        *v_out = pair[1];
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+fn deinterleave_uv_row_neon(uv: &[u8], u: &mut [u8], v: &mut [u8]) {
+    use std::arch::aarch64::{vld2q_u8, vst1q_u8};
+
+    let count = u.len().min(v.len()).min(uv.len() / 2);
+    let chunks = count / 16;
+    let simd_count = chunks * 16;
+    if chunks > 0 {
+        assert!(uv.len() >= simd_count * 2);
+        assert!(u.len() >= simd_count);
+        assert!(v.len() >= simd_count);
+        let mut src = uv.as_ptr();
+        let mut dst_u = u.as_mut_ptr();
+        let mut dst_v = v.as_mut_ptr();
+        // SAFETY: The assertions above guarantee `uv` holds at least `chunks * 32` readable bytes
+        // and `u` and `v` each hold at least `chunks * 16` writable non-aliasing bytes. `vld2q_u8`
+        // and `vst1q_u8` accept arbitrary byte alignment on AArch64.
+        unsafe {
+            for _ in 0..chunks {
+                let pair = vld2q_u8(src);
+                vst1q_u8(dst_u, pair.0);
+                vst1q_u8(dst_v, pair.1);
+                src = src.add(32);
+                dst_u = dst_u.add(16);
+                dst_v = dst_v.add(16);
+            }
+        }
+    }
+    if simd_count < count {
+        deinterleave_uv_row_scalar(
+            &uv[simd_count * 2..count * 2],
+            &mut u[simd_count..count],
+            &mut v[simd_count..count],
+        );
+    }
+}
+
+/// Validated strided YU12/I420 planes.
+struct PlanarSlices<'a> {
+    y: &'a [u8],
+    u: &'a [u8],
+    v: &'a [u8],
+    chroma_stride: usize,
+}
+
 /// V4L2 YU12 stores Y, U, V in one buffer; chroma rows have half the luma stride.
-fn planar_to_i420(data: &[u8], width: usize, height: usize, stride: usize) -> Option<I420> {
+fn planar_slices(
+    data: &[u8],
+    width: usize,
+    height: usize,
+    stride: usize,
+) -> Option<PlanarSlices<'_>> {
     if width < 2
         || height < 2
         || !width.is_multiple_of(2)
@@ -326,20 +569,141 @@ fn planar_to_i420(data: &[u8], width: usize, height: usize, stride: usize) -> Op
     let chroma_len = chroma_stride.checked_mul(height / 2)?;
     let total = y_len.checked_add(chroma_len.checked_mul(2)?)?;
     let data = data.get(..total)?;
-    let plane = |offset: usize, row_stride: usize, columns: usize, rows: usize| {
-        let mut out = Vec::with_capacity(columns * rows);
-        for row in 0..rows {
-            let start = offset + row * row_stride;
-            out.extend_from_slice(&data[start..start + columns]);
-        }
-        out
+    Some(PlanarSlices {
+        y: &data[..y_len],
+        u: &data[y_len..y_len + chroma_len],
+        v: &data[y_len + chroma_len..total],
+        chroma_stride,
+    })
+}
+
+/// Validated strided NV12 planes.
+struct Nv12Slices<'a> {
+    y: &'a [u8],
+    chroma: &'a [u8],
+    size: (usize, usize),
+    chroma_stride: usize,
+}
+
+/// V4L2 NV12 stores the Y plane and then interleaved UV rows in one buffer,
+/// both with the driver's row stride. Apple's ISP pads its portrait modes'
+/// rows (720 wide in 768 bytes), so reading rows `width` apart shears them.
+fn nv12_slices(data: &[u8], width: usize, height: usize, stride: usize) -> Option<Nv12Slices<'_>> {
+    let (even_w, even_h) = (width & !1, height & !1);
+    let chroma_rows = height.div_ceil(2);
+    let chroma_stride = stride.max(width.div_ceil(2).checked_mul(2)?);
+    let y_len = stride.checked_mul(height)?;
+    let total = y_len.checked_add(chroma_stride.checked_mul(chroma_rows)?)?;
+    if even_w == 0 || even_h == 0 || stride < width || data.len() < total {
+        return None;
+    }
+    Some(Nv12Slices {
+        y: &data[..y_len],
+        chroma: &data[y_len..total],
+        size: (even_w, even_h),
+        chroma_stride,
+    })
+}
+
+/// Fused V4L2 YU12/I420 → tightly packed I420 in `out` with zero intermediate plane allocations.
+fn planar_into(
+    data: &[u8],
+    width: usize,
+    height: usize,
+    stride: usize,
+    out_size: (usize, usize),
+    out: &mut [u8],
+) -> bool {
+    let Some(planes) = planar_slices(data, width, height, stride) else {
+        return false;
     };
+    let Some((y_out, u_out, v_out)) = split_out_i420(out, out_size) else {
+        return false;
+    };
+    let (out_w, out_h) = out_size;
+    if out_size == (width, height) {
+        copy_plane(planes.y, stride, y_out, width, height);
+        copy_plane(planes.u, planes.chroma_stride, u_out, width / 2, height / 2);
+        copy_plane(planes.v, planes.chroma_stride, v_out, width / 2, height / 2);
+    } else {
+        scale_plane_bilinear(planes.y, (width, height), stride, y_out, (out_w, out_h));
+        scale_plane_bilinear(
+            planes.u,
+            (width / 2, height / 2),
+            planes.chroma_stride,
+            u_out,
+            (out_w / 2, out_h / 2),
+        );
+        scale_plane_bilinear(
+            planes.v,
+            (width / 2, height / 2),
+            planes.chroma_stride,
+            v_out,
+            (out_w / 2, out_h / 2),
+        );
+    }
+    true
+}
+
+/// Fused NV12 → tightly packed I420 in `out` with zero intermediate plane allocations.
+fn nv12_into(
+    data: &[u8],
+    width: usize,
+    height: usize,
+    stride: usize,
+    out_size: (usize, usize),
+    out: &mut [u8],
+) -> bool {
+    let Some(planes) = nv12_slices(data, width, height, stride) else {
+        return false;
+    };
+    let Some((y_out, u_out, v_out)) = split_out_i420(out, out_size) else {
+        return false;
+    };
+    let (even_w, even_h) = planes.size;
+    let (out_w, out_h) = out_size;
+    if out_size == planes.size {
+        copy_plane(planes.y, stride, y_out, even_w, even_h);
+        let chroma_w = even_w / 2;
+        let chroma_h = even_h / 2;
+        for ((row, u_line), v_line) in (0..chroma_h)
+            .zip(u_out.chunks_exact_mut(chroma_w))
+            .zip(v_out.chunks_exact_mut(chroma_w))
+        {
+            let line =
+                &planes.chroma[row * planes.chroma_stride..row * planes.chroma_stride + even_w];
+            deinterleave_uv_row(line, u_line, v_line);
+        }
+    } else {
+        scale_plane_bilinear(planes.y, planes.size, stride, y_out, (out_w, out_h));
+        scale_nv12_chroma_bilinear(
+            planes.chroma,
+            (even_w / 2, even_h / 2),
+            planes.chroma_stride,
+            u_out,
+            v_out,
+            (out_w / 2, out_h / 2),
+        );
+    }
+    true
+}
+
+/// V4L2 YU12 stores Y, U, V in one buffer; chroma rows have half the luma stride.
+fn planar_to_i420(data: &[u8], width: usize, height: usize, stride: usize) -> Option<I420> {
+    let planes = planar_slices(data, width, height, stride)?;
+    let (chroma_w, chroma_h) = (width / 2, height / 2);
+    let mut y = vec![0u8; width * height];
+    let mut u = vec![0u8; chroma_w * chroma_h];
+    let mut v = vec![0u8; chroma_w * chroma_h];
+    copy_plane(planes.y, stride, &mut y, width, height);
+    copy_plane(planes.u, planes.chroma_stride, &mut u, chroma_w, chroma_h);
+    copy_plane(planes.v, planes.chroma_stride, &mut v, chroma_w, chroma_h);
     Some(I420 {
         width,
         height,
-        y: plane(0, stride, width, height),
-        u: plane(y_len, chroma_stride, width / 2, height / 2),
-        v: plane(y_len + chroma_len, chroma_stride, width / 2, height / 2),
+        y,
+        u,
+        v,
     })
 }
 
@@ -376,27 +740,19 @@ fn yuyv_to_i420(data: &[u8], width: usize, height: usize) -> Option<I420> {
 /// both with the driver's row stride. Apple's ISP pads its portrait modes'
 /// rows (720 wide in 768 bytes), so reading rows `width` apart shears them.
 fn nv12_to_i420(data: &[u8], width: usize, height: usize, stride: usize) -> Option<I420> {
-    let (even_w, even_h) = (width & !1, height & !1);
-    let chroma_rows = height.div_ceil(2);
-    let chroma_stride = stride.max(width.div_ceil(2).checked_mul(2)?);
-    let y_len = stride.checked_mul(height)?;
-    let total = y_len.checked_add(chroma_stride.checked_mul(chroma_rows)?)?;
-    if even_w == 0 || even_h == 0 || stride < width || data.len() < total {
-        return None;
-    }
-    let mut y = Vec::with_capacity(even_w * even_h);
-    for row in 0..even_h {
-        y.extend_from_slice(&data[row * stride..row * stride + even_w]);
-    }
-    let chroma = &data[y_len..];
-    let mut u = Vec::with_capacity(even_w * even_h / 4);
-    let mut v = Vec::with_capacity(even_w * even_h / 4);
-    for row in 0..even_h / 2 {
-        let line = &chroma[row * chroma_stride..row * chroma_stride + even_w];
-        for pair in line.as_chunks::<2>().0 {
-            u.push(pair[0]);
-            v.push(pair[1]);
-        }
+    let planes = nv12_slices(data, width, height, stride)?;
+    let (even_w, even_h) = planes.size;
+    let mut y = vec![0u8; even_w * even_h];
+    copy_plane(planes.y, stride, &mut y, even_w, even_h);
+    let (chroma_w, chroma_h) = (even_w / 2, even_h / 2);
+    let mut u = vec![0u8; chroma_w * chroma_h];
+    let mut v = vec![0u8; chroma_w * chroma_h];
+    for ((row, u_line), v_line) in (0..chroma_h)
+        .zip(u.chunks_exact_mut(chroma_w))
+        .zip(v.chunks_exact_mut(chroma_w))
+    {
+        let line = &planes.chroma[row * planes.chroma_stride..row * planes.chroma_stride + even_w];
+        deinterleave_uv_row(line, u_line, v_line);
     }
     Some(I420 {
         width: even_w,
@@ -611,12 +967,19 @@ fn view(shared: &Shared, repaint: &egui::Context) {
     let size = source.size();
     let (width, height) = size;
     let (luma, chroma) = (width * height, (width / 2) * (height / 2));
+    let frame_bytes = luma + 2 * chroma;
     let preview = fit_even(size, PREVIEW_BUDGET);
+    // Double-buffered via `Arc::try_unwrap` on the replaced frame so steady-state
+    // capture reuses two buffers with zero per-frame allocations or zero-fills.
+    let mut scratch: Option<Vec<u8>> = None;
     while !shared.stop.load(std::sync::atomic::Ordering::Relaxed) {
-        let mut planes = vec![0u8; luma + 2 * chroma];
+        let mut planes = scratch.take().unwrap_or_else(|| vec![0u8; frame_bytes]);
         match source.read(&mut planes, size) {
             Read::Frame(_) => {}
-            Read::Idle => continue,
+            Read::Idle => {
+                scratch = Some(planes);
+                continue;
+            }
             Read::Ended => {
                 shared.fail("the camera stopped delivering frames".to_owned(), repaint);
                 break;
@@ -631,13 +994,20 @@ fn view(shared: &Shared, repaint: &egui::Context) {
             preview,
             0,
         );
-        *locked(&shared.latest) = Some(Latest {
+        let previous = locked(&shared.latest).replace(Latest {
             preview: std::sync::Arc::new(image),
             full: Full::Yuv {
                 planes: std::sync::Arc::new(planes),
                 size,
             },
         });
+        scratch = previous
+            .and_then(|old| match old.full {
+                Full::Yuv { planes, .. } => std::sync::Arc::try_unwrap(planes).ok(),
+                #[cfg(any(test, feature = "demo"))]
+                Full::Image(_) => None,
+            })
+            .filter(|buffer| buffer.len() == frame_bytes);
         repaint.request_repaint();
     }
     source.stop();
@@ -1371,5 +1741,272 @@ mod tests {
         assert_eq!(settable, [mode(1920, 1080, 30), mode(1280, 720, 30)]);
         let chosen = choose_mode(&settable, (1280, 720), 15).unwrap();
         assert_eq!(chosen, mode(1280, 720, 30));
+    }
+
+    #[test]
+    fn nv12_fused_conversion_matches_scalar_across_widths_and_strides() {
+        // Direct row deinterleave across 0..=67 UV pairs (covers sub-16, exact 16/32/64, and tails).
+        for count in 0..=67usize {
+            let uv: Vec<u8> = (0..count * 2)
+                .map(|i| ((i * 37 + 13) & 0xFF) as u8)
+                .collect();
+            let mut u_fast = vec![0xAA; count];
+            let mut v_fast = vec![0x55; count];
+            let mut u_ref = vec![0xAA; count];
+            let mut v_ref = vec![0x55; count];
+            deinterleave_uv_row(&uv, &mut u_fast, &mut v_fast);
+            deinterleave_uv_row_scalar(&uv, &mut u_ref, &mut v_ref);
+            assert_eq!(u_fast, u_ref, "U mismatch for count={count}");
+            assert_eq!(v_fast, v_ref, "V mismatch for count={count}");
+        }
+
+        // Full fused NV12 -> packed I420 across odd/even/non-multiple-of-16 widths and padded strides.
+        for (width, height, stride) in [
+            (2usize, 2usize, 2usize),
+            (3, 3, 4),
+            (4, 2, 8),
+            (30, 4, 32),
+            (32, 4, 32),
+            (34, 4, 40),
+            (35, 5, 40),
+            (66, 6, 72),
+            (720, 4, 768),
+        ] {
+            let even_w = width & !1;
+            let even_h = height & !1;
+            let chroma_rows = height.div_ceil(2);
+            let chroma_stride = stride.max(width.div_ceil(2) * 2);
+            let y_len = stride * height;
+            let total = y_len + chroma_stride * chroma_rows;
+            let data: Vec<u8> = (0..total).map(|i| ((i * 29 + 7) & 0xFF) as u8).collect();
+
+            // Pure scalar reference.
+            let mut expected = Vec::with_capacity(even_w * even_h * 3 / 2);
+            for row in 0..even_h {
+                expected.extend_from_slice(&data[row * stride..row * stride + even_w]);
+            }
+            let chroma = &data[y_len..];
+            for row in 0..even_h / 2 {
+                let line = &chroma[row * chroma_stride..row * chroma_stride + even_w];
+                for pair in line.as_chunks::<2>().0 {
+                    expected.push(pair[0]);
+                }
+            }
+            for row in 0..even_h / 2 {
+                let line = &chroma[row * chroma_stride..row * chroma_stride + even_w];
+                for pair in line.as_chunks::<2>().0 {
+                    expected.push(pair[1]);
+                }
+            }
+
+            let mut actual = vec![0xEE; even_w * even_h * 3 / 2];
+            assert!(nv12_into(
+                &data,
+                width,
+                height,
+                stride,
+                (even_w, even_h),
+                &mut actual
+            ));
+            assert_eq!(
+                actual, expected,
+                "fused NV12 mismatch for {width}x{height} stride={stride}"
+            );
+        }
+
+        // Invalid / short inputs return false cleanly.
+        let mut out = [0u8; 6];
+        assert!(!nv12_into(&[0; 5], 2, 2, 2, (2, 2), &mut out));
+        assert!(!nv12_into(&[0; 6], 2, 2, 2, (2, 2), &mut out[..5]));
+        assert!(!nv12_into(&[0; 6], 2, 2, 2, (3, 2), &mut out));
+        assert!(!nv12_into(&[0; 6], 1, 2, 2, (2, 2), &mut out));
+    }
+
+    #[test]
+    fn planar_fused_conversion_matches_planar_to_i420_and_rejects_invalid_layouts() {
+        for (width, height, stride) in [(2usize, 2usize, 2usize), (4, 4, 8), (34, 6, 40)] {
+            let y_len = stride * height;
+            let c_len = (stride / 2) * (height / 2);
+            let data: Vec<u8> = (0..y_len + 2 * c_len)
+                .map(|i| ((i * 31 + 11) & 0xFF) as u8)
+                .collect();
+            let picture = planar_to_i420(&data, width, height, stride).unwrap();
+            let mut expected = vec![0u8; width * height * 3 / 2];
+            picture.scale_into((width, height), &mut expected);
+
+            let mut actual = vec![0xCC; width * height * 3 / 2];
+            assert!(planar_into(
+                &data,
+                width,
+                height,
+                stride,
+                (width, height),
+                &mut actual
+            ));
+            assert_eq!(
+                actual, expected,
+                "fused planar mismatch for {width}x{height} stride={stride}"
+            );
+        }
+
+        let mut out = [0u8; 6];
+        assert!(!planar_into(&[0; 5], 2, 2, 2, (2, 2), &mut out));
+        assert!(!planar_into(&[0; 12], 3, 2, 4, (2, 2), &mut out));
+        assert!(!planar_into(&[0; 12], 2, 2, 3, (2, 2), &mut out));
+        assert!(!planar_into(&[0; 6], 2, 2, 2, (3, 2), &mut out));
+        assert!(!planar_into(&[0; 6], 2, 2, 2, (2, 2), &mut out[..5]));
+    }
+
+    #[test]
+    fn fused_downscale_averages_smoothly_instead_of_dropping_alternate_pixels() {
+        // 4x4 checkerboard luma (0 and 200 alternating) with padded stride=6:
+        // nearest-neighbor 4x4 -> 2x2 drops all 200s and yields [0, 0, 0, 0];
+        // pixel-center bilinear averages every 2x2 block to 100.
+        let mut nv12 = Vec::new();
+        let rows = [
+            [0u8, 200, 0, 200, 99, 99],
+            [200, 0, 200, 0, 99, 99],
+            [0, 200, 0, 200, 99, 99],
+            [200, 0, 200, 0, 99, 99],
+        ];
+        for row in rows {
+            nv12.extend_from_slice(&row);
+        }
+        // 2x2 chroma (stride=6): U = [40, 80; 120, 160] -> avg 100, V = [10, 30; 50, 70] -> avg 40.
+        nv12.extend_from_slice(&[40, 10, 80, 30, 99, 99]);
+        nv12.extend_from_slice(&[120, 50, 160, 70, 99, 99]);
+
+        let mut nv12_out = [0u8; 6];
+        assert!(nv12_into(&nv12, 4, 4, 6, (2, 2), &mut nv12_out));
+        assert_eq!(nv12_out, [100, 100, 100, 100, 100, 40]);
+
+        // Equivalent strided YU12/I420 frame produces the exact same downscaled output.
+        let mut i420 = Vec::new();
+        for row in rows {
+            i420.extend_from_slice(&row);
+        }
+        i420.extend_from_slice(&[40, 80, 99, 120, 160, 99]);
+        i420.extend_from_slice(&[10, 30, 99, 50, 70, 99]);
+        let mut i420_out = [0u8; 6];
+        assert!(planar_into(&i420, 4, 4, 6, (2, 2), &mut i420_out));
+        assert_eq!(i420_out, nv12_out);
+
+        // Non-integer 1.5x downscale (6x4 -> 4x2) on a linear horizontal gradient matches across
+        // NV12 and I420 and remains strictly monotonic.
+        let mut grad_nv12 = Vec::new();
+        let mut grad_i420 = Vec::new();
+        for row in 0..4u8 {
+            let line: Vec<u8> = (0..6u8).map(|col| 20 + col * 30 + row * 4).collect();
+            grad_nv12.extend_from_slice(&line);
+            grad_i420.extend_from_slice(&line);
+        }
+        let u_plane = [60u8, 100, 140, 80, 120, 160];
+        let v_plane = [180u8, 140, 100, 200, 160, 120];
+        for (&u, &v) in u_plane.iter().zip(&v_plane) {
+            grad_nv12.push(u);
+            grad_nv12.push(v);
+        }
+        grad_i420.extend_from_slice(&u_plane);
+        grad_i420.extend_from_slice(&v_plane);
+
+        let mut scaled_nv12 = [0u8; 12];
+        let mut scaled_i420 = [0u8; 12];
+        assert!(nv12_into(&grad_nv12, 6, 4, 6, (4, 2), &mut scaled_nv12));
+        assert!(planar_into(&grad_i420, 6, 4, 6, (4, 2), &mut scaled_i420));
+        assert_eq!(scaled_nv12, scaled_i420);
+        // Each output row increases smoothly across the 4 output columns.
+        assert!(scaled_nv12[0..4].windows(2).all(|w| w[0] < w[1]));
+        assert!(scaled_nv12[4..8].windows(2).all(|w| w[0] < w[1]));
+
+        // Odd-dimension NV12 frame (7x5 -> crops to 6x4 -> downscales to 4x2) matches 6x4 directly.
+        let mut odd_nv12 = Vec::new();
+        for row in 0..4u8 {
+            odd_nv12.extend((0..6u8).map(|col| 20 + col * 30 + row * 4));
+            odd_nv12.push(0xFF); // cropped odd column
+            odd_nv12.push(0xEE); // stride padding (stride = 8)
+        }
+        odd_nv12.extend([0xDD; 8]); // cropped odd 5th row
+        for row in 0..2 {
+            for col in 0..3 {
+                odd_nv12.push(u_plane[row * 3 + col]);
+                odd_nv12.push(v_plane[row * 3 + col]);
+            }
+            odd_nv12.extend([0xCC; 2]); // stride padding to 8
+        }
+        odd_nv12.extend([0xBB; 8]); // 3rd chroma row for height=5
+        let mut scaled_odd = [0u8; 12];
+        assert!(nv12_into(&odd_nv12, 7, 5, 8, (4, 2), &mut scaled_odd));
+        assert_eq!(scaled_odd, scaled_nv12);
+    }
+
+    #[test]
+    fn rgb_and_bgr_odd_frames_crop_and_scale_consistently() {
+        // 5x3 constant colour (crops to 4x2, then scales to 2x2).
+        let mut rgb = Vec::with_capacity(5 * 3 * 3);
+        let mut bgr = Vec::with_capacity(5 * 3 * 3);
+        for _ in 0..15 {
+            rgb.extend_from_slice(&[200, 120, 40]);
+            bgr.extend_from_slice(&[40, 120, 200]);
+        }
+        let pic_rgb = to_i420(Pixel::Rgb, &rgb, 5, 3).unwrap();
+        let pic_bgr = to_i420(Pixel::Bgr, &bgr, 5, 3).unwrap();
+        assert_eq!((pic_rgb.width, pic_rgb.height), (4, 2));
+        assert_eq!(pic_rgb, pic_bgr);
+
+        let mut out = [0u8; 6];
+        pic_rgb.scale_into((2, 2), &mut out);
+        assert!(out[..4].iter().all(|&y| y == pic_rgb.y[0]));
+        assert_eq!(out[4], pic_rgb.u[0]);
+        assert_eq!(out[5], pic_rgb.v[0]);
+    }
+
+    #[test]
+    fn bilinear_downscale_handles_widths_beyond_stack_tap_buffer() {
+        // Exercises the >2048 heap fallback in `with_bilinear_taps`.
+        let (src_w, src_h) = (2052usize, 2usize);
+        let (dst_w, dst_h) = (2050usize, 2usize);
+        let mut nv12 = Vec::with_capacity(src_w * src_h * 3 / 2);
+        let mut i420 = Vec::with_capacity(src_w * src_h * 3 / 2);
+        for row in 0..src_h {
+            let line: Vec<u8> = (0..src_w)
+                .map(|col| ((col * 7 + row * 19) & 0xFF) as u8)
+                .collect();
+            nv12.extend_from_slice(&line);
+            i420.extend_from_slice(&line);
+        }
+        let u_src: Vec<u8> = (0..src_w / 2)
+            .map(|c| ((c * 5 + 30) & 0xFF) as u8)
+            .collect();
+        let v_src: Vec<u8> = (0..src_w / 2)
+            .map(|c| ((c * 11 + 80) & 0xFF) as u8)
+            .collect();
+        for (&u, &v) in u_src.iter().zip(&v_src) {
+            nv12.push(u);
+            nv12.push(v);
+        }
+        i420.extend_from_slice(&u_src);
+        i420.extend_from_slice(&v_src);
+
+        let mut nv12_out = vec![0u8; dst_w * dst_h * 3 / 2];
+        let mut i420_out = vec![0u8; dst_w * dst_h * 3 / 2];
+        assert!(nv12_into(
+            &nv12,
+            src_w,
+            src_h,
+            src_w,
+            (dst_w, dst_h),
+            &mut nv12_out
+        ));
+        assert!(planar_into(
+            &i420,
+            src_w,
+            src_h,
+            src_w,
+            (dst_w, dst_h),
+            &mut i420_out
+        ));
+        assert_eq!(nv12_out, i420_out);
+        assert_eq!(nv12_out[0], nv12[0]);
+        assert_eq!(nv12_out[dst_w - 1], nv12[src_w - 1]);
     }
 }
