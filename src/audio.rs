@@ -528,7 +528,12 @@ impl Player {
                 paused: false,
                 done: false,
             });
-            self.restart(start)?;
+            if let Err(error) = self.restart(start) {
+                // The held place stands in for the clip until it plays.
+                self.loaded = None;
+                self.output = None;
+                return Err(error);
+            }
             self.held.remove(&message);
             self.ensure_stretch();
         }

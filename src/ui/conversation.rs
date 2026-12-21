@@ -3620,11 +3620,9 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
             );
             // Only a drag that has moved past a click, such as selecting
             // text, scrolls; a click near an edge does not.
-            let scrubbing_voice = ui.ctx().dragged_id().is_some_and(|dragged| {
-                ui.ctx()
-                    .data(|data| data.get_temp::<egui::Id>(voice_scrub_key()))
-                    == Some(dragged)
-            });
+            let scrubbing_voice = ui
+                .input(|input| input.pointer.press_origin())
+                .is_some_and(|origin| on_waveform(ui.ctx(), origin));
             let held_inside = !scrubbing_voice
                 && ui.input(|input| {
                     input.pointer.primary_down()
@@ -5659,10 +5657,30 @@ fn message_copy_row(
     }
 }
 
-/// Where a voice waveform being scrubbed leaves its id, so the transcript's
-/// edge scroll does not move the list under that drag.
-fn voice_scrub_key() -> egui::Id {
-    egui::Id::unique("voice-scrub")
+/// Where the waveforms that can be scrubbed are drawn, so the transcript's
+/// edge scroll does not move the list under a drag that starts on one. Kept
+/// per pass: the last pass's places answer until this one draws its own.
+fn waveforms_key() -> egui::Id {
+    egui::Id::unique("voice-waveforms")
+}
+
+fn note_waveform(ctx: &egui::Context, rect: Rect) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| {
+        let (at, rects) = data.get_temp_mut_or_default::<(u64, Vec<Rect>)>(waveforms_key());
+        if *at != pass {
+            *at = pass;
+            rects.clear();
+        }
+        rects.push(rect);
+    });
+}
+
+fn on_waveform(ctx: &egui::Context, pos: egui::Pos2) -> bool {
+    ctx.data(|data| {
+        data.get_temp::<(u64, Vec<Rect>)>(waveforms_key())
+            .is_some_and(|(_, rects)| rects.iter().any(|rect| rect.contains(pos)))
+    })
 }
 
 /// Selection-scroll distance based on pointer proximity to the view edge.
@@ -12546,10 +12564,10 @@ fn voice_player(
                 .then(|| response.interact_pointer_pos())
                 .flatten()
                 .map(|pointer| at_pointer(pointer.x));
-                if scrubbing.is_some() {
-                    // The transcript's edge scroll leaves this drag alone.
-                    ui.ctx()
-                        .data_mut(|data| data.insert_temp(voice_scrub_key(), response.id));
+                if media.path.is_some() {
+                    // The transcript's edge scroll leaves a drag that starts
+                    // here alone, from its first frame.
+                    note_waveform(ui.ctx(), rect);
                 }
                 let fraction = scrubbing.unwrap_or(if status.total > Duration::ZERO {
                     status.position.as_secs_f32() / status.total.as_secs_f32()
