@@ -247,6 +247,13 @@ Settings opens.
   as on the phone. Group receipts and voice-message played receipts are
   unaffected.
 - **Show when you are typing**: send typing and recording state.
+- **Privacy blur**: hide parts of the window until the pointer is over them,
+  for reading where others can see the screen. `Alt+X`, or the eye button at
+  the top of the chat list, turns it on or off. Below it choose what it hides:
+  **Blur names** (chat names, the open chat's name and group senders), **Blur
+  messages**, **Blur chat list previews**, **Blur media** (pictures, videos and
+  stickers) and **Blur profile pictures**. It covers them rather than blurring
+  them, and only on this computer.
 - **Last seen**, **Online**, **Profile photo**, **About**, **Groups**, **Read
   receipts**, **Calls**: your WhatsApp account privacy, stored on WhatsApp's
   servers and shared with your phone. They can be changed while connected.

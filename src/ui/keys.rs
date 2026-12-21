@@ -147,6 +147,15 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             key(Modifiers::COMMAND, Key::E, archive);
         }
         key(Modifiers::COMMAND, Key::B, Action::ToggleSidebar);
+        let blur = app.settings.privacy_blur;
+        key(
+            Modifiers::ALT,
+            Key::X,
+            Action::SetPrivacyBlur(crate::settings::PrivacyBlur {
+                on: !blur.on,
+                ..blur
+            }),
+        );
         key(Modifiers::COMMAND, Key::Comma, Action::ToggleSettings);
         key(Modifiers::COMMAND, Key::W, Action::CloseWindow);
         key(
@@ -1207,6 +1216,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ),
     ("Ctrl+C", "Copy the selected messages"),
     ("Ctrl+B", "Collapse or expand the chat list"),
+    ("Alt+X", "Turn the privacy blur on or off"),
     (
         "Ctrl+End",
         "Jump to the newest message (when the input is empty)",
@@ -1292,6 +1302,7 @@ pub fn does(locale: crate::i18n::Locale, what: &'static str) -> std::borrow::Cow
         }
         "Copy the selected messages" => gettext(locale, "Copy the selected messages"),
         "Collapse or expand the chat list" => gettext(locale, "Collapse or expand the chat list"),
+        "Turn the privacy blur on or off" => gettext(locale, "Turn the privacy blur on or off"),
         "Jump to the newest message (when the input is empty)" => gettext(
             locale,
             "Jump to the newest message (when the input is empty)",

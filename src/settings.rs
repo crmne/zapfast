@@ -415,6 +415,55 @@ pub enum NotificationSound {
     Custom(std::path::PathBuf),
 }
 
+/// The privacy blur: while `on`, each chosen part of the window is hidden
+/// until the pointer is over it, for reading in public.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrivacyBlur {
+    pub on: bool,
+    /// Messages in the open chat, other than media.
+    pub messages: bool,
+    /// The last message under each chat in the list.
+    pub previews: bool,
+    /// Pictures, videos and stickers in the open chat.
+    pub media: bool,
+    /// Profile pictures everywhere.
+    pub pictures: bool,
+    /// Chat and sender names in the list, the chat header and groups.
+    pub names: bool,
+}
+
+impl Default for PrivacyBlur {
+    fn default() -> Self {
+        Self {
+            on: false,
+            messages: true,
+            previews: true,
+            media: true,
+            pictures: true,
+            names: true,
+        }
+    }
+}
+
+impl PrivacyBlur {
+    pub fn messages(self) -> bool {
+        self.on && self.messages
+    }
+    pub fn previews(self) -> bool {
+        self.on && self.previews
+    }
+    pub fn media(self) -> bool {
+        self.on && self.media
+    }
+    pub fn pictures(self) -> bool {
+        self.on && self.pictures
+    }
+    pub fn names(self) -> bool {
+        self.on && self.names
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -434,6 +483,8 @@ pub struct Settings {
     /// drivers a frameless window shows a black band at the top and its
     /// clicks land below where they are drawn (Spotifast #348, #554).
     pub custom_titlebar: bool,
+    /// What the privacy blur hides until the pointer is over it.
+    pub privacy_blur: PrivacyBlur,
     /// Interface language. `None` follows the operating system's locale.
     pub interface_language: Option<crate::i18n::Locale>,
     /// Filename of the selected local JSON palette.
@@ -686,6 +737,7 @@ impl Default for Settings {
             messages_theme: false,
             font: FontChoice::System,
             custom_titlebar: false,
+            privacy_blur: PrivacyBlur::default(),
             interface_language: None,
             custom_theme: None,
             custom_theme_cache: None,
@@ -1101,6 +1153,24 @@ impl AccountRoster {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn privacy_blur_hides_chosen_parts_only_while_on() {
+        let off = PrivacyBlur::default();
+        assert!(
+            !off.messages() && !off.previews() && !off.media() && !off.pictures() && !off.names()
+        );
+        let on = PrivacyBlur {
+            on: true,
+            media: false,
+            ..off
+        };
+        assert!(on.messages() && on.previews() && on.pictures());
+        assert!(!on.media());
+        // Files from before the blur, and a partial one, read as defaults.
+        let old: PrivacyBlur = serde_json::from_str(r#"{"on":true}"#).unwrap();
+        assert_eq!(old, PrivacyBlur { on: true, ..off });
+    }
 
     #[test]
     fn theme_defaults_to_follow_system_for_new_and_missing_settings() {

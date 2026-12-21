@@ -48,6 +48,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let ctx = &ctx;
     track_keyboard_focus(ctx);
+    widgets::set_privacy(ctx, app.settings.privacy_blur);
     info::release_thumbnails(app, ctx);
     picker::release_gif_animations(app, ctx);
     // The message list sets it again when it is drawn with focus.

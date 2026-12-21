@@ -404,6 +404,7 @@ enum HeaderButton {
     NewStatus,
     RefreshCommunities,
     HideList,
+    PrivacyBlur,
 }
 
 /// The size of the header buttons' icons.
@@ -428,6 +429,7 @@ fn header_buttons(ctx: &egui::Context, calls: bool) -> Vec<HeaderButton> {
     if !super::narrow(ctx) {
         buttons.push(HeaderButton::HideList);
     }
+    buttons.push(HeaderButton::PrivacyBlur);
     buttons
 }
 
@@ -542,7 +544,74 @@ fn header_button_row(app: &mut App, ui: &mut egui::Ui, buttons: &[HeaderButton],
                     app.actions.push(Action::ToggleSidebar);
                 }
             }
+            HeaderButton::PrivacyBlur => privacy_blur_button(app, ui),
         }
+    }
+}
+
+/// The header's privacy blur button: a menu to turn the blur on or off
+/// (Alt+X) and to choose what it hides.
+fn privacy_blur_button(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let locale = app.locale;
+    let blur = app.settings.privacy_blur;
+    let icon = if blur.on { Icon::EyeOff } else { Icon::Eye };
+    let tooltip = crate::i18n::gettext(locale, "Privacy blur (Alt+X)");
+    let response = theme::icon_button(
+        ui,
+        icon,
+        HEADER_ICON,
+        if blur.on {
+            palette.accent
+        } else {
+            palette.secondary
+        },
+        palette.text,
+        tooltip.as_ref(),
+    )
+    .tab_stop(Stop::Sidebar);
+    let mut chosen = None;
+    fastframe_ui::Menu::new()
+        .id(response.id.with("privacy"))
+        .min_width(MENU_MIN_WIDTH)
+        .show(&response, |menu| {
+            let toggle = if blur.on {
+                crate::i18n::gettext(locale, "Turn off blur")
+            } else {
+                crate::i18n::gettext(locale, "Turn on blur")
+            };
+            let icon = if blur.on { Icon::Eye } else { Icon::EyeOff };
+            if super::menu::item(menu, Some(icon), &toggle) {
+                chosen = Some(crate::settings::PrivacyBlur {
+                    on: !blur.on,
+                    ..blur
+                });
+            }
+            type Part = fn(&mut crate::settings::PrivacyBlur) -> &mut bool;
+            let parts: [(std::borrow::Cow<'static, str>, Part); 5] = [
+                (crate::i18n::gettext(locale, "Messages"), |b| {
+                    &mut b.messages
+                }),
+                (crate::i18n::gettext(locale, "Chat list previews"), |b| {
+                    &mut b.previews
+                }),
+                (crate::i18n::gettext(locale, "Media"), |b| &mut b.media),
+                (crate::i18n::gettext(locale, "Profile pictures"), |b| {
+                    &mut b.pictures
+                }),
+                (crate::i18n::gettext(locale, "Names"), |b| &mut b.names),
+            ];
+            for (label, part) in parts {
+                let mut next = blur;
+                let checked = *part(&mut next);
+                if super::menu::item(menu, checked.then_some(Icon::Check), &label) {
+                    *part(&mut next) = !checked;
+                    chosen = Some(next);
+                }
+            }
+        });
+    if let Some(blur) = chosen {
+        app.actions.push(Action::SetPrivacyBlur(blur));
     }
 }
 
@@ -2019,6 +2088,22 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             widgets::line(ui, "", theme::regular(13.0), preview_color, 1.0, 1)
         };
         preview.paint(ui, pos2(x, line_y), preview_color);
+        if app.settings.privacy_blur.previews() {
+            let fill = if selected {
+                palette.surface_active
+            } else if response.hovered() {
+                palette.surface_hover
+            } else {
+                palette.panel
+            };
+            widgets::privacy_cover(
+                ui,
+                Rect::from_min_max(pos2(left, line_y - 2.0), pos2(badge_right, line_y + 18.0)),
+                egui::CornerRadius::ZERO,
+                fill,
+                palette.dim.gamma_multiply(0.35),
+            );
+        }
     }
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if let Some((area, prefix, full)) = full_preview {
@@ -2149,6 +2234,11 @@ fn paint_row_head(
     let name_width = (name_right - left).max(0.0);
     let name = widgets::line(ui, head.title, name_font, palette.text, name_width, 1);
     name.paint(ui, pos2(left, name_top), palette.text);
+    widgets::cover_name(
+        ui,
+        palette,
+        Rect::from_min_size(pos2(left, name_top), name.size()),
+    );
 
     // Leave room for badges beside the latest-message preview.
     let mut badge_right = right;
@@ -2905,7 +2995,7 @@ mod tests {
     /// list beside a chat. Calls, Starred and Settings are in the rail.
     #[test]
     fn header_buttons_follow_the_width() {
-        use HeaderButton::{HideList, NewChat};
+        use HeaderButton::{HideList, NewChat, PrivacyBlur};
         let buttons = |width: f32| {
             let ctx = egui::Context::default();
             let mut buttons = Vec::new();
@@ -2922,8 +3012,8 @@ mod tests {
             output.textures_delta.clear();
             buttons
         };
-        assert_eq!(buttons(1000.0), [NewChat, HideList]);
-        assert_eq!(buttons(400.0), [NewChat]);
+        assert_eq!(buttons(1000.0), [NewChat, HideList, PrivacyBlur]);
+        assert_eq!(buttons(400.0), [NewChat, PrivacyBlur]);
     }
 
     /// The Calls tab's header carries New call, as WhatsApp's Calls pane

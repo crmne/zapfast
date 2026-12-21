@@ -557,6 +557,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                                     palette.text,
                                                 )
                                                 .rect;
+                                                widgets::cover_name(ui, &palette, text);
                                             },
                                         );
                                     } else {
@@ -584,6 +585,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                                     palette.text,
                                                 )
                                                 .rect;
+                                                widgets::cover_name(ui, &palette, text);
                                                 ui.with_layout(
                                                     Layout::bottom_up(Align::Min),
                                                     |ui| {
@@ -3276,6 +3278,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     let names_or = |id: &str, hint: Option<&str>| app.display_name_or(id, hint);
     let mention_names = |id: &str| app.mention_name(id);
     let keyboard_navigation = std::cell::Cell::new(false);
+    let privacy_blur = app.settings.privacy_blur;
     // The list's name says whose messages it holds. Built only while a screen
     // reader is attached, like the rows' labels, once the list's node exists.
     let list_label =
@@ -3958,6 +3961,15 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                         &mut actions,
                                     )
                                 };
+                                if response.is_some() {
+                                    privacy_cover_bubble(
+                                        ui,
+                                        privacy_blur,
+                                        &view.palette,
+                                        &chat.id,
+                                        message,
+                                    );
+                                }
                                 if keep_place.as_deref() == Some(message.id.as_str())
                                     && let Some(rect) = ui.ctx().data(|data| {
                                         data.get_temp::<egui::Rect>(
@@ -5927,6 +5939,48 @@ fn speed_menu_row(
 
 /// Whether `message` draws without a bubble around it: stickers, round video
 /// messages, carousels, and in the Messages style a lone picture.
+/// Covers a drawn bubble for the privacy blur, in the bubble's own colour:
+/// pictures, videos and stickers under `media`, everything else under
+/// `messages`.
+fn privacy_cover_bubble(
+    ui: &egui::Ui,
+    blur: crate::settings::PrivacyBlur,
+    palette: &Palette,
+    chat: &str,
+    message: &Message,
+) {
+    let media = matches!(
+        message.content,
+        Content::Image { .. }
+            | Content::Video { .. }
+            | Content::Sticker { .. }
+            | Content::StickerPack { .. }
+    );
+    if !(if media { blur.media() } else { blur.messages() }) {
+        return;
+    }
+    let Some(rect) = ui
+        .ctx()
+        .data(|data| data.get_temp::<Rect>(bubble_id(chat, &message.id).with("rect")))
+    else {
+        return;
+    };
+    let fill = if bubbleless(palette, message) {
+        palette.chat
+    } else if message.from_me {
+        palette.bubble_out
+    } else {
+        palette.bubble_in
+    };
+    widgets::privacy_cover(
+        ui,
+        rect,
+        egui::CornerRadius::same(widgets::BUBBLE_RADIUS),
+        fill,
+        palette.on_bubble(message.from_me).dim.gamma_multiply(0.3),
+    );
+}
+
 fn bubbleless(palette: &Palette, message: &Message) -> bool {
     matches!(
         &message.content,
@@ -6086,6 +6140,7 @@ fn bubble_frame(
                     Sense::CLICK,
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
+            widgets::cover_name(ui, &palette, response.rect);
             ui.ctx()
                 .data_mut(|data| data.insert_temp(bubble_id.with("sender"), response.rect));
             if response.clicked() {

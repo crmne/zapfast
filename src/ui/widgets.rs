@@ -440,6 +440,10 @@ pub fn paint_avatar(
             }
         }
     }
+    if privacy(ui.ctx()).pictures() && !ui.rect_contains_pointer(rect) {
+        ui.painter()
+            .circle_filled(rect.center(), size / 2.0, palette.surface_active);
+    }
 }
 
 /// What an avatar without a picture shows on its coloured circle.
@@ -1537,6 +1541,71 @@ fn shadow_mesh(palette: &Palette, rect: Rect, dark: [bool; 4]) -> egui::Shape {
 }
 
 pub use fastframe_ui::paint::Side;
+
+/// Privacy blur: covers `rect` with `fill` and a few faint bars where lines
+/// of text would be, unless the pointer is over it. egui has no blur filter,
+/// so this hides the content instead of smearing it.
+pub fn privacy_cover(
+    ui: &egui::Ui,
+    rect: Rect,
+    corners: CornerRadius,
+    fill: Color32,
+    bars: Color32,
+) {
+    if ui.rect_contains_pointer(rect) {
+        return;
+    }
+    let painter = ui.painter();
+    painter.rect_filled(rect, corners, fill);
+    let margin_y = ((rect.height() - 8.0) / 2.0).clamp(0.0, 10.0);
+    let margin_x = if rect.height() < 30.0 { 0.0 } else { 12.0 };
+    let inner = rect.shrink2(egui::vec2(margin_x, margin_y));
+    if inner.width() <= 0.0 || inner.height() < 8.0 {
+        return;
+    }
+    // Alternating widths read as text without saying anything.
+    let mut y = inner.top();
+    for (index, share) in [0.55, 0.8, 0.4].into_iter().cycle().enumerate() {
+        if y + 8.0 > inner.bottom() || index > 6 {
+            break;
+        }
+        let bar = Rect::from_min_size(
+            egui::pos2(inner.left(), y),
+            egui::vec2(inner.width() * share, 8.0),
+        );
+        painter.rect_filled(bar, CornerRadius::same(4), bars);
+        y += 16.0;
+    }
+}
+
+fn privacy_id() -> egui::Id {
+    egui::Id::unique("privacy_blur")
+}
+
+/// Hands this frame's privacy blur to painters that have no `App`, such as
+/// [`paint_avatar`]; `ui::show` sets it before anything is drawn.
+pub fn set_privacy(ctx: &egui::Context, blur: crate::settings::PrivacyBlur) {
+    ctx.data_mut(|data| data.insert_temp(privacy_id(), blur));
+}
+
+/// The privacy blur [`set_privacy`] handed over, off when none was.
+pub fn privacy(ctx: &egui::Context) -> crate::settings::PrivacyBlur {
+    ctx.data(|data| data.get_temp(privacy_id()))
+        .unwrap_or_default()
+}
+
+/// Covers a name drawn at `rect` while the privacy blur hides names.
+pub fn cover_name(ui: &egui::Ui, palette: &Palette, rect: Rect) {
+    if privacy(ui.ctx()).names() {
+        privacy_cover(
+            ui,
+            rect.expand(2.0),
+            CornerRadius::same(4),
+            palette.surface_active,
+            palette.dim.gamma_multiply(0.35),
+        );
+    }
+}
 
 /// Corner radius of a message bubble.
 pub const BUBBLE_RADIUS: u8 = 10;

@@ -10764,6 +10764,11 @@ impl App {
                 crate::theme::set_font(ctx, choice);
                 ctx.request_repaint();
             }
+            Action::SetPrivacyBlur(blur) => {
+                self.settings.privacy_blur = blur;
+                self.mark_settings_dirty();
+                ctx.request_repaint();
+            }
             Action::SetCustomTitlebar(custom) => {
                 if self.settings.custom_titlebar != custom {
                     self.settings.custom_titlebar = custom;

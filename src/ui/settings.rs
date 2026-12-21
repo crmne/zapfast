@@ -645,6 +645,35 @@ fn sections(app: &App) -> Vec<Section> {
         "",
         |settings| &mut settings.send_typing,
     );
+    privacy.toggle(
+        translated(locale, "Privacy blur"),
+        translated(
+            locale,
+            "Hide the parts below until the pointer is over them. Alt+X turns it on or off.",
+        ),
+        |settings| &mut settings.privacy_blur.on,
+    );
+    privacy.toggle(translated(locale, "Blur names"), "", |settings| {
+        &mut settings.privacy_blur.names
+    });
+    privacy.toggle(translated(locale, "Blur messages"), "", |settings| {
+        &mut settings.privacy_blur.messages
+    });
+    privacy.toggle(
+        translated(locale, "Blur chat list previews"),
+        "",
+        |settings| &mut settings.privacy_blur.previews,
+    );
+    privacy.toggle(
+        translated(locale, "Blur media"),
+        translated(locale, "Pictures, videos and stickers."),
+        |settings| &mut settings.privacy_blur.media,
+    );
+    privacy.toggle(
+        translated(locale, "Blur profile pictures"),
+        "",
+        |settings| &mut settings.privacy_blur.pictures,
+    );
     app_lock_rows(app, &mut privacy);
     privacy.row(
         translated(locale, "Blocked contacts"),
