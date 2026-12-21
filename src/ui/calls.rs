@@ -414,8 +414,12 @@ fn history_row(app: &mut App, ui: &mut egui::Ui, row: &[Message], actions: &mut 
     } else if response.hovered() {
         widgets::row_highlight(ui, &palette, rect, palette.surface_hover);
     }
-    let avatar_rect =
-        Rect::from_center_size(pos2(rect.left() + 38.0, rect.center().y), Vec2::splat(48.0));
+    // Laid out as a chat row is, so the two lists match.
+    use crate::ui::chats::row_layout as layout;
+    let avatar_rect = Rect::from_center_size(
+        pos2(rect.left() + layout::AVATAR_CENTER, rect.center().y),
+        Vec2::splat(layout::AVATAR),
+    );
     if link {
         crate::ui::call::paint_link_avatar(ui, &palette, avatar_rect);
     } else {
@@ -428,12 +432,12 @@ fn history_row(app: &mut App, ui: &mut egui::Ui, row: &[Message], actions: &mut 
             picture.as_deref(),
         );
     }
-    let left = rect.left() + 76.0;
+    let left = rect.left() + layout::TEXT_LEFT;
     let right = button_rect.left() - 6.0;
-    let stamp_galley = ui
-        .painter()
-        .layout_no_wrap(stamp, theme::regular(11.5), palette.dim);
-    let name_top = rect.top() + 14.0;
+    let stamp_galley =
+        ui.painter()
+            .layout_no_wrap(stamp, theme::regular(layout::STAMP_SIZE), palette.dim);
+    let name_top = rect.top() + layout::NAME_TOP;
     ui.painter().galley(
         pos2(right - stamp_galley.size().x, name_top + 2.0),
         stamp_galley.clone(),
@@ -448,13 +452,16 @@ fn history_row(app: &mut App, ui: &mut egui::Ui, row: &[Message], actions: &mut 
     let name_line = widgets::line(
         ui,
         &label,
-        theme::medium(14.5),
+        theme::medium(layout::NAME_SIZE),
         name_color,
         (right - stamp_galley.size().x - 8.0 - left).max(0.0),
         1,
     );
     name_line.paint(ui, pos2(left, name_top), name_color);
-    let glyph_rect = Rect::from_min_size(pos2(left, rect.top() + 39.0), Vec2::splat(15.0));
+    let glyph_rect = Rect::from_min_size(
+        pos2(left, rect.top() + layout::LINE_TOP + 1.0),
+        Vec2::splat(15.0),
+    );
     theme::paint_icon(
         ui,
         entry.direction_icon(),
@@ -469,7 +476,7 @@ fn history_row(app: &mut App, ui: &mut egui::Ui, row: &[Message], actions: &mut 
     paint_summary(
         ui,
         &palette,
-        pos2(left + 21.0, rect.top() + 38.0),
+        pos2(left + 21.0, rect.top() + layout::LINE_TOP),
         (right - left - 21.0).max(0.0),
         &summary,
         &kind,
@@ -511,7 +518,7 @@ fn paint_summary(
     kind: &str,
     detail: Option<&str>,
 ) {
-    let font = theme::regular(13.0);
+    let font = theme::regular(crate::ui::chats::row_layout::LINE_SIZE);
     let measure = |text: &str| {
         ui.painter()
             .layout_no_wrap(text.to_owned(), font.clone(), palette.secondary)
@@ -668,16 +675,33 @@ fn person(app: &mut App, ui: &mut egui::Ui, id: &str, actions: &mut Vec<Action>)
         if response.hovered() {
             widgets::row_highlight(ui, &palette, rect, palette.surface_hover);
         }
-        let avatar_rect =
-            Rect::from_center_size(pos2(rect.left() + 38.0, rect.center().y), Vec2::splat(48.0));
+        use crate::ui::chats::row_layout as layout;
+        let avatar_rect = Rect::from_center_size(
+            pos2(rect.left() + layout::AVATAR_CENTER, rect.center().y),
+            Vec2::splat(layout::AVATAR),
+        );
         widgets::paint_avatar(ui, &palette, avatar_rect, &name, id, picture.as_deref());
-        let left = rect.left() + 76.0;
+        let left = rect.left() + layout::TEXT_LEFT;
         let width = (buttons.left() - 8.0 - left).max(0.0);
-        let name_line = widgets::line(ui, &name, theme::medium(14.5), palette.text, width, 1);
-        name_line.paint(ui, pos2(left, rect.top() + 14.0), palette.text);
+        let name_line = widgets::line(
+            ui,
+            &name,
+            theme::medium(layout::NAME_SIZE),
+            palette.text,
+            width,
+            1,
+        );
+        name_line.paint(ui, pos2(left, rect.top() + layout::NAME_TOP), palette.text);
         if let Some(phone) = crate::model::phone_of(id).map(crate::util::phone) {
-            let phone_line = widgets::line(ui, &phone, theme::regular(13.0), palette.dim, width, 1);
-            phone_line.paint(ui, pos2(left, rect.top() + 38.0), palette.dim);
+            let phone_line = widgets::line(
+                ui,
+                &phone,
+                theme::regular(layout::LINE_SIZE),
+                palette.dim,
+                width,
+                1,
+            );
+            phone_line.paint(ui, pos2(left, rect.top() + layout::LINE_TOP), palette.dim);
         }
     }
     let mut child = ui.new_child(
@@ -1049,7 +1073,7 @@ mod tests {
                 .painter()
                 .layout_no_wrap(
                     text.to_owned(),
-                    crate::theme::regular(13.0),
+                    crate::theme::regular(crate::ui::chats::row_layout::LINE_SIZE),
                     egui::Color32::WHITE,
                 )
                 .size()
@@ -1106,7 +1130,7 @@ mod tests {
         let group = "120363000000000009@g.us";
         app.call_log.insert(0, group_entry(group, "g", Some(4)));
         frame(&mut app, &ctx, vec![]);
-        let drawn = drawn_lines(&mut app, &ctx, 400.0);
+        let drawn = drawn_lines(&mut app, &ctx, 440.0);
         let drawn_width = |text: &str| {
             drawn
                 .iter()
