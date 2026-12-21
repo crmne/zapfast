@@ -476,6 +476,14 @@ fn sections(app: &App) -> Vec<Section> {
         ),
         |settings| &mut settings.auto_download,
     );
+    chats.toggle(
+        translated(locale, "Scroll down to a message you send"),
+        translated(
+            locale,
+            "Sending from further up the chat brings you back to the newest message.",
+        ),
+        |settings| &mut settings.follow_sent,
+    );
     chats.account_toggle(
         translated(locale, "Fetch older history"),
         translated(

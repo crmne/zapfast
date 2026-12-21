@@ -7430,11 +7430,15 @@ impl App {
             .is_some_and(|(selected, _)| selected == chat)
     }
 
-    /// Keeps following outgoing messages only when the reader was already at
-    /// the newest edge. Sending from older history must not lose their place.
+    /// Brings the chat down to the message just sent, as the return-to-bottom
+    /// button does, wherever the reader had scrolled to, while Settings says
+    /// so; otherwise only a reader already at the newest edge follows it.
     fn follow_outgoing(&mut self) {
         self.follow_sent_chat();
-        if self.at_bottom {
+        if self.settings.follow_sent {
+            self.scroll_to_bottom = true;
+            self.scroll_to_bottom_forced = true;
+        } else if self.at_bottom {
             self.scroll_to_bottom = true;
         }
     }
@@ -23912,9 +23916,11 @@ mod tests {
         assert!(error_toasts(&app)[1].contains("not connected"));
     }
 
-    /// Checks that sending a quoted reply preserves the loaded transcript rather than dropping older rows.
+    /// Checks that sending from older history brings the chat down to the
+    /// message just sent, unless Settings says to keep the place, and that
+    /// the quoted reply still names its message.
     #[test]
-    fn sending_a_reply_keeps_older_messages_in_view() {
+    fn sending_from_older_history_scrolls_down_unless_turned_off() {
         let mut app = app();
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
@@ -23932,8 +23938,11 @@ mod tests {
             &egui::Context::default(),
         );
 
-        assert!(!app.scroll_to_bottom, "the older position stays selected");
-        assert!(!app.at_bottom, "sending does not pretend the view moved");
+        assert!(app.scroll_to_bottom, "sending goes down to the new message");
+        assert!(
+            app.scroll_to_bottom_forced,
+            "as the return-to-bottom button does"
+        );
         assert!(
             std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
                 command,
@@ -23957,6 +23966,22 @@ mod tests {
             "a reader at the newest edge keeps following outgoing messages"
         );
         assert!(app.at_bottom);
+
+        // With the setting off, a reader further up keeps their place.
+        app.settings.follow_sent = false;
+        app.at_bottom = false;
+        app.scroll_to_bottom = false;
+        app.scroll_to_bottom_forced = false;
+        app.apply(
+            Action::SendText {
+                chat: chat.into(),
+                text: "Kept place fixture".into(),
+                quoting: None,
+            },
+            &egui::Context::default(),
+        );
+        assert!(!app.scroll_to_bottom, "the older position stays selected");
+        assert!(!app.at_bottom, "sending does not pretend the view moved");
     }
 
     const PREVIEW_CHAT: &str = "fixture@s.whatsapp.net";

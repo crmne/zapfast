@@ -464,6 +464,9 @@ pub struct Settings {
     pub send_read_receipts: bool,
     /// Send typing state while composing.
     pub send_typing: bool,
+    /// Sending scrolls the chat down to the sent message, wherever the
+    /// reader had scrolled to.
+    pub follow_sent: bool,
     /// Download attachments when they enter view instead of on click.
     #[serde(alias = "auto_download_images")]
     pub auto_download: bool,
@@ -697,6 +700,7 @@ impl Default for Settings {
             enter_sends: true,
             send_read_receipts: true,
             send_typing: true,
+            follow_sent: true,
             auto_download: true,
             show_wallpaper: true,
             wallpaper_color: WallpaperColor::Theme,
