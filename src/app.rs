@@ -1788,6 +1788,7 @@ impl App {
                 root: root.clone(),
             });
         }
+        app.sync_auto_download();
         let login_waker = waker.clone();
         app.login_item.read(move || login_waker.wake());
         let _ = app.roster.save_to(&app.files, &app.dirs.accounts_file());
@@ -2519,7 +2520,7 @@ impl App {
 
     fn add_account(&mut self) {
         let id = self.roster.allocate();
-        let account = if self
+        let mut account = if self
             .accounts
             .iter()
             .all(|account| account.backend.is_offline())
@@ -2555,6 +2556,11 @@ impl App {
         account.backend.send(Command::SetKeepChatsArchived(
             self.settings.keep_chats_archived,
         ));
+        let auto_download = account.settings.auto_download;
+        account
+            .backend
+            .send(Command::SetAutoDownload(auto_download));
+        account.auto_download_sent = Some(auto_download);
         self.account_before_adding = Some(self.account().id.clone());
         self.park_composer();
         self.clear_account_ui();
@@ -8881,6 +8887,19 @@ impl App {
         }
     }
 
+    /// Tells each account's worker whether automatic media downloads are on,
+    /// so background HD photo upgrades respect the setting. Sent only when
+    /// it changes.
+    fn sync_auto_download(&mut self) {
+        for account in &mut self.accounts {
+            let on = account.settings.auto_download;
+            if account.auto_download_sent != Some(on) {
+                account.backend.send(Command::SetAutoDownload(on));
+                account.auto_download_sent = Some(on);
+            }
+        }
+    }
+
     /// Tells each account's worker whether it may fetch older history in the
     /// background, and which chat is on screen so it goes first. Only the
     /// account on screen has one: a hidden account's remembered chat is not
@@ -12915,6 +12934,7 @@ impl App {
             ctx.request_repaint_after(wait);
         }
         self.sync_chat_export_permission();
+        self.sync_auto_download();
         self.sync_prefetch();
         self.hold_media();
         self.follow_receipts();
@@ -18638,6 +18658,34 @@ mod tests {
             };
             assert!(spoken.contains(expected), "{spoken}");
         }
+    }
+
+    /// Automatic media download changes reach each account's worker only when
+    /// that account's switch changes.
+    #[test]
+    fn auto_download_follows_each_accounts_switch() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut commands) = two_accounts(directory.path());
+        let mut sent = || -> Vec<bool> {
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter_map(|command| match command {
+                    Command::SetAutoDownload(on) => Some(on),
+                    _ => None,
+                })
+                .collect()
+        };
+        app.sync_auto_download();
+        assert_eq!(sent(), [true], "on by default");
+        app.sync_auto_download();
+        assert!(sent().is_empty(), "nothing changed, nothing sent");
+
+        app.accounts[1].settings.auto_download = false;
+        app.sync_auto_download();
+        assert_eq!(sent(), [false]);
+        assert!(
+            app.accounts[0].settings.auto_download,
+            "the other account keeps its own switch"
+        );
     }
 
     /// Background history is each account's own switch. Only the account on

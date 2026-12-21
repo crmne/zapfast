@@ -49,6 +49,8 @@ pub struct Account {
     /// The background-history state last sent to this account's worker: the
     /// switch and the chat on screen.
     pub(crate) prefetch_sent: Option<(bool, Option<ChatId>)>,
+    /// The automatic-download switch last sent to this account's worker.
+    pub(crate) auto_download_sent: Option<bool>,
     pub scroll_chat_into_view: Option<ChatId>,
     pub drafts: HashMap<ChatId, String>,
     /// Chats whose stored draft this session has taken over or replaced. The
@@ -274,6 +276,7 @@ impl Account {
             conversations: HashMap::new(),
             open_chat,
             prefetch_sent: None,
+            auto_download_sent: None,
             scroll_chat_into_view: None,
             drafts: HashMap::new(),
             settled_drafts: RefCell::default(),

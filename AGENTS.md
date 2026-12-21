@@ -166,7 +166,8 @@ protocol. These notes are for coding agents and new contributors.
   parent image's own sender), and `download_media` prefers it under its own
   deadline with a safe image MIME allowlist and falls back to the standard copy
   on failure; a late-arriving HD copy upgrades an already-downloaded standard
-  photo in the background (`<id>-hd.<ext>`) without clobbering it on failure.
+  photo in the background (the derived `hd` media slot) when `auto_download` is on, without
+  clobbering it on failure.
   Other wrapped children are not handled.
   An audio sticker (`audioStickerMessage`) reuses the same plumbing:
   `Content::Sticker` carries `audio`, `DownloadMotion` fetches the sticker's

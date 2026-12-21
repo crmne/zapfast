@@ -903,6 +903,9 @@ pub enum Command {
     },
     /// Where new downloads go; `None` is the cache.
     SetDownloadFolder(Option<std::path::PathBuf>),
+    /// Whether automatic media downloads are on for this account, which also
+    /// governs background HD photo upgrades.
+    SetAutoDownload(bool),
     /// The microphone, speaker and camera picked in Settings, for the calls this account makes
     /// and answers from now on. A call already up keeps the devices it has.
     SetPreferredDevices(crate::settings::DevicePreferences),

@@ -466,7 +466,7 @@ When a photo also has an HD copy, ZapFast prefers the HD copy and falls back to
 the standard copy if the HD transfer fails or exceeds the automatic download
 limit during an automatic download. If the HD copy arrives after the standard
 photo is already on this computer, ZapFast upgrades it in the background when
-the HD copy fits within that limit.
+automatic downloads are on and the HD copy fits within that limit.
 
 ## Sending a contact
 
