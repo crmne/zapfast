@@ -11885,7 +11885,8 @@ mod tests {
                 ..Default::default()
             }
         };
-        let rows = |app: &mut App| {
+        // Buttons whose label starts with `prefix`, top to bottom.
+        let buttons = |app: &mut App, prefix: &str| {
             ctx.run_ui(tall(), |ui| app.frame_ui(ui))
                 .textures_delta
                 .clear();
@@ -11903,7 +11904,7 @@ mod tests {
                 .filter_map(|(_, node)| {
                     let label = node.label()?.to_owned();
                     let bounds = node.bounds()?;
-                    (node.role() == egui::accesskit::Role::Button && label.starts_with("Abe "))
+                    (node.role() == egui::accesskit::Role::Button && label.starts_with(prefix))
                         .then(|| (label, ((bounds.y0 + bounds.y1) / 2.0 / scale) as f32))
                 })
                 .collect();
@@ -11911,6 +11912,7 @@ mod tests {
             rows.dedup_by(|a, b| a.0 == b.0);
             rows
         };
+        let rows = |app: &mut App| buttons(app, "Abe ");
         let drawn = rows(&mut app);
         assert!(!drawn.is_empty(), "rows in view are drawn");
         assert!(drawn.len() < 100, "{} of 300 rows drawn", drawn.len());
@@ -11929,11 +11931,13 @@ mod tests {
             labels[0].starts_with("Abe 000"),
             "the list starts at its top"
         );
-        // The list (New group and Add contact above the contacts) shows 420
-        // points; a row whose centre is at `y` is wholly inside it, or it is
-        // clipped, laid out near view but not seen.
-        let top = drawn[0].1;
-        let list_top = top - 2.5 * pitch;
+        // The list, headed by its New group row, shows 420 points; a row
+        // whose centre is at `y` is wholly inside it, or it is clipped, laid
+        // out near view but not seen.
+        let list_top = buttons(&mut app, "New group")
+            .first()
+            .map(|(_, y)| y - pitch / 2.0)
+            .expect("New group heads the list");
         let in_view =
             |y: f32| y - pitch / 2.0 >= list_top - 1.0 && y + pitch / 2.0 <= list_top + 420.0 + 1.0;
         assert_eq!(
