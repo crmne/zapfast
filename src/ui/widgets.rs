@@ -1399,6 +1399,18 @@ pub fn row_highlight(ui: &Ui, palette: &Palette, rect: Rect, color: Color32) {
 /// hovered plates look as the selected and hovered chat rows do.
 pub fn highlight_card(ui: &Ui, palette: &Palette, card: Rect, color: Color32) {
     let radius = CornerRadius::same(theme::RADIUS + 2);
+    // A hover card fades in where the pointer arrives, rather than flashing
+    // on; the selected one stays put.
+    let mut painter = ui.painter().clone();
+    if color == palette.surface_hover {
+        let key = egui::Id::unique((
+            "hover-card",
+            card.min.x.round() as i32,
+            card.min.y.round() as i32,
+        ));
+        painter.multiply_opacity(super::anim::appear(ui.ctx(), key, HOVER_FADE));
+    }
+    let painter = &painter;
     // Over a vibrant window's material, a flat tint: the selected row
     // stronger than the one under the pointer.
     if palette.vibrant() {
@@ -1407,8 +1419,7 @@ pub fn highlight_card(ui: &Ui, palette: &Palette, card: Rect, color: Color32) {
         } else {
             theme::TINT_HOVER
         };
-        ui.painter()
-            .rect_filled(card, radius, palette.tint(strength));
+        painter.rect_filled(card, radius, palette.tint(strength));
         return;
     }
     // Raised like a message bubble, only more gently: the list sits on a
@@ -1416,8 +1427,11 @@ pub fn highlight_card(ui: &Ui, palette: &Palette, card: Rect, color: Color32) {
     let mut shadow = palette.bubble_shadow();
     shadow.color = shadow.color.gamma_multiply(0.6);
     let edge = palette.raised_edge(color);
-    paint::raised_rect(ui.painter(), card, radius, color, shadow, edge);
+    paint::raised_rect(painter, card, radius, color, shadow, edge);
 }
+
+/// How long a hover card takes to fade in, in seconds.
+const HOVER_FADE: f32 = 0.12;
 
 /// A round check box for a picking list, as WhatsApp draws one: an outlined
 /// circle in the secondary text colour, the accent with a white check once

@@ -920,7 +920,8 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
     };
     style.interaction.selectable_labels = false;
     style.interaction.tooltip_delay = 0.4;
-    style.animation_time = 0.12;
+    // Menus, tooltips and popups fade in and out over this, softly.
+    style.animation_time = 0.18;
     style.url_in_tooltip = false;
     ctx.set_global_style(style);
     crate::ui::look::install(ctx, palette);

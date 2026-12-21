@@ -118,7 +118,12 @@ pub(super) fn docked(
         .size_range(min..=max)
         .show_separator_line(false)
         .frame(Frame::new().fill(palette.panel).inner_margin(Margin::ZERO))
-        .show(ui, |ui| contents(app, ui));
+        .show(ui, |ui| {
+            // The pane's contents fade in as it opens.
+            let opened = super::anim::appear(ui.ctx(), id, super::anim::OPEN);
+            ui.multiply_opacity(0.25 + 0.75 * opened);
+            contents(app, ui)
+        });
     let rect = response.response.rect;
     ui.painter()
         .vline(rect.left(), rect.y_range(), palette.edge());
@@ -159,6 +164,12 @@ pub(super) fn overlay(
                 .show(ui, |ui| {
                     ui.set_min_size(rect.size());
                     ui.set_max_size(rect.size());
+                    let opened = super::anim::appear(
+                        ui.ctx(),
+                        egui::Id::unique(id).with("overlay"),
+                        super::anim::OPEN,
+                    );
+                    ui.multiply_opacity(0.25 + 0.75 * opened);
                     contents(app, ui);
                 });
             ui.painter()

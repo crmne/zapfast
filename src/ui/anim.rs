@@ -1,5 +1,5 @@
-//! Short entrance animations: dialogs, pickers, pages and chats fade in
-//! and settle instead of appearing at once.
+//! Short entrance animations: dialogs, pickers, pages, chats, side panes
+//! and hover cards fade in and settle instead of appearing at once.
 //!
 //! Each animation is keyed by an id and starts the first frame it is drawn,
 //! or again after a frame without it, so it plays every time the thing
