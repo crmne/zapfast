@@ -5659,13 +5659,13 @@ fn message_copy_row(
     }
 }
 
-/// Selection-scroll distance based on pointer proximity to the view edge.
 /// Where a voice waveform being scrubbed leaves its id, so the transcript's
 /// edge scroll does not move the list under that drag.
 fn voice_scrub_key() -> egui::Id {
     egui::Id::unique("voice-scrub")
 }
 
+/// Selection-scroll distance based on pointer proximity to the view edge.
 pub fn edge_scroll(pointer: f32, top: f32, bottom: f32) -> f32 {
     const EDGE: f32 = 36.0;
     const PACE: f32 = 0.3;
