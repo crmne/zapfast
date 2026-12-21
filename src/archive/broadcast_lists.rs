@@ -236,12 +236,6 @@ impl Archive {
                  FROM motion_clips WHERE chat = ?1 AND parent IN (SELECT value FROM json_each(?3))",
                 params![list, chat, ids, sender],
             )?;
-            transaction.execute(
-                "INSERT OR IGNORE INTO hd_photos (chat, parent, sender, raw)
-                 SELECT ?2, parent, CASE WHEN sender = ?4 THEN ?2 ELSE sender END, raw
-                 FROM hd_photos WHERE chat = ?1 AND parent IN (SELECT value FROM json_each(?3))",
-                params![list, chat, ids, sender],
-            )?;
             let mut copies = self.duplicate_copies(list, chat)?;
             copies.retain(|(id, _)| taken.iter().any(|(taken, _, _)| taken == id));
             // A person's messages in the chat with them are filed under that
@@ -269,6 +263,25 @@ impl Archive {
                 params![list, chat, ids],
             )?;
             self.settle_duplicates(chat, copies, Reactions::Both)?;
+            // Copied after duplicate settlement so an already-revoked
+            // destination never receives HD keys and a placeholder promoted to
+            // an image keeps its HD copy.
+            transaction.execute(
+                "INSERT OR IGNORE INTO hd_photos (chat, parent, sender, raw)
+                 SELECT ?2, c.parent, CASE WHEN c.sender = ?4 THEN ?2 ELSE c.sender END, c.raw
+                 FROM hd_photos c
+                 JOIN messages m ON m.chat = ?2 AND m.id = c.parent
+                 WHERE c.chat = ?1
+                   AND c.parent IN (SELECT value FROM json_each(?3))
+                   AND json_valid(m.content)
+                   AND json_extract(m.content, '$.kind') = 'image'
+                   AND NOT EXISTS (
+                       SELECT 1 FROM message_removals r
+                       WHERE r.chat = ?2 AND r.id = c.parent
+                         AND r.account = COALESCE((SELECT value FROM meta WHERE key = 'me_pn'), '')
+                   )",
+                params![list, chat, ids, sender],
+            )?;
             transaction.execute(
                 "UPDATE chats SET
                     last_activity = MAX(last_activity, COALESCE((SELECT MAX(timestamp) FROM messages WHERE chat = ?1), 0)),
@@ -586,6 +599,65 @@ mod tests {
         );
         assert!(archive.poll_key(LIST, "old").unwrap().is_some());
         assert!(archive.starred_ids(LIST).unwrap().contains("old"));
+    }
+
+    #[test]
+    fn hd_photos_follow_duplicate_settlement_for_revoked_and_promoted_photos() {
+        let archive = Archive::in_memory().unwrap();
+        let mut revoked_photo = received(LIST, "revoked", 100);
+        revoked_photo.content = photo(None);
+        let mut promoted_photo = received(LIST, "promoted", 200);
+        promoted_photo.content = photo(None);
+        list_with(&archive, &[revoked_photo, promoted_photo]);
+        archive
+            .save_hd_photo(LIST, "revoked", PEER, b"revoked-hd")
+            .unwrap();
+        archive
+            .save_hd_photo(LIST, "promoted", PEER, b"promoted-hd")
+            .unwrap();
+
+        archive.ensure_chat(PEER, "Peer").unwrap();
+        let mut revoked_dest = received(PEER, "revoked", 100);
+        revoked_dest.content = Content::Revoked;
+        archive.insert_message(&revoked_dest, None).unwrap();
+        let mut placeholder_dest = received(PEER, "promoted", 200);
+        placeholder_dest.content = Content::Unsupported {
+            what: "message".into(),
+        };
+        archive.insert_message(&placeholder_dest, None).unwrap();
+
+        archive.adopt_broadcast_list(LIST, &moves()).unwrap();
+
+        // Already-revoked destination must not receive HD keys.
+        assert_eq!(
+            archive.message(PEER, "revoked").unwrap().unwrap().content,
+            Content::Revoked
+        );
+        assert!(archive.hd_photo_raw(PEER, "revoked").unwrap().is_none());
+        let revoked_hd_rows: i64 = archive
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM hd_photos WHERE parent = 'revoked'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(revoked_hd_rows, 0);
+
+        // Placeholder promoted to an image preserves its HD copy.
+        assert!(matches!(
+            archive.message(PEER, "promoted").unwrap().unwrap().content,
+            Content::Image { .. }
+        ));
+        assert_eq!(
+            archive.hd_photo_raw(PEER, "promoted").unwrap().as_deref(),
+            Some(&b"promoted-hd"[..])
+        );
+        let total_hd_rows: i64 = archive
+            .connection
+            .query_row("SELECT COUNT(*) FROM hd_photos", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(total_hd_rows, 1);
     }
 
     #[test]

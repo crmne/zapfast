@@ -1624,15 +1624,39 @@ impl Archive {
         Ok(())
     }
 
-    /// The raw HD image message of a dual-upload photo, from the photo's sender.
+    /// The raw HD image message of a dual-upload photo, from the photo's sender
+    /// (including a known privacy-id / phone-number alias of the same person).
     pub fn hd_photo_raw(&self, chat: &str, parent: &str) -> Result<Option<Vec<u8>>> {
         self.connection
             .query_row(
                 "SELECT c.raw FROM hd_photos c
-                 JOIN messages m ON m.chat = c.chat AND m.id = c.parent AND m.sender = c.sender
+                 JOIN messages m ON m.chat = c.chat AND m.id = c.parent
                  WHERE c.chat = ?1 AND c.parent = ?2
                    AND json_valid(m.content)
-                   AND json_extract(m.content, '$.kind') = 'image'",
+                   AND json_extract(m.content, '$.kind') = 'image'
+                   AND (
+                       m.sender = c.sender
+                       OR (
+                           m.sender <> '' AND c.sender <> ''
+                           AND COALESCE(
+                               (SELECT l.pn || '@s.whatsapp.net' FROM lids l
+                                WHERE l.lid <> '' AND l.pn <> ''
+                                  AND length(m.sender) > 4
+                                  AND substr(m.sender, -4) = '@lid'
+                                  AND l.lid = substr(m.sender, 1, length(m.sender) - 4)),
+                               m.sender
+                           ) = COALESCE(
+                               (SELECT l.pn || '@s.whatsapp.net' FROM lids l
+                                WHERE l.lid <> '' AND l.pn <> ''
+                                  AND length(c.sender) > 4
+                                  AND substr(c.sender, -4) = '@lid'
+                                  AND l.lid = substr(c.sender, 1, length(c.sender) - 4)),
+                               c.sender
+                           )
+                       )
+                   )
+                 ORDER BY (m.sender = c.sender) DESC, c.sender ASC
+                 LIMIT 1",
                 params![chat, parent],
                 |row| row.get(0),
             )
@@ -1846,6 +1870,7 @@ impl Archive {
         )?;
         Self::move_message_metadata(&transaction, &lid_chat, &phone_chat)?;
         self.settle_duplicates(&phone_chat, copies, Reactions::Kept)?;
+        Self::move_hd_photos(&transaction, &lid_chat, &phone_chat)?;
         transaction.execute(
             "INSERT OR IGNORE INTO polls (chat, id, creator, secret) SELECT ?2, id, creator, secret FROM polls WHERE chat = ?1",
             params![lid_chat, phone_chat],
@@ -5937,6 +5962,138 @@ pub(crate) mod tests {
         assert!(hd_count(&archive) > 0);
         archive.clear().expect("clear");
         assert_eq!(hd_count(&archive), 0);
+    }
+
+    #[test]
+    fn hd_photo_raw_matches_known_lid_pn_aliases_only_for_same_person() {
+        let archive = Archive::in_memory().expect("archive");
+        let alice_lid = "9@lid";
+        let alice_pn = "1@s.whatsapp.net";
+        let mallory_lid = "8@lid";
+        let mallory_pn = "2@s.whatsapp.net";
+        let group = "group@g.us";
+        archive.ensure_chat(alice_pn, "Alice").expect("direct chat");
+        archive.ensure_chat(group, "Group").expect("group chat");
+
+        let image = |chat: &str, id: &str, sender: &str| {
+            let mut row = message(chat, id, 100, sender.is_empty());
+            row.sender = sender.into();
+            row.content = Content::Image {
+                motion: None,
+                caption: None,
+                media: crate::model::Media {
+                    mime: "image/jpeg".into(),
+                    size: 1,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path: None,
+                    state: crate::model::MediaState::Idle,
+                },
+            };
+            row
+        };
+
+        // Direct chat: parent arrived under LID and HD child under PN, and vice versa.
+        archive
+            .insert_message(&image(alice_pn, "dm-lid-parent", alice_lid), None)
+            .expect("insert");
+        archive
+            .save_hd_photo(alice_pn, "dm-lid-parent", alice_pn, b"dm-hd-1")
+            .expect("save");
+        archive
+            .insert_message(&image(alice_pn, "dm-pn-parent", alice_pn), None)
+            .expect("insert");
+        archive
+            .save_hd_photo(alice_pn, "dm-pn-parent", alice_lid, b"dm-hd-2")
+            .expect("save");
+
+        // Group chat: parent under LID and HD child under PN, and vice versa.
+        archive
+            .insert_message(&image(group, "grp-lid-parent", alice_lid), None)
+            .expect("insert");
+        archive
+            .save_hd_photo(group, "grp-lid-parent", alice_pn, b"grp-hd-1")
+            .expect("save");
+        archive
+            .insert_message(&image(group, "grp-pn-parent", alice_pn), None)
+            .expect("insert");
+        archive
+            .save_hd_photo(group, "grp-pn-parent", alice_lid, b"grp-hd-2")
+            .expect("save");
+
+        // Before the LID mapping is known, cross-id senders do not match.
+        assert_eq!(
+            archive.hd_photo_raw(alice_pn, "dm-lid-parent").unwrap(),
+            None
+        );
+        assert_eq!(
+            archive.hd_photo_raw(alice_pn, "dm-pn-parent").unwrap(),
+            None
+        );
+        assert_eq!(archive.hd_photo_raw(group, "grp-lid-parent").unwrap(), None);
+        assert_eq!(archive.hd_photo_raw(group, "grp-pn-parent").unwrap(), None);
+
+        // Learn mappings for both Alice and Mallory.
+        archive.put_lid("9", "1").expect("alice lid");
+        archive.put_lid("8", "2").expect("mallory lid");
+
+        assert_eq!(
+            archive
+                .hd_photo_raw(alice_pn, "dm-lid-parent")
+                .unwrap()
+                .as_deref(),
+            Some(&b"dm-hd-1"[..])
+        );
+        assert_eq!(
+            archive
+                .hd_photo_raw(alice_pn, "dm-pn-parent")
+                .unwrap()
+                .as_deref(),
+            Some(&b"dm-hd-2"[..])
+        );
+        assert_eq!(
+            archive
+                .hd_photo_raw(group, "grp-lid-parent")
+                .unwrap()
+                .as_deref(),
+            Some(&b"grp-hd-1"[..])
+        );
+        assert_eq!(
+            archive
+                .hd_photo_raw(group, "grp-pn-parent")
+                .unwrap()
+                .as_deref(),
+            Some(&b"grp-hd-2"[..])
+        );
+
+        // An unrelated person (even with a known LID mapping) is still strictly rejected.
+        archive
+            .insert_message(&image(group, "alice-only", alice_lid), None)
+            .expect("insert");
+        archive
+            .save_hd_photo(group, "alice-only", mallory_lid, b"spoof-lid")
+            .expect("save");
+        archive
+            .save_hd_photo(group, "alice-only", mallory_pn, b"spoof-pn")
+            .expect("save");
+        assert_eq!(archive.hd_photo_raw(group, "alice-only").unwrap(), None);
+
+        // Empty self-sender never matches a non-empty sender (or vice versa).
+        archive
+            .insert_message(&image(group, "self-photo", ""), None)
+            .expect("insert");
+        archive
+            .save_hd_photo(group, "self-photo", alice_lid, b"not-self")
+            .expect("save");
+        archive
+            .save_hd_photo(group, "self-photo", alice_pn, b"not-self-pn")
+            .expect("save");
+        assert_eq!(archive.hd_photo_raw(group, "self-photo").unwrap(), None);
+        archive
+            .save_hd_photo(group, "alice-only", "", b"empty-child")
+            .expect("save");
+        assert_eq!(archive.hd_photo_raw(group, "alice-only").unwrap(), None);
     }
 
     fn furnished_chat(archive: &Archive, chat: &str, media: &Path) -> String {

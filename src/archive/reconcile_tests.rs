@@ -248,6 +248,42 @@ fn privacy_mapping_does_not_restore_metadata_of_removed_photos() {
         assert!(archive.motion_clip(PHONE, id).unwrap().is_none());
         assert!(archive.hd_photo_raw(PHONE, id).unwrap().is_none());
     }
+    let hd_rows: i64 = archive
+        .connection
+        .query_row("SELECT COUNT(*) FROM hd_photos", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(hd_rows, 0);
+}
+
+#[test]
+fn privacy_mapping_keeps_hd_photo_when_settling_placeholder_into_image() {
+    let archive = Archive::in_memory().unwrap();
+    archive.ensure_chat(LID, "Fixture").unwrap();
+    archive.ensure_chat(PHONE, "Fixture").unwrap();
+
+    // Phone chat holds an unedited Unsupported placeholder; LID chat has the
+    // real photo plus its HD copy.
+    let mut placeholder = message(PHONE, "photo", 100, false);
+    placeholder.content = Content::Unsupported {
+        what: "message".into(),
+    };
+    archive.insert_message(&placeholder, None).unwrap();
+    archive.insert_message(&photo(LID, "photo"), None).unwrap();
+    archive
+        .save_hd_photo(LID, "photo", LID, b"hd-real")
+        .unwrap();
+
+    archive.put_lid("9", "1").unwrap();
+
+    assert!(matches!(
+        archive.message(PHONE, "photo").unwrap().unwrap().content,
+        Content::Image { .. }
+    ));
+    assert_eq!(
+        archive.hd_photo_raw(PHONE, "photo").unwrap().as_deref(),
+        Some(&b"hd-real"[..])
+    );
+    assert!(archive.hd_photo_raw(LID, "photo").unwrap().is_none());
 }
 
 #[test]

@@ -72,6 +72,17 @@ impl Archive {
                     AND c.parent = messages.id AND c.sender = messages.sender)",
             [target],
         )?;
+        Ok(())
+    }
+
+    /// Moves HD photo copies after duplicate content has settled, so a
+    /// placeholder promoted to an image keeps its HD copy while a revoked
+    /// destination never receives one.
+    pub(super) fn move_hd_photos(
+        transaction: &super::Batch<'_>,
+        source: &str,
+        target: &str,
+    ) -> Result<()> {
         transaction.execute(
             "INSERT OR IGNORE INTO hd_photos (chat, parent, sender, raw)
              SELECT ?2, c.parent,

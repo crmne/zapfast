@@ -3974,6 +3974,7 @@ impl Worker {
                     failed = true;
                     continue;
                 }
+                self.maybe_upgrade_hd_photo(&chat, &parent);
             }
             match self.archive.delete_message(&chat, &id) {
                 Ok(_) => removed += 1,
@@ -5227,6 +5228,7 @@ impl Worker {
                 self.wasa_bot_failure_resynced = false;
                 self.recover_wasa_roots();
                 self.recover_link_previews();
+                self.drain_pending_hd_upgrades();
                 let _ = self.archive.retry_poll_votes();
                 self.pump_poll_votes();
                 if let Some(client) = self.client.clone() {
@@ -12738,8 +12740,14 @@ impl Worker {
         self.maybe_upgrade_hd_photo(chat, parent);
     }
 
+    /// Maximum number of concurrent background HD photo upgrades so a large
+    /// startup backfill does not flood the network on connect.
+    const MAX_IN_FLIGHT_HD_UPGRADES: usize = 4;
+
     /// Starts a background HD upgrade when `parent` is already downloaded in
-    /// standard quality (or queues it if a standard download is in flight).
+    /// standard quality, or queues it in `pending_hd_upgrades` if a standard
+    /// download is in flight, the connection is not up yet, or the concurrency
+    /// cap is reached.
     fn maybe_upgrade_hd_photo(&mut self, chat: &str, parent: &str) {
         let hd_raw = match self.archive.hd_photo_raw(chat, parent) {
             Ok(Some(raw)) => raw,
@@ -12775,12 +12783,20 @@ impl Worker {
             },
             None => return,
         };
-        let Some(client) = self.client.clone() else {
-            return;
-        };
-        if !self.hd_upgrades.insert(key) {
+        if self.hd_upgrades.contains(&key) {
             return;
         }
+        let Some(client) = self.client.clone() else {
+            self.pending_hd_upgrades.insert(key);
+            return;
+        };
+        if !matches!(self.status, LinkStatus::Connected)
+            || self.hd_upgrades.len() >= Self::MAX_IN_FLIGHT_HD_UPGRADES
+        {
+            self.pending_hd_upgrades.insert(key);
+            return;
+        }
+        self.hd_upgrades.insert(key);
         let dir = self.download_dir(chat);
         let cache = self.dirs.media_cache_dir();
         let commands = self.commands.clone();
@@ -12815,6 +12831,35 @@ impl Worker {
         });
     }
 
+    /// Starts any queued HD photo upgrades once connected, up to
+    /// [`Self::MAX_IN_FLIGHT_HD_UPGRADES`] in flight at once.
+    fn drain_pending_hd_upgrades(&mut self) {
+        if self.client.is_none()
+            || !matches!(self.status, LinkStatus::Connected)
+            || self.pending_hd_upgrades.is_empty()
+        {
+            return;
+        }
+        while self.hd_upgrades.len() < Self::MAX_IN_FLIGHT_HD_UPGRADES {
+            let Some(key) = self
+                .pending_hd_upgrades
+                .iter()
+                .find(|(chat, id)| {
+                    !self.downloads.contains(&(chat.clone(), id.clone(), None))
+                        && !self
+                            .downloads
+                            .contains(&(self.canonical_str(chat), id.clone(), None))
+                })
+                .cloned()
+            else {
+                break;
+            };
+            self.pending_hd_upgrades.remove(&key);
+            let chat = self.canonical_str(&key.0);
+            self.maybe_upgrade_hd_photo(&chat, &key.1);
+        }
+    }
+
     /// Replaces an already-downloaded standard photo with its newly arrived HD
     /// copy. Any failure leaves the working standard copy untouched.
     fn hd_photo_upgraded(&mut self, chat: ChatId, id: String, result: Result<PathBuf, String>) {
@@ -12823,6 +12868,7 @@ impl Worker {
             Ok(path) => path,
             Err(error) => {
                 log::debug!("HD photo upgrade failed, keeping standard copy: {error}");
+                self.drain_pending_hd_upgrades();
                 return;
             }
         };
@@ -12859,6 +12905,7 @@ impl Worker {
                 log::warn!("could not record upgraded HD photo: {error}");
             }
         }
+        self.drain_pending_hd_upgrades();
     }
 
     /// Downloads a motion photo's clip or an audio sticker's sound into the
@@ -21568,6 +21615,80 @@ mod tests {
             worker.archive.meta("hd_copies").unwrap().as_deref(),
             Some("1")
         );
+        // Parent had no downloaded file yet, so no background upgrade is queued.
+        assert!(worker.pending_hd_upgrades.is_empty());
+    }
+
+    #[test]
+    fn backfill_hd_copies_queues_downloaded_standard_parents_for_upgrade() {
+        use wa::message_association::AssociationType;
+
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let chat = receipt_tests::PEER;
+        worker.archive.ensure_chat(chat, "Peer").unwrap();
+        let cache = worker.dirs.media_cache_dir();
+
+        let make_photo = |id: &str, path: Option<PathBuf>| {
+            let mut photo = crate::archive::tests::message(chat, id, 100, false);
+            photo.content = Content::Image {
+                motion: None,
+                caption: None,
+                media: crate::model::Media {
+                    mime: "image/jpeg".into(),
+                    size: 100,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path,
+                    state: crate::model::MediaState::Idle,
+                },
+            };
+            photo
+        };
+
+        let std_path = media_path(&cache, chat, "downloaded-std", "image/jpeg", None);
+        let hd_path = media_path(&cache, chat, "already-hd-hd", "image/jpeg", None);
+        worker
+            .archive
+            .insert_message(&make_photo("downloaded-std", Some(std_path)), None)
+            .unwrap();
+        worker
+            .archive
+            .insert_message(&make_photo("not-downloaded", None), None)
+            .unwrap();
+        worker
+            .archive
+            .insert_message(&make_photo("already-hd", Some(hd_path)), None)
+            .unwrap();
+
+        for (legacy_id, parent_id) in [
+            ("legacy-std", "downloaded-std"),
+            ("legacy-none", "not-downloaded"),
+            ("legacy-hd", "already-hd"),
+        ] {
+            let hd_child = hd_photo_child_fixture(
+                Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+                Some(parent_id),
+                None,
+                &format!("https://mmg.whatsapp.net/{parent_id}"),
+            );
+            let mut legacy = crate::archive::tests::message(chat, legacy_id, 101, false);
+            legacy.content = Content::Unsupported {
+                what: "message".into(),
+            };
+            worker
+                .archive
+                .insert_message(&legacy, Some(&hd_child.encode_to_vec()))
+                .unwrap();
+        }
+
+        worker.backfill_hd_copies();
+
+        assert_eq!(
+            worker.pending_hd_upgrades,
+            HashSet::from([(chat.to_owned(), "downloaded-std".to_owned())]),
+            "only the already-downloaded standard parent should be queued for HD upgrade"
+        );
     }
 
     #[tokio::test]
@@ -21602,7 +21723,9 @@ mod tests {
         worker.archive.insert_message(&photo, None).unwrap();
 
         // If an HD child arrives while the standard download is in flight, it
-        // is queued in pending_hd_upgrades and dequeued when downloaded() finishes.
+        // is queued in pending_hd_upgrades. When downloaded() finishes while
+        // offline, it stays queued so E::Connected drains it; a failed standard
+        // download drops it from the queue.
         worker.downloads.insert((chat.into(), "p1".into(), None));
         let (_, hd_raw) = hd_photo(&hd_photo_child_fixture(
             Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
@@ -21619,10 +21742,21 @@ mod tests {
         );
         worker.downloaded(chat.into(), "p1".into(), None, Ok(std_path.clone()));
         assert!(worker.downloads.is_empty());
-        assert!(worker.pending_hd_upgrades.is_empty());
+        assert!(
+            worker
+                .pending_hd_upgrades
+                .contains(&(chat.into(), "p1".into()))
+        );
         assert!(matches!(
             events.try_recv(),
             Ok(Event::Media { result: Ok(_), .. })
+        ));
+        worker.downloads.insert((chat.into(), "p1".into(), None));
+        worker.downloaded(chat.into(), "p1".into(), None, Err("failed".into()));
+        assert!(worker.pending_hd_upgrades.is_empty());
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Event::Media { result: Err(_), .. })
         ));
 
         // A failed upgrade never clobbers the working standard copy or emits an error event.

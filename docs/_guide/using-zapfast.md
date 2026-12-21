@@ -462,6 +462,12 @@ it again. A live-location share shows the position this linked device received;
 WhatsApp sends later positions only to the phone. ZapFast marks when newer
 positions are available there, but cannot follow the moving location here.
 
+When a photo also has an HD copy, ZapFast prefers the HD copy and falls back to
+the standard copy if the HD transfer fails or exceeds the automatic download
+limit during an automatic download. If the HD copy arrives after the standard
+photo is already on this computer, ZapFast upgrades it in the background when
+the HD copy fits within that limit.
+
 ## Sending a contact
 
 **Send contact** in the plus menu beside the message field opens a list of your
