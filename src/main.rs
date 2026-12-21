@@ -382,6 +382,9 @@ fn run() -> eframe::Result<()> {
     // The first launch owns the slot, so no verb reached a running copy and
     // the chat is opened here. The app drains its queue after the frame.
     if let Some(request) = &target {
+        // Following the link is the reader asking, so its first history load
+        // may wake the phone even with Fetch older history off (#842).
+        app.intend_chat_history(request.chat.clone());
         app.actions.push(zapfast::model::Action::StartChat {
             name: request.display_name(),
             id: request.chat.clone(),

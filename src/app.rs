@@ -545,7 +545,7 @@ pub struct App {
     pub account_menu: bool,
     /// A chat link the reader followed, whose first history load is theirs:
     /// it may ask the phone even with Fetch older history off (#842).
-    link_history: Option<ChatId>,
+    link_history: HashSet<ChatId>,
     pub palette: Palette,
     pub custom_themes: theme::Catalog,
     applied_dark: Option<bool>,
@@ -1738,7 +1738,7 @@ impl App {
             adding_account: false,
             account_before_adding: None,
             account_menu: false,
-            link_history: None,
+            link_history: HashSet::new(),
             palette,
             custom_themes: theme::Catalog::default(),
             applied_dark: None,
@@ -2206,6 +2206,8 @@ impl App {
         self.sticker_emojis.clear();
         self.sticker_pack_created = None;
         self.account_menu = false;
+        // A followed link belongs to the account it was opened in.
+        self.link_history.clear();
         // The info panel shows the previous account's chat and its listing.
         self.close_info();
         self.chat_search_open = false;
@@ -2729,7 +2731,7 @@ impl App {
                     self.actions.push(Action::ShowWindow);
                     // Following a link is the reader asking for the chat, so
                     // its first history load may wake the phone (#842).
-                    self.link_history = Some(request.chat.clone());
+                    self.intend_chat_history(request.chat.clone());
                     self.actions.push(Action::StartChat {
                         dismiss_dialog: true,
                         name: request.display_name(),
@@ -7097,11 +7099,14 @@ impl App {
     /// The first history request of a chat: explicit when the reader followed
     /// a chat link, quiet otherwise (#842).
     fn fetch_initial_older(&mut self, chat: &str) {
-        let explicit = self.link_history.as_deref() == Some(chat);
-        if explicit {
-            self.link_history = None;
-        }
+        let explicit = self.link_history.remove(chat);
         self.fetch_older(chat, explicit);
+    }
+
+    /// Remembers that the reader followed a link to `chat`, so its first
+    /// history load may ask the phone even with Fetch older history off.
+    pub fn intend_chat_history(&mut self, chat: ChatId) {
+        self.link_history.insert(chat);
     }
 
     fn mark_read(&mut self, chat: &str) {
@@ -7219,10 +7224,6 @@ impl App {
 
     /// Opens an eligible chat, parking the previous draft and restoring this chat's composer.
     fn open_chat(&mut self, id: ChatId) {
-        // A link's history intent belongs to the chat it named.
-        if self.link_history.as_deref() != Some(id.as_str()) {
-            self.link_history = None;
-        }
         // Community parent containers are browsed in Communities, not opened as conversations.
         if self
             .chat(&id)
@@ -18516,7 +18517,7 @@ mod tests {
         app.link = LinkStatus::Connected;
         let chat = "4915700000006@s.whatsapp.net";
         app.conversations.entry(chat.into()).or_default().complete = true;
-        app.link_history = Some(chat.into());
+        app.intend_chat_history(chat.into());
         app.fetch_initial_older(chat);
         let asked: Vec<bool> = std::iter::from_fn(|| commands.try_recv().ok())
             .filter_map(|command| match command {
@@ -18525,7 +18526,7 @@ mod tests {
             })
             .collect();
         assert_eq!(asked, [true], "the link's request is the reader's");
-        assert!(app.link_history.is_none(), "the intent is spent once");
+        assert!(app.link_history.is_empty(), "the intent is spent once");
     }
 
     /// A short chat asks the phone by itself, once Fetch older history is on;
