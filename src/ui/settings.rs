@@ -380,15 +380,28 @@ fn sections(app: &App) -> Vec<Section> {
     let status = app
         .custom_themes
         .status(app.settings.custom_theme.as_deref());
-    let detail = if let Some(status) = status {
+    let mut detail = if let Some(status) = status {
         theme_status(locale, status)
     } else if app.custom_themes.follows_omarchy() {
         translated(locale, "Follow system uses your Omarchy colours.")
-    } else if app.accounts.len() > 1 {
-        translated(locale, "Each account keeps its own theme.")
     } else {
         Text::default()
     };
+    // Said after whatever else the row says, never instead of it.
+    if app.accounts.len() > 1 {
+        let note = translated(locale, "Each account keeps its own theme.");
+        let join = |first: &str, note: &str| {
+            if first.is_empty() {
+                note.to_owned()
+            } else {
+                format!("{first} {note}")
+            }
+        };
+        detail = Text {
+            shown: join(&detail.shown, &note.shown).into(),
+            source: join(&detail.source, &note.source).into(),
+        };
+    }
     appearance.row(translated(locale, "Theme"), detail, theme_picker);
     appearance.row(
         translated(locale, "Font"),

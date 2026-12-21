@@ -51,7 +51,9 @@ in
         emoji and the lock verifiers survive. A key declared here is reset on
         the next activation if it is changed in the app. Per-account preferences
         such as read receipts live in each account's own file and cannot be
-        declared here. Restart ZapFast after
+        declared here. Each linked number keeps its own theme: a declared
+        `theme` or `custom_theme` becomes the theme of the number on screen
+        when ZapFast next starts. Restart ZapFast after
         activation: it reads the file at start, and its next save writes back
         the values it holds in memory.
 

@@ -1666,22 +1666,21 @@ impl App {
         active: usize,
         waker: Waker,
     ) -> Self {
-        let mut settings = settings;
         let mut accounts = accounts;
-        // Accounts from before themes were per account keep the theme that
-        // was on screen; the one on screen now shows its own.
-        for account in &mut accounts {
-            if account.settings.theme.is_none() {
-                account.settings.theme = Some(settings.account_theme());
+        // `settings.json` holds the theme last on screen, which is the active
+        // account's own when ZapFast wrote it. When they differ, something
+        // else wrote it since (Home Manager, a hand edit, an older release),
+        // and that choice is the active account's now. Accounts from before
+        // themes were per account keep the theme on screen too.
+        let on_screen = settings.account_theme();
+        for (index, account) in accounts.iter_mut().enumerate() {
+            let keep = account.settings.theme.is_none()
+                || (index == active && account.settings.theme.as_ref() != Some(&on_screen));
+            if keep {
+                account.settings.theme = Some(on_screen.clone());
                 account.mark_settings_dirty();
             }
         }
-        // Saved with the next settings write, so an older release opened
-        // afterwards starts in the theme last on screen.
-        let theme_shown = accounts
-            .get(active)
-            .and_then(|account| account.settings.theme.as_ref())
-            .is_some_and(|theme| settings.show_account_theme(theme));
         let palette = settings
             .cached_palette()
             .unwrap_or_else(|| match settings.theme {
@@ -1697,7 +1696,7 @@ impl App {
             dirs,
             settings,
             locale,
-            settings_dirty: theme_shown,
+            settings_dirty: false,
             last_settings_save: Instant::now(),
             files: fastframe_file::Writer::new(),
             clipboard_reader: ClipboardReader::default(),
@@ -16475,15 +16474,18 @@ mod tests {
         );
     }
 
-    /// Accounts from before themes were per account keep the theme that was
-    /// on screen, and the window starts in the active account's own.
-    #[test]
-    fn accounts_without_a_theme_keep_the_one_on_screen_at_start() {
+    /// Two accounts at start, the first with no theme of its own, the second
+    /// in `second`, under a `settings.json` whose theme is `on_screen`.
+    fn starting_accounts(
+        directory: &std::path::Path,
+        on_screen: ThemeChoice,
+        second: ThemeChoice,
+        active: usize,
+    ) -> App {
         use crate::settings::{AccountSettings, AccountTheme};
-        let directory = tempfile::tempdir().unwrap();
-        let dirs = AppDirs::under(directory.path());
+        let dirs = AppDirs::under(directory);
         let settings = Settings {
-            theme: ThemeChoice::Light,
+            theme: on_screen,
             ..Settings::default()
         };
         let older = Account::detached(&dirs, AccountId::first(), AccountSettings::default())
@@ -16491,7 +16493,7 @@ mod tests {
             .0;
         let own = AccountSettings {
             theme: Some(AccountTheme {
-                theme: ThemeChoice::Dark,
+                theme: second,
                 custom: None,
                 custom_cache: None,
             }),
@@ -16500,21 +16502,52 @@ mod tests {
         let second = Account::detached(&dirs, AccountId::parse("2").unwrap(), own)
             .unwrap()
             .0;
-        let app = App::with_accounts(
+        App::with_accounts(
             dirs,
             settings,
             AccountRoster::default(),
             vec![older, second],
-            1,
+            active,
             Waker::default(),
-        );
-        let first = app.accounts[0].settings.theme.as_ref().unwrap();
-        assert_eq!(first.theme, ThemeChoice::Light);
+        )
+    }
+
+    /// Accounts from before themes were per account keep the theme that was
+    /// on screen; an account with a theme of its own keeps it.
+    #[test]
+    fn accounts_without_a_theme_keep_the_one_on_screen_at_start() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = starting_accounts(directory.path(), ThemeChoice::Light, ThemeChoice::Dark, 0);
+        let theme_of = |index: usize| app.accounts[index].settings.theme.as_ref().unwrap().theme;
+        assert_eq!(theme_of(0), ThemeChoice::Light);
         assert!(app.accounts[0].settings_dirty);
+        assert_eq!(theme_of(1), ThemeChoice::Dark);
         assert!(!app.accounts[1].settings_dirty);
-        assert_eq!(app.settings.theme, ThemeChoice::Dark);
-        assert!(app.settings_dirty);
-        assert!(app.palette.dark);
+        assert_eq!(app.settings.theme, ThemeChoice::Light);
+        assert!(!app.palette.dark);
+    }
+
+    /// ZapFast leaves the active account's theme in `settings.json`. A
+    /// different one there was written by something else since (Home
+    /// Manager, a hand edit, an older release) and becomes that account's;
+    /// the other accounts keep their own.
+    #[test]
+    fn a_theme_written_to_settings_elsewhere_is_the_active_accounts() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = starting_accounts(directory.path(), ThemeChoice::Light, ThemeChoice::Dark, 1);
+        let ctx = egui::Context::default();
+        let theme_of =
+            |app: &App, index: usize| app.accounts[index].settings.theme.as_ref().unwrap().theme;
+        assert_eq!(app.settings.theme, ThemeChoice::Light);
+        assert_eq!(theme_of(&app, 1), ThemeChoice::Light);
+        assert!(app.accounts[1].settings_dirty);
+        assert!(!app.palette.dark);
+
+        app.apply(Action::SetTheme(ThemeChoice::Messages), &ctx);
+        app.apply(Action::SwitchAccount(AccountId::first()), &ctx);
+        assert_eq!(app.settings.theme, ThemeChoice::Light);
+        app.apply(Action::SwitchAccount(AccountId::parse("2").unwrap()), &ctx);
+        assert_eq!(app.settings.theme, ThemeChoice::Messages);
     }
 
     /// A chat for the unread lists, `unread` messages waiting, last active
