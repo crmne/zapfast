@@ -543,9 +543,9 @@ pub struct App {
     account_before_adding: Option<AccountId>,
     /// Whether the account switcher under our own avatar is open.
     pub account_menu: bool,
-    /// A chat link the reader followed, whose first history load is theirs:
-    /// it may ask the phone even with Fetch older history off (#842).
-    link_history: HashSet<ChatId>,
+    /// Chat links the reader followed, by account, whose first history load
+    /// is theirs: it may ask the phone even with Fetch older history off (#842).
+    link_history: HashSet<(AccountId, ChatId)>,
     pub palette: Palette,
     pub custom_themes: theme::Catalog,
     applied_dark: Option<bool>,
@@ -2206,8 +2206,6 @@ impl App {
         self.sticker_emojis.clear();
         self.sticker_pack_created = None;
         self.account_menu = false;
-        // A followed link belongs to the account it was opened in.
-        self.link_history.clear();
         // The info panel shows the previous account's chat and its listing.
         self.close_info();
         self.chat_search_open = false;
@@ -4753,6 +4751,11 @@ impl App {
                 }
                 // Request phone history when sync created a chat without messages.
                 let bare = !older && complete && conversation.messages.is_empty();
+                // A first page with messages answers a followed link from the
+                // archive, so its intent must not outlive it.
+                if !older && !messages_empty {
+                    self.link_history.retain(|(_, id)| id != &chat);
+                }
                 // A message that arrives while the viewer is open joins its album.
                 if !older {
                     self.refresh_viewer_album(&chat);
@@ -6229,6 +6232,8 @@ impl App {
         self.drafts.remove(id);
         self.draft_mentions.remove(id);
         self.attachment_drafts.remove(id);
+        // A cleared chat has no history left to ask the phone for.
+        self.link_history.retain(|(_, chat)| chat.as_str() != id);
         self.search_hits
             .retain(|message| message.chat != id || message.timestamp > through);
         // Nothing earlier is left here, and the phone no longer has it either.
@@ -7044,20 +7049,21 @@ impl App {
     /// Requests older phone history when available and outside the cooldown.
     /// `explicit` when the reader asked by scrolling to the top or clicking
     /// the empty chat's link; automatic requests never report a silent phone,
-    /// and only run while the account has Fetch older history on.
-    pub fn fetch_older(&mut self, chat: &str, explicit: bool) {
+    /// and only run while the account has Fetch older history on. Returns
+    /// whether the request was sent.
+    pub fn fetch_older(&mut self, chat: &str, explicit: bool) -> bool {
         let account = &mut self.accounts[self.active];
         // Every request wakes the phone, and an iPhone shows a "Finished
         // syncing" notification for each one. Without Fetch older history,
         // only the reader asks: opening an empty or short chat does not (#842).
         if !explicit && !account.settings.history_prefetch {
-            return;
+            return false;
         }
         let Some(conversation) = account.conversations.get_mut(chat) else {
-            return;
+            return false;
         };
         if conversation.phone_exhausted {
-            return;
+            return false;
         }
         if conversation.fetching_phone {
             if explicit && !conversation.phone_explicit {
@@ -7069,15 +7075,16 @@ impl App {
                     chat: chat.to_owned(),
                     explicit,
                 });
+                return true;
             }
-            return;
+            return false;
         }
         // Back off after empty responses. Only a connected phone can answer.
         if !matches!(account.link, LinkStatus::Connected) {
-            return;
+            return false;
         }
         if conversation.phone_waiting() {
-            return;
+            return false;
         }
         conversation.fetching_phone = true;
         conversation.phone_explicit = explicit;
@@ -7094,19 +7101,25 @@ impl App {
             chat: chat.to_owned(),
             explicit,
         });
+        true
     }
 
     /// The first history request of a chat: explicit when the reader followed
-    /// a chat link, quiet otherwise (#842).
+    /// a chat link, quiet otherwise (#842). The intent stays until a request
+    /// is really sent, so a link that arrives while connecting still asks.
     fn fetch_initial_older(&mut self, chat: &str) {
-        let explicit = self.link_history.remove(chat);
-        self.fetch_older(chat, explicit);
+        let key = (self.account().id.clone(), chat.to_owned());
+        let explicit = self.link_history.contains(&key);
+        if self.fetch_older(chat, explicit) {
+            self.link_history.remove(&key);
+        }
     }
 
     /// Remembers that the reader followed a link to `chat`, so its first
     /// history load may ask the phone even with Fetch older history off.
     pub fn intend_chat_history(&mut self, chat: ChatId) {
-        self.link_history.insert(chat);
+        let account = self.account().id.clone();
+        self.link_history.insert((account, chat));
     }
 
     fn mark_read(&mut self, chat: &str) {
@@ -8861,7 +8874,9 @@ impl App {
             Action::MarkRead(chat) => self.mark_read(&chat),
             Action::MarkUnread(chat) => self.mark_unread(&chat),
             Action::LoadOlder { chat, explicit } => self.load_older(&chat, explicit),
-            Action::FetchOlder(chat) => self.fetch_older(&chat, true),
+            Action::FetchOlder(chat) => {
+                self.fetch_older(&chat, true);
+            }
             Action::ReloadHistory { chat, message } => {
                 if !self.is_connected() {
                     return;
@@ -18527,6 +18542,17 @@ mod tests {
             .collect();
         assert_eq!(asked, [true], "the link's request is the reader's");
         assert!(app.link_history.is_empty(), "the intent is spent once");
+        // A request that cannot go out yet keeps the intent for later.
+        let waiting = "4915700000007@s.whatsapp.net";
+        app.conversations.entry(waiting.into()).or_default().complete = true;
+        app.intend_chat_history(waiting.into());
+        app.link = LinkStatus::Connecting;
+        app.fetch_initial_older(waiting);
+        assert!(
+            app.link_history
+                .contains(&(app.account().id.clone(), waiting.to_owned())),
+            "the intent waits for a request that can go out"
+        );
     }
 
     /// A short chat asks the phone by itself, once Fetch older history is on;
