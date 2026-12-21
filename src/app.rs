@@ -1022,6 +1022,10 @@ pub struct App {
     /// Sleep and wake as the system reports them. Tests and demo runs get a
     /// fixed one that reads nothing from the machine.
     power: fastframe_power::Power,
+    /// macOS sleep and wake notifications from `NSWorkspace`. Tests and demo
+    /// runs read none.
+    #[cfg(target_os = "macos")]
+    macos_power: Option<crate::macos_power::Monitor>,
     /// The desktop portal's light or dark preference, which winit does not
     /// report on Linux. Tests and demo runs read none.
     #[cfg(target_os = "linux")]
@@ -1560,6 +1564,13 @@ impl App {
             .ok();
         let power_waker = waker.clone();
         app.power = fastframe_power::Power::spawn(move || power_waker.wake());
+        #[cfg(target_os = "macos")]
+        {
+            let macos_power_waker = waker.clone();
+            app.macos_power = Some(crate::macos_power::Monitor::spawn(move || {
+                macos_power_waker.wake()
+            }));
+        }
         #[cfg(target_os = "linux")]
         {
             let appearance_waker = waker.clone();
@@ -1916,6 +1927,8 @@ impl App {
             account_wheeled: None,
             tray_colour_checked: None,
             power: fastframe_power::Power::fixed(Default::default()),
+            #[cfg(target_os = "macos")]
+            macos_power: None,
             #[cfg(target_os = "linux")]
             system_appearance: None,
             #[cfg(test)]
@@ -11729,27 +11742,47 @@ impl App {
     }
 
     /// Answers the system's sleep and wake. Every account reconnects its link
-    /// after a wake (Linux and Windows report it; macOS does not yet, so
-    /// there the worker's link watch notices the sleep on its own). Settings
-    /// waiting for their debounced save are saved before the machine sleeps
-    /// or the session ends.
+    /// after a wake (Linux and Windows via `fastframe-power`, macOS via
+    /// `NSWorkspace` notifications). Settings waiting for their debounced save
+    /// are saved before the machine sleeps or the session ends.
     fn handle_power(&mut self) {
         for event in self.power.events() {
             match event {
                 fastframe_power::Event::Suspending(ack)
                 | fastframe_power::Event::EndingSession(ack) => {
-                    self.save_state();
-                    // Within the time the system waits for the app.
-                    self.files.flush(Duration::from_millis(1500));
+                    self.flush_before_sleep();
                     ack.done();
                 }
                 fastframe_power::Event::Resumed => {
-                    for account in &self.accounts {
-                        account.backend.send(Command::Resumed);
-                    }
+                    self.reconnect_after_wake();
                 }
                 _ => {}
             }
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(events) = self
+            .macos_power
+            .as_ref()
+            .map(crate::macos_power::Monitor::poll)
+        {
+            for event in events {
+                match event {
+                    crate::macos_power::Event::Suspending => self.flush_before_sleep(),
+                    crate::macos_power::Event::Resumed => self.reconnect_after_wake(),
+                }
+            }
+        }
+    }
+
+    fn flush_before_sleep(&mut self) {
+        self.save_state();
+        // Within the time the system waits for the app.
+        self.files.flush(Duration::from_millis(1500));
+    }
+
+    fn reconnect_after_wake(&self) {
+        for account in &self.accounts {
+            account.backend.send(Command::Resumed);
         }
     }
 
@@ -17841,6 +17874,47 @@ mod tests {
         app.handle_power();
         assert!(!app.settings_dirty, "saved before sleeping");
         assert!(commands.try_recv().is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_workspace_notifications_save_on_sleep_and_reconnect_on_wake() {
+        use objc2_app_kit::{NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification};
+        use objc2_foundation::NSNotificationCenter;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+
+        let center = NSNotificationCenter::new();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wakes_cb = Arc::clone(&wakes);
+        app.macos_power = Some(crate::macos_power::Monitor::spawn_on(
+            center.clone(),
+            move || {
+                wakes_cb.fetch_add(1, Ordering::SeqCst);
+            },
+        ));
+
+        app.settings_dirty = true;
+        // SAFETY: Static AppKit notification name posted with no sender object.
+        unsafe {
+            center.postNotificationName_object(NSWorkspaceWillSleepNotification, None);
+        }
+        app.handle_power();
+        assert!(!app.settings_dirty, "saved before sleeping");
+        assert!(commands.try_recv().is_err());
+
+        // SAFETY: Static AppKit notification name posted with no sender object.
+        unsafe {
+            center.postNotificationName_object(NSWorkspaceDidWakeNotification, None);
+        }
+        app.handle_power();
+        assert!(matches!(commands.try_recv(), Ok(Command::Resumed)));
+        assert!(commands.try_recv().is_err(), "once per wake");
+        assert_eq!(wakes.load(Ordering::SeqCst), 2);
     }
 
     /// A settings save hands its bytes to the file writer and returns while
