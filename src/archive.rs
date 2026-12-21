@@ -774,7 +774,7 @@ impl Archive {
         connection.execute_batch(UNREAD_MENTION_INDEXES)?;
         favorites::adopt_local_marks(&connection)?;
         Self::prune_receipts(&connection)?;
-        connection.execute_batch("PRAGMA optimize = 0x10002;")?;
+        connection.execute_batch("PRAGMA optimize = 0x10012;")?;
         Ok(Self { connection })
     }
 
@@ -7993,11 +7993,11 @@ pub(crate) mod tests {
         assert_eq!(stat1_count(&raw_reader, "messages"), 0);
         drop(raw_reader);
 
-        // 3. Opening an existing populated archive runs PRAGMA optimize = 0x10002 in prepare.
+        // 3. Opening an existing populated archive runs PRAGMA optimize = 0x10012 in prepare.
         let reopened = Archive::open_with_key(&path, &key).unwrap();
         assert!(
             stat1_count(&reopened.connection, "messages") > 0,
-            "Archive::prepare must analyze unanalyzed tables via PRAGMA optimize = 0x10002"
+            "Archive::prepare must analyze unanalyzed tables via PRAGMA optimize = 0x10012"
         );
         drop(reopened);
 
