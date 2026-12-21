@@ -661,14 +661,18 @@ struct StillDraw {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DimensionProbe {
-    Pending,
+    Pending(u64),
     Ready(Option<(u32, u32)>),
 }
 
+#[derive(Default)]
+struct DimensionCacheState {
+    next_id: u64,
+    entries: std::collections::HashMap<std::path::PathBuf, DimensionProbe>,
+}
+
 #[derive(Clone, Default)]
-struct DimensionCache(
-    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, DimensionProbe>>>,
-);
+struct DimensionCache(std::sync::Arc<std::sync::Mutex<DimensionCacheState>>);
 
 fn dimension_cache(ctx: &egui::Context) -> DimensionCache {
     ctx.data_mut(|data| {
@@ -690,18 +694,34 @@ fn read_image_dimensions(path: &Path) -> Option<(u32, u32)> {
 
 /// Returns the cached header dimensions for `path`, or launches a background
 /// probe off the UI thread and returns [`DimensionProbe::Pending`] until ready.
-fn probe_dimensions(ctx: &egui::Context, path: &Path) -> DimensionProbe {
+///
+/// When `allow_cached_ready` is false (starting a new prefetch plan for a
+/// neighbor whose texture is not currently resident), any stale `Ready` entry
+/// is re-probed off the UI thread so a file replaced at the same path is
+/// budgeted against its current dimensions.
+fn probe_dimensions(ctx: &egui::Context, path: &Path, allow_cached_ready: bool) -> DimensionProbe {
     let cache = dimension_cache(ctx);
-    {
-        let mut entries = cache.0.lock().unwrap_or_else(|poison| poison.into_inner());
-        if let Some(&state) = entries.get(path) {
-            return state;
+    let probe_id = {
+        let mut state = cache.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some(&entry) = state.entries.get(path) {
+            match entry {
+                DimensionProbe::Pending(_) => return entry,
+                DimensionProbe::Ready(_) if allow_cached_ready => return entry,
+                DimensionProbe::Ready(_) => {}
+            }
         }
-        if entries.len() >= DIMENSION_CACHE_CAP {
-            entries.retain(|_, state| matches!(state, DimensionProbe::Pending));
+        if state.entries.len() >= DIMENSION_CACHE_CAP {
+            state
+                .entries
+                .retain(|_, entry| matches!(entry, DimensionProbe::Pending(_)));
         }
-        entries.insert(path.to_path_buf(), DimensionProbe::Pending);
-    }
+        state.next_id = state.next_id.wrapping_add(1);
+        let id = state.next_id;
+        state
+            .entries
+            .insert(path.to_path_buf(), DimensionProbe::Pending(id));
+        id
+    };
 
     let file = path.to_path_buf();
     let cache_for_thread = cache.clone();
@@ -713,22 +733,28 @@ fn probe_dimensions(ctx: &egui::Context, path: &Path) -> DimensionProbe {
                 read_image_dimensions(&file)
             }))
             .unwrap_or(None);
-            cache_for_thread
+            let mut state = cache_for_thread
                 .0
                 .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .insert(file, DimensionProbe::Ready(dimensions));
+                .unwrap_or_else(|poison| poison.into_inner());
+            if state.entries.get(&file) == Some(&DimensionProbe::Pending(probe_id)) {
+                state
+                    .entries
+                    .insert(file, DimensionProbe::Ready(dimensions));
+            }
+            drop(state);
             ctx_for_thread.request_repaint();
         });
     if spawned.is_err() {
-        cache
-            .0
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .insert(path.to_path_buf(), DimensionProbe::Ready(None));
+        let mut state = cache.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        if state.entries.get(path) == Some(&DimensionProbe::Pending(probe_id)) {
+            state
+                .entries
+                .insert(path.to_path_buf(), DimensionProbe::Ready(None));
+        }
         return DimensionProbe::Ready(None);
     }
-    DimensionProbe::Pending
+    DimensionProbe::Pending(probe_id)
 }
 
 /// Decoded RGBA byte size for validated image header dimensions, or `None` on
@@ -758,30 +784,34 @@ fn prefetch_neighbors(
     album: &[MediaItem],
     position: Option<usize>,
 ) {
-    if let Some(pending) = preview.prefetch_pending_mut() {
-        if pending.is_empty() {
+    let starting_plan = match preview.prefetch_state_mut() {
+        crate::image_preview::PrefetchState::Planned(pending) => {
+            if pending.is_empty() {
+                return;
+            }
+            pending.retain(|uri| {
+                // If `image_cache::sweep` already evicted a still-pending prefetch
+                // under memory pressure, drop it instead of restarting the decode.
+                if !crate::image_cache::is_resident(ctx, uri) {
+                    return false;
+                }
+                match egui::Image::new(uri.clone())
+                    .texture_options(VIEWER_TEXTURE_OPTIONS)
+                    .load_for_size(ctx, Vec2::INFINITY)
+                {
+                    Ok(egui::load::TexturePoll::Ready { .. }) => false,
+                    Ok(egui::load::TexturePoll::Pending { .. }) => true,
+                    Err(_) => {
+                        crate::image_cache::untrack(ctx, uri);
+                        false
+                    }
+                }
+            });
             return;
         }
-        pending.retain(|uri| {
-            // If `image_cache::sweep` already evicted a still-pending prefetch
-            // under memory pressure, drop it instead of restarting the decode.
-            if !crate::image_cache::is_resident(ctx, uri) {
-                return false;
-            }
-            match egui::Image::new(uri.clone())
-                .texture_options(VIEWER_TEXTURE_OPTIONS)
-                .load_for_size(ctx, Vec2::INFINITY)
-            {
-                Ok(egui::load::TexturePoll::Ready { .. }) => false,
-                Ok(egui::load::TexturePoll::Pending { .. }) => true,
-                Err(_) => {
-                    crate::image_cache::untrack(ctx, uri);
-                    false
-                }
-            }
-        });
-        return;
-    }
+        crate::image_preview::PrefetchState::Unplanned => true,
+        crate::image_preview::PrefetchState::Probing => false,
+    };
 
     let Some(index) = position else {
         return;
@@ -805,21 +835,27 @@ fn prefetch_neighbors(
         if crate::model::gallery_kind_for_path(path) != Some(crate::model::GalleryKind::Photo) {
             continue;
         }
-        match probe_dimensions(ctx, path) {
-            DimensionProbe::Pending => probing = true,
+        let uri = crate::util::image_uri(path);
+        // When starting a fresh prefetch plan, only reuse cached dimensions if
+        // the neighbor's texture is still resident; otherwise re-probe off the
+        // UI thread in case the file at that path was replaced or redownloaded.
+        let allow_cached_ready = !starting_plan || crate::image_cache::is_resident(ctx, &uri);
+        match probe_dimensions(ctx, path, allow_cached_ready) {
+            DimensionProbe::Pending(_) => probing = true,
             DimensionProbe::Ready(dims) => {
                 let bytes = dims.and_then(|(w, h)| decoded_rgba_bytes(w, h));
-                candidates.push((path, bytes));
+                candidates.push((uri, bytes));
             }
         }
     }
     if probing {
+        *preview.prefetch_state_mut() = crate::image_preview::PrefetchState::Probing;
         return;
     }
 
     let mut planned_bytes = 0usize;
     let mut pending = Vec::new();
-    for (path, bytes) in candidates {
+    for (uri, bytes) in candidates {
         let Some(bytes) = bytes else {
             continue;
         };
@@ -831,13 +867,12 @@ fn prefetch_neighbors(
         }
         planned_bytes = next_total;
 
-        let uri = crate::util::image_uri(path);
         // Touch once before loading so `BoundedImageLoader`'s
         // `image_cache::sized` callback records the decoded byte size; load
         // via `egui::Image` so `.webp` URIs use the same `#0` frame key as
         // `still()`. On failure, untrack the URI so broken or missing
         // neighbors are never pinned.
-        crate::image_cache::touch(ctx, &uri);
+        crate::image_cache::touch_with_options(ctx, &uri, VIEWER_TEXTURE_OPTIONS);
         match egui::Image::new(uri.clone())
             .texture_options(VIEWER_TEXTURE_OPTIONS)
             .load_for_size(ctx, Vec2::INFINITY)
@@ -847,7 +882,7 @@ fn prefetch_neighbors(
             Err(_) => crate::image_cache::untrack(ctx, &uri),
         }
     }
-    *preview.prefetch_pending_mut() = Some(pending);
+    *preview.prefetch_state_mut() = crate::image_preview::PrefetchState::Planned(pending);
 }
 
 /// Neighbor album indices in prefetch order (`[next, prev]`).
@@ -941,7 +976,8 @@ fn paint_loading_placeholder(
 
     let placeholder_uri =
         crate::image_cache::resident_scaled(ui.ctx(), &current_uri).or_else(|| {
-            crate::image_cache::is_resident(ui.ctx(), &current_uri).then(|| current_uri.clone())
+            crate::image_cache::is_default_resident(ui.ctx(), &current_uri)
+                .then(|| current_uri.clone())
         });
     if let Some(scaled_uri) = placeholder_uri
         && let Ok(egui::load::TexturePoll::Ready { texture }) =
@@ -988,7 +1024,7 @@ fn paint_loading_placeholder(
                 .texture_options(VIEWER_TEXTURE_OPTIONS)
                 .load_for_size(ui.ctx(), canvas)
     {
-        crate::image_cache::touch(ui.ctx(), prev_uri);
+        crate::image_cache::touch_with_options(ui.ctx(), prev_uri, VIEWER_TEXTURE_OPTIONS);
         let size = display_size(texture.size, canvas, true, 1.0);
         let rect = snap_preview_rect(Rect::from_center_size(stage.center(), size), preview, ppp);
         ui.painter()
@@ -1032,8 +1068,9 @@ fn still(
         };
     };
     // Registered with the image cache like every other draw site, so a sweep
-    // never releases the picture while it is on screen.
-    let image = crate::ui::widgets::file_image(ui, path).texture_options(VIEWER_TEXTURE_OPTIONS);
+    // never releases the picture while it is on screen, without marking it as
+    // resident under default texture options.
+    let image = crate::ui::widgets::file_image_with_options(ui, path, VIEWER_TEXTURE_OPTIONS);
     match image.load_for_size(ui.ctx(), canvas) {
         Ok(egui::load::TexturePoll::Ready { texture }) => {
             preview.set_held_photo(crate::util::image_uri(path));
@@ -2507,16 +2544,22 @@ mod tests {
                 .unwrap();
             path
         };
-        let make_header_png = |name: &str, width: u32, height: u32| {
+        // Encode a valid 32x24 PNG (with valid IHDR CRC and IDAT header), then
+        // truncate inside its IDAT chunk so `into_dimensions()` succeeds while
+        // full pixel decoding fails.
+        let make_truncated_png = |name: &str, width: u32, height: u32| {
             let path = dir.path().join(name);
-            let mut bytes = Vec::with_capacity(33);
-            bytes.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-            bytes.extend_from_slice(&13u32.to_be_bytes());
-            bytes.extend_from_slice(b"IHDR");
-            bytes.extend_from_slice(&width.to_be_bytes());
-            bytes.extend_from_slice(&height.to_be_bytes());
-            bytes.extend_from_slice(&[8, 2, 0, 0, 0]);
-            bytes.extend_from_slice(&[0, 0, 0, 0]);
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_pixel(width, height, image::Rgb([15, 25, 35]))
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .unwrap();
+            let mut bytes = bytes.into_inner();
+            let idat = bytes
+                .windows(4)
+                .position(|w| w == b"IDAT")
+                .expect("valid PNG contains an IDAT chunk");
+            // Keep through the IDAT type and one payload byte, dropping the rest.
+            bytes.truncate(idat + 5);
             std::fs::write(&path, bytes).unwrap();
             path
         };
@@ -2530,9 +2573,21 @@ mod tests {
         std::fs::write(&v3, b"not-a-photo").unwrap();
         let p4 = make_png("p4.png", [100, 110, 120]);
         let missing = dir.path().join("missing.png");
-        // Valid 32x24 PNG header with truncated pixel data so the async
-        // dimension probe succeeds and the subsequent decode fails.
-        let truncated = make_header_png("truncated.png", 32, 24);
+        let truncated = make_truncated_png("truncated.png", 32, 24);
+        assert_eq!(
+            read_image_dimensions(&truncated),
+            Some((32, 24)),
+            "truncated fixture must pass header dimension probing"
+        );
+        assert!(
+            image::ImageReader::open(&truncated)
+                .unwrap()
+                .with_guessed_format()
+                .unwrap()
+                .decode()
+                .is_err(),
+            "truncated fixture must fail full pixel decode"
+        );
         let item = |id: &str, video: bool, path: Option<std::path::PathBuf>| MediaItem {
             id: id.into(),
             card: None,
@@ -2571,11 +2626,7 @@ mod tests {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             loop {
                 prefetch_neighbors(&ctx, preview, &album, Some(pos));
-                if preview
-                    .prefetch_pending_mut()
-                    .as_ref()
-                    .is_some_and(Vec::is_empty)
-                {
+                if preview.prefetch_state().is_done() {
                     break;
                 }
                 assert!(
@@ -2624,8 +2675,9 @@ mod tests {
             "missing neighbor URI must not remain pinned in image_cache"
         );
 
-        // At index 5: next (6) has a valid header but truncated body; once its
-        // async decode fails, its URI must not remain pinned in `image_cache`.
+        // At index 5: next (6) has a valid header and passes dimension probing,
+        // then fails pixel decode; once its async decode fails, its URI must be
+        // untracked from `image_cache`.
         preview.show_album_item(Some(missing.clone()), "m5".into(), None);
         drain_prefetch(&mut preview, 5);
         assert!(
@@ -2637,36 +2689,42 @@ mod tests {
     #[test]
     fn neighbor_prefetch_respects_budget_and_allows_sweep_eviction() {
         let dir = tempfile::tempdir().unwrap();
-        let make_png = |name: &str, width: u32, height: u32, rgb: [u8; 3]| {
+        // Fast valid PNG encoder so large solid-color fixtures pass real
+        // header probing and full pixel decoding quickly in tests.
+        let make_valid_png = |name: &str, width: u32, height: u32, luma: u8| {
             let path = dir.path().join(name);
-            image::RgbImage::from_pixel(width, height, image::Rgb(rgb))
-                .save(&path)
-                .unwrap();
+            let file = std::fs::File::create(&path).unwrap();
+            let pixels = vec![luma; (width as usize) * (height as usize)];
+            let encoder = image::codecs::png::PngEncoder::new_with_quality(
+                std::io::BufWriter::new(file),
+                image::codecs::png::CompressionType::Fast,
+                image::codecs::png::FilterType::NoFilter,
+            );
+            image::ImageEncoder::write_image(
+                encoder,
+                &pixels,
+                width,
+                height,
+                image::ExtendedColorType::L8,
+            )
+            .unwrap();
             path
         };
-        // Write a minimal valid PNG header declaring arbitrary dimensions
-        // without allocating a huge buffer in the test.
-        let make_header_png = |name: &str, width: u32, height: u32| {
-            let path = dir.path().join(name);
-            let mut bytes = Vec::with_capacity(33);
-            bytes.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-            bytes.extend_from_slice(&13u32.to_be_bytes());
-            bytes.extend_from_slice(b"IHDR");
-            bytes.extend_from_slice(&width.to_be_bytes());
-            bytes.extend_from_slice(&height.to_be_bytes());
-            bytes.extend_from_slice(&[8, 2, 0, 0, 0]);
-            bytes.extend_from_slice(&[0, 0, 0, 0]);
-            std::fs::write(&path, bytes).unwrap();
-            path
-        };
-        let active = make_png("active.png", 32, 24, [40, 50, 60]);
-        let huge_spoofed = make_header_png("huge-spoofed.png", 4096, 3072);
-        let huge_header = make_header_png("huge-header.png", 4096, 3072);
+        let active = make_valid_png("active.png", 32, 24, 40);
+        let huge_spoofed = make_valid_png("huge-spoofed.png", 4096, 3072, 50);
+        let huge_header = make_valid_png("huge-header.png", 4096, 3072, 60);
         // 1800x1800 = 12.36 MiB RGBA each -> 1 fits in 24 MiB PREFETCH_BUDGET,
         // 2 together (24.72 MiB) exceed it.
-        let mid_next = make_png("mid-next.png", 1800, 1800, [70, 80, 90]);
-        let mid_prev = make_header_png("mid-prev.png", 1800, 1800);
-        let small = make_png("small.png", 32, 24, [130, 140, 150]);
+        let mid_next = make_valid_png("mid-next.png", 1800, 1800, 70);
+        let mid_prev = make_valid_png("mid-prev.png", 1800, 1800, 80);
+        let small = make_valid_png("small.png", 32, 24, 130);
+
+        // Verify every budget fixture actually passes header probing so the
+        // assertions below test budget enforcement rather than probe errors.
+        assert_eq!(read_image_dimensions(&huge_spoofed), Some((4096, 3072)));
+        assert_eq!(read_image_dimensions(&huge_header), Some((4096, 3072)));
+        assert_eq!(read_image_dimensions(&mid_next), Some((1800, 1800)));
+        assert_eq!(read_image_dimensions(&mid_prev), Some((1800, 1800)));
 
         let item = |id: &str, path: &Path| MediaItem {
             id: id.into(),
@@ -2686,11 +2744,7 @@ mod tests {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             loop {
                 prefetch_neighbors(&ctx, preview, album, Some(pos));
-                if preview
-                    .prefetch_pending_mut()
-                    .as_ref()
-                    .is_some_and(Vec::is_empty)
-                {
+                if preview.prefetch_state().is_done() {
                     break;
                 }
                 assert!(
@@ -2746,12 +2800,13 @@ mod tests {
             .0
             .lock()
             .unwrap()
-            .insert(small.clone(), DimensionProbe::Pending);
+            .entries
+            .insert(small.clone(), DimensionProbe::Pending(0));
         preview.show_album_item(Some(active.clone()), "m-active".into(), None);
         prefetch_neighbors(&ctx, &mut preview, &small_album, Some(0));
         assert_eq!(
-            preview.prefetch_pending_mut(),
-            &None,
+            preview.prefetch_state(),
+            &crate::image_preview::PrefetchState::Probing,
             "pending dimension probe must defer prefetch planning"
         );
         assert!(
@@ -2760,7 +2815,12 @@ mod tests {
         );
         // Removing the synthetic Pending entry lets the real off-thread probe
         // run and complete prefetch on subsequent calls.
-        dimension_cache(&ctx).0.lock().unwrap().remove(&small);
+        dimension_cache(&ctx)
+            .0
+            .lock()
+            .unwrap()
+            .entries
+            .remove(&small);
         drain_prefetch(&mut preview, &small_album, 0);
         assert!(crate::image_cache::is_resident(&ctx, &small_uri));
 
@@ -2779,6 +2839,33 @@ mod tests {
         assert!(
             !crate::image_cache::is_resident(&ctx, &small_uri),
             "prefetched neighbor must be evictable on later frames instead of pinned"
+        );
+
+        // 5. Replacing a non-resident file at a previously probed path must
+        //    refresh its cached dimensions on the next prefetch plan:
+        //    (a) evicted `small` replaced with a huge 4096x3072 PNG is rejected.
+        let _ = make_valid_png("small.png", 4096, 3072, 140);
+        assert_eq!(read_image_dimensions(&small), Some((4096, 3072)));
+        preview.show_album_item(Some(active.clone()), "m-active".into(), None);
+        drain_prefetch(&mut preview, &small_album, 0);
+        assert!(
+            !crate::image_cache::is_resident(&ctx, &small_uri),
+            "re-probing replaced file must reject oversized replacement"
+        );
+
+        //    (b) previously rejected `huge_header` replaced with a small PNG
+        //        is re-probed and admitted.
+        let _ = make_valid_png("huge-header.png", 32, 24, 150);
+        assert_eq!(read_image_dimensions(&huge_header), Some((32, 24)));
+        let refreshed_album = vec![
+            item("m-active", &active),
+            item("m-huge-header", &huge_header),
+        ];
+        preview.show_album_item(Some(active.clone()), "m-active".into(), None);
+        drain_prefetch(&mut preview, &refreshed_album, 0);
+        assert!(
+            crate::image_cache::is_resident(&ctx, &crate::util::image_uri(&huge_header)),
+            "re-probing replaced file must admit newly small replacement"
         );
     }
 
@@ -3322,6 +3409,103 @@ mod tests {
             Some(vec2(600.0, 300.0)),
             "resident .webp bubble texture must be reused at fitted full aspect"
         );
+    }
+
+    #[test]
+    fn pending_still_does_not_request_duplicate_default_options_texture() {
+        /// Records every `(uri, TextureOptions)` request sent to texture
+        /// loaders while holding target URIs `Pending`.
+        struct SpyTextureLoader {
+            requests: std::sync::Arc<std::sync::Mutex<Vec<(String, egui::TextureOptions)>>>,
+        }
+
+        impl egui::load::TextureLoader for SpyTextureLoader {
+            fn id(&self) -> &str {
+                "zapfast::ui::image_preview::tests::SpyTextureLoader"
+            }
+
+            fn load(
+                &self,
+                _ctx: &egui::Context,
+                uri: &str,
+                texture_options: egui::TextureOptions,
+                _size_hint: egui::load::SizeHint,
+            ) -> egui::load::TextureLoadResult {
+                self.requests
+                    .lock()
+                    .unwrap()
+                    .push((uri.to_owned(), texture_options));
+                Ok(egui::load::TexturePoll::Pending { size: None })
+            }
+
+            fn forget(&self, _uri: &str) {}
+            fn forget_all(&self) {}
+            fn end_pass(&self, _pass_index: u64) {}
+            fn byte_size(&self) -> usize {
+                0
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(
+            crate::paths::AppDirs::under(dir.path()),
+            crate::settings::Settings::default(),
+        );
+        let png = dir.path().join("fresh.png");
+        let webp = dir.path().join("fresh.webp");
+        image::RgbImage::from_pixel(64, 48, image::Rgb([40, 80, 120]))
+            .save(&png)
+            .unwrap();
+        image::RgbImage::from_pixel(64, 48, image::Rgb([120, 80, 40]))
+            .save_with_format(&webp, image::ImageFormat::WebP)
+            .unwrap();
+
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ctx = egui::Context::default();
+        crate::bounded_image::install(&ctx);
+        ctx.add_texture_loader(std::sync::Arc::new(SpyTextureLoader {
+            requests: std::sync::Arc::clone(&requests),
+        }));
+
+        let stage = Rect::from_min_size(pos2(0.0, 56.0), vec2(600.0, 400.0));
+        for (path, id) in [(&png, "m-png"), (&webp, "m-webp")] {
+            requests.lock().unwrap().clear();
+            let mut preview = PreviewState::new(Some(path.clone()), "chat".into(), id.into());
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 500.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let result = still(
+                        &mut app,
+                        ui,
+                        &mut preview,
+                        Some(path),
+                        None,
+                        false,
+                        "chat",
+                        id,
+                        stage,
+                        &mut actions,
+                    );
+                    assert!(!result.ready);
+                },
+            );
+            output.textures_delta.clear();
+
+            let seen = requests.lock().unwrap().clone();
+            assert_eq!(
+                seen.len(),
+                1,
+                "pending still() for {path:?} must issue only the viewer texture request, saw {seen:?}"
+            );
+            assert_eq!(
+                seen[0].1, VIEWER_TEXTURE_OPTIONS,
+                "pending still() for {path:?} must not request TextureOptions::default()"
+            );
+        }
     }
 
     #[test]

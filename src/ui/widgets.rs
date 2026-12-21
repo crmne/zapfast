@@ -343,6 +343,19 @@ pub fn file_image(ui: &Ui, path: &Path) -> egui::Image<'static> {
     egui::Image::new(uri)
 }
 
+/// An image for a local file loaded with custom texture options, registered
+/// so egui's caches for it can be released once it leaves the screen without
+/// marking it as resident under default texture options.
+pub fn file_image_with_options(
+    ui: &Ui,
+    path: &Path,
+    options: egui::TextureOptions,
+) -> egui::Image<'static> {
+    let uri = crate::util::image_uri(path);
+    crate::image_cache::touch_with_options(ui.ctx(), &uri, options);
+    egui::Image::new(uri).texture_options(options)
+}
+
 /// An image for a local file shown at no more than `size` points, decoded
 /// only as large as that needs ([`crate::bounded_image::scaled_uri`]) and
 /// registered like [`file_image`].

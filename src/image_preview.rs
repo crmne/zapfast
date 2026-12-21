@@ -135,6 +135,28 @@ pub fn anchored_offset(
     vec2(axis(0), axis(1))
 }
 
+/// Neighbor prefetch lifecycle for the currently active viewer photo.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PrefetchState {
+    /// Prefetching has not been planned for the current photo yet.
+    #[default]
+    Unplanned,
+    /// Off-thread header dimension probes are in flight for the current
+    /// photo's neighbors.
+    Probing,
+    /// Prefetching has been planned; holds neighbor URIs whose texture upload
+    /// is still pending. Once empty, later frames do not re-touch unseen
+    /// neighbors.
+    Planned(Vec<String>),
+}
+
+#[cfg(test)]
+impl PrefetchState {
+    pub(crate) fn is_done(&self) -> bool {
+        matches!(self, Self::Planned(pending) if pending.is_empty())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreviewState {
     /// The file being shown, or `None` for an album item whose attachment is
@@ -162,11 +184,8 @@ pub struct PreviewState {
     /// ready preview yet. Owned by `PreviewState` so closing, locking, or
     /// opening another chat or account drops it automatically.
     held_photo: Option<String>,
-    /// Neighbor photo URIs queued for prefetch for the current active photo
-    /// that are still loading. `None` means prefetch has not been planned for
-    /// this photo yet; `Some(empty)` means prefetching is finished so later
-    /// frames do not re-touch unseen neighbors.
-    prefetch_pending: Option<Vec<String>>,
+    /// Neighbor prefetch lifecycle for the current active photo.
+    prefetch: PrefetchState,
 }
 
 impl PreviewState {
@@ -186,7 +205,7 @@ impl PreviewState {
             clip: false,
             motion: None,
             held_photo: None,
-            prefetch_pending: None,
+            prefetch: PrefetchState::Unplanned,
         }
     }
 
@@ -203,7 +222,7 @@ impl PreviewState {
     pub fn play_motion(&mut self, clip: PathBuf) {
         self.motion = Some(clip);
         self.held_photo = None;
-        self.prefetch_pending = None;
+        self.prefetch = PrefetchState::Unplanned;
     }
 
     /// The last full-resolution photo URI painted in this open viewer session.
@@ -221,16 +240,21 @@ impl PreviewState {
         self.held_photo = None;
     }
 
-    /// Pending neighbor prefetch URIs for the current photo, or `None` if
-    /// prefetching has not been planned for it yet.
-    pub(crate) fn prefetch_pending_mut(&mut self) -> &mut Option<Vec<String>> {
-        &mut self.prefetch_pending
+    /// Neighbor prefetch state for the current photo.
+    #[cfg(test)]
+    pub(crate) fn prefetch_state(&self) -> &PrefetchState {
+        &self.prefetch
+    }
+
+    /// Mutable neighbor prefetch state for the current photo.
+    pub(crate) fn prefetch_state_mut(&mut self) -> &mut PrefetchState {
+        &mut self.prefetch
     }
 
     /// Clears neighbor prefetch tracking so the current photo is not polled
     /// again until the viewer is drawn after returning.
     pub(crate) fn clear_prefetch(&mut self) {
-        self.prefetch_pending = None;
+        self.prefetch = PrefetchState::Unplanned;
     }
 
     /// The motion photo clip playing over the photo, when one is.
@@ -305,7 +329,7 @@ impl PreviewState {
         if path.as_deref().is_none_or(is_video) {
             self.held_photo = None;
         }
-        self.prefetch_pending = None;
+        self.prefetch = PrefetchState::Unplanned;
         self.path = path;
         self.message = message;
         self.card = card;

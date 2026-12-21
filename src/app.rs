@@ -20787,7 +20787,7 @@ mod tests {
         let mut preview =
             PreviewState::new(Some(path.clone()), "1@s.whatsapp.net".into(), "m1".into());
         preview.zoom_in();
-        *preview.prefetch_pending_mut() = Some(Vec::new());
+        *preview.prefetch_state_mut() = crate::image_preview::PrefetchState::Planned(Vec::new());
         app.image_preview = Some(preview);
 
         app.attach(&egui::Context::default());
@@ -20796,7 +20796,10 @@ mod tests {
             .image_preview
             .as_mut()
             .expect("attaching a replacement window keeps the open preview");
-        assert_eq!(preview.prefetch_pending_mut(), &None);
+        assert_eq!(
+            preview.prefetch_state(),
+            &crate::image_preview::PrefetchState::Unplanned
+        );
         assert_eq!(preview.path(), Some(path.as_path()));
         assert_eq!(preview.message(), "m1");
         assert_eq!(preview.zoom(), PreviewState::ZOOM_STEP);
