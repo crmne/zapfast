@@ -1346,6 +1346,9 @@ fn decode(
         order.push(sample.start_time as i64 + i64::from(sample.rendering_offset));
         annex_b.clear();
         crate::animation::avcc_to_annex_b(&mut annex_b, &sample.bytes);
+        if let Some(declared) = Matrix::from_avcc_sample(&sample.bytes) {
+            output.matrix = Some(declared);
+        }
         if let Ok(Some(yuv)) = decoder.decode(&annex_b) {
             let at = timeline.time(order.pop().unwrap_or_default());
             if !output.frame(at, &yuv) {
@@ -1691,6 +1694,28 @@ impl Matrix {
         bits.skip(16)?; // colour_primaries (8) + transfer_characteristics (8)
         let matrix_coefficients = bits.bits(8)? as u8;
         Self::from_code(matrix_coefficients)
+    }
+
+    /// Scans length-prefixed AVCC NAL units in `sample` for in-band SPS units
+    /// (`nal_unit_type == 7`) and returns the last explicitly declared colour
+    /// matrix, if any.
+    fn from_avcc_sample(mut sample: &[u8]) -> Option<Self> {
+        let mut declared = None;
+        while sample.len() >= 4 {
+            let length = u32::from_be_bytes([sample[0], sample[1], sample[2], sample[3]]) as usize;
+            sample = &sample[4..];
+            if length == 0 || length > sample.len() {
+                break;
+            }
+            let nal = &sample[..length];
+            if (nal[0] & 0x1f) == 7
+                && let Some(matrix) = Self::from_sps(nal)
+            {
+                declared = Some(matrix);
+            }
+            sample = &sample[length..];
+        }
+        declared
     }
 
     /// Selects BT.709 for HD frames (720p+ in either orientation) and BT.601
@@ -2837,6 +2862,154 @@ mod tests {
         assert_eq!(
             Matrix::from_sps(&sps_709.expect("bt709 sps")),
             Some(Matrix::BT709)
+        );
+    }
+
+    #[test]
+    fn in_band_sps_updates_colour_matrix_over_avcc() {
+        use openh264::encoder::{Encoder, EncoderConfig, VuiConfig};
+        use openh264::formats::YUVSlices;
+
+        fn push_avcc_nal(out: &mut Vec<u8>, nal: &[u8]) {
+            out.extend_from_slice(&(nal.len() as u32).to_be_bytes());
+            out.extend_from_slice(nal);
+        }
+
+        // Direct AVCC sample scanning: non-SPS and VUI-less SPS leave None;
+        // explicit in-band SPS declarations return the last declared matrix.
+        let sps_none = synthetic_sps(66, false, None, None);
+        let sps_601_syn = synthetic_sps(66, false, Some(Some(6)), None);
+        let sps_709_syn = synthetic_sps(66, false, Some(Some(1)), None);
+        let mut sample_none = Vec::new();
+        push_avcc_nal(&mut sample_none, &[0x68, 0xce, 0x38, 0x80]); // PPS
+        push_avcc_nal(&mut sample_none, &sps_none);
+        assert_eq!(Matrix::from_avcc_sample(&sample_none), None);
+
+        let mut sample_override = Vec::new();
+        push_avcc_nal(&mut sample_override, &sps_601_syn);
+        push_avcc_nal(&mut sample_override, &sps_709_syn);
+        push_avcc_nal(&mut sample_override, &sps_none);
+        assert_eq!(
+            Matrix::from_avcc_sample(&sample_override),
+            Some(Matrix::BT709)
+        );
+
+        // End-to-end MP4 decode: avcC declares BT.709, sample 1 carries an
+        // in-band BT.601 SPS (overriding avcC), and sample 2 carries an
+        // in-band BT.709 SPS (updating matrix back to BT.709).
+        let (width, height) = (1280usize, 720usize);
+        // Solid limited-range BT.601 red: (Y=81, U=90, V=240).
+        let y = vec![81u8; width * height];
+        let u = vec![90u8; (width / 2) * (height / 2)];
+        let v = vec![240u8; (width / 2) * (height / 2)];
+        let source = YUVSlices::new((&y, &u, &v), (width, height), (width, width / 2, width / 2));
+
+        fn strip_start(nal: &[u8]) -> &[u8] {
+            nal.strip_prefix(&[0, 0, 0, 1])
+                .or_else(|| nal.strip_prefix(&[0, 0, 1]))
+                .unwrap_or(nal)
+        }
+        let encode_in_band = |vui: VuiConfig| {
+            let mut encoder = Encoder::with_api_config(
+                openh264::OpenH264API::from_source(),
+                EncoderConfig::new().vui(vui),
+            )
+            .expect("encoder");
+            let bs = encoder.encode(&source).expect("encode");
+            let mut sps = Vec::new();
+            let mut pps = Vec::new();
+            let mut avcc = Vec::new();
+            for l in 0..bs.num_layers() {
+                let layer = bs.layer(l).unwrap();
+                for n in 0..layer.nal_count() {
+                    let raw = strip_start(layer.nal_unit(n).unwrap());
+                    match raw.first().map(|b| b & 0x1f) {
+                        Some(7) => sps = raw.to_vec(),
+                        Some(8) => pps = raw.to_vec(),
+                        _ => {}
+                    }
+                    push_avcc_nal(&mut avcc, raw);
+                }
+            }
+            (sps, pps, avcc)
+        };
+
+        let (sps_601, _pps_601, sample_601) = encode_in_band(VuiConfig::bt601());
+        let (sps_709, pps_709, sample_709) = encode_in_band(VuiConfig::bt709());
+        assert_eq!(Matrix::from_sps(&sps_601), Some(Matrix::BT601));
+        assert_eq!(Matrix::from_sps(&sps_709), Some(Matrix::BT709));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("in-band-sps.mp4");
+        let file = std::fs::File::create(&path).unwrap();
+        let mut writer = mp4::Mp4Writer::write_start(
+            std::io::BufWriter::new(file),
+            &mp4::Mp4Config {
+                major_brand: str::parse("isom").unwrap(),
+                minor_version: 512,
+                compatible_brands: vec![
+                    str::parse("isom").unwrap(),
+                    str::parse("iso2").unwrap(),
+                    str::parse("avc1").unwrap(),
+                    str::parse("mp41").unwrap(),
+                ],
+                timescale: 1000,
+            },
+        )
+        .unwrap();
+        writer
+            .add_track(&mp4::TrackConfig::from(mp4::AvcConfig {
+                width: width as u16,
+                height: height as u16,
+                seq_param_set: sps_709,
+                pic_param_set: pps_709,
+            }))
+            .unwrap();
+        writer
+            .write_sample(
+                1,
+                &mp4::Mp4Sample {
+                    start_time: 0,
+                    duration: 40,
+                    rendering_offset: 0,
+                    is_sync: true,
+                    bytes: mp4::Bytes::from(sample_601),
+                },
+            )
+            .unwrap();
+        writer
+            .write_sample(
+                1,
+                &mp4::Mp4Sample {
+                    start_time: 40,
+                    duration: 40,
+                    rendering_offset: 0,
+                    is_sync: true,
+                    bytes: mp4::Bytes::from(sample_709),
+                },
+            )
+            .unwrap();
+        writer.write_end().unwrap();
+        drop(writer);
+
+        let frames: Vec<_> = collect(&path, Duration::ZERO)
+            .into_iter()
+            .filter_map(|delivery| match delivery {
+                Delivery::Frame(_, image) => Some(image),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(frames.len(), 2, "expected 2 decoded frames");
+
+        let px_601 = frames[0].pixels()[frames[0].pixels().len() / 2];
+        assert!(
+            px_601.r() >= 250 && px_601.g() <= 5 && px_601.b() <= 5,
+            "expected in-band BT.601 SPS to override avcC BT.709, got {px_601:?}"
+        );
+        let px_709 = frames[1].pixels()[frames[1].pixels().len() / 2];
+        assert!(
+            px_709.g() >= 18,
+            "expected in-band BT.709 SPS to update matrix back to BT.709, got {px_709:?}"
         );
     }
 
