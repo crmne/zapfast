@@ -18564,7 +18564,10 @@ mod tests {
         assert!(app.link_history.is_empty(), "the intent is spent once");
         // A request that cannot go out yet keeps the intent for later.
         let waiting = "4915700000007@s.whatsapp.net";
-        app.conversations.entry(waiting.into()).or_default().complete = true;
+        app.conversations
+            .entry(waiting.into())
+            .or_default()
+            .complete = true;
         app.intend_chat_history(waiting.into());
         app.link = LinkStatus::Connecting;
         app.fetch_initial_older(waiting);
