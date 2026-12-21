@@ -162,6 +162,11 @@ pub struct PreviewState {
     /// ready preview yet. Owned by `PreviewState` so closing, locking, or
     /// opening another chat or account drops it automatically.
     held_photo: Option<String>,
+    /// Neighbor photo URIs queued for prefetch for the current active photo
+    /// that are still loading. `None` means prefetch has not been planned for
+    /// this photo yet; `Some(empty)` means prefetching is finished so later
+    /// frames do not re-touch unseen neighbors.
+    prefetch_pending: Option<Vec<String>>,
 }
 
 impl PreviewState {
@@ -181,6 +186,7 @@ impl PreviewState {
             clip: false,
             motion: None,
             held_photo: None,
+            prefetch_pending: None,
         }
     }
 
@@ -197,6 +203,7 @@ impl PreviewState {
     pub fn play_motion(&mut self, clip: PathBuf) {
         self.motion = Some(clip);
         self.held_photo = None;
+        self.prefetch_pending = None;
     }
 
     /// The last full-resolution photo URI painted in this open viewer session.
@@ -212,6 +219,18 @@ impl PreviewState {
     /// Clears any held previous photo from this viewer session.
     pub fn clear_held_photo(&mut self) {
         self.held_photo = None;
+    }
+
+    /// Pending neighbor prefetch URIs for the current photo, or `None` if
+    /// prefetching has not been planned for it yet.
+    pub(crate) fn prefetch_pending_mut(&mut self) -> &mut Option<Vec<String>> {
+        &mut self.prefetch_pending
+    }
+
+    /// Clears neighbor prefetch tracking so the current photo is not polled
+    /// again until the viewer is drawn after returning.
+    pub(crate) fn clear_prefetch(&mut self) {
+        self.prefetch_pending = None;
     }
 
     /// The motion photo clip playing over the photo, when one is.
@@ -286,6 +305,7 @@ impl PreviewState {
         if path.as_deref().is_none_or(is_video) {
             self.held_photo = None;
         }
+        self.prefetch_pending = None;
         self.path = path;
         self.message = message;
         self.card = card;

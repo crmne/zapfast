@@ -144,7 +144,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 )
                 .map(|drawn| (drawn, stage))
             } else {
-                let drawn = still(
+                let still_draw = still(
                     app,
                     &mut body,
                     &mut preview,
@@ -156,10 +156,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     stage,
                     &mut actions,
                 );
-                if drawn.is_some() {
-                    prefetch_neighbors(ui.ctx(), &album, position);
+                if still_draw.ready {
+                    prefetch_neighbors(app, ui.ctx(), &mut preview, &chat, &album, position);
                 }
-                drawn
+                still_draw.drawn
             };
             if let Some((drawn, field)) = drawn {
                 field_click(ui, field, drawn, &mut actions);
@@ -627,13 +627,94 @@ fn motion_button(
     });
 }
 
+/// Maximum decoded RGBA bytes allowed for unseen album neighbors prefetched
+/// ahead of time: half of [`crate::image_cache::BUDGET`] so prefetching never
+/// crowds out active textures.
+const PREFETCH_BUDGET: usize = crate::image_cache::BUDGET / 2;
+
+/// Result of drawing a still photo on the viewer stage.
+struct StillDraw {
+    /// The visible photo (or placeholder) rectangle and the surrounding field
+    /// where a click closes the viewer.
+    drawn: Option<(Rect, Rect)>,
+    /// Whether the full-resolution photo itself finished uploading.
+    ready: bool,
+}
+
+/// Estimated decoded RGBA byte size of a neighbor photo, read from the loaded
+/// conversation's declared dimensions when available, or from the file header
+/// alone without decoding pixels. Returns `None` when dimensions are unknown
+/// or unreadable so prefetch never guesses past [`PREFETCH_BUDGET`].
+fn estimated_texture_bytes(
+    app: &App,
+    chat: &str,
+    neighbor: &MediaItem,
+    path: &Path,
+) -> Option<usize> {
+    let (width, height) = declared_dimensions(app, chat, &neighbor.id, neighbor.card)
+        .map(|size| (size.x as u32, size.y as u32))
+        .or_else(|| {
+            image::ImageReader::open(path)
+                .ok()?
+                .with_guessed_format()
+                .ok()?
+                .into_dimensions()
+                .ok()
+        })?;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)?
+        .checked_mul(4)
+}
+
 /// Pre-uploads the `[next, prev]` downloaded photo neighbors in the album so
 /// stepping with the arrow keys renders immediately without waiting on disk,
 /// decoding, or mipmap generation.
-fn prefetch_neighbors(ctx: &egui::Context, album: &[MediaItem], position: Option<usize>) {
+///
+/// Initiates prefetching and touches neighbors only once per active photo,
+/// within [`PREFETCH_BUDGET`], so subsequent frames never re-pin unseen
+/// neighbors against [`crate::image_cache::sweep`].
+fn prefetch_neighbors(
+    app: &App,
+    ctx: &egui::Context,
+    preview: &mut PreviewState,
+    chat: &str,
+    album: &[MediaItem],
+    position: Option<usize>,
+) {
+    if let Some(pending) = preview.prefetch_pending_mut() {
+        if pending.is_empty() {
+            return;
+        }
+        pending.retain(|uri| {
+            // If `image_cache::sweep` already evicted a still-pending prefetch
+            // under memory pressure, drop it instead of restarting the decode.
+            if !crate::image_cache::is_resident(ctx, uri) {
+                return false;
+            }
+            match egui::Image::new(uri.clone())
+                .texture_options(VIEWER_TEXTURE_OPTIONS)
+                .load_for_size(ctx, Vec2::INFINITY)
+            {
+                Ok(egui::load::TexturePoll::Ready { .. }) => false,
+                Ok(egui::load::TexturePoll::Pending { .. }) => true,
+                Err(_) => {
+                    crate::image_cache::untrack(ctx, uri);
+                    false
+                }
+            }
+        });
+        return;
+    }
+
     let Some(index) = position else {
         return;
     };
+    let mut planned_bytes = 0usize;
+    let mut pending = Vec::new();
     for neighbor_index in neighbor_indices(index, album.len()) {
         let Some(neighbor) = album.get(neighbor_index) else {
             continue;
@@ -647,20 +728,34 @@ fn prefetch_neighbors(ctx: &egui::Context, album: &[MediaItem], position: Option
         if crate::model::gallery_kind_for_path(path) != Some(crate::model::GalleryKind::Photo) {
             continue;
         }
+        let Some(bytes) = estimated_texture_bytes(app, chat, neighbor, path) else {
+            continue;
+        };
+        let Some(next_total) = planned_bytes.checked_add(bytes) else {
+            continue;
+        };
+        if next_total > PREFETCH_BUDGET {
+            continue;
+        }
+        planned_bytes = next_total;
+
         let uri = crate::util::image_uri(path);
-        // Touch before loading so `BoundedImageLoader`'s `image_cache::sized`
-        // callback records the decoded byte size; load via `egui::Image` so
-        // `.webp` URIs use the same `#0` frame key as `still()`. On failure,
-        // untrack the URI so broken or missing neighbors are never pinned.
+        // Touch once before loading so `BoundedImageLoader`'s
+        // `image_cache::sized` callback records the decoded byte size; load
+        // via `egui::Image` so `.webp` URIs use the same `#0` frame key as
+        // `still()`. On failure, untrack the URI so broken or missing
+        // neighbors are never pinned.
         crate::image_cache::touch(ctx, &uri);
-        if egui::Image::new(uri.clone())
+        match egui::Image::new(uri.clone())
             .texture_options(VIEWER_TEXTURE_OPTIONS)
             .load_for_size(ctx, Vec2::INFINITY)
-            .is_err()
         {
-            crate::image_cache::untrack(ctx, &uri);
+            Ok(egui::load::TexturePoll::Ready { .. }) => {}
+            Ok(egui::load::TexturePoll::Pending { .. }) => pending.push(uri),
+            Err(_) => crate::image_cache::untrack(ctx, &uri),
         }
     }
+    *preview.prefetch_pending_mut() = Some(pending);
 }
 
 /// Neighbor album indices in prefetch order (`[next, prev]`).
@@ -680,19 +775,20 @@ fn neighbor_indices(index: usize, len: usize) -> Vec<usize> {
     out
 }
 
-/// Known pixel dimensions of `message` from the loaded conversation, when
-/// available, so an inline thumbnail placeholder never upscales past a small
-/// original photo's 1:1 size.
+/// Known pixel dimensions of `message` (or one of its carousel cards) from the
+/// loaded conversation, when available, so an inline thumbnail placeholder
+/// never upscales past a small original photo's 1:1 size.
 fn declared_dimensions(app: &App, chat: &str, message: &str, card: Option<usize>) -> Option<Vec2> {
-    if card.is_some() {
-        return None;
-    }
-    let media = app
-        .conversations
-        .get(chat)?
-        .message(message)?
-        .content
-        .media()?;
+    let content = &app.conversations.get(chat)?.message(message)?.content;
+    let media = match card {
+        None => content.media()?,
+        Some(index) => match content {
+            crate::model::Content::Interactive {
+                card: Some(card), ..
+            } => card.carousel.get(index)?.image.as_ref()?,
+            _ => return None,
+        },
+    };
     let (width, height) = (media.width?, media.height?);
     (width > 0 && height > 0).then_some(vec2(width as f32, height as f32))
 }
@@ -728,11 +824,12 @@ fn snap_preview_rect(rect: Rect, preview: &PreviewState, ppp: f32) -> Rect {
 }
 
 /// Paints the best already-resident preview while a full-resolution photo is
-/// still decoding: first the chat bubble's scaled texture (at the exact final
-/// display size), then an already-resident inline thumbnail (capped to known
-/// original dimensions so a small photo never pops), then the previous viewer
-/// photo from this session, falling back to a spinner only when none is ready.
-/// Returns `true` when a placeholder texture was painted.
+/// still decoding: first any already-resident scaled copy of the file (chat
+/// bubble, carousel card, or album tile, drawn at the exact final display
+/// size), then an already-resident inline thumbnail (capped to known original
+/// dimensions so a small photo never pops), then the previous viewer photo
+/// from this session, falling back to a spinner only when none is ready.
+/// Returns the painted placeholder rectangle when one was drawn.
 #[allow(clippy::too_many_arguments)]
 fn paint_loading_placeholder(
     ui: &egui::Ui,
@@ -744,31 +841,27 @@ fn paint_loading_placeholder(
     message: &str,
     stage: Rect,
     palette: &theme::Palette,
-) -> bool {
+) -> Option<Rect> {
     let canvas = stage.size();
     let ppp = ui.ctx().pixels_per_point();
     let full_uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    let current_uri = crate::util::image_uri(path);
 
-    let bubble_box = vec2(
-        super::conversation::PICTURE_WIDTH,
-        super::conversation::PICTURE_HEIGHT,
-    );
-    let bubble_uri = crate::bounded_image::scaled_uri(path, bubble_box, ppp);
-    if crate::image_cache::is_resident(ui.ctx(), &bubble_uri)
+    if let Some(scaled_uri) = crate::image_cache::resident_scaled(ui.ctx(), &current_uri)
         && let Ok(egui::load::TexturePoll::Ready { texture }) =
-            egui::Image::new(bubble_uri.clone()).load_for_size(ui.ctx(), canvas)
+            egui::Image::new(scaled_uri.clone()).load_for_size(ui.ctx(), canvas)
     {
-        crate::image_cache::touch(ui.ctx(), &bubble_uri);
+        crate::image_cache::touch(ui.ctx(), &scaled_uri);
         let size = display_size(texture.size, canvas, preview.is_fit(), preview.zoom());
         let rect = snap_preview_rect(Rect::from_center_size(stage.center(), size), preview, ppp);
         ui.painter()
             .image(texture.id, rect, full_uv, egui::Color32::WHITE);
-        return true;
+        return Some(rect);
     }
 
     if thumbnail.is_some() {
         let key = match preview.card() {
-            Some(card) => format!("{message}#{card}"),
+            Some(card) => super::conversation::carousel_thumbnail_key(message, card),
             None => message.to_owned(),
         };
         let uri = super::conversation::thumbnail_uri_key(chat, &key);
@@ -787,11 +880,10 @@ fn paint_loading_placeholder(
             let rect = snap_preview_rect(rect, preview, ppp);
             ui.painter()
                 .image(texture.id, rect, full_uv, egui::Color32::WHITE);
-            return true;
+            return Some(rect);
         }
     }
 
-    let current_uri = crate::util::image_uri(path);
     if let Some(prev_uri) = preview.held_photo()
         && prev_uri != current_uri
         && crate::image_cache::is_resident(ui.ctx(), prev_uri)
@@ -805,11 +897,11 @@ fn paint_loading_placeholder(
         let rect = snap_preview_rect(Rect::from_center_size(stage.center(), size), preview, ppp);
         ui.painter()
             .image(texture.id, rect, full_uv, egui::Color32::WHITE);
-        return true;
+        return Some(rect);
     }
 
     theme::paint_spinner(ui, stage, 28.0, palette.accent);
-    false
+    None
 }
 
 /// The picture itself, zoomed and panned exactly as before.
@@ -825,7 +917,7 @@ fn still(
     message: &str,
     stage: Rect,
     actions: &mut Vec<Action>,
-) -> Option<(Rect, Rect)> {
+) -> StillDraw {
     let palette = app.palette;
     let canvas = stage.size();
     // An item whose attachment is not here yet is shown for what it is, with
@@ -838,7 +930,10 @@ fn still(
         pending(
             app, ui, thumbnail, video, message, chat, stage, state, actions,
         );
-        return None;
+        return StillDraw {
+            drawn: None,
+            ready: false,
+        };
     };
     // Registered with the image cache like every other draw site, so a sweep
     // never releases the picture while it is on screen.
@@ -973,14 +1068,31 @@ fn still(
                 output.content_size.y > output.inner_rect.height(),
             ];
             let field = without_scroll_bars(stage, overflows, &ui.spacing().scroll);
-            Some((picture.intersect(output.inner_rect), field))
+            StillDraw {
+                drawn: Some((picture.intersect(output.inner_rect), field)),
+                ready: true,
+            }
         }
         Ok(egui::load::TexturePoll::Pending { .. }) => {
             let declared = declared_dimensions(app, chat, message, preview.card());
-            paint_loading_placeholder(
+            let drawn = paint_loading_placeholder(
                 ui, preview, path, thumbnail, declared, chat, message, stage, &palette,
-            );
-            None
+            )
+            .map(|rect| {
+                let visible = rect.intersect(stage);
+                // Claim clicks on the visible loading photo so they do not
+                // fall through to the modal backdrop and close the viewer.
+                ui.interact(
+                    visible,
+                    egui::Id::unique("image-preview-placeholder"),
+                    Sense::CLICK,
+                );
+                (visible, stage)
+            });
+            StillDraw {
+                drawn,
+                ready: false,
+            }
         }
         Err(_) => {
             preview.clear_held_photo();
@@ -1001,7 +1113,10 @@ fn still(
                     }
                 },
             );
-            None
+            StillDraw {
+                drawn: None,
+                ready: false,
+            }
         }
     }
 }
@@ -1623,7 +1738,7 @@ fn thumb(
             // A carousel's cards share their message's id, and each has its
             // own preview, so the card is part of the key too.
             let key = match item.card {
-                Some(card) => format!("{}#{card}", item.id),
+                Some(card) => super::conversation::carousel_thumbnail_key(&item.id, card),
                 None => item.id.clone(),
             };
             let image = egui::Image::new(thumbnail_uri(ui.ctx(), chat, &key, bytes));
@@ -2188,7 +2303,7 @@ mod tests {
         let mut preview = PreviewState::new(Some(path.clone()), "chat".into(), "m1".into());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let mut uploaded_options = Vec::new();
-        let mut drawn = None;
+        let mut ready = false;
         loop {
             let mut actions = Vec::new();
             let mut output = ctx.run_ui(
@@ -2197,7 +2312,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    drawn = still(
+                    let result = still(
                         &mut app,
                         ui,
                         &mut preview,
@@ -2209,6 +2324,7 @@ mod tests {
                         stage,
                         &mut actions,
                     );
+                    ready = result.ready;
                 },
             );
             for deltas in output.textures_delta.set.values() {
@@ -2217,7 +2333,7 @@ mod tests {
                 }
             }
             output.textures_delta.clear();
-            if drawn.is_some() {
+            if ready {
                 break;
             }
             assert!(
@@ -2247,9 +2363,51 @@ mod tests {
         assert_eq!(neighbor_indices(2, 3), vec![1]);
     }
 
+    fn test_media(
+        path: Option<std::path::PathBuf>,
+        width: u32,
+        height: u32,
+    ) -> crate::model::Media {
+        crate::model::Media {
+            mime: "image/png".into(),
+            size: 0,
+            width: Some(width),
+            height: Some(height),
+            album: None,
+            path,
+            state: crate::model::MediaState::Idle,
+        }
+    }
+
+    fn test_message(chat: &str, id: &str, content: crate::model::Content) -> crate::model::Message {
+        crate::model::Message {
+            id: id.into(),
+            chat: chat.into(),
+            sender: "sender".into(),
+            sender_name: None,
+            from_me: false,
+            timestamp: 1,
+            history_order: None,
+            content,
+            status: crate::model::Delivery::Read,
+            delivered_at: None,
+            read_at: None,
+            quoted: None,
+            reactions: Vec::new(),
+            edited: false,
+            mentions: Vec::new(),
+            forwarded: false,
+            thumbnail: None,
+        }
+    }
+
     #[test]
     fn neighbor_prefetch_preloads_textures_skips_videos_and_does_not_pin_failures() {
         let dir = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(
+            crate::paths::AppDirs::under(dir.path()),
+            crate::settings::Settings::default(),
+        );
         let make_png = |name: &str, rgb: [u8; 3]| {
             let path = dir.path().join(name);
             image::RgbImage::from_pixel(32, 24, image::Rgb(rgb))
@@ -2278,7 +2436,24 @@ mod tests {
             sender_name: None,
         };
         // Include a video path even with `video: false` to ensure path gating
-        // rejects clips, plus a missing file to verify failed URIs are not pinned.
+        // rejects clips, plus a missing file with declared dimensions so its
+        // async load fails and verifies failed URIs are untracked.
+        let missing_row = test_message(
+            "chat",
+            "m5",
+            crate::model::Content::Image {
+                motion: None,
+                caption: None,
+                media: test_media(Some(missing.clone()), 32, 24),
+            },
+        );
+        app.conversations.insert(
+            "chat".into(),
+            crate::app::Conversation {
+                messages: vec![missing_row],
+                ..Default::default()
+            },
+        );
         let album = vec![
             item("m0", false, Some(p0.clone())),
             item("m1", false, Some(p1.clone())),
@@ -2298,30 +2473,28 @@ mod tests {
         let uri4 = crate::util::image_uri(&p4);
         let uri_missing = crate::util::image_uri(&missing);
 
-        let wait_texture = |uri: &str| {
+        let drain_prefetch = |app: &App, preview: &mut PreviewState, pos: usize| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             loop {
-                match egui::Image::new(uri.to_owned())
-                    .texture_options(VIEWER_TEXTURE_OPTIONS)
-                    .load_for_size(&ctx, Vec2::INFINITY)
+                prefetch_neighbors(app, &ctx, preview, "chat", &album, Some(pos));
+                if preview
+                    .prefetch_pending_mut()
+                    .as_ref()
+                    .is_some_and(Vec::is_empty)
                 {
-                    Ok(egui::load::TexturePoll::Ready { .. }) => break,
-                    Ok(egui::load::TexturePoll::Pending { .. })
-                        if std::time::Instant::now() < deadline =>
-                    {
-                        std::thread::sleep(std::time::Duration::from_millis(2));
-                    }
-                    Ok(egui::load::TexturePoll::Pending { .. }) => {
-                        panic!("timed out uploading {uri}");
-                    }
-                    Err(err) => panic!("unexpected texture error for {uri}: {err}"),
+                    break;
                 }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out draining prefetch at {pos}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(2));
             }
         };
 
         // At index 2: next (3) is an mp4 clip so skipped; only prev (1, .webp) prefetches.
-        prefetch_neighbors(&ctx, &album, Some(2));
-        wait_texture(&uri1);
+        let mut preview = PreviewState::new(Some(p2.clone()), "chat".into(), "m2".into());
+        drain_prefetch(&app, &mut preview, 2);
         assert!(crate::image_cache::is_resident(&ctx, &uri1));
         assert!(!crate::image_cache::is_resident(&ctx, &uri0));
         assert!(!crate::image_cache::is_resident(&ctx, &uri2));
@@ -2333,7 +2506,7 @@ mod tests {
         // `egui::Image::load_for_size` must hit the `#0` GPU texture cache in O(1)
         // without touching disk or re-decoding.
         std::fs::remove_file(&p1).unwrap();
-        prefetch_neighbors(&ctx, &album, Some(2));
+        prefetch_neighbors(&app, &ctx, &mut preview, "chat", &album, Some(2));
         assert!(matches!(
             egui::Image::new(uri1.clone())
                 .texture_options(VIEWER_TEXTURE_OPTIONS)
@@ -2342,27 +2515,182 @@ mod tests {
         ));
 
         // At index 1: immediate neighbors [2, 0] prefetch; index 4 stays untouched.
-        prefetch_neighbors(&ctx, &album, Some(1));
-        wait_texture(&uri2);
-        wait_texture(&uri0);
+        preview.show_album_item(Some(p1.clone()), "m1".into(), None);
+        drain_prefetch(&app, &mut preview, 1);
         assert!(crate::image_cache::is_resident(&ctx, &uri0));
         assert!(crate::image_cache::is_resident(&ctx, &uri2));
         assert!(!crate::image_cache::is_resident(&ctx, &uri4));
 
         // At index 4: next (5) is missing on disk; once its read fails, the
         // failed URI must not remain pinned in `image_cache`.
+        preview.show_album_item(Some(p4.clone()), "m4".into(), None);
+        drain_prefetch(&app, &mut preview, 4);
+        assert!(
+            !crate::image_cache::is_resident(&ctx, &uri_missing),
+            "missing neighbor URI must not remain pinned in image_cache"
+        );
+    }
+
+    #[test]
+    fn neighbor_prefetch_respects_budget_and_allows_sweep_eviction() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(
+            crate::paths::AppDirs::under(dir.path()),
+            crate::settings::Settings::default(),
+        );
+        let make_png = |name: &str, rgb: [u8; 3]| {
+            let path = dir.path().join(name);
+            image::RgbImage::from_pixel(32, 24, image::Rgb(rgb))
+                .save(&path)
+                .unwrap();
+            path
+        };
+        // Write a minimal valid PNG header declaring 4096x3072 (48 MiB RGBA)
+        // without allocating a 36 MiB buffer in the test.
+        let make_header_png = |name: &str, width: u32, height: u32| {
+            let path = dir.path().join(name);
+            let mut bytes = Vec::with_capacity(33);
+            bytes.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+            bytes.extend_from_slice(&13u32.to_be_bytes());
+            bytes.extend_from_slice(b"IHDR");
+            bytes.extend_from_slice(&width.to_be_bytes());
+            bytes.extend_from_slice(&height.to_be_bytes());
+            bytes.extend_from_slice(&[8, 2, 0, 0, 0]);
+            bytes.extend_from_slice(&[0, 0, 0, 0]);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let huge_declared = make_png("huge-declared.png", [10, 20, 30]);
+        let active = make_png("active.png", [40, 50, 60]);
+        let huge_header = make_header_png("huge-header.png", 4096, 3072);
+        let mid_next = make_png("mid-next.png", [70, 80, 90]);
+        let mid_prev = make_png("mid-prev.png", [100, 110, 120]);
+        let small = make_png("small.png", [130, 140, 150]);
+
+        let declared_image = |id: &str, path: &Path, width: u32, height: u32| {
+            test_message(
+                "chat",
+                id,
+                crate::model::Content::Image {
+                    motion: None,
+                    caption: None,
+                    media: test_media(Some(path.to_path_buf()), width, height),
+                },
+            )
+        };
+        app.conversations.insert(
+            "chat".into(),
+            crate::app::Conversation {
+                messages: vec![
+                    // 4096x3072 = 48 MiB RGBA > 24 MiB PREFETCH_BUDGET
+                    declared_image("m-huge-declared", &huge_declared, 4096, 3072),
+                    // 2048x2048 = 16 MiB RGBA each -> 1 fits, 2 exceed 24 MiB
+                    declared_image("m-mid-prev", &mid_prev, 2048, 2048),
+                    declared_image("m-mid-next", &mid_next, 2048, 2048),
+                ],
+                ..Default::default()
+            },
+        );
+        let item = |id: &str, path: &Path| MediaItem {
+            id: id.into(),
+            card: None,
+            timestamp: 0,
+            video: false,
+            path: Some(path.to_path_buf()),
+            thumbnail: None,
+            sender: String::new(),
+            sender_name: None,
+        };
+
+        let ctx = egui::Context::default();
+        crate::bounded_image::install(&ctx);
+
+        // 1. Two 4096x3072 (48 MiB each = 96 MiB) neighbors are both skipped
+        //    (one via declared dimensions, one via PNG header fallback).
+        let huge_album = vec![
+            item("m-huge-declared", &huge_declared),
+            item("m-active", &active),
+            item("m-huge-header", &huge_header),
+        ];
+        let mut preview = PreviewState::new(Some(active.clone()), "chat".into(), "m-active".into());
+        prefetch_neighbors(&app, &ctx, &mut preview, "chat", &huge_album, Some(1));
+        assert!(!crate::image_cache::is_resident(
+            &ctx,
+            &crate::util::image_uri(&huge_declared)
+        ));
+        assert!(!crate::image_cache::is_resident(
+            &ctx,
+            &crate::util::image_uri(&huge_header)
+        ));
+
+        // 2. Cumulative budget: two 16 MiB neighbors exceed 24 MiB together,
+        //    so only `next` prefetches and `prev` is skipped.
+        let mid_album = vec![
+            item("m-mid-prev", &mid_prev),
+            item("m-active", &active),
+            item("m-mid-next", &mid_next),
+        ];
+        preview.show_album_item(Some(active.clone()), "m-active".into(), None);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
-            prefetch_neighbors(&ctx, &album, Some(4));
-            if !crate::image_cache::is_resident(&ctx, &uri_missing) {
+            prefetch_neighbors(&app, &ctx, &mut preview, "chat", &mid_album, Some(1));
+            if preview
+                .prefetch_pending_mut()
+                .as_ref()
+                .is_some_and(Vec::is_empty)
+            {
                 break;
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "missing neighbor URI remained pinned in image_cache"
-            );
+            assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+        assert!(crate::image_cache::is_resident(
+            &ctx,
+            &crate::util::image_uri(&mid_next)
+        ));
+        assert!(!crate::image_cache::is_resident(
+            &ctx,
+            &crate::util::image_uri(&mid_prev)
+        ));
+
+        // 3. Subsequent frames on the same active photo must NOT re-touch the
+        //    already-prefetched neighbor, so `image_cache::sweep` can evict it
+        //    when memory pressure rises past `image_cache::BUDGET`.
+        let small_album = vec![item("m-active", &active), item("m-small", &small)];
+        let small_uri = crate::util::image_uri(&small);
+        preview.show_album_item(Some(active.clone()), "m-active".into(), None);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            prefetch_neighbors(&app, &ctx, &mut preview, "chat", &small_album, Some(0));
+            if preview
+                .prefetch_pending_mut()
+                .as_ref()
+                .is_some_and(Vec::is_empty)
+            {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(crate::image_cache::is_resident(&ctx, &small_uri));
+
+        // Complete the frame on which prefetch ran so `cumulative_frame_nr`
+        // advances, then on the next frame call `prefetch_neighbors` again for
+        // the same photo, fill the cache past BUDGET on the current frame, and
+        // sweep.
+        let mut advance = ctx.run_ui(egui::RawInput::default(), |_| {});
+        advance.textures_delta.clear();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {
+            prefetch_neighbors(&app, &ctx, &mut preview, "chat", &small_album, Some(0));
+            crate::image_cache::include(&ctx, "bytes://active-heavy", b"heavy");
+            crate::image_cache::sized(&ctx, "bytes://active-heavy", crate::image_cache::BUDGET);
+            crate::image_cache::sweep(&ctx);
+        });
+        output.textures_delta.clear();
+        assert!(
+            !crate::image_cache::is_resident(&ctx, &small_uri),
+            "prefetched neighbor must be evictable on later frames instead of pinned"
+        );
     }
 
     #[test]
@@ -2445,8 +2773,8 @@ mod tests {
         let run_placeholder = |preview: &PreviewState,
                                thumbnail: Option<&[u8]>,
                                declared: Option<Vec2>|
-         -> (bool, Vec<egui::epaint::ClippedShape>) {
-            let mut painted = false;
+         -> (Option<Rect>, Vec<egui::epaint::ClippedShape>) {
+            let mut painted = None;
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 500.0))),
@@ -2466,7 +2794,10 @@ mod tests {
         // 1. Nothing resident yet: falls back to the spinner and must not start
         //    a fresh thumbnail decode when the thumbnail is not already cached.
         let (painted, _) = run_placeholder(&preview, Some(&thumb_bytes), None);
-        assert!(!painted, "falls back to spinner when nothing is resident");
+        assert!(
+            painted.is_none(),
+            "falls back to spinner when nothing is resident"
+        );
         let thumb_key = crate::ui::conversation::thumbnail_uri_key("chat", "m-target");
         assert!(
             !crate::image_cache::is_resident(&ctx, &thumb_key),
@@ -2481,7 +2812,10 @@ mod tests {
         std::fs::remove_file(&prev).unwrap();
         preview.set_held_photo(prev_uri);
         let (painted, shapes) = run_placeholder(&preview, None, None);
-        assert!(painted, "holds previous GPU texture while stepping");
+        assert!(
+            painted.is_some(),
+            "holds previous GPU texture while stepping"
+        );
         assert!(
             shapes
                 .iter()
@@ -2491,7 +2825,10 @@ mod tests {
         // A fresh viewer session starts with no held photo (no cross-session leak).
         let fresh = PreviewState::new(Some(target.clone()), "other-chat".into(), "m-other".into());
         let (painted, _) = run_placeholder(&fresh, None, None);
-        assert!(!painted, "fresh PreviewState must not reuse prior photo");
+        assert!(
+            painted.is_none(),
+            "fresh PreviewState must not reuse prior photo"
+        );
         preview.clear_held_photo();
 
         // 3. Already-resident inline thumbnail: painted while full photo decodes,
@@ -2500,7 +2837,11 @@ mod tests {
         upload_texture(&thumb_uri, egui::TextureOptions::default());
         let (painted, shapes) =
             run_placeholder(&preview, Some(&thumb_bytes), Some(vec2(320.0, 240.0)));
-        assert!(painted, "paints already-resident inline thumbnail");
+        assert_eq!(
+            painted.map(|rect| rect.size()),
+            Some(vec2(320.0, 240.0)),
+            "paints already-resident inline thumbnail"
+        );
         let thumb_rect = shapes
             .iter()
             .find(|s| s.shape.texture_id() != egui::TextureId::default())
@@ -2524,7 +2865,11 @@ mod tests {
         upload_texture(&bubble_uri, egui::TextureOptions::default());
         std::fs::remove_file(&target).unwrap();
         let (painted, shapes) = run_placeholder(&preview, None, None);
-        assert!(painted, "paints resident chat bubble GPU texture");
+        assert_eq!(
+            painted.map(|rect| rect.size()),
+            Some(vec2(600.0, 300.0)),
+            "paints resident chat bubble GPU texture"
+        );
         let rect = shapes
             .iter()
             .find(|s| s.shape.texture_id() != egui::TextureId::default())
@@ -2532,5 +2877,294 @@ mod tests {
             .shape
             .visual_bounding_rect();
         assert_eq!(rect.size(), vec2(600.0, 300.0));
+    }
+
+    #[test]
+    fn carousel_card_loading_placeholder_finds_scaled_and_thumbnail_textures() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(
+            crate::paths::AppDirs::under(dir.path()),
+            crate::settings::Settings::default(),
+        );
+        let encode_png = |w: u32, h: u32, rgb: [u8; 3]| {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_pixel(w, h, image::Rgb(rgb))
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .unwrap();
+            bytes.into_inner()
+        };
+        let card_path = dir.path().join("card-1.png");
+        std::fs::write(&card_path, encode_png(800, 400, [30, 90, 150])).unwrap();
+        let thumb_bytes = encode_png(40, 20, [90, 150, 30]);
+
+        let row = test_message(
+            "chat",
+            "m-carousel",
+            crate::model::Content::Interactive {
+                text: String::new(),
+                card: Some(Box::new(crate::model::InteractiveCard {
+                    carousel: vec![
+                        crate::model::InteractiveCard::default(),
+                        crate::model::InteractiveCard {
+                            image: Some(test_media(Some(card_path.clone()), 320, 240)),
+                            thumbnail: Some(thumb_bytes.clone()),
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                })),
+            },
+        );
+        app.conversations.insert(
+            "chat".into(),
+            crate::app::Conversation {
+                messages: vec![row],
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            declared_dimensions(&app, "chat", "m-carousel", Some(1)),
+            Some(vec2(320.0, 240.0))
+        );
+
+        let ctx = egui::Context::default();
+        crate::bounded_image::install(&ctx);
+        ctx.options_mut(|options| options.reduce_texture_memory = true);
+        let stage = Rect::from_min_size(pos2(0.0, 56.0), vec2(600.0, 400.0));
+        let preview =
+            PreviewState::new(Some(card_path.clone()), "chat".into(), "m-carousel".into())
+                .with_card(Some(1));
+        let palette = crate::theme::Palette::dark();
+
+        let upload = |uri: &str| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                match ctx.try_load_texture(
+                    uri,
+                    egui::TextureOptions::default(),
+                    egui::load::SizeHint::default(),
+                ) {
+                    Ok(egui::load::TexturePoll::Ready { .. }) => break,
+                    Ok(egui::load::TexturePoll::Pending { .. })
+                        if std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                    Ok(egui::load::TexturePoll::Pending { .. }) => {
+                        panic!("timed out uploading {uri}");
+                    }
+                    Err(err) => panic!("failed uploading {uri}: {err}"),
+                }
+            }
+        };
+
+        // 1. Resident carousel inline thumbnail (`{message}-card-{index}`) is
+        //    found and sized to the card's declared dimensions.
+        let card_thumb_key = super::super::conversation::carousel_thumbnail_key("m-carousel", 1);
+        let thumb_uri = thumbnail_uri(&ctx, "chat", &card_thumb_key, &thumb_bytes);
+        upload(&thumb_uri);
+        let declared = declared_dimensions(&app, "chat", "m-carousel", preview.card());
+        let mut painted = None;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 500.0))),
+                ..Default::default()
+            },
+            |ui| {
+                painted = paint_loading_placeholder(
+                    ui,
+                    &preview,
+                    &card_path,
+                    Some(&thumb_bytes),
+                    declared,
+                    "chat",
+                    "m-carousel",
+                    stage,
+                    &palette,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(painted.map(|rect| rect.size()), Some(vec2(320.0, 240.0)));
+
+        // 2. Resident carousel scaled texture (`vec2(width, width * 0.56)` even
+        //    on a narrow card width) is found before falling back to thumbnail.
+        let card_width = 180.0;
+        let carousel_uri = crate::bounded_image::scaled_uri(
+            &card_path,
+            vec2(card_width, card_width * 0.56),
+            ctx.pixels_per_point(),
+        );
+        crate::image_cache::touch(&ctx, &carousel_uri);
+        upload(&carousel_uri);
+        let mut painted = None;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 500.0))),
+                ..Default::default()
+            },
+            |ui| {
+                painted = paint_loading_placeholder(
+                    ui,
+                    &preview,
+                    &card_path,
+                    Some(&thumb_bytes),
+                    declared,
+                    "chat",
+                    "m-carousel",
+                    stage,
+                    &palette,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(
+            painted.map(|rect| rect.size()),
+            Some(vec2(600.0, 300.0)),
+            "resident carousel scaled texture paints at fitted full aspect"
+        );
+    }
+
+    #[test]
+    fn clicking_loading_placeholder_does_not_close_viewer() {
+        /// Holds one target URI permanently `Pending` so the test can click on
+        /// the visible loading placeholder deterministically without racing a
+        /// background decode thread.
+        struct HoldPendingLoader {
+            hold_uri: String,
+        }
+
+        impl egui::load::ImageLoader for HoldPendingLoader {
+            fn id(&self) -> &str {
+                "zapfast::ui::image_preview::tests::HoldPendingLoader"
+            }
+
+            fn load(
+                &self,
+                _ctx: &egui::Context,
+                uri: &str,
+                _size_hint: egui::load::SizeHint,
+            ) -> egui::load::ImageLoadResult {
+                if uri == self.hold_uri {
+                    Ok(egui::load::ImagePoll::Pending { size: None })
+                } else {
+                    Err(egui::load::LoadError::NotSupported)
+                }
+            }
+
+            fn forget(&self, _uri: &str) {}
+            fn forget_all(&self) {}
+            fn byte_size(&self) -> usize {
+                0
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(
+            crate::paths::AppDirs::under(dir.path()),
+            crate::settings::Settings::default(),
+        );
+        let target = dir.path().join("target.png");
+        image::RgbImage::from_pixel(300, 200, image::Rgb([30, 80, 140]))
+            .save(&target)
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        crate::bounded_image::install(&ctx);
+        let target_uri = crate::util::image_uri(&target);
+        // Pre-upload the chat bubble scaled texture before installing the
+        // pending-holder for the full-resolution URI.
+        let bubble_uri = crate::bounded_image::scaled_uri(
+            &target,
+            vec2(
+                crate::ui::conversation::PICTURE_WIDTH,
+                crate::ui::conversation::PICTURE_HEIGHT,
+            ),
+            ctx.pixels_per_point(),
+        );
+        crate::image_cache::touch(&ctx, &bubble_uri);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match ctx.try_load_texture(
+                &bubble_uri,
+                egui::TextureOptions::default(),
+                egui::load::SizeHint::default(),
+            ) {
+                Ok(egui::load::TexturePoll::Ready { .. }) => break,
+                Ok(egui::load::TexturePoll::Pending { .. })
+                    if std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                Ok(egui::load::TexturePoll::Pending { .. }) => {
+                    panic!("timed out uploading bubble placeholder");
+                }
+                Err(err) => panic!("failed uploading bubble placeholder: {err}"),
+            }
+        }
+        ctx.add_image_loader(std::sync::Arc::new(HoldPendingLoader {
+            hold_uri: target_uri,
+        }));
+
+        app.image_preview = Some(PreviewState::new(
+            Some(target.clone()),
+            "chat".into(),
+            "m1".into(),
+        ));
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let (_, stage, _) = panes(screen, false);
+
+        let click_at = |app: &mut App, pos: egui::Pos2| {
+            app.actions.clear();
+            for pressed in [true, false] {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events: vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ui| show(app, ui.ctx()),
+                );
+                output.textures_delta.clear();
+            }
+        };
+
+        // First frame draws the modal and registers widget rects.
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| show(&mut app, ui.ctx()),
+        );
+        output.textures_delta.clear();
+
+        // Clicking on the visible 300x200 loading placeholder in the center of
+        // the stage must NOT close the viewer.
+        click_at(&mut app, stage.center());
+        assert!(
+            !app.actions
+                .iter()
+                .any(|action| matches!(action, Action::CloseImagePreview)),
+            "clicking the loading placeholder must not close the viewer, got {:?}",
+            app.actions
+        );
+
+        // Clicking on the empty stage margin outside the placeholder closes it.
+        click_at(&mut app, pos2(stage.left() + 20.0, stage.center().y));
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::CloseImagePreview)),
+            "clicking the empty stage beside the loading placeholder must close the viewer"
+        );
     }
 }

@@ -10126,7 +10126,7 @@ fn carousel_picture(
                     thumbnail_uri(
                         ui.ctx(),
                         &message.chat,
-                        &format!("{}-card-{index}", message.id),
+                        &carousel_thumbnail_key(&message.id, index),
                         bytes,
                     )
                 })
@@ -11044,6 +11044,10 @@ fn paint_tile_notice(
         galley,
         color,
     );
+}
+
+pub(crate) fn carousel_thumbnail_key(message: &str, card: usize) -> String {
+    format!("{message}-card-{card}")
 }
 
 pub(crate) fn thumbnail_uri_key(chat: &str, id: &str) -> String {

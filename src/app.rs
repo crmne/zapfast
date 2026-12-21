@@ -11834,6 +11834,10 @@ impl App {
         self.voice_chat = None;
         self.voice_wanted = None;
         self.video_wanted = None;
+        if let Some(preview) = &mut self.image_preview {
+            preview.clear_held_photo();
+            preview.clear_prefetch();
+        }
         // A replied message is never found over the lock screen.
         self.pending_follow = None;
         self.dropping = false;
@@ -30026,6 +30030,28 @@ mod app_lock_tests {
             shown.sound, app.settings.message_sound,
             "the chat's own sound would name it"
         );
+    }
+
+    #[test]
+    fn lock_app_clears_held_preview_photo_while_keeping_preview_open() {
+        let mut app = unlocked_app();
+        let mut preview = PreviewState::new(
+            Some(std::path::PathBuf::from("/tmp/photo.jpg")),
+            CHAT.into(),
+            "m1".into(),
+        );
+        preview.set_held_photo("file:///tmp/prev.jpg".into());
+        preview.zoom_in();
+        app.image_preview = Some(preview);
+
+        app.lock_app();
+        let preview = app
+            .image_preview
+            .as_ref()
+            .expect("lock keeps the open preview for after unlock");
+        assert_eq!(preview.held_photo(), None);
+        assert_eq!(preview.message(), "m1");
+        assert_eq!(preview.zoom(), PreviewState::ZOOM_STEP);
     }
 
     #[test]
