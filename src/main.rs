@@ -384,7 +384,8 @@ fn run() -> eframe::Result<()> {
     if let Some(request) = &target {
         // Following the link is the reader asking, so its first history load
         // may wake the phone even with Fetch older history off (#842).
-        app.intend_chat_history(request.chat.clone());
+        app.actions
+            .push(zapfast::model::Action::IntendChatHistory(request.chat.clone()));
         app.actions.push(zapfast::model::Action::StartChat {
             name: request.display_name(),
             id: request.chat.clone(),

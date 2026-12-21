@@ -2728,8 +2728,10 @@ impl App {
                     // started into the tray shows one first.
                     self.actions.push(Action::ShowWindow);
                     // Following a link is the reader asking for the chat, so
-                    // its first history load may wake the phone (#842).
-                    self.intend_chat_history(request.chat.clone());
+                    // its first history load may wake the phone (#842). The
+                    // action runs beside the StartChat below, in its account.
+                    self.actions
+                        .push(Action::IntendChatHistory(request.chat.clone()));
                     self.actions.push(Action::StartChat {
                         dismiss_dialog: true,
                         name: request.display_name(),
@@ -7358,6 +7360,15 @@ impl App {
             .is_some_and(|conversation| conversation.complete && conversation.messages.is_empty())
         {
             self.fetch_initial_older(&id);
+        } else if self
+            .conversations
+            .get(&id)
+            .is_some_and(|conversation| !conversation.messages.is_empty())
+        {
+            // What is already here answers a followed link, so its intent
+            // must not wait for a later empty open (#842).
+            let here = self.account().id.clone();
+            self.link_history.remove(&(here, id.clone()));
         }
         if self
             .chat(&id)
@@ -8684,6 +8695,7 @@ impl App {
                     });
                 }
             }
+            Action::IntendChatHistory(chat) => self.intend_chat_history(chat),
             Action::NavigateBack => self.navigate_back(ctx),
             Action::NavigateForward => self.navigate_forward(ctx),
             Action::StartChat {
@@ -8691,21 +8703,6 @@ impl App {
                 name,
                 dismiss_dialog,
             } => {
-                // A followed link's history intent follows its chat to the
-                // account the chat really opens in: a queued account switch
-                // may have run since the link arrived (#842).
-                let here = self.account().id.clone();
-                let pending = self
-                    .link_history
-                    .iter()
-                    .find(|(_, chat)| chat == &id)
-                    .cloned();
-                if let Some(pending) = pending
-                    && pending.0 != here
-                {
-                    self.link_history.remove(&pending);
-                    self.link_history.insert((here, id.clone()));
-                }
                 if self.chat(&id).is_none() {
                     self.chats.push(Chat::new(id.clone(), name.clone()));
                     self.backend.send(Command::EnsureChat {
@@ -12173,6 +12170,10 @@ impl App {
             }
             Deferred::Chat(request) => {
                 self.actions.push(Action::ShowWindow);
+                // The intent replays beside its chat, in the account that
+                // opens it, so a locked link still asks once (#842).
+                self.actions
+                    .push(Action::IntendChatHistory(request.chat.clone()));
                 self.actions.push(Action::StartChat {
                     dismiss_dialog: true,
                     name: request.display_name(),
