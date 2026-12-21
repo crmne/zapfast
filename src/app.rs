@@ -9762,7 +9762,13 @@ impl App {
                             && self.sticker_packs.is_empty();
                         self.backend.send(Command::RecentStickers);
                     }
-                    if tab == PickerTab::Gifs && self.gif_results.is_empty() {
+                    // Trending fills a fresh tab; a search of the reader's
+                    // own keeps its results, pending, empty or failed.
+                    if tab == PickerTab::Gifs
+                        && self.gif_results.is_empty()
+                        && self.gif_query.is_empty()
+                        && !self.gif_pending
+                    {
                         self.actions.push(Action::SearchGifs(String::new()));
                     }
                 }
@@ -16769,6 +16775,15 @@ mod tests {
         app.picker_search = "typed".into();
         app.apply(Action::TogglePicker(PickerTab::Gifs), &ctx);
         assert_eq!(app.picker_search, "cats");
+        // With no results yet, the search stays rather than trending.
+        assert!(
+            !app.actions
+                .iter()
+                .any(|action| matches!(action, Action::SearchGifs(_))),
+            "{:?}",
+            app.actions
+        );
+        assert_eq!(app.gif_query, "cats");
         assert_eq!(app.settings.picker_tab, PickerTab::Gifs);
         app.apply(Action::TogglePicker(PickerTab::Emoji), &ctx);
         assert!(app.picker_search.is_empty());
