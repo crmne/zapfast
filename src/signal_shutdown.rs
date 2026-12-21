@@ -83,6 +83,28 @@ unsafe extern "C" {
     fn read(fd: i32, buf: *mut std::ffi::c_void, count: usize) -> isize;
     fn write(fd: i32, buf: *const std::ffi::c_void, count: usize) -> isize;
     fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32;
+    // Thread-local errno location: glibc names it __errno_location,
+    // macOS and the BSDs name it __error.
+    #[cfg(target_os = "linux")]
+    fn __errno_location() -> *mut i32;
+    #[cfg(not(target_os = "linux"))]
+    fn __error() -> *mut i32;
+}
+
+/// Pointer to the calling thread's `errno`, for save/restore around
+/// the handler's `write`, which would otherwise clobber the errno of
+/// the interrupted code when the write fails (EAGAIN on a full pipe).
+unsafe fn errno_ptr() -> *mut i32 {
+    #[cfg(target_os = "linux")]
+    // SAFETY: the glibc/BSD accessor returns its thread-local errno.
+    unsafe {
+        __errno_location()
+    }
+    #[cfg(not(target_os = "linux"))]
+    // SAFETY: the glibc/BSD accessor returns its thread-local errno.
+    unsafe {
+        __error()
+    }
 }
 
 /// Query the current disposition of `signum` without changing it.
@@ -100,6 +122,15 @@ fn signal_is_ignored(signum: i32) -> bool {
 /// the process if the main thread is stalled. Inherited `SIG_IGN`
 /// dispositions are never installed over and stay untouched.
 extern "C" fn handle_signal(_signum: i32) {
+    // SAFETY: errno_ptr returns this thread's errno location; the
+    // interrupted code must observe the value it had on entry.
+    let errno = unsafe { errno_ptr() };
+    let saved = if errno.is_null() {
+        -1
+    } else {
+        // SAFETY: the pointer is valid for this thread.
+        unsafe { *errno }
+    };
     // SAFETY: `signal(sig, SIG_DFL)` is async-signal-safe and lets a
     // repeated SIGTERM/SIGINT terminate a stalled instance.
     if INSTALLED_SIGTERM.load(Ordering::SeqCst) {
@@ -113,6 +144,12 @@ extern "C" fn handle_signal(_signum: i32) {
         }
     }
     record_signal_request();
+    if !errno.is_null() {
+        // SAFETY: restoring the interrupted code's errno.
+        unsafe {
+            *errno = saved;
+        }
+    }
 }
 
 fn record_signal_request() {
@@ -124,10 +161,24 @@ fn record_signal_request_to(flag: &AtomicBool, write_fd: &AtomicI32) {
     let fd = write_fd.load(Ordering::SeqCst);
     if fd >= 0 {
         let byte = [1u8; 1];
+        // SAFETY: errno_ptr returns this thread's errno location.
+        let errno = unsafe { errno_ptr() };
+        let saved = if errno.is_null() {
+            -1
+        } else {
+            // SAFETY: the pointer is valid for this thread.
+            unsafe { *errno }
+        };
         // SAFETY: a one-byte write to a non-blocking pipe fd is
         // async-signal-safe and cannot block even if unread.
         unsafe {
             write(fd, byte.as_ptr().cast(), 1);
+        }
+        if !errno.is_null() {
+            // SAFETY: restoring the interrupted code's errno.
+            unsafe {
+                *errno = saved;
+            }
         }
     }
 }
@@ -281,6 +332,34 @@ mod tests {
         flag.store(false, Ordering::SeqCst);
         record_signal_request_to(&flag, &write_fd);
         assert!(flag.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn record_preserves_errno_when_write_fails() {
+        let (read_fd, write_fd) = create_pipe().expect("pipe creation succeeds");
+        // SAFETY: both fds are owned by this test; closing the write
+        // end makes the record write fail and set errno.
+        unsafe {
+            close(write_fd);
+        }
+        let flag = AtomicBool::new(false);
+        let closed = AtomicI32::new(write_fd);
+        // SAFETY: errno_ptr returns this test thread's errno.
+        let errno = unsafe { errno_ptr() };
+        assert!(!errno.is_null());
+        // SAFETY: the pointer is valid for this thread.
+        unsafe {
+            *errno = 42;
+        }
+        record_signal_request_to(&flag, &closed);
+        assert!(flag.load(Ordering::SeqCst));
+        // SAFETY: the pointer is valid for this thread.
+        let restored = unsafe { *errno };
+        assert_eq!(restored, 42, "failed pipe write must not clobber errno");
+        // SAFETY: read_fd is still owned by this test.
+        unsafe {
+            close(read_fd);
+        }
     }
 
     #[test]
