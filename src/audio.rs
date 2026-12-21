@@ -520,7 +520,7 @@ impl Player {
                 .entry(message.clone())
                 .or_insert_with(|| voice::waveform(&samples));
             self.loaded = Some(Loaded {
-                message,
+                message: message.clone(),
                 buffer: Arc::clone(&samples),
                 factor: 1.0,
                 samples,
@@ -529,6 +529,7 @@ impl Player {
                 done: false,
             });
             self.restart(start)?;
+            self.held.remove(&message);
             self.ensure_stretch();
         }
         let compressed = self
@@ -596,8 +597,9 @@ impl Player {
     }
 
     fn load(&mut self, message: &str, path: &Path, start: f32) -> Result<(), String> {
+        // A held place stays until the clip plays again: a decode cut short
+        // or failing must not lose it.
         self.stop();
-        self.held.remove(message);
         let slot: Decoded = Default::default();
         let path = path.to_owned();
         let waker = self.waker.clone();
@@ -1123,7 +1125,24 @@ mod tests {
         let decoding = player.decoding.as_ref().expect("decoding");
         assert_eq!(decoding.message, "first");
         assert!((decoding.start - 0.25).abs() < 1e-3);
-        assert!(!player.held.contains_key("first"));
+        // Cut short before it decodes, it keeps its place.
+        player.stop();
+        assert_eq!(player.status("first").position, Duration::from_secs(1));
+        assert_eq!(player.status("first").state, State::Paused);
+        // A decode that fails keeps it too.
+        player
+            .toggle("first", Path::new("/missing/first.ogg"))
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while player.decoding.is_some() && std::time::Instant::now() < deadline {
+            let _ = player.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            player.decoding.is_none(),
+            "the missing file fails to decode"
+        );
+        assert_eq!(player.status("first").position, Duration::from_secs(1));
 
         // Another chat forgets the place.
         player.hold_paused("first");

@@ -3620,13 +3620,19 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
             );
             // Only a drag that has moved past a click, such as selecting
             // text, scrolls; a click near an edge does not.
-            let held_inside = ui.input(|input| {
-                input.pointer.primary_down()
-                    && input.pointer.is_decidedly_dragging()
-                    && input.pointer.press_origin().is_some_and(|origin| {
-                        viewport.contains(origin) && origin.x < viewport.right() - 16.0
-                    })
+            let scrubbing_voice = ui.ctx().dragged_id().is_some_and(|dragged| {
+                ui.ctx()
+                    .data(|data| data.get_temp::<egui::Id>(voice_scrub_key()))
+                    == Some(dragged)
             });
+            let held_inside = !scrubbing_voice
+                && ui.input(|input| {
+                    input.pointer.primary_down()
+                        && input.pointer.is_decidedly_dragging()
+                        && input.pointer.press_origin().is_some_and(|origin| {
+                            viewport.contains(origin) && origin.x < viewport.right() - 16.0
+                        })
+                });
             if view.reaction.is_none()
                 && held_inside
                 && let Some(pointer) = ui.input(|input| input.pointer.latest_pos())
@@ -5654,6 +5660,12 @@ fn message_copy_row(
 }
 
 /// Selection-scroll distance based on pointer proximity to the view edge.
+/// Where a voice waveform being scrubbed leaves its id, so the transcript's
+/// edge scroll does not move the list under that drag.
+fn voice_scrub_key() -> egui::Id {
+    egui::Id::unique("voice-scrub")
+}
+
 pub fn edge_scroll(pointer: f32, top: f32, bottom: f32) -> f32 {
     const EDGE: f32 = 36.0;
     const PACE: f32 = 0.3;
@@ -12528,11 +12540,17 @@ fn voice_player(
                     }
                 };
                 // Where a drag holds the knob, shown before the seek lands.
+                let primary = egui::PointerButton::Primary;
                 let scrubbing = (media.path.is_some()
-                    && (response.dragged() || response.drag_stopped()))
+                    && (response.dragged_by(primary) || response.drag_stopped_by(primary)))
                 .then(|| response.interact_pointer_pos())
                 .flatten()
                 .map(|pointer| at_pointer(pointer.x));
+                if scrubbing.is_some() {
+                    // The transcript's edge scroll leaves this drag alone.
+                    ui.ctx()
+                        .data_mut(|data| data.insert_temp(voice_scrub_key(), response.id));
+                }
                 let fraction = scrubbing.unwrap_or(if status.total > Duration::ZERO {
                     status.position.as_secs_f32() / status.total.as_secs_f32()
                 } else {
@@ -12600,7 +12618,7 @@ fn voice_player(
                         response
                             .interact_pointer_pos()
                             .map(|pointer| at_pointer(pointer.x))
-                    } else if response.drag_stopped() {
+                    } else if response.drag_stopped_by(egui::PointerButton::Primary) {
                         scrubbing
                     } else {
                         None
