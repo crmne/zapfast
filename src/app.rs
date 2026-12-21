@@ -9740,7 +9740,13 @@ impl App {
                         self.settings.picker_tab = tab;
                         self.save_settings();
                     }
-                    self.picker_search.clear();
+                    // The GIF tab's field shows the search its results are
+                    // for; the others start empty.
+                    if tab == PickerTab::Gifs {
+                        self.picker_search.clone_from(&self.gif_query);
+                    } else {
+                        self.picker_search.clear();
+                    }
                     self.picker_focus = tab == PickerTab::Emoji;
                     if tab == PickerTab::Emoji {
                         crate::emoji::prewarm(
@@ -16745,6 +16751,30 @@ mod tests {
     /// A reaction picker the list opened and something else closed (the
     /// emoji tab, the composer tools, the chat cleared on the phone) has no
     /// claim on focus: a later reaction from a chip leaves focus alone.
+    #[test]
+    fn opening_a_picker_tab_remembers_it_and_shows_its_gif_search() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        let ctx = egui::Context::default();
+        app.apply(Action::TogglePicker(PickerTab::Stickers), &ctx);
+        assert_eq!(app.picker, Some(PickerTab::Stickers));
+        assert_eq!(app.settings.picker_tab, PickerTab::Stickers);
+        // The same tab closes it and the choice stays.
+        app.apply(Action::TogglePicker(PickerTab::Stickers), &ctx);
+        assert_eq!(app.picker, None);
+        assert_eq!(app.settings.picker_tab, PickerTab::Stickers);
+        // Reopened on GIFs, the field shows the search its results are for.
+        app.gif_query = "cats".into();
+        app.picker_search = "typed".into();
+        app.apply(Action::TogglePicker(PickerTab::Gifs), &ctx);
+        assert_eq!(app.picker_search, "cats");
+        assert_eq!(app.settings.picker_tab, PickerTab::Gifs);
+        app.apply(Action::TogglePicker(PickerTab::Emoji), &ctx);
+        assert!(app.picker_search.is_empty());
+        assert_eq!(app.settings.picker_tab, PickerTab::Emoji);
+    }
+
     #[test]
     fn a_reaction_after_the_lists_picker_closed_elsewhere_leaves_focus_alone() {
         let chat = "peer@s.whatsapp.net";

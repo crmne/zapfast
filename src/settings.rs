@@ -463,7 +463,9 @@ pub struct Settings {
     /// The emoji button opens the picker on the tab used last, rather than
     /// always on Emoji.
     pub remember_picker_tab: bool,
-    /// The picker's tab when it last closed, for `remember_picker_tab`.
+    /// The picker's tab when it last closed, for `remember_picker_tab`. A
+    /// value this build does not know reads as Emoji, keeping the rest.
+    #[serde(deserialize_with = "picker_tab_or_emoji")]
     pub picker_tab: crate::model::PickerTab,
     /// Send read receipts, subject to the account privacy setting.
     pub send_read_receipts: bool,
@@ -1105,9 +1107,33 @@ impl AccountRoster {
     }
 }
 
+/// Reads the picker's remembered tab, taking Emoji for a value this build does
+/// not know: a hand-edited or newer tab name must not cost the other settings.
+fn picker_tab_or_emoji<'de, D>(deserializer: D) -> Result<crate::model::PickerTab, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An unknown remembered tab opens Emoji and keeps every other setting.
+    #[test]
+    fn an_unknown_picker_tab_keeps_the_other_settings() {
+        let settings: Settings =
+            serde_json::from_str(r#"{"picker_tab":"gif","enter_sends":false}"#).unwrap();
+        assert_eq!(settings.picker_tab, crate::model::PickerTab::Emoji);
+        assert!(!settings.enter_sends);
+        let settings: Settings = serde_json::from_str(r#"{"picker_tab":"stickers"}"#).unwrap();
+        assert_eq!(settings.picker_tab, crate::model::PickerTab::Stickers);
+        let saved = serde_json::to_string(&settings).unwrap();
+        let read: Settings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(read.picker_tab, crate::model::PickerTab::Stickers);
+    }
 
     #[test]
     fn theme_defaults_to_follow_system_for_new_and_missing_settings() {
