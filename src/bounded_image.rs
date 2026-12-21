@@ -1232,6 +1232,8 @@ mod tests {
 
         let mut still_webp = b"RIFF\0\0\0\0WEBPVP8 ".to_vec();
         still_webp.extend_from_slice(&[0_u8; 16]);
+        let riff_size = (still_webp.len() - 8) as u32;
+        still_webp[4..8].copy_from_slice(&riff_size.to_le_bytes());
         assert!(
             !deferred(&still_webp),
             "a still WebP is bounded and colour-managed here"
@@ -1484,8 +1486,8 @@ mod tests {
         assert!(deferred(&anim));
 
         // Truncated VP8X / ANIM headers stay bounded instead of deferring to egui_extras.
-        assert!(!deferred(b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02"));
-        assert!(!deferred(b"RIFF\0\0\0\0WEBPANIM"));
+        assert!(!deferred(b"RIFF\x0d\0\0\0WEBPVP8X\x0a\0\0\0\x02"));
+        assert!(!deferred(b"RIFF\x08\0\0\0WEBPANIM"));
     }
 
     #[test]

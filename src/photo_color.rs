@@ -13,6 +13,12 @@ use std::sync::{Arc, LazyLock};
 
 /// Upper bound on embedded ICC profile bytes accepted for parsing (4 MiB).
 const MAX_ICC_BYTES: usize = 4 * 1024 * 1024;
+/// Upper bound on ICC tag table entries accepted before calling `moxcms`.
+const MAX_ICC_TAGS: usize = 256;
+/// Upper bound on aggregate `mluc` localized-string records across an ICC profile.
+const MAX_ICC_MLUC_RECORDS: usize = 256;
+/// Upper bound on aggregate `mluc` UTF-16 byte length across an ICC profile (CWE-409 guard).
+const MAX_ICC_MLUC_BYTES: usize = 256 * 1024;
 /// Tight parser bounds against hostile ICC CLUT/TRC allocations.
 const ICC_PARSING_OPTIONS: moxcms::ParsingOptions = moxcms::ParsingOptions {
     max_profile_size: MAX_ICC_BYTES,
@@ -569,6 +575,94 @@ fn plan_from_profile(
     }
 }
 
+/// Pre-validates an ICC profile's tag table and `mluc` (multiLocalizedUnicode)
+/// tags before calling `moxcms::ColorProfile::new_from_slice_with_options`.
+///
+/// `moxcms` decodes each `mluc` record independently without an aggregate text
+/// limit, so a tiny profile with many records pointing at the same UTF-16
+/// slice (or several tags aliasing the same `mluc` payload) can expand
+/// quadratically into hundreds of MiB (CWE-409). Rejecting out-of-bounds tag
+/// counts, `mluc` record counts, and aggregate `mluc` byte lengths here keeps
+/// ICC parsing strictly bounded.
+fn icc_within_mluc_bounds(bytes: &[u8]) -> bool {
+    const HEADER_LEN: usize = 128;
+    const TAG_TABLE_START: usize = HEADER_LEN + 4;
+    const TAG_ENTRY_LEN: usize = 12;
+
+    if bytes.len() < TAG_TABLE_START || bytes.len() > MAX_ICC_BYTES {
+        return false;
+    }
+    let tag_count = u32::from_be_bytes([bytes[128], bytes[129], bytes[130], bytes[131]]) as usize;
+    if tag_count > MAX_ICC_TAGS {
+        return false;
+    }
+    let Some(table_end) = tag_count
+        .checked_mul(TAG_ENTRY_LEN)
+        .and_then(|n| TAG_TABLE_START.checked_add(n))
+    else {
+        return false;
+    };
+    if table_end > bytes.len() {
+        return false;
+    }
+
+    let mut total_mluc_records = 0usize;
+    let mut total_mluc_bytes = 0usize;
+
+    for entry in bytes[TAG_TABLE_START..table_end]
+        .as_chunks::<TAG_ENTRY_LEN>()
+        .0
+    {
+        let tag_offset = u32::from_be_bytes([entry[4], entry[5], entry[6], entry[7]]) as usize;
+        let tag_size = u32::from_be_bytes([entry[8], entry[9], entry[10], entry[11]]) as usize;
+        if tag_size < 4 {
+            continue;
+        }
+        let Some(tag_end) = tag_offset.checked_add(tag_size) else {
+            return false;
+        };
+        let Some(tag) = bytes.get(tag_offset..tag_end) else {
+            return false;
+        };
+        if &tag[0..4] != b"mluc" {
+            continue;
+        }
+        if tag.len() < 16 {
+            return false;
+        }
+        let record_count = u32::from_be_bytes([tag[8], tag[9], tag[10], tag[11]]) as usize;
+        // `moxcms` unconditionally inspects record 0 at bytes 16..28 when the
+        // `mluc` payload is at least 28 bytes long, even if `record_count == 0`.
+        let inspected_records = if record_count == 0 && tag.len() >= 28 {
+            1
+        } else {
+            record_count
+        };
+        total_mluc_records = total_mluc_records.saturating_add(inspected_records);
+        if total_mluc_records > MAX_ICC_MLUC_RECORDS {
+            return false;
+        }
+        for i in 0..inspected_records {
+            let Some(rec_start) = i.checked_mul(12).and_then(|o| 16usize.checked_add(o)) else {
+                return false;
+            };
+            let Some(rec_end) = rec_start.checked_add(12) else {
+                return false;
+            };
+            let Some(rec) = tag.get(rec_start..rec_end) else {
+                return false;
+            };
+            let rec_len = u32::from_be_bytes([rec[4], rec[5], rec[6], rec[7]]) as usize;
+            total_mluc_bytes = total_mluc_bytes.saturating_add(rec_len);
+            if total_mluc_bytes > MAX_ICC_MLUC_BYTES {
+                return false;
+            }
+        }
+    }
+
+    true
+}
+
 fn resolve_source_plan(icc: Option<&[u8]>, cicp: Option<moxcms::CicpProfile>) -> LinearSourcePlan {
     if let Some(mox_cicp) = cicp {
         if is_plain_srgb_cicp(mox_cicp) {
@@ -584,14 +678,18 @@ fn resolve_source_plan(icc: Option<&[u8]>, cicp: Option<moxcms::CicpProfile>) ->
     if let Some(bytes) = icc
         && !bytes.is_empty()
     {
-        match moxcms::ColorProfile::new_from_slice_with_options(bytes, ICC_PARSING_OPTIONS) {
-            Ok(profile) => {
-                if let Some(plan) = plan_from_profile(profile, false) {
-                    return plan;
+        if !icc_within_mluc_bounds(bytes) {
+            log::debug!("ignoring ICC color profile exceeding tag/mluc expansion bounds");
+        } else {
+            match moxcms::ColorProfile::new_from_slice_with_options(bytes, ICC_PARSING_OPTIONS) {
+                Ok(profile) => {
+                    if let Some(plan) = plan_from_profile(profile, false) {
+                        return plan;
+                    }
                 }
-            }
-            Err(err) => {
-                log::debug!("ignoring malformed ICC color profile: {err}");
+                Err(err) => {
+                    log::debug!("ignoring malformed ICC color profile: {err}");
+                }
             }
         }
     }
@@ -2189,5 +2287,183 @@ mod tests {
             rgba8.pixels()[1].to_srgba_unmultiplied(),
             [200, 210, 220, 255]
         );
+    }
+
+    /// Builds a valid-looking ICC profile based on Display P3 with the given
+    /// string tags pointing to a single shared `mluc` payload where every
+    /// record aliases the same UTF-16BE string slice.
+    fn icc_with_mluc_bomb(
+        tag_sigs: &[[u8; 4]],
+        declared_record_count: u32,
+        written_records: usize,
+        shared_string_bytes: usize,
+    ) -> Vec<u8> {
+        let base = moxcms::ColorProfile::new_display_p3()
+            .encode()
+            .expect("encode Display P3");
+        let base_tag_count =
+            u32::from_be_bytes([base[128], base[129], base[130], base[131]]) as usize;
+        let base_table_end = 132 + base_tag_count * 12;
+
+        // Keep existing non-colliding tags from the valid Display P3 profile.
+        let mut kept_tags: Vec<([u8; 4], Vec<u8>)> = Vec::new();
+        for entry in base[132..base_table_end].as_chunks::<12>().0 {
+            let sig = [entry[0], entry[1], entry[2], entry[3]];
+            if tag_sigs.contains(&sig) {
+                continue;
+            }
+            let off = u32::from_be_bytes([entry[4], entry[5], entry[6], entry[7]]) as usize;
+            let len = u32::from_be_bytes([entry[8], entry[9], entry[10], entry[11]]) as usize;
+            kept_tags.push((sig, base[off..off + len].to_vec()));
+        }
+
+        // Build the `mluc` payload: 16-byte header + N 12-byte records + 1 shared UTF-16BE string.
+        let string_offset = (16 + written_records * 12) as u32;
+        let mut mluc = Vec::with_capacity(string_offset as usize + shared_string_bytes);
+        mluc.extend_from_slice(b"mluc");
+        mluc.extend_from_slice(&0u32.to_be_bytes());
+        mluc.extend_from_slice(&declared_record_count.to_be_bytes());
+        mluc.extend_from_slice(&12u32.to_be_bytes());
+        for _ in 0..written_records {
+            mluc.extend_from_slice(b"enUS");
+            mluc.extend_from_slice(&(shared_string_bytes as u32).to_be_bytes());
+            mluc.extend_from_slice(&string_offset.to_be_bytes());
+        }
+        for _ in 0..(shared_string_bytes / 2) {
+            mluc.extend_from_slice(&[0x00, b'A']);
+        }
+
+        let total_tags = kept_tags.len() + tag_sigs.len();
+        let data_start = 132 + total_tags * 12;
+        let mut out = Vec::new();
+        out.extend_from_slice(&base[..128]);
+        out.extend_from_slice(&(total_tags as u32).to_be_bytes());
+
+        // Write tag table entries (payloads aligned to 4 bytes).
+        let mut cursor = data_start;
+        let mut payload_buf = Vec::new();
+        for (sig, data) in &kept_tags {
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(cursor as u32).to_be_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            payload_buf.extend_from_slice(data);
+            while !payload_buf.len().is_multiple_of(4) {
+                payload_buf.push(0);
+            }
+            cursor = data_start + payload_buf.len();
+        }
+        let mluc_offset = cursor;
+        payload_buf.extend_from_slice(&mluc);
+        while !payload_buf.len().is_multiple_of(4) {
+            payload_buf.push(0);
+        }
+        for sig in tag_sigs {
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(mluc_offset as u32).to_be_bytes());
+            out.extend_from_slice(&(mluc.len() as u32).to_be_bytes());
+        }
+        out.extend_from_slice(&payload_buf);
+        let total_len = out.len() as u32;
+        out[0..4].copy_from_slice(&total_len.to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn icc_mluc_quadratic_expansion_bomb_is_rejected_before_moxcms() {
+        // 1. Tiny (< 64 KiB) completely valid ICC profile: 5 string tags all
+        //    pointing to a 2,000-record `mluc` payload = 10,000 total records
+        //    each referencing the same 32 KiB UTF-16 string (~320 MiB expansion!).
+        let aliased_10k_bomb = icc_with_mluc_bomb(
+            &[*b"desc", *b"cprt", *b"vued", *b"dmnd", *b"dmdd"],
+            2_000,
+            2_000,
+            32 * 1024,
+        );
+        assert!(
+            aliased_10k_bomb.len() < 64 * 1024,
+            "aliased 10,000-record bomb should fit under 64 KiB, got {}",
+            aliased_10k_bomb.len()
+        );
+        assert!(
+            !icc_within_mluc_bounds(&aliased_10k_bomb),
+            "10,000-record ~320 MiB mluc bomb must be rejected before moxcms"
+        );
+        assert!(matches!(
+            resolve_source_plan(Some(&aliased_10k_bomb), None),
+            LinearSourcePlan::Srgb
+        ));
+
+        // 2. Single `mluc` tag declaring 10,000 records pointing at a 32 KiB
+        //    UTF-16 string in a < 64 KiB profile.
+        let single_10k_bomb = icc_with_mluc_bomb(&[*b"desc"], 10_000, 1_000, 32 * 1024);
+        assert!(single_10k_bomb.len() < 64 * 1024);
+        assert!(!icc_within_mluc_bounds(&single_10k_bomb));
+        assert!(matches!(
+            resolve_source_plan(Some(&single_10k_bomb), None),
+            LinearSourcePlan::Srgb
+        ));
+
+        // 3. Single `mluc` tag under the record-count cap (128 <= 256) where
+        //    each record aliases a 32 KiB UTF-16 string (4 MiB > 256 KiB cap).
+        let byte_cap_bomb = icc_with_mluc_bomb(&[*b"desc"], 128, 128, 32 * 1024);
+        assert!(byte_cap_bomb.len() < 64 * 1024);
+        assert!(
+            !icc_within_mluc_bounds(&byte_cap_bomb),
+            "aggregate mluc UTF-16 length > 256 KiB must be rejected"
+        );
+        assert!(matches!(
+            resolve_source_plan(Some(&byte_cap_bomb), None),
+            LinearSourcePlan::Srgb
+        ));
+
+        // 4. Excessive tag count (> MAX_ICC_TAGS) is rejected cleanly.
+        let mut many_tags = moxcms::ColorProfile::new_display_p3()
+            .encode()
+            .expect("encode Display P3");
+        many_tags[128..132].copy_from_slice(&((MAX_ICC_TAGS + 1) as u32).to_be_bytes());
+        many_tags.resize(132 + (MAX_ICC_TAGS + 1) * 12, 0);
+        assert!(!icc_within_mluc_bounds(&many_tags));
+        assert!(matches!(
+            resolve_source_plan(Some(&many_tags), None),
+            LinearSourcePlan::Srgb
+        ));
+
+        // 5. Real Display P3, Adobe RGB, and sRGB ICC profiles still parse normally.
+        let p3_icc = moxcms::ColorProfile::new_display_p3()
+            .encode()
+            .expect("encode Display P3");
+        assert!(icc_within_mluc_bounds(&p3_icc));
+        assert!(matches!(
+            resolve_source_plan(Some(&p3_icc), None),
+            LinearSourcePlan::MatrixShaper {
+                wide_gamut: true,
+                ..
+            }
+        ));
+
+        let adobe_icc = moxcms::ColorProfile::new_adobe_rgb()
+            .encode()
+            .expect("encode Adobe RGB");
+        assert!(icc_within_mluc_bounds(&adobe_icc));
+        assert!(matches!(
+            resolve_source_plan(Some(&adobe_icc), None),
+            LinearSourcePlan::MatrixShaper {
+                wide_gamut: true,
+                ..
+            }
+        ));
+
+        let srgb_icc = moxcms::ColorProfile::new_srgb()
+            .encode()
+            .expect("encode sRGB");
+        assert!(icc_within_mluc_bounds(&srgb_icc));
+        assert!(
+            moxcms::ColorProfile::new_from_slice_with_options(&srgb_icc, ICC_PARSING_OPTIONS)
+                .is_ok()
+        );
+        assert!(matches!(
+            resolve_source_plan(Some(&srgb_icc), None),
+            LinearSourcePlan::Srgb
+        ));
     }
 }
