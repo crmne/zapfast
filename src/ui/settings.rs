@@ -384,6 +384,8 @@ fn sections(app: &App) -> Vec<Section> {
         theme_status(locale, status)
     } else if app.custom_themes.follows_omarchy() {
         translated(locale, "Follow system uses your Omarchy colours.")
+    } else if app.accounts.len() > 1 {
+        translated(locale, "Each account keeps its own theme.")
     } else {
         Text::default()
     };

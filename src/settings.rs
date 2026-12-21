@@ -777,6 +777,28 @@ impl Settings {
         theme.map(|theme| theme.palette)
     }
 
+    /// The theme on screen, to be kept as an account's own.
+    pub fn account_theme(&self) -> AccountTheme {
+        AccountTheme {
+            theme: self.theme,
+            custom: self.custom_theme.clone(),
+            custom_cache: self.custom_theme_cache.clone(),
+        }
+    }
+
+    /// Shows an account's own theme. The fields here stay the theme on
+    /// screen: the lock and linking screens draw with it, and an older
+    /// release reads it. Returns whether anything changed.
+    pub fn show_account_theme(&mut self, theme: &AccountTheme) -> bool {
+        if self.account_theme() == *theme {
+            return false;
+        }
+        self.theme = theme.theme;
+        self.custom_theme = theme.custom.clone();
+        self.custom_theme_cache = theme.custom_cache.clone();
+        true
+    }
+
     /// Returns the user key, built-in key, or `None`.
     pub fn effective_giphy_key(&self) -> Option<String> {
         let own = self.giphy_key.trim();
@@ -972,6 +994,28 @@ pub struct AccountSettings {
     /// The chip the Calls page last showed, as
     /// [`crate::model::CallFilter::key`] writes it; `None` shows every call.
     pub call_filter: Option<String>,
+    /// The theme Settings > Appearance chose while this account was on
+    /// screen. `None` until the account has been shown, which then keeps
+    /// the theme on screen as its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<AccountTheme>,
+}
+
+/// One account's theme: a built-in choice, or a local palette with the copy
+/// of it last read, so the account looks right before the themes folder is
+/// read and after its file goes missing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AccountTheme {
+    pub theme: ThemeChoice,
+    /// Filename of the local JSON palette, which wins over `theme`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "fastframe_theme::read_cached_theme",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub custom_cache: Option<crate::theme::CustomTheme>,
 }
 
 impl Default for AccountSettings {
@@ -988,6 +1032,7 @@ impl Default for AccountSettings {
             history_prefetch: false,
             list_filter: None,
             call_filter: None,
+            theme: None,
         }
     }
 }
@@ -1006,6 +1051,7 @@ impl AccountSettings {
             history_prefetch: false,
             list_filter: None,
             call_filter: None,
+            theme: Some(settings.account_theme()),
         }
     }
 
@@ -1373,6 +1419,54 @@ mod tests {
         assert!(!settings.enter_sends);
         assert!(settings.custom_theme_cache.is_none());
         assert_eq!(settings.custom_theme.as_deref(), Some("mine.json"));
+    }
+
+    /// Account settings from before themes were per account have none, which
+    /// the app fills with the theme on screen; an account's own theme, local
+    /// palette and its cached copy included, survives a save and a load.
+    #[test]
+    fn an_accounts_theme_round_trips_and_older_files_have_none() {
+        let older: AccountSettings = serde_json::from_str(r#"{"notifications":false}"#).unwrap();
+        assert!(!older.notifications);
+        assert!(older.theme.is_none());
+        assert!(!serde_json::to_string(&older).unwrap().contains("theme"));
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let theme = AccountTheme {
+            theme: ThemeChoice::Messages,
+            custom: Some("mine.json".into()),
+            custom_cache: Some(crate::theme::CustomTheme {
+                filename: "mine.json".into(),
+                palette: crate::theme::Palette::light(),
+            }),
+        };
+        let settings = AccountSettings {
+            theme: Some(theme.clone()),
+            ..AccountSettings::default()
+        };
+        settings.save(&path).unwrap();
+        assert_eq!(AccountSettings::load(&path).theme, Some(theme));
+    }
+
+    /// The first account, moved over from a single-account setup, keeps the
+    /// theme that setup showed, and showing it changes nothing.
+    #[test]
+    fn the_legacy_account_keeps_the_theme_on_screen() {
+        let mut settings = Settings {
+            theme: ThemeChoice::Light,
+            ..Settings::default()
+        };
+        let theme = AccountSettings::from_legacy(&settings).theme.unwrap();
+        assert_eq!(theme.theme, ThemeChoice::Light);
+        assert!(!settings.show_account_theme(&theme));
+        let dark = AccountTheme {
+            theme: ThemeChoice::Dark,
+            custom: None,
+            custom_cache: None,
+        };
+        assert!(settings.show_account_theme(&dark));
+        assert_eq!(settings.theme, ThemeChoice::Dark);
     }
 
     #[test]

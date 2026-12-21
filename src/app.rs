@@ -1666,6 +1666,22 @@ impl App {
         active: usize,
         waker: Waker,
     ) -> Self {
+        let mut settings = settings;
+        let mut accounts = accounts;
+        // Accounts from before themes were per account keep the theme that
+        // was on screen; the one on screen now shows its own.
+        for account in &mut accounts {
+            if account.settings.theme.is_none() {
+                account.settings.theme = Some(settings.account_theme());
+                account.mark_settings_dirty();
+            }
+        }
+        // Saved with the next settings write, so an older release opened
+        // afterwards starts in the theme last on screen.
+        let theme_shown = accounts
+            .get(active)
+            .and_then(|account| account.settings.theme.as_ref())
+            .is_some_and(|theme| settings.show_account_theme(theme));
         let palette = settings
             .cached_palette()
             .unwrap_or_else(|| match settings.theme {
@@ -1681,7 +1697,7 @@ impl App {
             dirs,
             settings,
             locale,
-            settings_dirty: false,
+            settings_dirty: theme_shown,
             last_settings_save: Instant::now(),
             files: fastframe_file::Writer::new(),
             clipboard_reader: ClipboardReader::default(),
@@ -2129,10 +2145,38 @@ impl App {
         }
         self.save_roster();
         self.wallpaper_image.reload();
+        self.show_account_theme();
         self.report_presence();
         // Chats belong to the account that owns them; another account's chat
         // cannot be restored into this one.
         self.nav_history.clear();
+    }
+
+    /// Shows the account on screen in its own theme. An account shown for
+    /// the first time keeps the theme already on screen as its own.
+    fn show_account_theme(&mut self) {
+        if let Some(theme) = self.account().settings.theme.clone()
+            && self.settings.show_account_theme(&theme)
+        {
+            // The palette's file may have changed since the account kept it.
+            if let Some(filename) = &self.settings.custom_theme
+                && let Some(fresh) = self.custom_themes.find(filename)
+            {
+                self.settings.custom_theme_cache = Some(fresh.clone());
+            }
+            self.mark_settings_dirty();
+        }
+        self.remember_account_theme();
+    }
+
+    /// Keeps the theme on screen as the active account's own.
+    fn remember_account_theme(&mut self) {
+        let theme = self.settings.account_theme();
+        let account = self.account_mut();
+        if account.settings.theme.as_ref() != Some(&theme) {
+            account.settings.theme = Some(theme);
+            account.mark_settings_dirty();
+        }
     }
 
     /// Drops App-owned pointers into the previous account's chats and media.
@@ -2270,6 +2314,7 @@ impl App {
         self.clear_account_ui();
         self.accounts.push(account);
         self.active = self.accounts.len() - 1;
+        self.show_account_theme();
         self.adding_account = true;
         self.page = Page::Chats;
         self.restore_composer();
@@ -2338,6 +2383,7 @@ impl App {
             self.restore_composer();
             self.page = Page::Chats;
             self.wallpaper_image.reload();
+            self.show_account_theme();
             self.nav_history.clear();
         }
         self.save_roster();
@@ -8016,11 +8062,17 @@ impl App {
 
     pub fn load_custom_themes(&mut self) {
         let waker = self.waker.clone();
-        self.custom_themes.start(
-            self.dirs.config.join("themes"),
-            self.settings.custom_theme.clone(),
-            move || waker.wake(),
+        // Every account's palette is read first, so switching to one shows
+        // its file as it is now.
+        let selected = self.settings.custom_theme.clone().into_iter().chain(
+            self.accounts
+                .iter()
+                .filter_map(|account| account.settings.theme.as_ref()?.custom.clone()),
         );
+        self.custom_themes
+            .start(self.dirs.config.join("themes"), selected, move || {
+                waker.wake()
+            });
     }
 
     fn poll_custom_themes(&mut self) {
@@ -8041,6 +8093,7 @@ impl App {
             && self.settings.custom_theme_cache.as_ref() != Some(theme)
         {
             self.settings.custom_theme_cache = Some(theme.clone());
+            self.remember_account_theme();
             changed = true;
         }
         if self.custom_themes.follows_omarchy() {
@@ -10756,6 +10809,7 @@ impl App {
                 self.settings.custom_theme = None;
                 self.settings.custom_theme_cache = None;
                 self.mark_settings_dirty();
+                self.remember_account_theme();
                 self.apply_theme(ctx);
             }
             Action::SetFont(choice) => {
@@ -10798,6 +10852,7 @@ impl App {
                     self.settings.custom_theme_cache = Some(theme.clone());
                     self.settings.custom_theme = Some(filename);
                     self.mark_settings_dirty();
+                    self.remember_account_theme();
                     self.apply_theme(ctx);
                 }
             }
@@ -16337,6 +16392,129 @@ mod tests {
         app.accounts.push(second);
         app.active = 0;
         (app, commands)
+    }
+
+    /// Each account shows the theme chosen while it was on screen, and an
+    /// account shown for the first time keeps the theme already shown.
+    #[test]
+    fn each_account_keeps_its_own_theme() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _commands) = two_accounts(directory.path());
+        let ctx = egui::Context::default();
+        let theme_of = |app: &App, index: usize| {
+            app.accounts[index]
+                .settings
+                .theme
+                .as_ref()
+                .map(|theme| theme.theme)
+        };
+        app.apply(Action::SetTheme(ThemeChoice::Light), &ctx);
+        assert_eq!(theme_of(&app, 0), Some(ThemeChoice::Light));
+        assert_eq!(
+            theme_of(&app, 1),
+            None,
+            "the second account was not shown yet"
+        );
+
+        app.apply(Action::SwitchAccount(AccountId::parse("2").unwrap()), &ctx);
+        assert_eq!(app.settings.theme, ThemeChoice::Light);
+        assert_eq!(theme_of(&app, 1), Some(ThemeChoice::Light));
+        assert!(app.accounts[1].settings_dirty);
+        app.apply(Action::SetTheme(ThemeChoice::Dark), &ctx);
+        assert_eq!(
+            theme_of(&app, 0),
+            Some(ThemeChoice::Light),
+            "only the account on screen"
+        );
+        assert_eq!(theme_of(&app, 1), Some(ThemeChoice::Dark));
+
+        app.settings_dirty = false;
+        app.apply(Action::SwitchAccount(AccountId::first()), &ctx);
+        assert_eq!(app.settings.theme, ThemeChoice::Light);
+        assert!(
+            app.settings_dirty,
+            "the theme on screen is saved for the next start"
+        );
+        app.apply(Action::SwitchAccount(AccountId::parse("2").unwrap()), &ctx);
+        assert_eq!(app.settings.theme, ThemeChoice::Dark);
+    }
+
+    /// An account's local palette comes back with it, read as its file is
+    /// now rather than as it was when the account was last on screen.
+    #[test]
+    fn an_accounts_custom_theme_comes_back_as_its_file_is_now() {
+        use crate::theme::{Catalog, CustomTheme};
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _commands) = two_accounts(directory.path());
+        let ctx = egui::Context::default();
+        let mut mine = CustomTheme {
+            filename: "mine.json".into(),
+            palette: Palette::dark(),
+        };
+        mine.palette.accent = egui::Color32::RED;
+        app.custom_themes = Catalog::preview(vec![mine.clone()], false);
+        app.apply(Action::SetCustomTheme(mine.filename.clone()), &ctx);
+        app.apply(Action::SwitchAccount(AccountId::parse("2").unwrap()), &ctx);
+        app.apply(Action::SetTheme(ThemeChoice::Light), &ctx);
+        assert!(app.settings.custom_theme.is_none());
+        assert!(app.settings.custom_theme_cache.is_none());
+
+        mine.palette.accent = egui::Color32::GREEN;
+        app.custom_themes = Catalog::preview(vec![mine.clone()], false);
+        app.apply(Action::SwitchAccount(AccountId::first()), &ctx);
+        assert_eq!(app.settings.custom_theme.as_deref(), Some("mine.json"));
+        assert_eq!(app.settings.custom_theme_cache.as_ref(), Some(&mine));
+        assert_eq!(
+            app.accounts[0]
+                .settings
+                .theme
+                .as_ref()
+                .and_then(|theme| theme.custom_cache.as_ref()),
+            Some(&mine),
+            "the account keeps the fresh copy"
+        );
+    }
+
+    /// Accounts from before themes were per account keep the theme that was
+    /// on screen, and the window starts in the active account's own.
+    #[test]
+    fn accounts_without_a_theme_keep_the_one_on_screen_at_start() {
+        use crate::settings::{AccountSettings, AccountTheme};
+        let directory = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::under(directory.path());
+        let settings = Settings {
+            theme: ThemeChoice::Light,
+            ..Settings::default()
+        };
+        let older = Account::detached(&dirs, AccountId::first(), AccountSettings::default())
+            .unwrap()
+            .0;
+        let own = AccountSettings {
+            theme: Some(AccountTheme {
+                theme: ThemeChoice::Dark,
+                custom: None,
+                custom_cache: None,
+            }),
+            ..AccountSettings::default()
+        };
+        let second = Account::detached(&dirs, AccountId::parse("2").unwrap(), own)
+            .unwrap()
+            .0;
+        let app = App::with_accounts(
+            dirs,
+            settings,
+            AccountRoster::default(),
+            vec![older, second],
+            1,
+            Waker::default(),
+        );
+        let first = app.accounts[0].settings.theme.as_ref().unwrap();
+        assert_eq!(first.theme, ThemeChoice::Light);
+        assert!(app.accounts[0].settings_dirty);
+        assert!(!app.accounts[1].settings_dirty);
+        assert_eq!(app.settings.theme, ThemeChoice::Dark);
+        assert!(app.settings_dirty);
+        assert!(app.palette.dark);
     }
 
     /// A chat for the unread lists, `unread` messages waiting, last active
