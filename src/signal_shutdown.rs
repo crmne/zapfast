@@ -131,6 +131,12 @@ extern "C" fn handle_signal(_signum: i32) {
         // SAFETY: the pointer is valid for this thread.
         unsafe { *errno }
     };
+    // Record the request before resetting any disposition: install
+    // re-checks `requested()` right after installing a handler, and
+    // that check must already see the flag if the handler ran, or
+    // install would leave a fresh handler in place while a request
+    // is pending and a second signal would only record it again.
+    record_signal_request();
     // SAFETY: `signal(sig, SIG_DFL)` is async-signal-safe and lets a
     // repeated SIGTERM/SIGINT terminate a stalled instance.
     if INSTALLED_SIGTERM.load(Ordering::SeqCst) {
@@ -143,7 +149,6 @@ extern "C" fn handle_signal(_signum: i32) {
             signal(SIGINT, SIG_DFL);
         }
     }
-    record_signal_request();
     if !errno.is_null() {
         // SAFETY: restoring the interrupted code's errno.
         unsafe {
@@ -337,13 +342,13 @@ mod tests {
     #[test]
     fn record_preserves_errno_when_write_fails() {
         let (read_fd, write_fd) = create_pipe().expect("pipe creation succeeds");
-        // SAFETY: both fds are owned by this test; closing the write
-        // end makes the record write fail and set errno.
-        unsafe {
-            close(write_fd);
-        }
+        // Write to the still-open read end instead of a closed
+        // descriptor: writing there fails, and because this test
+        // keeps owning the descriptor throughout, a parallel test
+        // cannot reuse its number for a writable file and turn the
+        // failing write into a succeeding one.
         let flag = AtomicBool::new(false);
-        let closed = AtomicI32::new(write_fd);
+        let read_end = AtomicI32::new(read_fd);
         // SAFETY: errno_ptr returns this test thread's errno.
         let errno = unsafe { errno_ptr() };
         assert!(!errno.is_null());
@@ -351,14 +356,15 @@ mod tests {
         unsafe {
             *errno = 42;
         }
-        record_signal_request_to(&flag, &closed);
+        record_signal_request_to(&flag, &read_end);
         assert!(flag.load(Ordering::SeqCst));
         // SAFETY: the pointer is valid for this thread.
         let restored = unsafe { *errno };
         assert_eq!(restored, 42, "failed pipe write must not clobber errno");
-        // SAFETY: read_fd is still owned by this test.
+        // SAFETY: both fds are still owned by this test.
         unsafe {
             close(read_fd);
+            close(write_fd);
         }
     }
 
