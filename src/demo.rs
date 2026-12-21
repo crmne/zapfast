@@ -11872,15 +11872,23 @@ mod tests {
         // tree's own order comes from a hash map.
         // A tall window, so the whole list is on screen: AccessKit names only
         // what is.
-        let tall = || egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1180.0, 1400.0),
-            )),
-            ..Default::default()
+        // A clock, so the wheel's smooth scroll plays out.
+        let clock = std::cell::Cell::new(10.0);
+        let tall = || {
+            clock.set(clock.get() + 0.2);
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1180.0, 1400.0),
+                )),
+                time: Some(clock.get()),
+                ..Default::default()
+            }
         };
         let rows = |app: &mut App| {
-            let _ = ctx.run_ui(tall(), |ui| app.frame_ui(ui));
+            ctx.run_ui(tall(), |ui| app.frame_ui(ui))
+                .textures_delta
+                .clear();
             // Turned on again, AccessKit sends the whole tree, not changes.
             ctx.enable_accesskit();
             let mut output = ctx.run_ui(tall(), |ui| app.frame_ui(ui));
@@ -11917,19 +11925,46 @@ mod tests {
         for pair in drawn.windows(2) {
             assert!(((pair[1].1 - pair[0].1) - pitch).abs() < 0.5, "{pair:?}");
         }
+        assert!(
+            labels[0].starts_with("Abe 000"),
+            "the list starts at its top"
+        );
+        // The list (New group and Add contact above the contacts) shows 420
+        // points; a row whose centre is at `y` is wholly inside it, or it is
+        // clipped, laid out near view but not seen.
         let top = drawn[0].1;
+        let list_top = top - 2.5 * pitch;
+        let in_view =
+            |y: f32| y - pitch / 2.0 >= list_top - 1.0 && y + pitch / 2.0 <= list_top + 420.0 + 1.0;
         assert_eq!(
             ctx.data(|data| data.get_temp::<String>(revealed)),
             None,
             "a skipped row lets go of its scroll"
         );
+        // Frames in the tall window, so the list scrolls in the layout the
+        // rows are read from.
+        let step = |app: &mut App, events: Vec<egui::Event>| {
+            for events in [events, Vec::new(), Vec::new()] {
+                let mut output =
+                    ctx.run_ui(egui::RawInput { events, ..tall() }, |ui| app.frame_ui(ui));
+                output.textures_delta.clear();
+            }
+        };
         // Tab walks down past the rows in view: the next row is drawn, so
         // focus reaches it, and the list scrolls it into view.
-        let target = "Abe 020";
+        let target = "Abe 030";
         let mut reached = false;
-        for _ in 0..40 {
-            press_key(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::NONE);
-            render(&mut app, &ctx);
+        for _ in 0..50 {
+            step(
+                &mut app,
+                vec![egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
             if focused_label(&mut app, &ctx).is_some_and(|label| label.starts_with(target)) {
                 reached = true;
                 break;
@@ -11941,45 +11976,53 @@ mod tests {
             .find(|(label, _)| label.starts_with(target))
             .map(|(_, y)| y)
             .expect("the focused row is drawn");
-        assert!(at < top + 420.0, "{target} scrolled into view at {at}");
+        assert!(in_view(at), "{target} scrolled into view at {at}");
 
         // A broad search, scrolled far down, cleared and typed again, shows
         // its first match again.
         let search = |app: &mut App, text: &str| {
             app.new_chat_search = text.into();
-            for _ in 0..4 {
-                render(app, &ctx);
-            }
+            step(app, Vec::new());
         };
         search(&mut app, "Abe 2");
-        let over = egui::pos2(590.0, top);
-        for _ in 0..6 {
-            frame_with(
-                &mut app,
-                &ctx,
-                vec![
-                    egui::Event::PointerMoved(over),
-                    egui::Event::MouseWheel {
-                        unit: egui::MouseWheelUnit::Point,
-                        delta: egui::vec2(0.0, -2000.0),
-                        modifiers: egui::Modifiers::NONE,
-                        phase: egui::TouchPhase::Move,
-                        source: egui::MouseWheelSource::Unknown,
-                    },
-                ],
+        // Tab walks far down the matches, scrolling the first out of view.
+        let tab = |app: &mut App| {
+            step(
+                app,
+                vec![egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
             );
+        };
+        let far = "Abe 215";
+        let mut reached = false;
+        for _ in 0..60 {
+            tab(&mut app);
+            if focused_label(&mut app, &ctx).is_some_and(|label| label.starts_with(far)) {
+                reached = true;
+                break;
+            }
         }
-        for _ in 0..4 {
-            render(&mut app, &ctx);
-        }
+        assert!(reached, "Tab reaches {far}");
+        let first_in_view = |rows: &[(String, f32)]| {
+            rows.iter()
+                .find(|(label, _)| label.starts_with("Abe 200"))
+                .is_some_and(|(_, y)| in_view(*y))
+        };
+        assert!(
+            !first_in_view(&rows(&mut app)),
+            "Tab scrolls the first match out of view"
+        );
         search(&mut app, "");
         search(&mut app, "Abe 2");
-        let first = rows(&mut app)
-            .into_iter()
-            .find(|(label, _)| label.starts_with("Abe 200"))
-            .map(|(_, y)| y)
-            .expect("the first match is drawn");
-        assert!(first < top + 420.0, "the first match is in view at {first}");
+        assert!(
+            first_in_view(&rows(&mut app)),
+            "the repeated search shows its first match again"
+        );
 
         // A search still finds a far row, highlighted and drawn.
         search(&mut app, "Abe 299");

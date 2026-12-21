@@ -1794,13 +1794,14 @@ fn person_row(
         Sense::click(),
     );
     // Read as the name and number painted on it: the row draws its text
-    // itself, which a screen reader would not otherwise hear.
+    // itself, which a screen reader would not otherwise hear. The
+    // highlighted row, the one Enter opens, reads as selected.
     response.widget_info(|| {
         let label = match detail {
             Some(detail) => format!("{name}, {detail}"),
             None => name.to_owned(),
         };
-        egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+        egui::WidgetInfo::selected(egui::Role::Button, true, selected, label)
     });
     theme::reveal_focus(&response);
     // The highlighted row is scrolled into view once each time it changes, so
