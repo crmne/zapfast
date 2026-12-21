@@ -6704,8 +6704,14 @@ impl App {
         if self.events_hidden || self.viewer_media_chat.as_deref() != Some(chat) {
             return;
         }
+        let before = self.viewer_media.len();
         self.viewer_media.retain(|item| item.id != id);
         self.viewer_media_state.remove(id);
+        if self.viewer_media.len() != before
+            && let Some(preview) = self.image_preview.as_mut()
+        {
+            preview.clear_prefetch();
+        }
     }
 
     fn handle_media(
@@ -20778,6 +20784,58 @@ mod tests {
             &app.call_member_frames["member"],
             &image
         ));
+    }
+
+    #[test]
+    fn forgetting_a_viewer_album_item_clears_prefetch_plan() {
+        let mut app = app();
+        let chat = "1@s.whatsapp.net";
+        let path_c = std::path::PathBuf::from("/tmp/c.png");
+        let mut preview = PreviewState::new(Some(path_c.clone()), chat.into(), "c".into());
+        *preview.prefetch_state_mut() = crate::image_preview::PrefetchState::Planned(Vec::new());
+        app.image_preview = Some(preview);
+        app.viewer_media_chat = Some(chat.into());
+        app.viewer_media = vec![
+            crate::model::MediaItem {
+                id: "a".into(),
+                card: None,
+                timestamp: 1,
+                video: false,
+                path: Some(std::path::PathBuf::from("/tmp/a.png")),
+                thumbnail: None,
+                sender: String::new(),
+                sender_name: None,
+            },
+            crate::model::MediaItem {
+                id: "b".into(),
+                card: None,
+                timestamp: 2,
+                video: false,
+                path: Some(std::path::PathBuf::from("/tmp/b.png")),
+                thumbnail: None,
+                sender: String::new(),
+                sender_name: None,
+            },
+            crate::model::MediaItem {
+                id: "c".into(),
+                card: None,
+                timestamp: 3,
+                video: false,
+                path: Some(path_c),
+                thumbnail: None,
+                sender: String::new(),
+                sender_name: None,
+            },
+        ];
+
+        app.forget_viewer_item(chat, "b");
+
+        let preview = app.image_preview.as_ref().unwrap();
+        assert_eq!(
+            preview.prefetch_state(),
+            &crate::image_preview::PrefetchState::Unplanned
+        );
+        assert_eq!(app.viewer_media.len(), 2);
     }
 
     #[test]

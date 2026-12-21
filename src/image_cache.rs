@@ -160,15 +160,21 @@ pub(crate) fn resident_scaled(ctx: &egui::Context, file_uri: &str) -> Option<Str
 
 /// Drops `uri` from the residency table without clearing loader-side caches,
 /// so a failed prefetch is neither pinned nor retried against disk every frame.
+///
+/// If `uri` already has a default-options texture or registered bytes tracked
+/// (for example a still `.webp` bubble texture loaded earlier), the entry is
+/// preserved so [`sweep`] continues to account for that surviving texture.
 pub(crate) fn untrack(ctx: &egui::Context, uri: &str) {
     if let Some(registry) =
         ctx.data(|data| data.get_temp::<Registry>(egui::Id::unique("image-cache")))
     {
-        registry
-            .0
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(uri);
+        let mut entries = registry.0.lock().unwrap_or_else(|p| p.into_inner());
+        if entries
+            .get(uri)
+            .is_some_and(|entry| !entry.default_options && !entry.registered)
+        {
+            entries.remove(uri);
+        }
     }
 }
 
@@ -454,24 +460,39 @@ mod tests {
     #[test]
     fn is_resident_and_untrack_reflect_cache_membership() {
         let ctx = context();
+        let custom = egui::TextureOptions {
+            mipmap_mode: Some(egui::TextureFilter::Linear),
+            ..egui::TextureOptions::LINEAR
+        };
         let u = uri(42);
         assert!(!is_resident(&ctx, &u));
 
-        include(&ctx, &u, b"image bytes");
+        // Custom-options-only entries (such as a failed viewer prefetch) are
+        // dropped by `untrack`.
+        touch_with_options(&ctx, &u, custom);
         assert!(is_resident(&ctx, &u));
-
         untrack(&ctx, &u);
         assert!(
             !is_resident(&ctx, &u),
-            "untrack removes residency without forgetting loader caches"
+            "untrack removes custom-options-only residency"
+        );
+
+        // Entries with a surviving default-options texture or registered bytes
+        // stay tracked so `sweep` continues to account for and evict them.
+        include(&ctx, &u, b"image bytes");
+        assert!(is_resident(&ctx, &u));
+        assert!(is_default_resident(&ctx, &u));
+
+        untrack(&ctx, &u);
+        assert!(
+            is_resident(&ctx, &u),
+            "untrack preserves tracking when a default-options texture or bytes survive"
         );
         assert!(
             registered(&ctx, &u),
             "loader state remains intact after untrack"
         );
 
-        touch(&ctx, &u);
-        assert!(is_resident(&ctx, &u));
         forget(&ctx, &u);
         assert!(!is_resident(&ctx, &u));
         assert!(!registered(&ctx, &u));
