@@ -4754,7 +4754,9 @@ impl App {
                 // A first page with messages answers a followed link from the
                 // archive, so its intent must not outlive it.
                 if !older && !messages_empty {
-                    self.link_history.retain(|(_, id)| id != &chat);
+                    let origin = self.account().id.clone();
+                    self.link_history
+                        .retain(|(account, id)| account != &origin || id != &chat);
                 }
                 // A message that arrives while the viewer is open joins its album.
                 if !older {
@@ -6233,7 +6235,9 @@ impl App {
         self.draft_mentions.remove(id);
         self.attachment_drafts.remove(id);
         // A cleared chat has no history left to ask the phone for.
-        self.link_history.retain(|(_, chat)| chat.as_str() != id);
+        let origin = self.account().id.clone();
+        self.link_history
+            .retain(|(account, chat)| account != &origin || chat.as_str() != id);
         self.search_hits
             .retain(|message| message.chat != id || message.timestamp > through);
         // Nothing earlier is left here, and the phone no longer has it either.
