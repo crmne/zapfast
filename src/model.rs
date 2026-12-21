@@ -4394,8 +4394,9 @@ mod tests {
         assert_eq!(cached, sticker(None, None));
     }
 
-    /// Checks that a caption edit, which carries no file name or size, keeps
-    /// the stored attachment's own, and that other edits are not applied.
+    /// Checks that a caption edit, which carries no file name, size or
+    /// duration, keeps the stored attachment's own, and that other edits are
+    /// not applied.
     #[test]
     fn caption_edit_keeps_the_attachments_name_and_size() {
         let document =
@@ -4420,6 +4421,26 @@ mod tests {
             stored,
             document("report.pdf", 2048, Some("/report.pdf"), "New")
         );
+
+        let video =
+            |seconds: Option<u32>, size: u64, path: Option<&str>, caption: &str| Content::Video {
+                caption: Some(caption.into()),
+                media: Media {
+                    mime: "video/mp4".into(),
+                    size,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path: path.map(PathBuf::from),
+                    state: MediaState::Idle,
+                },
+                seconds,
+                gif: false,
+                note: false,
+            };
+        let mut stored = video(Some(42), 4096, Some("/clip.mp4"), "Old");
+        assert!(stored.apply_caption_edit(&video(None, 0, None, "New")));
+        assert_eq!(stored, video(Some(42), 4096, Some("/clip.mp4"), "New"));
 
         let text = |text: &str| Content::Text {
             text: text.into(),
