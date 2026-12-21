@@ -311,6 +311,14 @@ impl PreviewState {
             return;
         }
         let scale = self.scale();
+        // Zooming out stops where the picture fits the window: smaller only
+        // left a speck in the middle of it.
+        if factor < 1.0 && scale * factor <= self.fit_scale.max(Self::MIN_ZOOM) {
+            if !self.fit {
+                self.fit();
+            }
+            return;
+        }
         let zoom = if factor > 1.0 {
             (scale * factor).min(Self::MAX_ZOOM).max(scale)
         } else {
@@ -510,6 +518,22 @@ mod tests {
         assert_eq!(preview.position(&album), None);
     }
 
+    /// Zooming out stops where the picture fits the window.
+    #[test]
+    fn zooming_out_stops_at_the_fitted_size() {
+        let mut preview = fixture();
+        preview.set_fit_scale(0.5);
+        preview.zoom_in();
+        assert!(!preview.is_fit());
+        for _ in 0..20 {
+            preview.zoom_out();
+        }
+        assert!(preview.is_fit(), "back to fitting, no smaller");
+        assert_eq!(preview.scale(), 0.5);
+        preview.zoom_out();
+        assert_eq!(preview.scale(), 0.5);
+    }
+
     #[test]
     fn showing_another_item_returns_to_fitting() {
         let mut preview = fixture();
@@ -659,7 +683,8 @@ mod tests {
         assert_eq!(preview.zoom(), 1.0);
         preview.fit();
         preview.zoom_out();
-        assert!((preview.zoom() - 0.32).abs() < 1e-6);
+        assert!(preview.is_fit(), "zooming out stops at the fitted size");
+        assert!((preview.scale() - 0.4).abs() < 1e-6);
     }
 
     /// The viewer browses the album, so it opens what the album holds: a photo
@@ -829,7 +854,7 @@ mod tests {
         for _ in 0..40 {
             preview.zoom_out();
         }
-        assert_eq!(preview.zoom(), 0.25);
+        assert!(preview.is_fit(), "zooming out stops at the fitted size");
 
         preview.fit();
         assert!(preview.is_fit());
@@ -851,7 +876,8 @@ mod tests {
         preview.zoom_by(1.1);
         assert_eq!(preview.zoom(), 4.0);
         preview.zoom_by(0.001);
-        assert_eq!(preview.zoom(), 0.25);
+        assert!(preview.is_fit());
+        assert_eq!(preview.scale(), 0.1);
     }
 
     #[test]
