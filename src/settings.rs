@@ -450,6 +450,12 @@ pub struct Settings {
         skip_serializing_if = "Option::is_none"
     )]
     pub system_theme_cache: Option<crate::theme::CustomTheme>,
+    /// The theme as ZapFast last wrote it, set only when the file is
+    /// written: a `theme` or `custom_theme` that no longer matches it was
+    /// chosen by something else since (Home Manager, a hand edit, an older
+    /// release).
+    #[serde(default, skip_serializing)]
+    pub(crate) theme_written: Written,
     /// egui zoom factor.
     pub zoom: f32,
     pub sidebar_width: f32,
@@ -690,6 +696,7 @@ impl Default for Settings {
             custom_theme: None,
             custom_theme_cache: None,
             system_theme_cache: None,
+            theme_written: Written::default(),
             zoom: 1.0,
             sidebar_width: 300.0,
             search_pane_width: 380.0,
@@ -775,6 +782,15 @@ impl Settings {
             None
         };
         theme.map(|theme| theme.palette)
+    }
+
+    /// Whether the theme in the file was chosen by something other than
+    /// ZapFast since ZapFast last wrote it. A file without the mark, from
+    /// before themes were per account, counts as chosen elsewhere.
+    pub fn theme_chosen_elsewhere(&self) -> bool {
+        self.theme_written.0.as_ref().is_none_or(|written| {
+            written.theme != self.theme || written.custom != self.custom_theme
+        })
     }
 
     /// The theme on screen, to be kept as an account's own.
@@ -884,6 +900,13 @@ impl Settings {
         {
             fields.insert("theme".into(), serde_json::to_value(ThemeChoice::System)?);
             fields.insert("messages_theme".into(), true.into());
+        }
+        if let Some(fields) = value.as_object_mut() {
+            let written = WrittenTheme {
+                theme: self.theme,
+                custom: self.custom_theme.clone(),
+            };
+            fields.insert("theme_written".into(), serde_json::to_value(written)?);
         }
         Ok(value)
     }
@@ -999,6 +1022,27 @@ pub struct AccountSettings {
     /// the theme on screen as its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub theme: Option<AccountTheme>,
+}
+
+/// What ZapFast last wrote to `settings.json`. It describes the file, not a
+/// preference, so two settings that differ only in it compare equal.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct Written(pub(crate) Option<WrittenTheme>);
+
+impl PartialEq for Written {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// Which theme ZapFast wrote to `settings.json`, kept beside it so a change
+/// made by something else can be told from one ZapFast made.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct WrittenTheme {
+    pub(crate) theme: ThemeChoice,
+    #[serde(default)]
+    pub(crate) custom: Option<String>,
 }
 
 /// One account's theme: a built-in choice, or a local palette with the copy
@@ -1447,6 +1491,39 @@ mod tests {
         };
         settings.save(&path).unwrap();
         assert_eq!(AccountSettings::load(&path).theme, Some(theme));
+    }
+
+    /// ZapFast marks the theme it writes, so a theme changed in the file by
+    /// something else (Home Manager merges declared keys into it) is told
+    /// from one ZapFast wrote, Messages included.
+    #[test]
+    fn a_theme_changed_in_the_file_is_told_from_one_zapfast_wrote() {
+        assert!(Settings::default().theme_chosen_elsewhere(), "no mark yet");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let settings = Settings {
+            theme: ThemeChoice::Messages,
+            ..Settings::default()
+        };
+        settings.save(&path).unwrap();
+        let loaded = Settings::load(&path);
+        assert_eq!(loaded.theme, ThemeChoice::Messages);
+        assert!(!loaded.theme_chosen_elsewhere());
+
+        let mut file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        file["theme"] = "dark".into();
+        file["messages_theme"] = false.into();
+        std::fs::write(&path, file.to_string()).unwrap();
+        let edited = Settings::load(&path);
+        assert_eq!(edited.theme, ThemeChoice::Dark);
+        assert!(edited.theme_chosen_elsewhere());
+
+        file["theme"] = "system".into();
+        file["messages_theme"] = true.into();
+        file["custom_theme"] = "mine.json".into();
+        std::fs::write(&path, file.to_string()).unwrap();
+        assert!(Settings::load(&path).theme_chosen_elsewhere());
     }
 
     /// The first account, moved over from a single-account setup, keeps the

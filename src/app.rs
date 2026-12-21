@@ -1666,21 +1666,31 @@ impl App {
         active: usize,
         waker: Waker,
     ) -> Self {
+        let mut settings = settings;
         let mut accounts = accounts;
-        // `settings.json` holds the theme last on screen, which is the active
-        // account's own when ZapFast wrote it. When they differ, something
-        // else wrote it since (Home Manager, a hand edit, an older release),
-        // and that choice is the active account's now. Accounts from before
-        // themes were per account keep the theme on screen too.
+        // A theme chosen in `settings.json` by something other than ZapFast
+        // (Home Manager, a hand edit, an older release) is the active
+        // account's now. Accounts from before themes were per account keep
+        // the theme on screen too.
         let on_screen = settings.account_theme();
+        let chosen_elsewhere = settings.theme_chosen_elsewhere();
         for (index, account) in accounts.iter_mut().enumerate() {
-            let keep = account.settings.theme.is_none()
-                || (index == active && account.settings.theme.as_ref() != Some(&on_screen));
-            if keep {
+            let take = account.settings.theme.is_none()
+                || (index == active
+                    && chosen_elsewhere
+                    && account.settings.theme.as_ref() != Some(&on_screen));
+            if take {
                 account.settings.theme = Some(on_screen.clone());
                 account.mark_settings_dirty();
             }
         }
+        // Otherwise the file holds the theme ZapFast last showed, which a
+        // switch of account cut short before its next save leaves behind:
+        // the active account shows its own.
+        let theme_shown = accounts
+            .get(active)
+            .and_then(|account| account.settings.theme.as_ref())
+            .is_some_and(|theme| settings.show_account_theme(theme));
         let palette = settings
             .cached_palette()
             .unwrap_or_else(|| match settings.theme {
@@ -1696,7 +1706,7 @@ impl App {
             dirs,
             settings,
             locale,
-            settings_dirty: false,
+            settings_dirty: theme_shown,
             last_settings_save: Instant::now(),
             files: fastframe_file::Writer::new(),
             clipboard_reader: ClipboardReader::default(),
@@ -16475,17 +16485,24 @@ mod tests {
     }
 
     /// Two accounts at start, the first with no theme of its own, the second
-    /// in `second`, under a `settings.json` whose theme is `on_screen`.
+    /// in `second`, under a `settings.json` whose theme is `on_screen` and
+    /// which ZapFast last wrote with `written` (`None`: a file from before
+    /// themes were per account).
     fn starting_accounts(
         directory: &std::path::Path,
         on_screen: ThemeChoice,
+        written: Option<ThemeChoice>,
         second: ThemeChoice,
         active: usize,
     ) -> App {
-        use crate::settings::{AccountSettings, AccountTheme};
+        use crate::settings::{AccountSettings, AccountTheme, Written, WrittenTheme};
         let dirs = AppDirs::under(directory);
         let settings = Settings {
             theme: on_screen,
+            theme_written: Written(written.map(|theme| WrittenTheme {
+                theme,
+                custom: None,
+            })),
             ..Settings::default()
         };
         let older = Account::detached(&dirs, AccountId::first(), AccountSettings::default())
@@ -16512,34 +16529,46 @@ mod tests {
         )
     }
 
+    fn starting_theme(app: &App, index: usize) -> ThemeChoice {
+        app.accounts[index].settings.theme.as_ref().unwrap().theme
+    }
+
     /// Accounts from before themes were per account keep the theme that was
     /// on screen; an account with a theme of its own keeps it.
     #[test]
     fn accounts_without_a_theme_keep_the_one_on_screen_at_start() {
         let directory = tempfile::tempdir().unwrap();
-        let app = starting_accounts(directory.path(), ThemeChoice::Light, ThemeChoice::Dark, 0);
-        let theme_of = |index: usize| app.accounts[index].settings.theme.as_ref().unwrap().theme;
-        assert_eq!(theme_of(0), ThemeChoice::Light);
+        let app = starting_accounts(
+            directory.path(),
+            ThemeChoice::Light,
+            None,
+            ThemeChoice::Dark,
+            0,
+        );
+        assert_eq!(starting_theme(&app, 0), ThemeChoice::Light);
         assert!(app.accounts[0].settings_dirty);
-        assert_eq!(theme_of(1), ThemeChoice::Dark);
+        assert_eq!(starting_theme(&app, 1), ThemeChoice::Dark);
         assert!(!app.accounts[1].settings_dirty);
         assert_eq!(app.settings.theme, ThemeChoice::Light);
         assert!(!app.palette.dark);
     }
 
-    /// ZapFast leaves the active account's theme in `settings.json`. A
-    /// different one there was written by something else since (Home
-    /// Manager, a hand edit, an older release) and becomes that account's;
+    /// A theme put in `settings.json` by something other than ZapFast (Home
+    /// Manager, a hand edit, an older release) becomes the active account's;
     /// the other accounts keep their own.
     #[test]
     fn a_theme_written_to_settings_elsewhere_is_the_active_accounts() {
         let directory = tempfile::tempdir().unwrap();
-        let mut app = starting_accounts(directory.path(), ThemeChoice::Light, ThemeChoice::Dark, 1);
+        let mut app = starting_accounts(
+            directory.path(),
+            ThemeChoice::Light,
+            Some(ThemeChoice::Dark),
+            ThemeChoice::Dark,
+            1,
+        );
         let ctx = egui::Context::default();
-        let theme_of =
-            |app: &App, index: usize| app.accounts[index].settings.theme.as_ref().unwrap().theme;
         assert_eq!(app.settings.theme, ThemeChoice::Light);
-        assert_eq!(theme_of(&app, 1), ThemeChoice::Light);
+        assert_eq!(starting_theme(&app, 1), ThemeChoice::Light);
         assert!(app.accounts[1].settings_dirty);
         assert!(!app.palette.dark);
 
@@ -16548,6 +16577,26 @@ mod tests {
         assert_eq!(app.settings.theme, ThemeChoice::Light);
         app.apply(Action::SwitchAccount(AccountId::parse("2").unwrap()), &ctx);
         assert_eq!(app.settings.theme, ThemeChoice::Messages);
+    }
+
+    /// A switch of account cut short before the settings were saved leaves
+    /// the previous account's theme in `settings.json`, as ZapFast wrote it.
+    /// That is no choice: the active account shows its own theme.
+    #[test]
+    fn a_switch_cut_short_shows_the_active_accounts_own_theme() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = starting_accounts(
+            directory.path(),
+            ThemeChoice::Light,
+            Some(ThemeChoice::Light),
+            ThemeChoice::Dark,
+            1,
+        );
+        assert_eq!(starting_theme(&app, 1), ThemeChoice::Dark);
+        assert!(!app.accounts[1].settings_dirty);
+        assert_eq!(app.settings.theme, ThemeChoice::Dark);
+        assert!(app.settings_dirty, "the file catches up with the screen");
+        assert!(app.palette.dark);
     }
 
     /// A chat for the unread lists, `unread` messages waiting, last active
