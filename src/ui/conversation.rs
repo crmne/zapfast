@@ -5657,17 +5657,6 @@ fn message_copy_row(
 }
 
 /// Selection-scroll distance based on pointer proximity to the view edge.
-/// The tab the composer's emoji button toggles. Open, the picker's own tab,
-/// so the button closes it whatever its tab; closed, Emoji, or the tab used
-/// last when Settings says so.
-fn emoji_button_tab(open: Option<PickerTab>, settings: &crate::settings::Settings) -> PickerTab {
-    match open {
-        Some(open) => open,
-        None if settings.remember_picker_tab => settings.picker_tab,
-        None => PickerTab::Emoji,
-    }
-}
-
 pub fn edge_scroll(pointer: f32, top: f32, bottom: f32) -> f32 {
     const EDGE: f32 = 36.0;
     const PACE: f32 = 0.3;
@@ -5677,6 +5666,17 @@ pub fn edge_scroll(pointer: f32, top: f32, bottom: f32) -> f32 {
         (pointer - (bottom - EDGE)).min(EDGE * 1.5) * PACE
     } else {
         0.0
+    }
+}
+
+/// The tab the composer's emoji button toggles. Open, the picker's own tab,
+/// so the button closes it whatever its tab; closed, Emoji, or the tab used
+/// last when Settings says so.
+fn emoji_button_tab(open: Option<PickerTab>, settings: &crate::settings::Settings) -> PickerTab {
+    match open {
+        Some(open) => open,
+        None if settings.remember_picker_tab => settings.picker_tab,
+        None => PickerTab::Emoji,
     }
 }
 
