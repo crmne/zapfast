@@ -6065,10 +6065,18 @@ impl Worker {
                     {
                         let mentions =
                             self.mentions_of(&recorded_mention_ids(edited.base_message()));
-                        // Preserve downloaded media when updating a caption.
+                        // A caption edit carries only the caption: apply it to
+                        // the stored copy so the attachment keeps its name, size
+                        // and downloaded file. Any other edit replaces the
+                        // content, keeping only downloaded media.
                         let existing = self.archive.message(&chat, &target).ok().flatten();
                         if let Some(existing) = &existing {
-                            content.keep_local_paths(&existing.content);
+                            let mut captioned = existing.content.clone();
+                            if captioned.apply_caption_edit(&content) {
+                                content = captioned;
+                            } else {
+                                content.keep_local_paths(&existing.content);
+                            }
                         }
                         if let Ok(true) = self
                             .archive
