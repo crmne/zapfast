@@ -2099,7 +2099,8 @@ mod motion_tests {
         let dir = std::env::temp_dir().join(format!("zapfast-motion-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("creates temporary directory");
         let path = dir.join("animated.webp");
-        std::fs::write(&path, b"RIFF0000WEBPANIM").expect("writes animated header");
+        std::fs::write(&path, b"RIFF\x12\0\0\0WEBPANIM\x06\0\0\0\0\0\0\0\0\0")
+            .expect("writes animated header");
         let mut memo = MotionMemo::default();
         let reads = std::cell::Cell::new(0usize);
         let probe = |path: &Path| {
@@ -2126,7 +2127,8 @@ mod motion_tests {
         let dir = std::env::temp_dir().join(format!("zapfast-motion-ctx-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("creates temporary directory");
         let path = dir.join("animated.webp");
-        std::fs::write(&path, b"RIFF0000WEBPANIM").expect("writes animated header");
+        std::fs::write(&path, b"RIFF\x12\0\0\0WEBPANIM\x06\0\0\0\0\0\0\0\0\0")
+            .expect("writes animated header");
         let ctx = egui::Context::default();
         assert!(moves(&ctx, &path));
         assert!(moves(&ctx, &path), "the picker memo survives frames");
@@ -2138,7 +2140,8 @@ mod motion_tests {
         let dir = std::env::temp_dir().join(format!("zapfast-motion-retry-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("creates temporary directory");
         let path = dir.join("animated.webp");
-        std::fs::write(&path, b"RIFF0000WEBPANIM").expect("writes animated header");
+        std::fs::write(&path, b"RIFF\x12\0\0\0WEBPANIM\x06\0\0\0\0\0\0\0\0\0")
+            .expect("writes animated header");
         let mut memo = MotionMemo::default();
         let reads = std::cell::Cell::new(0usize);
         // The first probe fails the way a sharing violation or a transient read

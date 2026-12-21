@@ -548,6 +548,12 @@ you close the locked folder. **Save as…** in a downloaded attachment's
 right-click menu keeps a copy wherever you choose. **Show in folder** opens
 the attachment's folder and selects the file when the file manager supports it.
 
+Photos carrying an ICC colour profile (such as Display P3) or PNG `cICP` colour
+tags (including PQ and HLG HDR) are colour-managed and tone-mapped for SDR
+displays, and scaled down in linear light so fine details keep their
+brightness. Still WebP pictures are decoded with the same colour management and
+size limits as JPEG and PNG.
+
 A motion photo has a play button in its corner. Click it to download the short
 clip to the local cache and play it over the photo, muted and in a loop; click
 again to return to the photo. In the viewer, the play button in the header

@@ -69,13 +69,14 @@ fn linear_to_srgb(c: f32) -> f32 {
     }
 }
 
+#[cfg(test)]
 #[inline]
 fn srgb_u8_to_linear(v: u8) -> f32 {
     SRGB_U8_TO_LINEAR_LUT[usize::from(v)]
 }
 
 #[inline]
-fn linear_to_srgb_u8(v: f32) -> u8 {
+fn linear_to_srgb_u8_with_lut(v: f32, lut: &[u8; 4096]) -> u8 {
     if !v.is_finite() || v <= 0.0 {
         return 0;
     }
@@ -83,13 +84,19 @@ fn linear_to_srgb_u8(v: f32) -> u8 {
         return 255;
     }
     let idx = ((v * 4095.0 + 0.5) as usize).min(4095);
-    LINEAR_TO_SRGB_U8_LUT[idx]
+    lut[idx]
+}
+
+#[cfg(test)]
+#[inline]
+fn linear_to_srgb_u8(v: f32) -> u8 {
+    linear_to_srgb_u8_with_lut(v, &LINEAR_TO_SRGB_U8_LUT)
 }
 
 /// Linearly interpolated 4096-entry LUT linear `f32` -> sRGB `u8` with 2D
 /// Jimenez (2014) Interleaved Gradient Noise sub-LSB dithering.
 #[inline]
-fn linear_to_srgb_u8_dithered(v: f32, x: usize, y: usize) -> u8 {
+fn linear_to_srgb_u8_dithered_with_lut(v: f32, x: usize, y: usize, lut: &[f32; 4096]) -> u8 {
     if !v.is_finite() || v <= 0.0 {
         return 0;
     }
@@ -99,12 +106,17 @@ fn linear_to_srgb_u8_dithered(v: f32, x: usize, y: usize) -> u8 {
     let scaled = v * 4095.0;
     let i0 = (scaled as usize).min(4094);
     let frac = scaled - i0 as f32;
-    let lut = &*LINEAR_TO_SRGB_F32_LUT;
     let srgb_255 = lut[i0] + (lut[i0 + 1] - lut[i0]) * frac;
     let xf = (x & 0x3fff) as f32;
     let yf = (y & 0x3fff) as f32;
     let ign = (52.982_918 * (0.067_110_56 * xf + 0.005_837_15 * yf).fract()).fract();
     (srgb_255 + ign - 0.5).round().clamp(0.0, 255.0) as u8
+}
+
+#[cfg(test)]
+#[inline]
+fn linear_to_srgb_u8_dithered(v: f32, x: usize, y: usize) -> u8 {
+    linear_to_srgb_u8_dithered_with_lut(v, x, y, &LINEAR_TO_SRGB_F32_LUT)
 }
 
 #[inline]
@@ -558,9 +570,10 @@ fn plan_from_profile(
 }
 
 fn resolve_source_plan(icc: Option<&[u8]>, cicp: Option<moxcms::CicpProfile>) -> LinearSourcePlan {
-    if let Some(mox_cicp) = cicp
-        && !is_plain_srgb_cicp(mox_cicp)
-    {
+    if let Some(mox_cicp) = cicp {
+        if is_plain_srgb_cicp(mox_cicp) {
+            return LinearSourcePlan::Srgb;
+        }
         let profile = moxcms::ColorProfile::new_from_cicp(mox_cicp);
         if profile.is_matrix_shaper()
             && let Some(plan) = plan_from_profile(profile, true)
@@ -699,14 +712,39 @@ impl RowLinearizer {
         const INV_255: f32 = 1.0 / 255.0;
         match &self.plan {
             LinearSourcePlan::Srgb => {
-                for (out, px) in dst.iter_mut().zip(row_bytes.chunks_exact(channels)) {
-                    let (r, g, b, a) = unpack_u8(px);
-                    *out = [
-                        srgb_u8_to_linear(r),
-                        srgb_u8_to_linear(g),
-                        srgb_u8_to_linear(b),
-                        f32::from(a) * INV_255,
-                    ];
+                let lut = &*SRGB_U8_TO_LINEAR_LUT;
+                match channels {
+                    3 => {
+                        for (out, px) in dst.iter_mut().zip(row_bytes.as_chunks::<3>().0) {
+                            *out = [
+                                lut[usize::from(px[0])],
+                                lut[usize::from(px[1])],
+                                lut[usize::from(px[2])],
+                                1.0,
+                            ];
+                        }
+                    }
+                    4 => {
+                        for (out, px) in dst.iter_mut().zip(row_bytes.as_chunks::<4>().0) {
+                            *out = [
+                                lut[usize::from(px[0])],
+                                lut[usize::from(px[1])],
+                                lut[usize::from(px[2])],
+                                f32::from(px[3]) * INV_255,
+                            ];
+                        }
+                    }
+                    _ => {
+                        for (out, px) in dst.iter_mut().zip(row_bytes.chunks_exact(channels)) {
+                            let (r, g, b, a) = unpack_u8(px);
+                            *out = [
+                                lut[usize::from(r)],
+                                lut[usize::from(g)],
+                                lut[usize::from(b)],
+                                f32::from(a) * INV_255,
+                            ];
+                        }
+                    }
                 }
             }
             LinearSourcePlan::PqMatrix { matrix }
@@ -977,23 +1015,28 @@ fn stream_resample_premultiplied(
             if ring_y[slot] != Some(src_y) {
                 read_premul_row(src_y, &mut src_row);
                 for (out_px, &(hx, hw_off, hcount)) in h_row.iter_mut().zip(&h_plan.spans) {
-                    let mut acc = [0.0_f32; 4];
-                    for (src_px, &hw) in src_row[hx..hx + hcount]
-                        .iter()
-                        .zip(&h_plan.weights[hw_off..hw_off + hcount])
-                    {
-                        for c in 0..4 {
-                            acc[c] += src_px[c] * hw;
-                        }
+                    let srcs = &src_row[hx..hx + hcount];
+                    let weights = &h_plan.weights[hw_off..hw_off + hcount];
+                    let (mut r, mut g, mut b, mut a) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
+                    for i in 0..hcount {
+                        let px = srcs[i];
+                        let hw = weights[i];
+                        r += px[0] * hw;
+                        g += px[1] * hw;
+                        b += px[2] * hw;
+                        a += px[3] * hw;
                     }
-                    *out_px = acc;
+                    *out_px = [r, g, b, a];
                 }
                 ring_y[slot] = Some(src_y);
             }
-            for (dst_px, src_px) in acc_row.iter_mut().zip(h_row.iter()) {
-                for c in 0..4 {
-                    dst_px[c] += src_px[c] * vw;
-                }
+            for i in 0..out_w {
+                let s = h_row[i];
+                let d = &mut acc_row[i];
+                d[0] += s[0] * vw;
+                d[1] += s[1] * vw;
+                d[2] += s[2] * vw;
+                d[3] += s[3] * vw;
             }
         }
         write_row(out_y, &acc_row);
@@ -1026,6 +1069,8 @@ fn encode_linear_rgb(
     needs_tone_map: bool,
     needs_gamut_map: bool,
     dither: bool,
+    u8_lut: &[u8; 4096],
+    f32_lut: &[f32; 4096],
 ) -> egui::Color32 {
     if au == 0 {
         return egui::Color32::TRANSPARENT;
@@ -1039,15 +1084,15 @@ fn encode_linear_rgb(
     };
     let (r, g, b) = if dither {
         (
-            linear_to_srgb_u8_dithered(mapped[0], x, y),
-            linear_to_srgb_u8_dithered(mapped[1], x, y),
-            linear_to_srgb_u8_dithered(mapped[2], x, y),
+            linear_to_srgb_u8_dithered_with_lut(mapped[0], x, y, f32_lut),
+            linear_to_srgb_u8_dithered_with_lut(mapped[1], x, y, f32_lut),
+            linear_to_srgb_u8_dithered_with_lut(mapped[2], x, y, f32_lut),
         )
     } else {
         (
-            linear_to_srgb_u8(mapped[0]),
-            linear_to_srgb_u8(mapped[1]),
-            linear_to_srgb_u8(mapped[2]),
+            linear_to_srgb_u8_with_lut(mapped[0], u8_lut),
+            linear_to_srgb_u8_with_lut(mapped[1], u8_lut),
+            linear_to_srgb_u8_with_lut(mapped[2], u8_lut),
         )
     };
     egui::Color32::from_rgba_unmultiplied(r, g, b, au)
@@ -1070,6 +1115,9 @@ fn stream_to_color_image(
         for y in 0..src_h {
             read_linear_row(linearizer, y, &mut row);
             for px in &row {
+                if px[3] <= 1e-6 {
+                    continue;
+                }
                 peak = peak.max(luma709([px[0], px[1], px[2]]));
             }
         }
@@ -1081,6 +1129,8 @@ fn stream_to_color_image(
     let needs_tone_map = peak > 1.001;
     let needs_gamut_map = linearizer.is_wide_gamut();
     let dither = dither_base || needs_tone_map;
+    let u8_lut = &*LINEAR_TO_SRGB_U8_LUT;
+    let f32_lut = &*LINEAR_TO_SRGB_F32_LUT;
     let mut pixels = Vec::with_capacity(out_w.saturating_mul(out_h));
 
     if out_w == src_w && out_h == src_h {
@@ -1103,6 +1153,8 @@ fn stream_to_color_image(
                     needs_tone_map,
                     needs_gamut_map,
                     dither,
+                    u8_lut,
+                    f32_lut,
                 ));
             }
         }
@@ -1116,6 +1168,9 @@ fn stream_to_color_image(
             |y, dst_row| {
                 read_linear_row(linearizer, y, dst_row);
                 for px in dst_row.iter_mut() {
+                    if px[3] == 1.0 {
+                        continue;
+                    }
                     let a = if px[3].is_finite() {
                         px[3].clamp(0.0, 1.0)
                     } else {
@@ -1139,6 +1194,8 @@ fn stream_to_color_image(
                         needs_tone_map,
                         needs_gamut_map,
                         dither,
+                        u8_lut,
+                        f32_lut,
                     ));
                 }
             },
@@ -1194,14 +1251,22 @@ pub(crate) fn process_srgb_bytes(
 
     let plan = resolve_source_plan(icc, cicp);
     if matches!(plan, LinearSourcePlan::Srgb) && w == ow && h == oh {
-        let out: Vec<egui::Color32> = pixels[..needed]
-            .chunks_exact(channels)
-            .map(|px| {
-                let (r, g, b, a) = unpack_u8(px);
-                egui::Color32::from_rgba_unmultiplied(r, g, b, a)
-            })
-            .collect();
-        return egui::ColorImage::new([ow, oh], out).with_source_size(source_size);
+        let data = &pixels[..needed];
+        let image = match channels {
+            1 => egui::ColorImage::from_gray([ow, oh], data),
+            3 => egui::ColorImage::from_rgb([ow, oh], data),
+            4 => egui::ColorImage::from_rgba_unmultiplied([ow, oh], data),
+            _ => {
+                let out: Vec<egui::Color32> = data
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&[l, a]| egui::Color32::from_rgba_unmultiplied(l, l, l, a))
+                    .collect();
+                egui::ColorImage::new([ow, oh], out)
+            }
+        };
+        return image.with_source_size(source_size);
     }
 
     let mut linearizer = RowLinearizer::new(plan, true, false);
@@ -1375,6 +1440,8 @@ pub(crate) fn resize_color_image_linear(
     }
 
     let src_pixels = image.pixels();
+    let to_lin = &*SRGB_U8_TO_LINEAR_LUT;
+    let to_srgb = &*LINEAR_TO_SRGB_U8_LUT;
     let mut pixels = Vec::with_capacity(ow.saturating_mul(oh));
     stream_resample_premultiplied(
         w,
@@ -1386,9 +1453,9 @@ pub(crate) fn resize_color_image_linear(
                 let [r, g, b, a] = px.to_srgba_unmultiplied();
                 let a_lin = f32::from(a) / 255.0;
                 *dst = [
-                    srgb_u8_to_linear(r) * a_lin,
-                    srgb_u8_to_linear(g) * a_lin,
-                    srgb_u8_to_linear(b) * a_lin,
+                    to_lin[usize::from(r)] * a_lin,
+                    to_lin[usize::from(g)] * a_lin,
+                    to_lin[usize::from(b)] * a_lin,
                     a_lin,
                 ];
             }
@@ -1400,9 +1467,9 @@ pub(crate) fn resize_color_image_linear(
                     egui::Color32::TRANSPARENT
                 } else {
                     egui::Color32::from_rgba_unmultiplied(
-                        linear_to_srgb_u8(rgb[0]),
-                        linear_to_srgb_u8(rgb[1]),
-                        linear_to_srgb_u8(rgb[2]),
+                        linear_to_srgb_u8_with_lut(rgb[0], to_srgb),
+                        linear_to_srgb_u8_with_lut(rgb[1], to_srgb),
+                        linear_to_srgb_u8_with_lut(rgb[2], to_srgb),
                         au,
                     )
                 });
@@ -1974,5 +2041,153 @@ mod tests {
             }
         }
         assert!(saw_opaque, "step edge should produce opaque pixels");
+    }
+
+    #[test]
+    fn png_srgb_cicp_takes_priority_over_display_p3_iccp() {
+        let p3_icc = moxcms::ColorProfile::new_display_p3()
+            .encode()
+            .expect("encode Display P3 ICC");
+
+        // PNG Third Edition: valid cICP takes precedence over iCCP, even for plain sRGB.
+        let mut png = Vec::new();
+        image::RgbImage::from_pixel(1, 1, image::Rgb([255, 0, 0]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let cicp_chunk = make_png_chunk(b"cICP", &[1, 13, 0, 1]);
+        let mut iccp_payload = b"Display P3\0\0".to_vec();
+        // Minimal zlib-stored block for the iCCP chunk fixture (we pass raw p3_icc to the API).
+        iccp_payload.extend_from_slice(&[
+            0x78, 0x01, 0x01, 0x00, 0x00, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01,
+        ]);
+        let iccp_chunk = make_png_chunk(b"iCCP", &iccp_payload);
+        let mut with_both = Vec::with_capacity(png.len() + cicp_chunk.len() + iccp_chunk.len());
+        with_both.extend_from_slice(&png[..33]);
+        with_both.extend_from_slice(&cicp_chunk);
+        with_both.extend_from_slice(&iccp_chunk);
+        with_both.extend_from_slice(&png[33..]);
+
+        let srgb_cicp = extract_png_cicp(&with_both).expect("extract sRGB cICP");
+        assert!(is_plain_srgb_cicp(srgb_cicp));
+        assert!(matches!(
+            resolve_source_plan(Some(&p3_icc), Some(srgb_cicp)),
+            LinearSourcePlan::Srgb
+        ));
+
+        let with_cicp = process_srgb_bytes(
+            &[255, 0, 0, 255],
+            [1, 1],
+            4,
+            [1, 1],
+            Some(&p3_icc),
+            Some(srgb_cicp),
+            egui::vec2(1.0, 1.0),
+        );
+        let without_cicp = process_srgb_bytes(
+            &[255, 0, 0, 255],
+            [1, 1],
+            4,
+            [1, 1],
+            Some(&p3_icc),
+            None,
+            egui::vec2(1.0, 1.0),
+        );
+        assert_eq!(
+            with_cicp.pixels()[0].to_srgba_unmultiplied(),
+            [255, 0, 0, 255],
+            "sRGB cICP must take precedence over Display P3 iCCP"
+        );
+        assert_ne!(
+            without_cicp.pixels()[0].to_srgba_unmultiplied(),
+            [255, 0, 0, 255],
+            "Display P3 iCCP alone must gamut-map P3 red"
+        );
+    }
+
+    #[test]
+    fn hdr_peak_scan_ignores_fully_transparent_pixels() {
+        let pq_cicp =
+            extract_png_cicp(&png_with_chunk_before_idat(b"cICP", &[9, 16, 0, 1])).unwrap();
+        let transparent_dark = process_srgb_bytes(
+            &[148, 148, 148, 255, 0, 0, 0, 0],
+            [2, 1],
+            4,
+            [2, 1],
+            None,
+            Some(pq_cicp),
+            egui::vec2(2.0, 1.0),
+        );
+        let transparent_10k_nits = process_srgb_bytes(
+            &[148, 148, 148, 255, 255, 255, 255, 0],
+            [2, 1],
+            4,
+            [2, 1],
+            None,
+            Some(pq_cicp),
+            egui::vec2(2.0, 1.0),
+        );
+        let opaque_10k_nits = process_srgb_bytes(
+            &[148, 148, 148, 255, 255, 255, 255, 255],
+            [2, 1],
+            4,
+            [2, 1],
+            None,
+            Some(pq_cicp),
+            egui::vec2(2.0, 1.0),
+        );
+
+        assert_eq!(
+            transparent_10k_nits.pixels()[0],
+            transparent_dark.pixels()[0],
+            "invisible RGB behind alpha==0 must not raise HDR peak and darken visible highlights"
+        );
+        assert_eq!(transparent_10k_nits.pixels()[1], egui::Color32::TRANSPARENT);
+        assert!(
+            opaque_10k_nits.pixels()[0].r() < transparent_dark.pixels()[0].r(),
+            "an opaque 10000-nit pixel should engage the highlight shoulder and lower SDR white"
+        );
+    }
+
+    #[test]
+    fn unscaled_srgb_fast_path_handles_all_channel_counts() {
+        let src = egui::vec2(2.0, 1.0);
+        let l8 = process_srgb_bytes(&[40, 200], [2, 1], 1, [2, 1], None, None, src);
+        assert_eq!(l8.source_size(), src);
+        assert_eq!(l8.pixels()[0].to_srgba_unmultiplied(), [40, 40, 40, 255]);
+        assert_eq!(l8.pixels()[1].to_srgba_unmultiplied(), [200, 200, 200, 255]);
+
+        let la8 = process_srgb_bytes(&[40, 128, 200, 0], [2, 1], 2, [2, 1], None, None, src);
+        assert_eq!(la8.pixels()[0].to_srgba_unmultiplied(), [40, 40, 40, 128]);
+        assert_eq!(la8.pixels()[1], egui::Color32::TRANSPARENT);
+
+        let rgb8 = process_srgb_bytes(
+            &[10, 20, 30, 200, 210, 220],
+            [2, 1],
+            3,
+            [2, 1],
+            None,
+            None,
+            src,
+        );
+        assert_eq!(rgb8.pixels()[0].to_srgba_unmultiplied(), [10, 20, 30, 255]);
+        assert_eq!(
+            rgb8.pixels()[1].to_srgba_unmultiplied(),
+            [200, 210, 220, 255]
+        );
+
+        let rgba8 = process_srgb_bytes(
+            &[10, 20, 30, 128, 200, 210, 220, 255],
+            [2, 1],
+            4,
+            [2, 1],
+            None,
+            None,
+            src,
+        );
+        assert_eq!(rgba8.pixels()[0].to_srgba_unmultiplied(), [10, 20, 30, 128]);
+        assert_eq!(
+            rgba8.pixels()[1].to_srgba_unmultiplied(),
+            [200, 210, 220, 255]
+        );
     }
 }
