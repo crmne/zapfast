@@ -8691,6 +8691,21 @@ impl App {
                 name,
                 dismiss_dialog,
             } => {
+                // A followed link's history intent follows its chat to the
+                // account the chat really opens in: a queued account switch
+                // may have run since the link arrived (#842).
+                let here = self.account().id.clone();
+                let pending = self
+                    .link_history
+                    .iter()
+                    .find(|(_, chat)| chat == &id)
+                    .cloned();
+                if let Some(pending) = pending
+                    && pending.0 != here
+                {
+                    self.link_history.remove(&pending);
+                    self.link_history.insert((here, id.clone()));
+                }
                 if self.chat(&id).is_none() {
                     self.chats.push(Chat::new(id.clone(), name.clone()));
                     self.backend.send(Command::EnsureChat {
