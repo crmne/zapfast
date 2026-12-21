@@ -801,6 +801,12 @@ pub struct App {
     /// overtaken by a cancellation or by another picture, and opening the
     /// cropper on it would take the window off whoever has it now.
     pub picture_inspecting: Option<AttachmentId>,
+    /// Edits that failed to write. The staged picture is still the one without
+    /// them, so it cannot be sent until they are kept again or given up.
+    pub picture_unsaved: std::collections::HashMap<AttachmentId, crate::model::PictureOrigin>,
+    /// A picture to open in the editor once its last edit is written, so two
+    /// writes of one picture never race.
+    pub picture_reopen: Option<AttachmentId>,
     /// Whether the cropper asked for follows focus: asked for from the keys
     /// or with a screen reader, as `ui::overlay::followed` says at the time
     /// of asking. A file opens the cropper only once its size is read, in a
@@ -817,6 +823,10 @@ pub struct App {
     /// they came from. Cropping a pasted picture leaves a file where the strip
     /// had the pixels, so the cropper has to draw from the buffer itself.
     pub picture_texture: Option<(usize, egui::TextureHandle)>,
+    /// The picture editor's last tool, ink and thickness, for this session.
+    pub picture_brush: crate::model::Brush,
+    /// The open editor's marks, drawn as a texture.
+    pub(crate) picture_marks: crate::ui::image_editor::MarksLayers,
     /// A pack shared in a chat, being viewed: the pack and its publisher.
     pub sticker_preview: Option<(StickerPack, String)>,
     /// Whether the viewed pack is still downloading.
@@ -1256,6 +1266,20 @@ impl App {
         self.pending.iter().position(|staged| staged.id == id)
     }
 
+    /// A staged attachment by name, in the composer or parked with the draft of
+    /// any chat in any account.
+    fn staged_anywhere(&mut self, id: AttachmentId) -> Option<&mut Staged> {
+        let parked = self
+            .accounts
+            .iter_mut()
+            .flat_map(|account| account.attachment_drafts.values_mut())
+            .flat_map(|draft| &mut draft.pending);
+        self.pending
+            .iter_mut()
+            .chain(parked)
+            .find(|staged| staged.id == id)
+    }
+
     /// Forgets what was remembered about attachments that are no longer staged,
     /// so neither map keeps an entry for every picture ever cropped, and a
     /// removed picture's original does not outlive it. Attachments waiting in
@@ -1273,6 +1297,8 @@ impl App {
         }
         self.picture_origins.retain(|id, _| live.contains(id));
         self.picture_applying.retain(|id, _| live.contains(id));
+        self.picture_unsaved.retain(|id, _| live.contains(id));
+        self.picture_reopen = self.picture_reopen.filter(|id| live.contains(id));
     }
 }
 
@@ -1824,10 +1850,14 @@ impl App {
             camera_texture: None,
             picture_edit: None,
             picture_inspecting: None,
+            picture_unsaved: Default::default(),
+            picture_reopen: None,
             picture_edit_followed: None,
             picture_applying: Default::default(),
             picture_origins: Default::default(),
             picture_texture: None,
+            picture_brush: Default::default(),
+            picture_marks: Default::default(),
             scrolling: fastframe_scroll::Scrolling::default(),
             scroll_route: ScrollRoute::default(),
             page: Page::Chats,
@@ -2138,6 +2168,7 @@ impl App {
     /// Drops App-owned pointers into the previous account's chats and media.
     fn clear_account_ui(&mut self) {
         self.invalidate_composer_undo();
+        self.picture_reopen = None;
         self.gif_request = self.gif_request.wrapping_add(1);
         self.gif_query.clear();
         self.gif_results.clear();
@@ -2916,6 +2947,7 @@ impl App {
         self.call_member_textures.clear();
         self.camera_texture = None;
         self.picture_texture = None;
+        self.picture_marks = Default::default();
         for staged in self.pending.iter_mut().chain(
             self.accounts
                 .iter_mut()
@@ -5546,31 +5578,48 @@ impl App {
                     }
                 }
             }
+            Event::PictureSampled { target, blocks } => {
+                if let Some(edit) = &mut self.picture_edit
+                    && edit.target == target
+                {
+                    edit.blocks = crate::model::BlockColours::Read(std::sync::Arc::new(blocks));
+                }
+            }
             Event::PictureEdited { target, result } => {
-                // The window is left alone: applying a crop takes the editor
-                // with it, so an editor open here belongs to another picture
-                // and closing it would throw away a crop nobody finished.
-                match result {
-                    // Applied only while that attachment is still staged. A
-                    // result that arrives after its attachment was removed, or
-                    // after another account took over the composer, is dropped
-                    // rather than landing on whatever sits in its place now.
-                    Ok(path) => match self.staged_at(target) {
-                        Some(at) => {
-                            self.pending[at].item = Pending::File(path);
-                            self.pending[at].preview = None;
-                            if let Some(origin) = self.picture_applying.remove(&target) {
-                                self.picture_origins.insert(target, origin);
+                // An editor open here belongs to another picture, since applying
+                // an edit closes its own.
+                let kept = self.picture_applying.remove(&target);
+                let asked = self.picture_reopen.take_if(|id| *id == target).is_some();
+                let reopen = match result {
+                    // A draft parked in another chat is updated too: left as
+                    // it was, it would send the name that was pixelated.
+                    Ok(path) => match self.staged_anywhere(target) {
+                        Some(staged) => {
+                            staged.item = Pending::File(path);
+                            staged.preview = None;
+                            if let Some(origin) = &kept {
+                                self.picture_origins.insert(target, origin.clone());
                             }
+                            kept.filter(|_| asked)
                         }
-                        None => {
-                            self.picture_applying.remove(&target);
-                        }
+                        None => None,
                     },
                     Err(error) => {
-                        self.picture_applying.remove(&target);
                         self.toast_error(error);
+                        if let Some(origin) = &kept
+                            && self.staged_anywhere(target).is_some()
+                        {
+                            self.picture_unsaved.insert(target, origin.clone());
+                        }
+                        kept
                     }
+                };
+                if let Some(origin) = reopen
+                    && self.picture_edit.is_none()
+                    && self.picture_inspecting.is_none()
+                    && self.staged_at(target).is_some()
+                {
+                    self.picture_edit = Some(crate::model::PictureEdit::reopened(target, origin));
                 }
             }
             Event::StickerPackPreview(result) => {
@@ -7656,19 +7705,41 @@ impl App {
         if self.pending.is_empty() {
             return;
         }
-        if self.pending_view_once && !self.pending_supports_view_once() {
+        let refusal = if self.pending_view_once && !self.pending_supports_view_once() {
+            Some(crate::i18n::gettext(
+                self.locale,
+                "Not sent: view-once mode is available for one photo at a time.",
+            ))
+        } else if self
+            .pending
+            .iter()
+            .any(|staged| self.picture_applying.contains_key(&staged.id))
+        {
+            // What is staged until the edit lands is the picture without it,
+            // so a name just pixelated would go out readable.
+            Some(crate::i18n::gettext(
+                self.locale,
+                "Not sent: the edited picture is still being saved. Try again in a moment.",
+            ))
+        } else if self
+            .pending
+            .iter()
+            .any(|staged| self.picture_unsaved.contains_key(&staged.id))
+        {
+            Some(crate::i18n::gettext(
+                self.locale,
+                "Not sent: the changes to a picture could not be saved. Edit it again to save or discard them.",
+            ))
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
             let restore_mentions = self.composer.trim().is_empty() && self.editing.is_none();
             self.restore_text(&chat, caption);
             if restore_mentions {
                 self.composer_mentions = selected;
             }
-            self.toast_error(
-                crate::i18n::gettext(
-                    self.locale,
-                    "Not sent: view-once mode is available for one photo at a time.",
-                )
-                .into_owned(),
-            );
+            self.toast_error(refusal);
             return;
         }
         let view_once = self.pending_view_once;
@@ -9550,6 +9621,7 @@ impl App {
             Action::EditPicture(target) => {
                 // Whatever was being waited for is not what is wanted now.
                 self.picture_inspecting = None;
+                self.picture_reopen = None;
                 self.picture_edit_followed = Some(crate::ui::overlay::followed(ctx));
                 // Read out before anything is written back, so the borrow of
                 // the strip ends here.
@@ -9572,7 +9644,11 @@ impl App {
                     },
                     None => None,
                 };
-                if let Some((width, height, rgba)) = pasted {
+                if self.picture_applying.contains_key(&target) {
+                    self.picture_reopen = Some(target);
+                } else if let Some(origin) = self.picture_unsaved.get(&target).cloned() {
+                    self.picture_edit = Some(crate::model::PictureEdit::reopened(target, origin));
+                } else if let Some((width, height, rgba)) = pasted {
                     self.picture_edit = Some(crate::model::PictureEdit::new(
                         target,
                         crate::model::PictureSource::Pasted(rgba),
@@ -9584,14 +9660,8 @@ impl App {
                     // with the crop it had, so cropping it again does not
                     // stack another lossy pass on the one before it.
                     if let Some(origin) = self.picture_origins.get(&target).cloned() {
-                        self.picture_edit = Some(crate::model::PictureEdit {
-                            target,
-                            source: origin.source,
-                            width: origin.width,
-                            height: origin.height,
-                            crop: origin.crop,
-                            turns: origin.turns,
-                        });
+                        self.picture_edit =
+                            Some(crate::model::PictureEdit::reopened(target, origin));
                     } else if Pending::is_picture_file(&path) {
                         // Its size has to be read before the cropper can open
                         // on it, and only this answer may open it.
@@ -9601,32 +9671,38 @@ impl App {
                 }
             }
             Action::ApplyPictureEdit => {
-                if let Some(edit) = self.picture_edit.take() {
+                if let Some(mut edit) = self.picture_edit.take() {
+                    // Enter can keep the edit with the pointer still down.
+                    edit.finish_mark();
                     // Held against the attachment until the file lands, so a
                     // second edit started meanwhile cannot take its origin.
-                    self.picture_applying.insert(
-                        edit.target,
-                        crate::model::PictureOrigin {
-                            source: edit.source.clone(),
-                            width: edit.width,
-                            height: edit.height,
-                            crop: edit.crop,
-                            turns: edit.turns,
-                        },
-                    );
+                    let origin = edit.origin();
+                    self.picture_unsaved.remove(&edit.target);
+                    self.picture_applying.insert(edit.target, origin.clone());
                     self.backend.send(Command::ApplyPictureEdit {
                         target: edit.target,
-                        source: edit.source,
-                        width: edit.width,
-                        height: edit.height,
-                        crop: edit.crop,
-                        turns: edit.turns,
+                        origin,
                     });
                 }
             }
+            Action::SamplePicture => {
+                if let Some(edit) = &mut self.picture_edit {
+                    edit.blocks = crate::model::BlockColours::Reading;
+                    let command = Command::SamplePicture {
+                        target: edit.target,
+                        source: edit.source.clone(),
+                        width: edit.width,
+                        height: edit.height,
+                    };
+                    self.backend.send(command);
+                }
+            }
             Action::CancelPictureEdit => {
-                self.picture_edit = None;
+                if let Some(edit) = self.picture_edit.take() {
+                    self.picture_unsaved.remove(&edit.target);
+                }
                 self.picture_inspecting = None;
+                self.picture_reopen = None;
             }
             Action::ClearPending => {
                 self.pending.clear();
@@ -15141,6 +15217,7 @@ mod tests {
                 height: 6,
                 crop: crate::model::PictureCrop::full(8, 6),
                 turns: 0,
+                marks: Vec::new(),
             },
         );
         let first_id = app.account().id.clone();
@@ -24982,6 +25059,7 @@ mod tests {
                 height: 4,
                 crop: crate::model::PictureCrop::full(4, 4),
                 turns: 0,
+                marks: Vec::new(),
             },
         );
         // Unstaged while its crop is still being written.
@@ -25035,6 +25113,390 @@ mod tests {
             ),
             "and the first picture was still replaced by its own crop"
         );
+    }
+
+    /// Enter can keep the edit while the pointer is still down, and the
+    /// line being drawn is written with the rest.
+    #[test]
+    fn keeping_an_edit_mid_stroke_writes_that_stroke() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let target = app.stage(Pending::File("/fixture/photo.png".into()));
+        let mut edit = crate::model::PictureEdit::new(
+            target,
+            crate::model::PictureSource::File("/fixture/photo.png".into()),
+            80,
+            60,
+        );
+        edit.begin_mark(crate::model::Brush::default(), [10.0, 10.0]);
+        edit.extend_mark([40.0, 30.0], 1.0);
+        app.picture_edit = Some(edit);
+        app.apply(Action::ApplyPictureEdit, &ctx);
+        let written: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok())
+            .filter_map(|command| match command {
+                Command::ApplyPictureEdit { origin, .. } => Some(origin.marks),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(written.as_slice(), [marks] if matches!(marks.as_slice(),
+                [crate::model::Mark::Pen { points, .. }] if points.len() == 2)),
+            "the stroke under the pointer was written, got {written:?}"
+        );
+    }
+
+    /// An edit that could not be written opens again as it was kept, so its
+    /// marks need not be drawn again.
+    #[test]
+    fn an_edit_that_fails_to_write_opens_again_with_its_marks() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let (backend, _commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let target = app.stage(Pending::File("/fixture/photo.png".into()));
+        let mut edit = crate::model::PictureEdit::new(
+            target,
+            crate::model::PictureSource::File("/fixture/photo.png".into()),
+            80,
+            60,
+        )
+        .turned(true);
+        edit.begin_mark(crate::model::Brush::default(), [10.0, 10.0]);
+        edit.extend_mark([40.0, 30.0], 1.0);
+        edit.finish_mark();
+        let kept = edit.origin();
+        app.picture_edit = Some(edit);
+        app.apply(Action::ApplyPictureEdit, &ctx);
+        assert!(app.picture_edit.is_none(), "keeping closes the editor");
+        app.apply_backend_event(
+            Event::PictureEdited {
+                target,
+                result: Err("disk full".into()),
+            },
+            true,
+        );
+        let again = app.picture_edit.as_ref().expect("the editor opened again");
+        assert_eq!(again.target, target);
+        assert_eq!(again.origin(), kept, "with the marks, turn and crop kept");
+        assert!(
+            !app.picture_applying.contains_key(&target),
+            "nothing is still being written"
+        );
+    }
+
+    /// A failed write for a picture no longer staged, or while another
+    /// picture's editor is open, opens nothing.
+    #[test]
+    fn a_failed_write_leaves_another_editor_and_a_removed_picture_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let (backend, _commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let first = app.stage(Pending::File("/fixture/one.png".into()));
+        let second = app.stage(Pending::File("/fixture/two.png".into()));
+        let editor = |target, path: &str| {
+            crate::model::PictureEdit::new(
+                target,
+                crate::model::PictureSource::File(path.into()),
+                12,
+                6,
+            )
+        };
+        app.picture_edit = Some(editor(first, "/fixture/one.png"));
+        app.apply(Action::ApplyPictureEdit, &ctx);
+        let open = editor(second, "/fixture/two.png");
+        app.picture_edit = Some(open.clone());
+        app.apply_backend_event(
+            Event::PictureEdited {
+                target: first,
+                result: Err("disk full".into()),
+            },
+            true,
+        );
+        assert_eq!(app.picture_edit, Some(open), "the open editor stays");
+        app.apply(Action::EditPicture(first), &ctx);
+        assert_eq!(
+            app.picture_edit.as_ref().map(|edit| edit.target),
+            Some(first),
+            "and the first opens again when asked for"
+        );
+        app.picture_edit = Some(editor(second, "/fixture/two.png"));
+        app.apply(Action::ApplyPictureEdit, &ctx);
+        app.pending.clear();
+        app.apply_backend_event(
+            Event::PictureEdited {
+                target: second,
+                result: Err("disk full".into()),
+            },
+            true,
+        );
+        assert!(
+            app.picture_edit.is_none(),
+            "a removed picture opens nothing"
+        );
+    }
+
+    /// Editing a picture again waits for its last edit to be written, so two
+    /// writes of one picture never race.
+    #[test]
+    fn editing_a_picture_again_waits_for_its_last_edit_to_land() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let rgba = std::sync::Arc::new(vec![200u8; 8 * 6 * 4]);
+        let target = app.stage(Pending::Picture {
+            width: 8,
+            height: 6,
+            rgba: rgba.clone(),
+            texture: None,
+        });
+        let mut edit =
+            crate::model::PictureEdit::new(target, crate::model::PictureSource::Pasted(rgba), 8, 6);
+        edit.begin_mark(crate::model::Brush::default(), [1.0, 1.0]);
+        edit.extend_mark([5.0, 4.0], 1.0);
+        edit.finish_mark();
+        let kept = edit.origin();
+        let results: [Result<std::path::PathBuf, String>; 2] =
+            [Ok("/fixture/edited.png".into()), Err("disk full".into())];
+        for result in results {
+            app.picture_edit = Some(crate::model::PictureEdit::reopened(target, kept.clone()));
+            app.apply(Action::ApplyPictureEdit, &ctx);
+            app.apply(Action::EditPicture(target), &ctx);
+            assert!(
+                app.picture_edit.is_none(),
+                "nothing opens on the picture before its edit lands"
+            );
+            app.apply(Action::ApplyPictureEdit, &ctx);
+            let writes = std::iter::from_fn(|| commands.try_recv().ok())
+                .filter(|command| matches!(command, Command::ApplyPictureEdit { .. }))
+                .count();
+            assert_eq!(writes, 1, "one write of the picture at a time");
+            app.apply_backend_event(Event::PictureEdited { target, result }, true);
+            let again = app
+                .picture_edit
+                .as_ref()
+                .expect("the editor opens once the edit lands");
+            assert_eq!(again.origin(), kept, "on the edit that was written");
+        }
+    }
+
+    /// Only pixelating asks for the block colours, once, and only the answer
+    /// for the picture still open fills them in.
+    #[test]
+    fn the_editor_takes_the_colours_read_for_its_own_picture() {
+        use crate::model::{BlockColours, PictureTool};
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let target = app.stage(Pending::File("/fixture/photo.png".into()));
+        app.picture_edit = Some(crate::model::PictureEdit::new(
+            target,
+            crate::model::PictureSource::File("/fixture/photo.png".into()),
+            8,
+            6,
+        ));
+        let mut frame = |app: &mut App| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                crate::ui::image_editor::show(app, ui.ctx());
+            });
+            output.textures_delta.clear();
+            for action in std::mem::take(&mut app.actions) {
+                app.apply(action, &ctx);
+            }
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter(|command| {
+                    matches!(command, Command::SamplePicture { target: asked, width: 8, height: 6, .. }
+                        if *asked == target)
+                })
+                .count()
+        };
+        assert_eq!(frame(&mut app), 0, "the pen needs no block colours");
+        app.picture_brush.tool = PictureTool::Pixelate;
+        assert_eq!(frame(&mut app), 1, "pixelating asks for them");
+        assert_eq!(frame(&mut app), 0, "once");
+        let blocks = || crate::model::PictureBlocks::new(8, 6, |_| [1, 2, 3, 255]);
+        app.apply_backend_event(
+            Event::PictureSampled {
+                target: target + 1,
+                blocks: blocks(),
+            },
+            true,
+        );
+        assert_eq!(
+            app.picture_edit.as_ref().unwrap().blocks,
+            BlockColours::Reading
+        );
+        // Another account may be on screen by the time the answer comes.
+        app.events_hidden = true;
+        app.apply_backend_event(
+            Event::PictureSampled {
+                target,
+                blocks: blocks(),
+            },
+            true,
+        );
+        assert_eq!(
+            app.picture_edit.as_ref().unwrap().blocks.read(),
+            Some(&blocks())
+        );
+    }
+
+    /// Sending right after keeping an edit waits for it to be written: what is
+    /// staged until then is the picture without its marks.
+    #[test]
+    fn a_picture_whose_edit_is_still_being_written_is_not_sent_without_it() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let chat = "1@s.whatsapp.net".to_owned();
+        app.open_chat = Some(chat.clone());
+        let target = app.stage(Pending::File("/fixture/photo.png".into()));
+        let mut edit = crate::model::PictureEdit::new(
+            target,
+            crate::model::PictureSource::File("/fixture/photo.png".into()),
+            80,
+            60,
+        );
+        edit.begin_mark(
+            crate::model::Brush {
+                tool: crate::model::PictureTool::Pixelate,
+                ..Default::default()
+            },
+            [10.0, 10.0],
+        );
+        edit.extend_mark([40.0, 30.0], 1.0);
+        app.picture_edit = Some(edit);
+        app.apply(Action::ApplyPictureEdit, &ctx);
+        let send = |app: &mut App| Action::SendPending {
+            account: app.account().id.clone(),
+            chat: chat.clone(),
+            caption: "Caption fixture".into(),
+            mentions: Vec::new(),
+        };
+        let mut sent = || {
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter_map(|command| match command {
+                    Command::SendFiles { paths, .. } => Some(paths),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let action = send(&mut app);
+        app.apply(action, &ctx);
+        assert!(sent().is_empty(), "the unmarked picture stays here");
+        assert_eq!(app.composer, "Caption fixture", "the caption comes back");
+        assert!(app.staged_at(target).is_some());
+        app.apply_backend_event(
+            Event::PictureEdited {
+                target,
+                result: Ok("/fixture/edited.jpg".into()),
+            },
+            true,
+        );
+        let action = send(&mut app);
+        app.apply(action, &ctx);
+        assert_eq!(sent(), [[PathBuf::from("/fixture/edited.jpg")]]);
+    }
+
+    /// An edit that could not be written holds its picture back, also after its
+    /// chat was left, until it is kept again or given up.
+    #[test]
+    fn a_picture_whose_edit_failed_is_not_sent_without_it() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let chat = "1@s.whatsapp.net".to_owned();
+        app.open_chat = Some(chat.clone());
+        let target = app.stage(Pending::File("/fixture/photo.png".into()));
+        let mut edit = crate::model::PictureEdit::new(
+            target,
+            crate::model::PictureSource::File("/fixture/photo.png".into()),
+            80,
+            60,
+        );
+        edit.begin_mark(crate::model::Brush::default(), [10.0, 10.0]);
+        edit.finish_mark();
+        let kept = edit.origin();
+        app.picture_edit = Some(edit);
+        app.apply(Action::ApplyPictureEdit, &ctx);
+        app.save_attachment_draft(&chat);
+        app.apply_backend_event(
+            Event::PictureEdited {
+                target,
+                result: Err("disk full".into()),
+            },
+            true,
+        );
+        assert!(app.picture_edit.is_none(), "the chat was left");
+        app.pending = app.attachment_drafts.remove(&chat).unwrap().pending;
+        let mut sent = |app: &mut App| {
+            app.apply(
+                Action::SendPending {
+                    account: app.account().id.clone(),
+                    chat: chat.clone(),
+                    caption: String::new(),
+                    mentions: Vec::new(),
+                },
+                &ctx,
+            );
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter(|command| matches!(command, Command::SendFiles { .. }))
+                .count()
+        };
+        assert_eq!(sent(&mut app), 0, "the unmarked picture stays here");
+        app.apply(Action::EditPicture(target), &ctx);
+        assert_eq!(
+            app.picture_edit.as_ref().map(|edit| edit.origin()),
+            Some(kept),
+            "the editor opens on the marks"
+        );
+        app.apply(Action::CancelPictureEdit, &ctx);
+        assert_eq!(sent(&mut app), 1, "given up, it goes as it was picked");
+    }
+
+    /// An edit that lands after its chat was left replaces the picture parked
+    /// with that chat's draft, so coming back never finds it unmarked.
+    #[test]
+    fn an_edit_that_lands_after_its_chat_was_left_reaches_the_draft() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let target = app.stage(Pending::File("/fixture/photo.png".into()));
+        app.picture_edit = Some(crate::model::PictureEdit::new(
+            target,
+            crate::model::PictureSource::File("/fixture/photo.png".into()),
+            80,
+            60,
+        ));
+        app.apply(Action::ApplyPictureEdit, &egui::Context::default());
+        app.save_attachment_draft("1@s.whatsapp.net");
+        assert!(app.pending.is_empty());
+        app.apply_backend_event(
+            Event::PictureEdited {
+                target,
+                result: Ok("/fixture/edited.jpg".into()),
+            },
+            true,
+        );
+        let draft = &app.attachment_drafts["1@s.whatsapp.net"].pending;
+        assert!(
+            matches!(&draft[0].item, Pending::File(path) if path == std::path::Path::new("/fixture/edited.jpg"))
+        );
+        assert!(app.picture_origins.contains_key(&target));
+        assert!(app.picture_edit.is_none(), "and opens nothing");
     }
 
     #[test]

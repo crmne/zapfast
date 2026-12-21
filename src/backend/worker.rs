@@ -148,6 +148,12 @@ fn sticker_failure(locale: crate::i18n::Locale, failure: &str) -> String {
         "This picture could not be read" => {
             crate::i18n::gettext(locale, "This picture could not be read")
         }
+        "This picture has changed since it was added" => {
+            crate::i18n::gettext(locale, "This picture has changed since it was added")
+        }
+        "This picture is too large to draw on" => {
+            crate::i18n::gettext(locale, "This picture is too large to draw on")
+        }
         "A pack needs a name" => crate::i18n::gettext(locale, "A pack needs a name"),
         "Missing pack_id. Copy the full signal.art link" => {
             crate::i18n::gettext(locale, "Missing pack_id. Copy the full signal.art link")
@@ -9198,19 +9204,32 @@ impl Worker {
                 let result = result.map_err(|error| sticker_failure(self.locale, &error));
                 self.emit(Event::PictureInspected { target, result });
             }
-            Command::ApplyPictureEdit {
+            Command::SamplePicture {
                 target,
                 source,
                 width,
                 height,
-                crop,
-                turns,
             } => {
+                let commands = self.commands.clone();
+                tokio::task::spawn_blocking(move || {
+                    // Keeping the edit reports the error; until then the
+                    // preview paints blocks in a plain colour.
+                    match super::picture_edit::sample(&source, width, height) {
+                        Ok(blocks) => {
+                            let _ = commands.send(Command::PictureSampled { target, blocks });
+                        }
+                        Err(error) => log::debug!("picture sample failed: {error}"),
+                    }
+                });
+            }
+            Command::PictureSampled { target, blocks } => {
+                self.emit(Event::PictureSampled { target, blocks });
+            }
+            Command::ApplyPictureEdit { target, origin } => {
                 let commands = self.commands.clone();
                 let dir = self.dirs.media_cache_dir().join("edited");
                 tokio::task::spawn_blocking(move || {
-                    let result =
-                        super::picture_edit::write(&source, width, height, crop, turns, &dir);
+                    let result = super::picture_edit::write(&origin, &dir);
                     let _ = commands.send(Command::PictureEdited { target, result });
                 });
             }

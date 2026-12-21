@@ -343,30 +343,53 @@ and shows how much has been sent and, after the first second, about how long
 the rest takes; it leaves when the file has gone, or if the send fails. Its
 close button cancels the send, and nothing reaches the chat.
 
-Select a picture in the review area and click **Edit picture** to crop it
-before sending. The picture opens over the window with the region to keep marked, and you can drag that
-region by its edges and corners or move it whole. **Turn left** and **Turn
-right** turn the picture a quarter at a time, and **Reset** puts it back the way
-it started. Press Enter or click the check to keep the crop, or Escape or the
-close button to leave the picture as it was. Opened from the keyboard, the
-cropper puts focus on the check (**Keep this crop**), Tab moves between its
-buttons, and Enter or Space presses the focused one, so Enter on the close
-button cancels. The region itself moves and resizes with the pointer only.
+Select a picture in the review area and click **Edit picture** to draw on it,
+crop it or turn it before sending. The picture opens over the window with the
+tools along the top: **Crop**, **Pen**, **Highlighter**, **Arrow**,
+**Rectangle** and **Pixelate**. The first time the editor opens, the pen is
+picked, so a drag across the picture draws a line. The pen, highlighter, arrow
+and rectangle draw in one of seven colours and three thicknesses, picked under
+the picture. Until ZapFast quits, the editor opens with the tool, colour and
+thickness you used last.
 
-Keeping a crop does not change the file you picked. ZapFast writes the cropped
-picture beside its other media and sends that one, keeping any see-through
-parts of it. Opening the cropper again
-starts from your original with the crop you chose, so you can widen it back out
-without a second pass over the picture.
+**Pixelate** turns the region you drag over into coarse blocks, to hide a name
+or a number. The blocks show in the colours the sent picture will have; a large
+picture shows them in a plain colour for a moment while ZapFast reads it.
+
+**Undo** and **Redo** step through the marks, also with Ctrl+Z and Ctrl+Shift+Z
+or Ctrl+Y (Command on macOS).
+
+With **Crop** picked, the region to keep is marked, and you can drag it by its
+edges and corners or move it whole. **Turn left** and **Turn right** turn the
+picture a quarter at a time, marks included, and **Reset** puts it back the way
+it started, without marks. Press Enter or click the check to keep the changes,
+or Escape or the close button to leave the picture as it was. Opened from the
+keyboard, the editor puts focus on the check (**Keep changes**), Tab moves
+between its buttons, and Enter or Space presses the focused one, so Enter on
+the close button cancels. Drawing and the crop region work with the pointer
+only.
+
+Keeping the changes does not change the file you picked. ZapFast draws the
+marks, writes the result beside its other media and sends that one, keeping any
+see-through parts of it. Until it is written, the picture cannot be sent:
+ZapFast says so and leaves your caption in the composer, so a name you just
+pixelated never goes out readable. If the changes cannot be saved, ZapFast says
+why and opens the editor again with them, so you can try once more without
+redrawing them. If you are in another chat or editing another picture by then,
+the picture stays unsent until you edit it again, and save the changes or
+discard them. Opening the editor again later starts from your original with the
+marks and the crop you chose, so you can still undo a mark or widen the crop
+back out without a second pass over the picture.
 
 To send a photo from your camera, choose **Take photo** in the composer's **+**
 menu. The camera opens over the window; click
 the round button or press Enter to take the photo, or press Escape or the close
 button to leave without one. The camera shows you as a mirror does, and the
-photo is taken just as shown. The photo goes to the review area and the cropper
-opens on it, so you can crop or turn it, then add a caption and send it as any
-other picture. ZapFast uses the first camera it finds, and the camera turns off
-once the photo is taken, the camera is closed, or you leave the chat.
+photo is taken just as shown. The photo goes to the review area and the picture
+editor opens on it, so you can draw on it, crop or turn it, then add a caption
+and send it as any other picture. ZapFast uses the first camera it finds, and
+the camera turns off once the photo is taken, the camera is closed, or you
+leave the chat.
 
 Pictures and videos sent as a WhatsApp album appear together in a grid, and so
 do four or more photos in a row from one person on one day, without captions,
