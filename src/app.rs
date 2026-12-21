@@ -2927,6 +2927,9 @@ impl App {
             }
         }
         self.video.attach(ctx);
+        if let Some(preview) = &mut self.image_preview {
+            preview.clear_prefetch();
+        }
         #[cfg(any(test, feature = "demo"))]
         for account in &self.accounts {
             account.backend.attach_demo_window(ctx);
@@ -20775,6 +20778,28 @@ mod tests {
             &app.call_member_frames["member"],
             &image
         ));
+    }
+
+    #[test]
+    fn attaching_a_new_window_clears_image_preview_prefetch_while_keeping_preview_state() {
+        let mut app = app();
+        let path = std::path::PathBuf::from("/tmp/photo.png");
+        let mut preview =
+            PreviewState::new(Some(path.clone()), "1@s.whatsapp.net".into(), "m1".into());
+        preview.zoom_in();
+        *preview.prefetch_pending_mut() = Some(Vec::new());
+        app.image_preview = Some(preview);
+
+        app.attach(&egui::Context::default());
+
+        let preview = app
+            .image_preview
+            .as_mut()
+            .expect("attaching a replacement window keeps the open preview");
+        assert_eq!(preview.prefetch_pending_mut(), &None);
+        assert_eq!(preview.path(), Some(path.as_path()));
+        assert_eq!(preview.message(), "m1");
+        assert_eq!(preview.zoom(), PreviewState::ZOOM_STEP);
     }
 
     #[test]
