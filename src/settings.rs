@@ -1020,15 +1020,27 @@ pub struct AccountSettings {
     /// The theme Settings > Appearance chose while this account was on
     /// screen. `None` until the account has been shown, which then keeps
     /// the theme on screen as its own.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "or_none", skip_serializing_if = "Option::is_none")]
     pub theme: Option<AccountTheme>,
+}
+
+/// Reads a theme that may be unreadable here (a choice a newer release
+/// added, or a damaged edit) as none, so the preferences beside it in the
+/// same file (read receipts, the app lock) are never replaced by defaults.
+fn or_none<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 /// What ZapFast last wrote to `settings.json`. It describes the file, not a
 /// preference, so two settings that differ only in it compare equal.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(transparent)]
-pub(crate) struct Written(pub(crate) Option<WrittenTheme>);
+pub(crate) struct Written(#[serde(deserialize_with = "or_none")] pub(crate) Option<WrittenTheme>);
 
 impl PartialEq for Written {
     fn eq(&self, _: &Self) -> bool {
@@ -1491,6 +1503,30 @@ mod tests {
         };
         settings.save(&path).unwrap();
         assert_eq!(AccountSettings::load(&path).theme, Some(theme));
+    }
+
+    /// A theme this release cannot read (a choice a newer one added, or a
+    /// damaged edit) is dropped on its own: the privacy and lock settings
+    /// in the same file are kept.
+    #[test]
+    fn an_unreadable_theme_keeps_the_rest_of_the_file() {
+        let account: AccountSettings =
+            serde_json::from_str(r#"{"send_read_receipts": false, "theme": {"theme": "sepia"}}"#)
+                .unwrap();
+        assert!(!account.send_read_receipts);
+        assert_eq!(account.theme, None);
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"app_lock_hash": "kept", "theme": "dark", "theme_written": {"theme": 7}}"#,
+        )
+        .unwrap();
+        let settings = Settings::load(&path);
+        assert_eq!(settings.app_lock_hash.as_deref(), Some("kept"));
+        assert_eq!(settings.theme, ThemeChoice::Dark);
+        assert!(settings.theme_chosen_elsewhere());
     }
 
     /// ZapFast marks the theme it writes, so a theme changed in the file by

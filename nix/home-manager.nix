@@ -53,8 +53,8 @@ in
         the next activation if it is changed in the app. Per-account preferences
         such as read receipts live in each account's own file and cannot be
         declared here. Each linked number keeps its own theme: a declared
-        `theme` or `custom_theme` becomes the theme of the number on screen
-        when ZapFast next starts. A local palette wins over `theme`, so declare
+        `theme` or `custom_theme` that differs from the one ZapFast last saved
+        becomes the theme of the number on screen when ZapFast next starts. A local palette wins over `theme`, so declare
         a built-in theme with `custom_theme = null`, and `theme = "system"`
         with `messages_theme = false` so a saved Messages choice does not come
         back. Restart ZapFast after

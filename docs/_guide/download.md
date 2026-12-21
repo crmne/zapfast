@@ -201,7 +201,8 @@ keeps there are left alone. A declared key that is changed in the app is reset
 on the next activation. Per-account preferences such as read receipts and
 notifications live in each account's own file and cannot be declared here.
 Each linked number keeps its own theme: a declared `theme` or `custom_theme`
-becomes the theme of the number on screen when {{ app }} next starts. A local
+that differs from the one {{ app }} last saved becomes the theme of the number
+on screen when {{ app }} next starts. A local
 palette wins over `theme`, so declare a built-in theme together with
 `custom_theme = null;`, and `theme = "system";` together with
 `messages_theme = false;` so a saved Messages choice does not come back.
