@@ -30,6 +30,7 @@ pub(crate) mod overlay;
 pub mod pane;
 pub mod picker;
 pub mod polls;
+pub mod quick_switcher;
 pub mod rail;
 pub mod settings;
 pub mod update;
@@ -70,6 +71,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let main_navigation = app.is_linked()
         && app.chat_view()
         && app.dialog.is_none()
+        && !app.quick_switcher.open
         && !app.show_update
         && app.picker.is_none()
         && app.reaction_target.is_none()
@@ -132,6 +134,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     call::show(app, ctx);
     image_editor::show(app, ctx);
     viewfinder::show(app, ctx);
+    quick_switcher::show(app, ctx);
     overlay::finish(ctx);
     drop_target(app, ctx);
     toasts(app, ctx);
@@ -406,7 +409,8 @@ fn central_frame(app: &App) -> Frame {
 /// update screen, a picker, a reaction, a recording, a message selection, or
 /// a menu.
 fn history_buttons(app: &mut App, ctx: &egui::Context) {
-    if app.image_preview.is_some()
+    if app.quick_switcher.open
+        || app.image_preview.is_some()
         || app.picture_edit.is_some()
         || app.camera.is_some()
         || app.sticker_view.is_some()

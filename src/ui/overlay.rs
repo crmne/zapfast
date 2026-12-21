@@ -24,6 +24,7 @@ use crate::model::{ChatId, Dialog, Page};
 /// dialog that opens another, of any kind, takes focus again.
 #[derive(Clone, PartialEq, Debug)]
 enum Overlay {
+    QuickSwitcher,
     Dialog(Dialog),
     Viewer,
     Editor,
@@ -36,6 +37,7 @@ impl Overlay {
     /// The layer the overlay is drawn on: its `Modal` or `Area` id.
     fn layer(&self) -> Id {
         match self {
+            Self::QuickSwitcher => super::quick_switcher::area_id(),
             Self::Dialog(_) => super::dialogs::modal_id(),
             Self::Viewer => super::image_preview::modal_id(),
             Self::Editor => super::image_editor::area_id(),
@@ -56,6 +58,7 @@ impl Overlay {
     /// editor's "Keep changes", so Enter keeps the edit as it always has.
     fn entry(&self, ctx: &egui::Context) -> Option<Id> {
         match self {
+            Self::QuickSwitcher => Some(super::quick_switcher::search_id()),
             Self::Editor => {
                 ctx.data(|data| data.get_temp::<Id>(super::image_editor::keep_note_id()))
             }
@@ -97,8 +100,10 @@ fn handed_back_id() -> Id {
 }
 
 fn current(app: &App) -> Option<Overlay> {
-    // The cropper covers everything, and takes the keys first.
-    if app.picture_edit.is_some() {
+    // The Quick-Switcher floats above everything (including the media viewer).
+    if app.quick_switcher.open {
+        Some(Overlay::QuickSwitcher)
+    } else if app.picture_edit.is_some() {
         Some(Overlay::Editor)
     } else if app.image_preview.is_some() {
         Some(Overlay::Viewer)
@@ -160,6 +165,7 @@ pub fn settle(app: &mut App, ctx: &egui::Context) {
         && before.followed
         && followed(ctx)
         && before.overlay.returns()
+        && !(before.overlay == Overlay::QuickSwitcher && app.focus_composer)
         && before.chat == app.open_chat
         && before.page == app.page
         && let Some(opener) = before.opener

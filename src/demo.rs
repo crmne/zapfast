@@ -3618,6 +3618,30 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     .push(crate::model::Action::PickContact(SAMPLES[2].id.to_owned()));
             }
             "shortcuts" => app.dialog = Some(Dialog::Shortcuts),
+            "quick-switcher" => {
+                // Seed realistic MRU history and a fuzzy query showing
+                // highlighted matches, unread/muted/pinned badges, and the
+                // archived pill (while keeping locked chats hidden).
+                app.account_mut().mru_chats = vec![
+                    SAMPLES[0].id.into(),
+                    SAMPLES[1].id.into(),
+                    SAMPLES[2].id.into(),
+                ];
+                app.quick_switcher.open();
+                app.refresh_quick_switcher();
+                app.quick_switcher.set_query("el".into());
+                app.quick_switcher.focus_input = false;
+            }
+            "quick-switcher-empty" => {
+                app.account_mut().mru_chats = vec![
+                    SAMPLES[0].id.into(),
+                    SAMPLES[1].id.into(),
+                    SAMPLES[2].id.into(),
+                ];
+                app.quick_switcher.open();
+                app.refresh_quick_switcher();
+                app.quick_switcher.focus_input = false;
+            }
             "about" => app.dialog = Some(Dialog::About),
             "failed" => {
                 // The newest outgoing message in the open chat failed to send.
@@ -11584,6 +11608,8 @@ mod tests {
             "theme=Rose Pine Dawn.json",
             "theme=Tokyo Night.json",
             "shortcuts",
+            "quick-switcher",
+            "quick-switcher-empty",
             "about",
             "failed",
             "info",

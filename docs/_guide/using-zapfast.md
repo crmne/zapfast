@@ -978,7 +978,11 @@ has every word you type, in any order: `marco boleto` finds "Boleto de março".
 Short words also match inside longer ones, so messages with your words exactly
 as typed come first, then the others, newest first in each group.
 Use `↑`/`↓` to select a matching chat and Enter to open it ready for typing.
-Click a message result to jump to it, or a contact to start a chat. Use
+Click a message result to jump to it, or a contact to start a chat. Press
+`Ctrl+P` (`Command+P` on macOS) from any view to open the fuzzy quick-switcher
+and jump to a chat by name, initials, group member, or phone number, or use
+`Ctrl+Tab` and `Ctrl+Shift+Tab` (`Control+Tab` on macOS) to cycle recently
+visited chats. Use
 `Alt+↑/↓`, or `Ctrl+Shift+[` and `Ctrl+Shift+]` as in WhatsApp, to switch chats
 without leaving the composer (Command instead of Ctrl on macOS), and
 `Ctrl+1` through `Ctrl+9` to open the chat at that position in the list. Within an open

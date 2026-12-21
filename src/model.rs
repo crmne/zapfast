@@ -4512,6 +4512,20 @@ pub enum Action {
     /// Focuses the chat-list search and leaves the open chat alone.
     FocusChatList,
     FocusSearch,
+    /// Opens or closes the floating `<Cmd+P>` fuzzy Quick-Switcher palette.
+    ToggleQuickSwitcher,
+    /// Dismisses the Quick-Switcher without changing the open chat.
+    CloseQuickSwitcher,
+    /// Jumps straight to a chat picked in the Quick-Switcher (closing any
+    /// open photo viewer, switching accounts if needed, and focusing the
+    /// composer).
+    QuickSwitch {
+        account: AccountId,
+        chat: ChatId,
+    },
+    /// Steps through MRU chats (`+1` forward, `-1` backward) via `Ctrl+Tab`
+    /// / `Ctrl+Shift+Tab`.
+    StepMruChat(i8),
     /// Focuses the search field on the Settings page.
     FocusSettingsSearch,
     /// Filters the Settings page to the rows matching this text.
