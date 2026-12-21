@@ -15186,10 +15186,13 @@ async fn upload_media(
     uploading: Option<&Uploading>,
 ) -> Result<whatsapp_rust::upload::UploadResponse, String> {
     let Some(uploading) = uploading else {
-        return client
-            .upload(bytes, media_type, UploadOptions::default())
-            .await
-            .map_err(|error| error.to_string());
+        return retry_transient(|| async {
+            client
+                .upload(bytes.clone(), media_type, UploadOptions::default())
+                .await
+                .map_err(|error| error.to_string())
+        })
+        .await;
     };
     if uploading.cancelled() {
         return Err(UPLOAD_CANCELLED.to_owned());
@@ -15203,22 +15206,86 @@ async fn upload_media(
     .await
     .map_err(|error| error.to_string())?
     .map_err(|error| error.to_string())?;
-    let info = whatsapp_rust::wacore::upload::EncryptedMediaInfo {
-        media_key: encrypted.media_key,
-        file_sha256: encrypted.file_sha256,
-        file_enc_sha256: encrypted.file_enc_sha256,
-        file_length,
-        streaming_sidecar: encrypted.streaming_sidecar,
-    };
-    let source = Counted {
-        data: Arc::new(encrypted.data_to_upload),
-        progress: Arc::clone(&uploading.progress),
-        gate: uploading.gate.clone(),
-    };
-    client
-        .upload_stream(source, info, media_type)
-        .await
-        .map_err(|error| error.to_string())
+    let data = Arc::new(encrypted.data_to_upload);
+    retry_transient(|| async {
+        if uploading.cancelled() {
+            return Err(UPLOAD_CANCELLED.to_owned());
+        }
+        let info = whatsapp_rust::wacore::upload::EncryptedMediaInfo {
+            media_key: encrypted.media_key,
+            file_sha256: encrypted.file_sha256,
+            file_enc_sha256: encrypted.file_enc_sha256,
+            file_length,
+            streaming_sidecar: encrypted.streaming_sidecar.clone(),
+        };
+        let source = Counted {
+            data: Arc::clone(&data),
+            progress: Arc::clone(&uploading.progress),
+            gate: uploading.gate.clone(),
+        };
+        client
+            .upload_stream(source, info, media_type)
+            .await
+            .map_err(|error| error.to_string())
+    })
+    .await
+}
+
+/// Waits before each further try of an upload that failed on the network.
+const UPLOAD_RETRIES: [std::time::Duration; 3] = [
+    std::time::Duration::from_secs(1),
+    std::time::Duration::from_secs(3),
+    std::time::Duration::from_secs(8),
+];
+
+/// Runs `attempt` again after a pause while it fails the way a dropped or
+/// not yet resolving connection does (Windows' "No such host is known" while
+/// the network comes back, a reset, a timeout), up to `UPLOAD_RETRIES`.
+async fn retry_transient<T, F, Fut>(mut attempt: F) -> Result<T, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    let mut pauses = UPLOAD_RETRIES.iter();
+    loop {
+        match attempt().await {
+            Err(error) if transient_network_error(&error) => match pauses.next() {
+                Some(pause) => tokio::time::sleep(*pause).await,
+                None => return Err(error),
+            },
+            outcome => return outcome,
+        }
+    }
+}
+
+/// Whether `error` reads as the network failing rather than WhatsApp
+/// refusing the file.
+fn transient_network_error(error: &str) -> bool {
+    if error == UPLOAD_CANCELLED {
+        return false;
+    }
+    let error = error.to_ascii_lowercase();
+    [
+        "os error 11001",
+        "os error 11002",
+        "no such host",
+        "dns",
+        "failed to lookup",
+        "name resolution",
+        "timed out",
+        "timeout",
+        "connection reset",
+        "connection refused",
+        "connection aborted",
+        "connection closed",
+        "broken pipe",
+        "network is unreachable",
+        "os error 10054",
+        "os error 10060",
+        "os error 10061",
+    ]
+    .iter()
+    .any(|sign| error.contains(sign))
 }
 
 /// Uploads a recording and builds a push-to-talk message with waveform.
@@ -15231,10 +15298,13 @@ async fn prepare_voice(
 ) -> Result<Prepared, String> {
     let mime = "audio/ogg; codecs=opus".to_owned();
     let size = bytes.len() as u64;
-    let upload = client
-        .upload(bytes.clone(), MediaType::Audio, UploadOptions::default())
-        .await
-        .map_err(|error| error.to_string())?;
+    let upload = retry_transient(|| async {
+        client
+            .upload(bytes.clone(), MediaType::Audio, UploadOptions::default())
+            .await
+            .map_err(|error| error.to_string())
+    })
+    .await?;
     let message = audio_message(upload, {
         let mut options = AudioOptions::default()
             .with_mimetype(mime.clone())
@@ -15466,10 +15536,13 @@ async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, St
     })
     .await
     .map_err(|error| error.to_string())??;
-    let upload = client
-        .upload(bytes.clone(), MediaType::Sticker, UploadOptions::default())
-        .await
-        .map_err(|error| error.to_string())?;
+    let upload = retry_transient(|| async {
+        client
+            .upload(bytes.clone(), MediaType::Sticker, UploadOptions::default())
+            .await
+            .map_err(|error| error.to_string())
+    })
+    .await?;
     let message = {
         let mut proto = wa::Message::default();
         proto.sticker_message = MessageField::some({
@@ -30859,5 +30932,23 @@ mod extended_poll_tests {
         let mut message = wa::Message::default();
         message.poll_creation_message_v5 = MessageField::some(poll());
         assert!(matches!(classify(&message), Some(Content::Poll { .. })));
+    }
+}
+
+#[cfg(test)]
+mod upload_retry_tests {
+    use super::transient_network_error;
+
+    /// A host that does not resolve yet, or a dropped connection, is worth
+    /// another try; WhatsApp refusing the file or a cancel is not.
+    #[test]
+    fn network_failures_are_tried_again_and_refusals_are_not() {
+        assert!(transient_network_error(
+            "io: No such host is known. (os error 11001)"
+        ));
+        assert!(transient_network_error("operation timed out"));
+        assert!(transient_network_error("connection reset by peer"));
+        assert!(!transient_network_error("HTTP 413: file too large"));
+        assert!(!transient_network_error(super::UPLOAD_CANCELLED));
     }
 }
