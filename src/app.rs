@@ -9813,6 +9813,9 @@ impl App {
                 self.insert_in_composer(ctx, &emoji);
                 self.remember_emoji(&emoji);
                 self.focus_composer = true;
+                if self.settings.close_picker_on_pick {
+                    self.picker = None;
+                }
             }
             Action::InsertEmojiCompletion { emoji, start, end } => {
                 let starts_with_colon = start
@@ -9978,6 +9981,9 @@ impl App {
                         path,
                         quoting,
                     });
+                    if self.settings.close_picker_on_pick {
+                        self.picker = None;
+                    }
                     self.follow_outgoing();
                     self.refocus_composer(ctx);
                 }
@@ -17869,6 +17875,28 @@ mod tests {
         assert_eq!(access, fastframe_file::Access::Default);
         let saved: serde_json::Value = serde_json::from_slice(&contents).unwrap();
         assert_eq!(saved["check_for_updates"], false);
+    }
+
+    /// With the setting on, picking an emoji or sending a sticker closes the
+    /// picker; off, it stays open for the next.
+    #[test]
+    fn picking_closes_the_picker_only_when_settings_say_so() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        let chat = "peer@s.whatsapp.net";
+        app.chats.push(Chat::new(chat.into(), "Peer".into()));
+        app.open_chat = Some(chat.into());
+        let ctx = egui::Context::default();
+        for close in [false, true] {
+            app.settings.close_picker_on_pick = close;
+            app.picker = Some(PickerTab::Emoji);
+            app.apply(Action::InsertEmoji("😀".into()), &ctx);
+            assert_eq!(app.picker.is_none(), close, "emoji, closing {close}");
+            app.picker = Some(PickerTab::Stickers);
+            app.apply(Action::SendSticker("sticker.webp".into()), &ctx);
+            assert_eq!(app.picker.is_none(), close, "sticker, closing {close}");
+        }
     }
 
     /// Settings and account settings waiting for their save are on the disk

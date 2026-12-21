@@ -520,6 +520,8 @@ pub struct Settings {
     pub download_updates_automatically: bool,
     /// Voice and audio playback speed multiplier.
     pub voice_speed: f32,
+    /// Picking an emoji or sending a sticker or GIF closes the picker.
+    pub close_picker_on_pick: bool,
     /// Pause other apps' media while recording, or while a voice message,
     /// audio, or video plays with sound.
     pub pause_other_media: bool,
@@ -720,6 +722,7 @@ impl Default for Settings {
             download_updates_automatically: false,
             save_contacts_to_phone: true,
             voice_speed: 1.0,
+            close_picker_on_pick: false,
             pause_other_media: true,
             pause_media_while_recording: None,
             pause_media_while_playing: None,

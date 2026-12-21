@@ -484,6 +484,14 @@ fn sections(app: &App) -> Vec<Section> {
         ),
         |settings| &mut settings.history_prefetch,
     );
+    chats.toggle(
+        translated(locale, "Close the picker after picking"),
+        translated(
+            locale,
+            "Picking an emoji or sending a sticker or GIF closes the emoji panel.",
+        ),
+        |settings| &mut settings.close_picker_on_pick,
+    );
     // macOS has no public API to pause other apps' media.
     if crate::media_pause::SUPPORTED {
         chats.toggle(

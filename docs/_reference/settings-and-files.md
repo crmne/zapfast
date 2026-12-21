@@ -181,6 +181,9 @@ name or description, in the interface language or in English.
   Requests that cannot be sent still back off the whole account. Pages fetched
   this way go into the archive without moving the view. A chat the phone says
   has nothing older is not asked again.
+- **Close the picker after picking**: off by default. When on, picking an
+  emoji or sending a sticker closes the emoji panel, as sending a GIF always
+  does.
 - **Keep chats archived**: on by default. When off, a new message, received or
   sent, brings an archived chat back to the list. Applies to all accounts here
   whose phone has not sent its own **Keep chats archived**; once a phone has,
