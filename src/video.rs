@@ -1323,6 +1323,7 @@ fn decode(
             .flush_after_decode(openh264::decoder::Flush::NoFlush),
     )
     .map_err(|error| error.to_string())?;
+    let matrix = Matrix::from_sps(&sps);
     let mut parameters = Vec::new();
     crate::animation::push_annex_b(&mut parameters, &sps);
     crate::animation::push_annex_b(&mut parameters, &pps);
@@ -1332,6 +1333,7 @@ fn decode(
         from,
         turns,
         side,
+        matrix,
         held: None,
         frames,
         waker,
@@ -1377,6 +1379,8 @@ struct Output<'a> {
     turns: u8,
     /// Longest side of the pictures sent.
     side: u32,
+    /// Colour matrix declared by the stream's H.264 SPS VUI, if any.
+    matrix: Option<Matrix>,
     /// The newest frame before `from`, which shows at `from` until the next
     /// frame is due.
     held: Option<ColorImage>,
@@ -1390,7 +1394,7 @@ impl Output<'_> {
     fn frame(&mut self, at: Duration, yuv: &openh264::decoder::DecodedYUV<'_>) -> bool {
         if at < self.from {
             if at + FRAME >= self.from {
-                self.held = picture(yuv, self.turns, self.side);
+                self.held = picture(yuv, self.turns, self.side, self.matrix);
             }
             return true;
         }
@@ -1400,7 +1404,7 @@ impl Output<'_> {
         {
             return false;
         }
-        let Some(image) = picture(yuv, self.turns, self.side) else {
+        let Some(image) = picture(yuv, self.turns, self.side, self.matrix) else {
             return true;
         };
         let sent = self.frames.send(Delivery::Frame(at, image)).is_ok();
@@ -1456,8 +1460,14 @@ pub(crate) fn orientation_turns(orientation: u8) -> u8 {
 }
 
 /// Turns one decoded frame into an upright picture no larger than `side`
-/// on its longest side.
-fn picture(yuv: &openh264::decoder::DecodedYUV<'_>, turns: u8, side: u32) -> Option<ColorImage> {
+/// on its longest side, using `matrix` when the stream declared one or
+/// falling back to [`Matrix::for_size`].
+fn picture(
+    yuv: &openh264::decoder::DecodedYUV<'_>,
+    turns: u8,
+    side: u32,
+    matrix: Option<Matrix>,
+) -> Option<ColorImage> {
     use openh264::formats::YUVSource;
 
     let (width, height) = yuv.dimensions();
@@ -1476,7 +1486,7 @@ fn picture(yuv: &openh264::decoder::DecodedYUV<'_>, turns: u8, side: u32) -> Opt
         &planes,
         (out_width as usize, out_height as usize),
         turns,
-        Matrix::for_size(width, height),
+        matrix.unwrap_or_else(|| Matrix::for_size(width, height)),
     ))
 }
 
@@ -1560,6 +1570,129 @@ impl Matrix {
         bu: 541,
     };
 
+    /// Maps an ITU-T H.264 Table E-5 `matrix_coefficients` code to a matrix.
+    fn from_code(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::BT709),
+            5 | 6 => Some(Self::BT601),
+            _ => None,
+        }
+    }
+
+    /// Reads the declared colour matrix from an H.264 SPS NAL unit's VUI
+    /// parameters (ITU-T H.264 7.3.2.1.1 and Annex E.1.1). Returns `None` when
+    /// VUI colour information is absent, unspecified, uses another matrix, or
+    /// the SPS is truncated or malformed.
+    fn from_sps(nal: &[u8]) -> Option<Self> {
+        // NAL header: forbidden_zero_bit (0) and nal_unit_type == 7 (SPS).
+        let header = *nal.first()?;
+        if (header & 0x80) != 0 || (header & 0x1f) != 7 {
+            return None;
+        }
+        // Unescape RBSP by removing emulation prevention bytes (0x00 0x00 0x03).
+        let mut rbsp = Vec::with_capacity(nal.len().saturating_sub(1));
+        let mut zeros = 0u8;
+        for &byte in &nal[1..] {
+            if zeros == 2 && byte == 0x03 {
+                zeros = 0;
+                continue;
+            }
+            rbsp.push(byte);
+            zeros = if byte == 0 { (zeros + 1).min(2) } else { 0 };
+        }
+        let mut bits = BitReader::new(&rbsp);
+        let profile_idc = bits.bits(8)? as u8;
+        bits.skip(16)?; // constraint flags + reserved_zero_2bits + level_idc
+        bits.ue()?; // seq_parameter_set_id
+        if matches!(
+            profile_idc,
+            100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135
+        ) {
+            let chroma_format_idc = bits.ue()?;
+            if chroma_format_idc > 3 {
+                return None;
+            }
+            if chroma_format_idc == 3 {
+                bits.skip(1)?; // separate_colour_plane_flag
+            }
+            bits.ue()?; // bit_depth_luma_minus8
+            bits.ue()?; // bit_depth_chroma_minus8
+            bits.skip(1)?; // qpprime_y_zero_transform_bypass_flag
+            if bits.flag()? {
+                // seq_scaling_matrix_present_flag
+                let count = if chroma_format_idc != 3 { 8 } else { 12 };
+                for i in 0..count {
+                    if bits.flag()? {
+                        skip_scaling_list(&mut bits, if i < 6 { 16 } else { 64 })?;
+                    }
+                }
+            }
+        }
+        bits.ue()?; // log2_max_frame_num_minus4
+        match bits.ue()? {
+            // pic_order_cnt_type
+            0 => {
+                bits.ue()?; // log2_max_pic_order_cnt_lsb_minus4
+            }
+            1 => {
+                bits.skip(1)?; // delta_pic_order_always_zero_flag
+                bits.se()?; // offset_for_non_ref_pic
+                bits.se()?; // offset_for_top_to_bottom_field
+                let cycle_len = bits.ue()?;
+                if cycle_len > 255 {
+                    return None;
+                }
+                for _ in 0..cycle_len {
+                    bits.se()?; // offset_for_ref_frame[i]
+                }
+            }
+            2 => {}
+            _ => return None,
+        }
+        bits.ue()?; // max_num_ref_frames
+        bits.skip(1)?; // gaps_in_frame_num_value_allowed_flag
+        bits.ue()?; // pic_width_in_mbs_minus1
+        bits.ue()?; // pic_height_in_map_units_minus1
+        if !bits.flag()? {
+            // frame_mbs_only_flag == 0
+            bits.skip(1)?; // mb_adaptive_frame_field_flag
+        }
+        bits.skip(1)?; // direct_8x8_inference_flag
+        if bits.flag()? {
+            // frame_cropping_flag
+            for _ in 0..4 {
+                bits.ue()?;
+            }
+        }
+        if !bits.flag()? {
+            // vui_parameters_present_flag
+            return None;
+        }
+        if bits.flag()? {
+            // aspect_ratio_info_present_flag
+            if bits.bits(8)? == 255 {
+                // Extended_SAR: sar_width (16) + sar_height (16)
+                bits.skip(32)?;
+            }
+        }
+        if bits.flag()? {
+            // overscan_info_present_flag
+            bits.skip(1)?; // overscan_appropriate_flag
+        }
+        if !bits.flag()? {
+            // video_signal_type_present_flag
+            return None;
+        }
+        bits.skip(4)?; // video_format (3) + video_full_range_flag (1)
+        if !bits.flag()? {
+            // colour_description_present_flag
+            return None;
+        }
+        bits.skip(16)?; // colour_primaries (8) + transfer_characteristics (8)
+        let matrix_coefficients = bits.bits(8)? as u8;
+        Self::from_code(matrix_coefficients)
+    }
+
     /// Selects BT.709 for HD frames (720p+ in either orientation) and BT.601
     /// for SD frames.
     fn for_size(width: usize, height: usize) -> Self {
@@ -1580,6 +1713,93 @@ impl Matrix {
             channel(c + self.bu * d),
         )
     }
+}
+
+/// Bounds-checked MSB-first bit reader over an H.264 RBSP buffer.
+struct BitReader<'a> {
+    bytes: &'a [u8],
+    bit: usize,
+}
+
+impl<'a> BitReader<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, bit: 0 }
+    }
+
+    fn bit(&mut self) -> Option<u8> {
+        let byte = *self.bytes.get(self.bit / 8)?;
+        let value = (byte >> (7 - (self.bit % 8))) & 1;
+        self.bit += 1;
+        Some(value)
+    }
+
+    fn flag(&mut self) -> Option<bool> {
+        Some(self.bit()? != 0)
+    }
+
+    fn bits(&mut self, count: u8) -> Option<u32> {
+        debug_assert!(count <= 32);
+        let mut value = 0u32;
+        for _ in 0..count {
+            value = (value << 1) | u32::from(self.bit()?);
+        }
+        Some(value)
+    }
+
+    fn skip(&mut self, count: usize) -> Option<()> {
+        let end = self.bit.checked_add(count)?;
+        let total = self.bytes.len().checked_mul(8)?;
+        if end > total {
+            return None;
+        }
+        self.bit = end;
+        Some(())
+    }
+
+    /// Reads an unsigned Exp-Golomb code (`ue(v)`).
+    fn ue(&mut self) -> Option<u32> {
+        let mut zeros = 0u8;
+        while self.bit()? == 0 {
+            zeros += 1;
+            if zeros > 31 {
+                return None;
+            }
+        }
+        if zeros == 0 {
+            return Some(0);
+        }
+        let suffix = self.bits(zeros)?;
+        let base = (1u64 << zeros) - 1;
+        u32::try_from(base + u64::from(suffix)).ok()
+    }
+
+    /// Reads a signed Exp-Golomb code (`se(v)`).
+    fn se(&mut self) -> Option<i32> {
+        let code = self.ue()?;
+        let magnitude = code.div_ceil(2);
+        if code % 2 == 1 {
+            i32::try_from(magnitude).ok()
+        } else {
+            i32::try_from(magnitude).ok().and_then(i32::checked_neg)
+        }
+    }
+}
+
+/// Skips one H.264 scaling list (ITU-T H.264 7.3.2.1.1.1).
+fn skip_scaling_list(bits: &mut BitReader<'_>, size: usize) -> Option<()> {
+    let mut last_scale = 8i32;
+    let mut next_scale = 8i32;
+    for _ in 0..size {
+        if next_scale != 0 {
+            let delta_scale = bits.se()?;
+            next_scale = last_scale.wrapping_add(delta_scale) & 0xff;
+        }
+        if next_scale == 0 {
+            break;
+        }
+        last_scale = next_scale;
+    }
+    Some(())
 }
 
 #[cfg(test)]
@@ -2234,6 +2454,390 @@ mod tests {
             );
             assert_eq!(sd.pixels()[0], Matrix::BT601.rgb(63, 102, 240));
         }
+    }
+
+    /// Minimal MSB-first H.264 bitstream writer for constructing test SPS NALs.
+    struct BitWriter {
+        bytes: Vec<u8>,
+        bit_pos: u8,
+    }
+
+    impl BitWriter {
+        fn new() -> Self {
+            Self {
+                bytes: Vec::new(),
+                bit_pos: 0,
+            }
+        }
+
+        fn bit(&mut self, value: u8) {
+            if self.bit_pos == 0 {
+                self.bytes.push(0);
+            }
+            if value != 0 {
+                let last = self.bytes.last_mut().unwrap();
+                *last |= 1 << (7 - self.bit_pos);
+            }
+            self.bit_pos = (self.bit_pos + 1) % 8;
+        }
+
+        fn bits(&mut self, value: u32, count: u8) {
+            for shift in (0..count).rev() {
+                self.bit(((value >> shift) & 1) as u8);
+            }
+        }
+
+        fn ue(&mut self, value: u32) {
+            let code = u64::from(value) + 1;
+            let bits = (64 - code.leading_zeros()) as u8;
+            for _ in 0..(bits - 1) {
+                self.bit(0);
+            }
+            self.bits(code as u32, bits);
+        }
+
+        fn se(&mut self, value: i32) {
+            let code = if value <= 0 {
+                (i64::from(value).unsigned_abs() * 2) as u32
+            } else {
+                (value as u32) * 2 - 1
+            };
+            self.ue(code);
+        }
+
+        /// Finishes the RBSP with a stop bit and wraps it in an SPS NAL unit
+        /// with H.264 emulation-prevention bytes (`0x00 0x00 0x03`).
+        fn into_sps_nal(mut self) -> Vec<u8> {
+            self.bit(1); // rbsp_stop_one_bit
+            let mut nal = Vec::with_capacity(self.bytes.len() + 4);
+            nal.push(0x67); // nal_ref_idc = 3, nal_unit_type = 7 (SPS)
+            let mut zeros = 0u8;
+            for byte in self.bytes {
+                if zeros == 2 && byte <= 0x03 {
+                    nal.push(0x03);
+                    zeros = 0;
+                }
+                nal.push(byte);
+                zeros = if byte == 0 { (zeros + 1).min(2) } else { 0 };
+            }
+            nal
+        }
+    }
+
+    fn synthetic_sps(
+        profile_idc: u8,
+        high_options: bool,
+        vui: Option<Option<u8>>,
+        extended_sar: Option<(u16, u16)>,
+    ) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.bits(u32::from(profile_idc), 8);
+        w.bits(0, 8); // constraint flags
+        w.bits(31, 8); // level_idc 3.1
+        w.ue(0); // seq_parameter_set_id
+        if matches!(
+            profile_idc,
+            100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135
+        ) {
+            w.ue(1); // chroma_format_idc = 4:2:0
+            w.ue(0); // bit_depth_luma_minus8
+            w.ue(0); // bit_depth_chroma_minus8
+            w.bit(0); // qpprime_y_zero_transform_bypass_flag
+            w.bit(u8::from(high_options)); // seq_scaling_matrix_present_flag
+            if high_options {
+                // Present list 0 with delta_scale = -8 (next_scale == 0 early exit),
+                // present list 6 (64 entries, 2 deltas then -10 -> 0), skip the rest.
+                for i in 0..8 {
+                    if i == 0 {
+                        w.bit(1);
+                        w.se(-8);
+                    } else if i == 6 {
+                        w.bit(1);
+                        w.se(2); // last_scale = 10
+                        w.se(-10); // next_scale = 0
+                    } else {
+                        w.bit(0);
+                    }
+                }
+            }
+        }
+        w.ue(0); // log2_max_frame_num_minus4
+        if high_options {
+            w.ue(1); // pic_order_cnt_type = 1
+            w.bit(0); // delta_pic_order_always_zero_flag
+            w.se(-2); // offset_for_non_ref_pic
+            w.se(3); // offset_for_top_to_bottom_field
+            w.ue(2); // num_ref_frames_in_pic_order_cnt_cycle
+            w.se(1);
+            w.se(-1);
+        } else {
+            w.ue(0); // pic_order_cnt_type = 0
+            w.ue(2); // log2_max_pic_order_cnt_lsb_minus4
+        }
+        w.ue(1); // max_num_ref_frames
+        w.bit(0); // gaps_in_frame_num_value_allowed_flag
+        w.ue(79); // pic_width_in_mbs_minus1 (1280)
+        w.ue(44); // pic_height_in_map_units_minus1 (720)
+        if high_options {
+            w.bit(0); // frame_mbs_only_flag = 0
+            w.bit(1); // mb_adaptive_frame_field_flag
+        } else {
+            w.bit(1); // frame_mbs_only_flag = 1
+        }
+        w.bit(1); // direct_8x8_inference_flag
+        w.bit(u8::from(high_options)); // frame_cropping_flag
+        if high_options {
+            for offset in [0, 0, 0, 4] {
+                w.ue(offset);
+            }
+        }
+        match vui {
+            None => w.bit(0), // vui_parameters_present_flag = 0
+            Some(colour_matrix) => {
+                w.bit(1); // vui_parameters_present_flag = 1
+                if let Some((sar_w, sar_h)) = extended_sar {
+                    w.bit(1); // aspect_ratio_info_present_flag
+                    w.bits(255, 8); // Extended_SAR
+                    w.bits(u32::from(sar_w), 16);
+                    w.bits(u32::from(sar_h), 16);
+                } else {
+                    w.bit(0);
+                }
+                w.bit(u8::from(high_options)); // overscan_info_present_flag
+                if high_options {
+                    w.bit(1); // overscan_appropriate_flag
+                }
+                w.bit(1); // video_signal_type_present_flag
+                w.bits(5, 3); // video_format = unspecified
+                w.bit(0); // video_full_range_flag = limited
+                match colour_matrix {
+                    None => w.bit(0), // colour_description_present_flag = 0
+                    Some(code) => {
+                        w.bit(1); // colour_description_present_flag = 1
+                        w.bits(u32::from(code), 8); // colour_primaries
+                        w.bits(u32::from(code), 8); // transfer_characteristics
+                        w.bits(u32::from(code), 8); // matrix_coefficients
+                    }
+                }
+            }
+        }
+        w.into_sps_nal()
+    }
+
+    #[test]
+    fn sps_matrix_parses_vui_coefficients_and_handles_edge_cases() {
+        // Explicit BT.709 (1) and BT.601 (5, 6).
+        assert_eq!(
+            Matrix::from_sps(&synthetic_sps(66, false, Some(Some(1)), None)),
+            Some(Matrix::BT709)
+        );
+        assert_eq!(
+            Matrix::from_sps(&synthetic_sps(66, false, Some(Some(5)), None)),
+            Some(Matrix::BT601)
+        );
+        assert_eq!(
+            Matrix::from_sps(&synthetic_sps(66, false, Some(Some(6)), None)),
+            Some(Matrix::BT601)
+        );
+
+        // Unspecified (2), unsupported codes (0, 9), missing colour description,
+        // and absent VUI all fall back (`None`).
+        for code in [0, 2, 9] {
+            assert_eq!(
+                Matrix::from_sps(&synthetic_sps(66, false, Some(Some(code)), None)),
+                None
+            );
+        }
+        assert_eq!(
+            Matrix::from_sps(&synthetic_sps(66, false, Some(None), None)),
+            None
+        );
+        assert_eq!(
+            Matrix::from_sps(&synthetic_sps(66, false, None, None)),
+            None
+        );
+
+        // High profile with scaling lists, POC type 1, cropping, overscan, and
+        // Extended_SAR (0, 1) which injects emulation-prevention bytes (00 00 03).
+        let complex_601 = synthetic_sps(100, true, Some(Some(6)), Some((0, 1)));
+        assert!(
+            complex_601.windows(3).any(|w| w == [0x00, 0x00, 0x03]),
+            "expected emulation-prevention byte in test SPS"
+        );
+        assert_eq!(Matrix::from_sps(&complex_601), Some(Matrix::BT601));
+        let complex_709 = synthetic_sps(100, true, Some(Some(1)), Some((0, 1)));
+        assert_eq!(Matrix::from_sps(&complex_709), Some(Matrix::BT709));
+
+        // Real sample.mp4 SPS has VUI without video_signal_type -> falls back.
+        let file = std::fs::File::open(SAMPLE).unwrap();
+        let size = file.metadata().unwrap().len();
+        let mp4 = mp4::Mp4Reader::read_header(std::io::BufReader::new(file), size).unwrap();
+        let track = mp4
+            .tracks()
+            .values()
+            .find(|t| t.track_type().ok() == Some(mp4::TrackType::Video))
+            .unwrap();
+        assert_eq!(
+            Matrix::from_sps(track.sequence_parameter_set().unwrap()),
+            None
+        );
+
+        // Malformed, non-SPS, and truncated buffers return `None` without panicking.
+        assert_eq!(Matrix::from_sps(&[]), None);
+        assert_eq!(Matrix::from_sps(&[0x68, 0xe9, 0x78]), None); // PPS, not SPS
+        assert_eq!(Matrix::from_sps(&[0x87, 0x64, 0x00, 0x1f]), None); // forbidden bit set
+        assert_eq!(Matrix::from_sps(&[0x67, 0, 0, 0, 0, 0, 0, 0, 0]), None);
+        for len in 0..complex_601.len() {
+            assert_eq!(Matrix::from_sps(&complex_601[..len]), None);
+        }
+    }
+
+    #[test]
+    fn hd_bt601_video_preserves_bt601_colours_through_picture() {
+        use openh264::encoder::{Encoder, EncoderConfig, VuiConfig};
+        use openh264::formats::YUVSlices;
+
+        let (width, height) = (1280usize, 720usize);
+        // Solid limited-range BT.601 red: (Y=81, U=90, V=240).
+        let y = vec![81u8; width * height];
+        let u = vec![90u8; (width / 2) * (height / 2)];
+        let v = vec![240u8; (width / 2) * (height / 2)];
+        let source = YUVSlices::new((&y, &u, &v), (width, height), (width, width / 2, width / 2));
+
+        let mut encoder = Encoder::with_api_config(
+            openh264::OpenH264API::from_source(),
+            EncoderConfig::new().vui(VuiConfig::bt601()),
+        )
+        .expect("bt601 encoder");
+        let bitstream = encoder.encode(&source).expect("encode hd bt601 frame");
+        let annex_b = bitstream.to_vec();
+
+        // Split SPS, PPS, and slice NAL units from OpenH264's Annex-B output.
+        fn strip_start(nal: &[u8]) -> &[u8] {
+            nal.strip_prefix(&[0, 0, 0, 1])
+                .or_else(|| nal.strip_prefix(&[0, 0, 1]))
+                .unwrap_or(nal)
+        }
+        let mut sps = Vec::new();
+        let mut pps = Vec::new();
+        let mut avcc_sample = Vec::new();
+        for l in 0..bitstream.num_layers() {
+            let layer = bitstream.layer(l).unwrap();
+            for n in 0..layer.nal_count() {
+                let raw = strip_start(layer.nal_unit(n).unwrap());
+                match raw.first().map(|b| b & 0x1f) {
+                    Some(7) => sps = raw.to_vec(),
+                    Some(8) => pps = raw.to_vec(),
+                    _ => {
+                        avcc_sample.extend_from_slice(&(raw.len() as u32).to_be_bytes());
+                        avcc_sample.extend_from_slice(raw);
+                    }
+                }
+            }
+        }
+        assert!(!sps.is_empty() && !pps.is_empty() && !avcc_sample.is_empty());
+
+        // Real OpenH264 SPS with VuiConfig::bt601() parses to BT.601.
+        let declared = Matrix::from_sps(&sps);
+        assert_eq!(declared, Some(Matrix::BT601));
+
+        // Direct `picture()` call with the declared matrix preserves BT.601 red,
+        // whereas falling back to `Matrix::for_size` (BT.709) shifts green upward.
+        let mut decoder = openh264::decoder::Decoder::new().expect("decoder");
+        let decoded = decoder
+            .decode(&annex_b)
+            .expect("decode")
+            .expect("decoded yuv");
+        let image = picture(&decoded, 0, MAX_SIDE, declared).expect("bt601 picture");
+        let px = image.pixels()[image.pixels().len() / 2];
+        assert!(
+            px.r() >= 250 && px.g() <= 5 && px.b() <= 5,
+            "expected BT.601 red through picture(), got {px:?}"
+        );
+        let fallback = picture(&decoded, 0, MAX_SIDE, None).expect("fallback picture");
+        let shifted = fallback.pixels()[fallback.pixels().len() / 2];
+        assert!(
+            shifted.g() >= 18,
+            "expected HD size fallback (BT.709) to shift BT.601 red green channel, got {shifted:?}"
+        );
+
+        // Full MP4 decode path: an HD BT.601 MP4 decodes with BT.601 colours.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hd-bt601.mp4");
+        let file = std::fs::File::create(&path).unwrap();
+        let mut writer = mp4::Mp4Writer::write_start(
+            std::io::BufWriter::new(file),
+            &mp4::Mp4Config {
+                major_brand: str::parse("isom").unwrap(),
+                minor_version: 512,
+                compatible_brands: vec![
+                    str::parse("isom").unwrap(),
+                    str::parse("iso2").unwrap(),
+                    str::parse("avc1").unwrap(),
+                    str::parse("mp41").unwrap(),
+                ],
+                timescale: 1000,
+            },
+        )
+        .unwrap();
+        writer
+            .add_track(&mp4::TrackConfig::from(mp4::AvcConfig {
+                width: width as u16,
+                height: height as u16,
+                seq_param_set: sps,
+                pic_param_set: pps,
+            }))
+            .unwrap();
+        writer
+            .write_sample(
+                1,
+                &mp4::Mp4Sample {
+                    start_time: 0,
+                    duration: 40,
+                    rendering_offset: 0,
+                    is_sync: true,
+                    bytes: mp4::Bytes::from(avcc_sample),
+                },
+            )
+            .unwrap();
+        writer.write_end().unwrap();
+        drop(writer);
+
+        let deliveries = collect(&path, Duration::ZERO);
+        let frame = deliveries
+            .iter()
+            .find_map(|delivery| match delivery {
+                Delivery::Frame(_, image) => Some(image),
+                _ => None,
+            })
+            .expect("decoded HD BT.601 MP4 frame");
+        let mp4_px = frame.pixels()[frame.pixels().len() / 2];
+        assert!(
+            mp4_px.r() >= 250 && mp4_px.g() <= 5 && mp4_px.b() <= 5,
+            "expected BT.601 red from HD BT.601 MP4, got {mp4_px:?}"
+        );
+
+        // Sanity check: OpenH264 SPS with VuiConfig::bt709() parses to BT.709.
+        let mut encoder_709 = Encoder::with_api_config(
+            openh264::OpenH264API::from_source(),
+            EncoderConfig::new().vui(VuiConfig::bt709()),
+        )
+        .expect("bt709 encoder");
+        let bs_709 = encoder_709.encode(&source).expect("encode bt709");
+        let mut sps_709 = None;
+        for l in 0..bs_709.num_layers() {
+            let layer = bs_709.layer(l).unwrap();
+            for n in 0..layer.nal_count() {
+                let raw = strip_start(layer.nal_unit(n).unwrap());
+                if raw.first().is_some_and(|b| (b & 0x1f) == 7) {
+                    sps_709 = Some(raw.to_vec());
+                }
+            }
+        }
+        assert_eq!(
+            Matrix::from_sps(&sps_709.expect("bt709 sps")),
+            Some(Matrix::BT709)
+        );
     }
 
     #[test]
