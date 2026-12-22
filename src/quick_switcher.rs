@@ -982,6 +982,7 @@ impl QuickSwitcherState {
     /// preserving the currently selected `(AccountId, ChatId)` when it still
     /// appears in the ranked results.
     pub fn set_candidates(&mut self, candidates: Vec<Candidate>, allow_locked: bool) {
+        let previous_selected = self.selected;
         let selected_key = self
             .selected_candidate()
             .map(|c| (c.account.clone(), c.chat_id.clone()));
@@ -997,6 +998,9 @@ impl QuickSwitcherState {
             })
         {
             self.selected = new_idx;
+        }
+        if self.selected != previous_selected {
+            self.scroll_to_selected = true;
         }
     }
 
@@ -1429,11 +1433,16 @@ mod tests {
         );
 
         // A new unread chat arrives and ranks at the top, shifting Bob from 1 -> 2.
+        state.scroll_to_selected = false;
         let mut d = cand("d@s.whatsapp.net", "Dana");
         d.unread = 2;
         d.last_activity = 400;
         state.set_candidates(vec![a, b, c, d], false);
         assert_eq!(state.selected, 2);
+        assert!(
+            state.scroll_to_selected,
+            "moving the selected chat to a new row index must scroll it into view"
+        );
         assert_eq!(
             state.selected_candidate().map(|cand| cand.chat_id.as_str()),
             Some("b@s.whatsapp.net")
