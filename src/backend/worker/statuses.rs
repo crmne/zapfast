@@ -110,9 +110,14 @@ fn status_audience(
 
 impl Worker {
     /// Reads the live statuses from the archive and hands them to the
-    /// Updates page. Statuses older than their 24 hours are forgotten first.
+    /// Updates page. Posts past their cutoff are dropped first: their 24
+    /// hours, or with keeping on the longer retention the person chose.
     pub(super) fn emit_statuses(&mut self) {
-        let before = crate::util::now() - STATUS_LIFE_SECS;
+        let before = if self.status_keep.keep {
+            crate::util::now() - self.status_keep.retention_secs()
+        } else {
+            crate::util::now() - STATUS_LIFE_SECS
+        };
         if let Err(error) = self.archive.prune_statuses(before) {
             log::warn!("could not prune old statuses: {error}");
         }
@@ -134,7 +139,15 @@ impl Worker {
             if protocol.r#type == Some(wa::message::protocol_message::Type::REVOKE)
                 && let Some(target) = protocol.key.as_option().and_then(|key| key.id.clone())
             {
-                let _ = self.archive.remove_status(&target);
+                // Keeping on, the post stays with its media and is only
+                // marked as taken back; off, it goes as it always did.
+                if self.status_keep.keep {
+                    let _ = self
+                        .archive
+                        .mark_status_deleted(&target, crate::util::now());
+                } else {
+                    let _ = self.archive.remove_status(&target);
+                }
                 self.emit_statuses();
             }
             return;
@@ -183,6 +196,7 @@ impl Worker {
             background,
             viewed: from_me || seen_elsewhere,
             download_failed: false,
+            deleted_at: None,
         };
         if let Err(error) = self.archive.put_status(&status) {
             log::warn!("could not store a status update: {error}");
@@ -197,8 +211,18 @@ impl Worker {
         // A status picture downloads like any attachment, into the cache. A
         // video waits until the viewer reaches it: clips are larger, and most
         // are never opened.
-        if !already_downloaded && let Some(image) = base.image_message.as_option() {
-            self.download_status_media(&status.id, &sender, StatusMedia::Image(image.clone()));
+        // A picture downloads like any attachment. A clip normally waits for
+        // the viewer, since most are never opened; with keeping on it is
+        // fetched now, because a clip only downloads while its post is live
+        // and a kept post without one is only its caption.
+        if !already_downloaded && let Some(media) = StatusMedia::of(base) {
+            let wanted = match &media {
+                StatusMedia::Image(_) => true,
+                StatusMedia::Video(_) => self.status_keep.keep,
+            };
+            if wanted {
+                self.download_status_media(&status.id, &sender, media);
+            }
         }
         self.emit_statuses();
     }
@@ -500,6 +524,7 @@ impl Worker {
             background,
             viewed: true,
             download_failed: false,
+            deleted_at: None,
         };
         if let Err(error) = self.archive.put_status(&status) {
             log::warn!("could not store our status update: {error}");
@@ -632,6 +657,7 @@ mod tests {
             background: None,
             viewed: false,
             download_failed: false,
+            deleted_at: None,
         };
         // Filed without its protobuf, so there is nothing to download from.
         worker.archive.put_status(&status).expect("stored");

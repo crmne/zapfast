@@ -2608,6 +2608,11 @@ pub struct StatusUpdate {
     /// a retry while the post is live.
     #[serde(default)]
     pub download_failed: bool,
+    /// When the poster deleted the post, as unix seconds. The row and its
+    /// media stay, so a kept post is still there to read; the live feed
+    /// leaves it out.
+    #[serde(default)]
+    pub deleted_at: Option<i64>,
 }
 
 impl StatusUpdate {
@@ -4785,6 +4790,13 @@ pub enum Action {
     SetDownloadFolder(Option<PathBuf>),
     /// Keeps archived chats archived when a new message comes, or not.
     SetKeepChatsArchived(bool),
+    /// Whether a status post offers Save, which writes a copy of its picture
+    /// or video as a file.
+    SetSaveStatuses(bool),
+    /// Whether statuses are kept past a delete or their 24 hours.
+    SetKeepStatuses(bool),
+    /// How many days a kept status stays in the archive.
+    SetStatusRetentionDays(u32),
     /// Saves the proxy setting and reconnects. Empty follows the environment.
     SetProxy(String),
     /// Picks the microphone, speaker or camera every recording, sound and call uses; `None` is

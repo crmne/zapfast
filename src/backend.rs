@@ -944,6 +944,9 @@ pub enum Command {
     /// Whether archived chats stay archived when a new message arrives or is
     /// sent; when not, a new message unarchives the chat here.
     SetKeepChatsArchived(bool),
+    /// Whether statuses are kept past a delete or their 24 hours, and for how
+    /// many days.
+    SetStatusKeep(crate::settings::StatusKeep),
     /// The machine woke up from sleep: a link open across it can still look
     /// established while nothing arrives, so reconnect it now.
     Resumed,

@@ -14440,7 +14440,7 @@ fn selection_bar(app: &mut App, ui: &mut egui::Ui, chat: &str, selected: &[Strin
 /// ids, which sort by nothing. Path separators are dropped so a crafted name
 /// cannot point the dialog somewhere else, and invisible controls so it cannot
 /// disguise its extension.
-fn attachment_name(content: &Content, timestamp: i64, path: &Path) -> String {
+pub(crate) fn attachment_name(content: &Content, timestamp: i64, path: &Path) -> String {
     let plain = |name: &str| crate::safety::plain_file_name(name).replace(['/', '\\'], "_");
     let named = content.document_name();
     if let Some(name) = named.filter(|name| !name.trim().is_empty()) {

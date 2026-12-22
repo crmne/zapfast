@@ -588,6 +588,68 @@ fn sections(app: &App) -> Vec<Section> {
         },
     );
     chats.row(
+        translated(locale, "Save statuses as files"),
+        translated(
+            locale,
+            "A post's picture or video can be saved from its card, through the same dialog as an attachment.",
+        ),
+        move |ui, app| {
+            let mut save = app.settings.save_statuses;
+            let response = widgets::switch(ui, &mut save);
+            theme::reveal_focus(&response);
+            let label = crate::i18n::gettext(app.locale, "Save statuses as files");
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::CheckBox,
+                    ui.is_enabled(),
+                    save,
+                    label.as_ref(),
+                )
+            });
+            if response.changed() {
+                app.actions.push(Action::SetSaveStatuses(save));
+            }
+        },
+    );
+    chats.row(
+        translated(locale, "Keep statuses"),
+        translated(
+            locale,
+            "Keeps a post after it is deleted or its 24 hours are up, with its picture or video, under Past updates.",
+        ),
+        move |ui, app| {
+            let mut keep = app.settings.keep_statuses;
+            let response = widgets::switch(ui, &mut keep);
+            theme::reveal_focus(&response);
+            let label = crate::i18n::gettext(app.locale, "Keep statuses");
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::CheckBox,
+                    ui.is_enabled(),
+                    keep,
+                    label.as_ref(),
+                )
+            });
+            if response.changed() {
+                app.actions.push(Action::SetKeepStatuses(keep));
+            }
+        },
+    );
+    chats.row(
+        translated(locale, "Kept statuses last"),
+        translated(
+            locale,
+            "Days a kept status stays before the archive drops it.",
+        ),
+        move |ui, app| {
+            let mut days = app.settings.status_retention_days;
+            let response = ui.add(egui::DragValue::new(&mut days).range(1..=365));
+            if response.changed() {
+                app.actions.push(Action::SetStatusRetentionDays(days));
+            }
+        },
+    );
+    chats.row(
         translated(locale, "Locked chats code"),
         translated(
             locale,

@@ -406,6 +406,9 @@ const MIGRATIONS: &[(&str, &str, &str)] = &[
     // whether the last download failed.
     ("statuses", "raw", "BLOB"),
     ("statuses", "download_failed", "INTEGER NOT NULL DEFAULT 0"),
+    // The fork's own columns. Keeping a status needs somewhere to record that
+    // its poster took it back; the row and its media stay for the kept copy.
+    ("statuses", "deleted_at", "INTEGER"),
     // The broadcast list a received message came through, for its receipts.
     ("messages", "broadcast_list", "TEXT"),
     // WhatsApp Community hierarchy metadata on group chats.
@@ -3860,14 +3863,14 @@ impl Archive {
 
     /// Every status update in the archive, newest first.
     pub fn statuses(&self) -> Result<Vec<StatusUpdate>> {
-        self.query_statuses("SELECT id, sender, sender_name, timestamp, from_me, content, background, viewed, download_failed FROM statuses ORDER BY timestamp DESC")
+        self.query_statuses("SELECT id, sender, sender_name, timestamp, from_me, content, background, viewed, download_failed, deleted_at FROM statuses ORDER BY timestamp DESC")
     }
 
     /// One status update by id.
     pub fn status(&self, id: &str) -> Result<Option<StatusUpdate>> {
         self.connection
             .query_row(
-                "SELECT id, sender, sender_name, timestamp, from_me, content, background, viewed, download_failed FROM statuses WHERE id = ?1",
+                "SELECT id, sender, sender_name, timestamp, from_me, content, background, viewed, download_failed, deleted_at FROM statuses WHERE id = ?1",
                 params![id],
                 status_row,
             )
@@ -3916,8 +3919,10 @@ impl Archive {
         self.put_status(&status)
     }
 
-    /// Forgets statuses posted before `before` (unix seconds); their 24 hours
-    /// are up.
+    /// Drops statuses posted before `before` (unix seconds). The worker's
+    /// cutoff is the 24 hours, or the kept retention when keeping is on, so
+    /// this only ever drops what the person chose to let go. A post's media
+    /// file stays in the cache; nothing here deletes files.
     pub fn prune_statuses(&self, before: i64) -> Result<()> {
         self.connection
             .execute("DELETE FROM statuses WHERE timestamp < ?1", params![before])?;
@@ -3936,6 +3941,17 @@ impl Archive {
     /// Whether a status update was taken back by its poster.
     pub fn status_removed(&self, id: &str) -> Result<bool> {
         self.message_removed(STATUS_CHAT, id)
+    }
+
+    /// Keeps one status update and records that its poster took it back: the
+    /// row and its media stay, so a kept post can still be read, and the live
+    /// feed leaves it out.
+    pub fn mark_status_deleted(&self, id: &str, when: i64) -> Result<()> {
+        self.connection.execute(
+            "UPDATE statuses SET deleted_at = ?2 WHERE id = ?1",
+            params![id, when],
+        )?;
+        Ok(())
     }
 
     /// Marks one status update as seen on this device.
@@ -4094,6 +4110,7 @@ fn status_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StatusUpdate> {
         background: row.get::<_, Option<i64>>(6)?.map(|value| value as u32),
         viewed: row.get::<_, i64>(7)? != 0,
         download_failed: row.get::<_, i64>(8)? != 0,
+        deleted_at: row.get(9)?,
     })
 }
 
@@ -8293,6 +8310,7 @@ pub(crate) mod tests {
             background: None,
             viewed: false,
             download_failed: false,
+            deleted_at: None,
         };
         archive.put_status(&status).expect("stored");
         archive.mark_status_viewed("status-1").expect("viewed");
@@ -8350,6 +8368,7 @@ pub(crate) mod tests {
             background: None,
             viewed: false,
             download_failed: false,
+            deleted_at: None,
         };
         archive.put_status(&status).expect("stored");
         let clip = std::path::Path::new("/cache/status-video.mp4");
@@ -8386,6 +8405,7 @@ pub(crate) mod tests {
                 background: None,
                 viewed: false,
                 download_failed: false,
+                deleted_at: None,
             })
             .expect("stored");
         archive.clear().expect("cleared");
@@ -8408,6 +8428,7 @@ pub(crate) mod tests {
                 background: None,
                 viewed: false,
                 download_failed: false,
+                deleted_at: None,
             })
             .expect("stored");
         archive.put_lid("42", "15550000001").expect("mapped");

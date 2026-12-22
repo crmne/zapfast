@@ -534,6 +534,14 @@ pub struct Settings {
     /// with the phone's "Keep chats archived". Off, a new message brings the
     /// chat back to the list.
     pub keep_chats_archived: bool,
+    /// Offer Save on a status post, which writes a copy of its picture or
+    /// video through the same dialog and copy a chat attachment uses.
+    pub save_statuses: bool,
+    /// Keep statuses after they are deleted or their 24 hours are up, with
+    /// their picture or video, instead of letting them go.
+    pub keep_statuses: bool,
+    /// How many days a kept status stays in the archive before it is dropped.
+    pub status_retention_days: u32,
     /// Proxy for WhatsApp, media, and updates, such as
     /// `socks5h://127.0.0.1:9050`. Empty follows `ALL_PROXY` / `HTTPS_PROXY`.
     pub proxy: String,
@@ -744,6 +752,9 @@ impl Default for Settings {
             group_sounds: true,
             download_folder: None,
             keep_chats_archived: true,
+            save_statuses: true,
+            keep_statuses: false,
+            status_retention_days: 7,
             proxy: String::new(),
             remembered_call_proxy: None,
             check_for_updates: true,
@@ -2109,6 +2120,34 @@ mod giphy_tests {
         ] {
             assert_eq!(limit.applies(false), direct, "{limit:?} for direct chats");
             assert_eq!(limit.applies(true), group, "{limit:?} for groups");
+        }
+    }
+}
+
+/// What each account's worker needs from Settings about statuses: whether
+/// they are kept, and for how long.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StatusKeep {
+    /// Keep posts after a delete or their 24 hours, and download a video post
+    /// as it arrives so the kept copy has its clip.
+    pub keep: bool,
+    /// Days a kept post stays in the archive.
+    pub days: u32,
+}
+
+impl StatusKeep {
+    /// The archive's cutoff for kept posts, in seconds. At least a day, so a
+    /// kept post is never dropped the moment it is kept.
+    pub fn retention_secs(&self) -> i64 {
+        i64::from(self.days.clamp(1, 365)) * 24 * 60 * 60
+    }
+}
+
+impl From<&Settings> for StatusKeep {
+    fn from(settings: &Settings) -> Self {
+        Self {
+            keep: settings.keep_statuses,
+            days: settings.status_retention_days,
         }
     }
 }

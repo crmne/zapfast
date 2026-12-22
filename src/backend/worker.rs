@@ -1526,6 +1526,10 @@ pub async fn run(
         download_folder: None,
         cleaned_download_folders: HashSet::new(),
         keep_chats_archived: true,
+        status_keep: crate::settings::StatusKeep {
+            keep: false,
+            days: 7,
+        },
         phone_unarchive_chats,
         phone_unarchive_unread,
         link_previews_disabled,
@@ -2369,6 +2373,9 @@ struct Worker {
     motion_downloads: HashMap<(ChatId, String), MotionDownload>,
     /// Status pictures downloading now, by status id.
     status_downloads: HashSet<String>,
+    /// Whether statuses are kept past a delete or their 24 hours, and for how
+    /// many days.
+    status_keep: crate::settings::StatusKeep,
     /// Serial forward in flight. The next send waits for the running one.
     forward_queue: Option<ForwardQueue<ForwardJob>>,
     call: Option<calls::CallRuntime>,
@@ -9461,6 +9468,7 @@ impl Worker {
                 self.download_folder = folder;
             }
             Command::SetKeepChatsArchived(keep) => self.keep_chats_archived = keep,
+            Command::SetStatusKeep(keep) => self.status_keep = keep,
             Command::Resumed => self.resumed(),
             Command::SetChatSound { chat, sound } => {
                 if let Err(error) = self.archive.set_notification_sound(&chat, sound.as_ref()) {
@@ -26614,6 +26622,10 @@ mod receipt_tests {
             download_folder: None,
             cleaned_download_folders: HashSet::new(),
             keep_chats_archived: true,
+            status_keep: crate::settings::StatusKeep {
+                keep: false,
+                days: 7,
+            },
             phone_unarchive_chats: None,
             phone_unarchive_unread: false,
             link_previews_disabled: false,
