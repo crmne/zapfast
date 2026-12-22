@@ -1269,11 +1269,16 @@ struct Reorder {
 }
 
 impl Reorder {
-    fn push(&mut self, time: i64, matrix: Option<Matrix>) {
+    fn push(&mut self, time: i64, matrix: Option<Matrix>) -> u64 {
         let seq = self.next_seq;
         self.next_seq += 1;
         self.frames
             .push(Reverse(PendingFrame { time, seq, matrix }));
+        seq
+    }
+
+    fn remove(&mut self, seq: u64) {
+        self.frames.retain(|Reverse(frame)| frame.seq != seq);
     }
 
     fn pop(&mut self) -> Option<(i64, Option<Matrix>)> {
@@ -1379,18 +1384,22 @@ fn decode(
             break;
         };
         let matrix = colour.update_sample(&sample.bytes);
-        order.push(
+        let seq = order.push(
             sample.start_time as i64 + i64::from(sample.rendering_offset),
             matrix,
         );
         annex_b.clear();
         crate::animation::avcc_to_annex_b(&mut annex_b, &sample.bytes);
-        if let Ok(Some(yuv)) = decoder.decode(&annex_b) {
-            let (ticks, matrix) = order.pop().unwrap_or((0, colour.active()));
-            let at = timeline.time(ticks);
-            if !output.frame(at, matrix, &yuv) {
-                return Ok(());
+        match decoder.decode(&annex_b) {
+            Ok(Some(yuv)) => {
+                let (ticks, matrix) = order.pop().unwrap_or((0, colour.active()));
+                let at = timeline.time(ticks);
+                if !output.frame(at, matrix, &yuv) {
+                    return Ok(());
+                }
             }
+            Ok(None) => {}
+            Err(_) => order.remove(seq),
         }
     }
     let rest = decoder
@@ -3514,6 +3523,23 @@ mod tests {
         let frames = decoder.by_ref().count() / channels;
         let sound = Duration::from_secs_f64(frames as f64 / f64::from(rate));
         assert!(sound > Duration::from_millis(2900), "got {sound:?}");
+    }
+
+    #[test]
+    fn reorder_remove_drops_failed_sample_without_shifting_later_matrices() {
+        let mut order = Reorder::default();
+        let s0 = order.push(100, Some(Matrix::BT601));
+        let s1 = order.push(200, Some(Matrix::BT601));
+        let _s2 = order.push(300, Some(Matrix::BT709));
+        // A failed decode on s1 drops only its pending entry so s2's BT.709
+        // matrix stays aligned with its own picture.
+        order.remove(s1);
+        assert_eq!(order.pop(), Some((100, Some(Matrix::BT601))));
+        assert_eq!(order.pop(), Some((300, Some(Matrix::BT709))));
+        assert_eq!(order.pop(), None);
+        // Removing an already-popped sequence is a harmless no-op.
+        order.remove(s0);
+        assert_eq!(order.pop(), None);
     }
 
     #[test]
