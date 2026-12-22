@@ -66,7 +66,9 @@ Use `--demo-page rtl-self` for a self-chat of mixed Hebrew, Arabic, and
 English lines.
 Use `--demo-page composer-tools` to preview the WhatsApp-style composer pill
 and its attachment and poll menu, or `--demo-page location` for the location
-dialog with a spot pasted in. `typing`, `mention`, and
+dialog with a spot pasted in. `camera` opens the camera to take a photo,
+with a stock picture in place of a real one, and `camera-failed` shows it
+without a camera. `typing`, `mention`, and
 `emoji-complete` preview the multiline field and inline suggestions.
 `mention-everyone` shows the group's synthetic `@all` message with the
 everyone suggestion at the top of the composer list.
@@ -102,9 +104,14 @@ group being named, and `new-group-creating` it on its way; `group-info`,
 `group-info-rename`, `group-info-saving`, and `group-info-locked` a group's
 editable info; `meta-ai` a Meta AI reply with code and a table.
 The editable group includes a multiline description; the locked group has none.
+`archived-unread-120` archives that many unread chats, for the rail's count.
 For deterministic theme screenshots, `--demo-page settings,omarchy` and
 `--demo-page settings,omarchy-light` preview following dark and light Omarchy
 palettes without changing the desktop theme.
+Use `--demo-page communities` for the Communities tab with a community's
+overview, `communities-list` for the list alone, `communities-chat` for one of
+its groups open beside the list, and `community-chat` for a linked group with
+its chat-list community badge, header switcher, and info panel community card.
 
 Use `--demo-page preview` for a photo viewer with three pictures, text between
 the second and third picture. Hover over the photo to show the previous/next

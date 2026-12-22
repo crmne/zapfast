@@ -865,6 +865,22 @@ impl Player {
         self.session = None;
     }
 
+    /// Pauses the loaded video and keeps its position. One that is still
+    /// loading waits where it is instead of starting.
+    pub fn pause(&mut self) {
+        if let Some(session) = self.session.as_mut() {
+            session.pause(Instant::now());
+        }
+    }
+
+    /// Pauses the video playing from `path`, for another program that has
+    /// taken its file to play it there.
+    pub fn hand_over(&mut self, path: &Path) {
+        if self.is_active() && self.path() == Some(path) {
+            self.pause();
+        }
+    }
+
     /// Whether a video is playing or about to.
     pub fn is_active(&self) -> bool {
         self.session.as_ref().is_some_and(|session| {
@@ -1547,7 +1563,7 @@ mod tests {
         player.attach(&new_ctx);
         let session = player.session.as_ref().unwrap();
         let texture = session.texture.as_ref().expect("frame reuploaded");
-        assert_eq!(texture.size(), image.size);
+        assert_eq!(texture.resolution(), image.resolution());
         assert_eq!(session.last_frame.as_deref(), Some(&image));
         assert!(new_ctx.tex_manager().read().meta(texture.id()).is_some());
     }
@@ -1626,6 +1642,50 @@ mod tests {
         assert_eq!(player.status("clip").unwrap().state, State::Paused);
         player.stop();
         assert!(player.message().is_none());
+    }
+
+    /// #1164: a clip handed to another program pauses and keeps its place.
+    /// A clip of another file plays on.
+    #[test]
+    fn a_clip_handed_over_pauses_and_keeps_its_place() {
+        let ctx = egui::Context::default();
+        let mut player = Player::new(Waker::default());
+        player.silence();
+        let path = Path::new(SAMPLE);
+        player.toggle("clip", path);
+        // Still loading, it waits instead of starting.
+        player.hand_over(path);
+        assert!(!player.is_active());
+        player.toggle("clip", path);
+        let step = |player: &mut Player| {
+            player.saw("clip");
+            player.poll(&ctx);
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let started = Instant::now();
+        while player.status("clip").unwrap().state != State::Playing {
+            assert!(started.elapsed() < Duration::from_secs(5));
+            step(&mut player);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        // Another file leaves it playing.
+        player.hand_over(Path::new("tests/fixtures/video/other.mp4"));
+        assert_eq!(player.status("clip").unwrap().state, State::Playing);
+        player.hand_over(path);
+        let paused = player.status("clip").unwrap();
+        assert_eq!(paused.state, State::Paused);
+        assert!(paused.position > Duration::ZERO);
+        std::thread::sleep(Duration::from_millis(100));
+        player.poll(&ctx);
+        assert_eq!(player.status("clip").unwrap().position, paused.position);
+        // Handed over again, a paused clip keeps its place.
+        player.hand_over(path);
+        assert_eq!(player.status("clip").unwrap().position, paused.position);
+        // Tapped, it plays on from there.
+        player.toggle("clip", path);
+        let playing = player.status("clip").unwrap();
+        assert_eq!(playing.state, State::Playing);
+        assert!(playing.position >= paused.position);
     }
 
     /// Covering the window asks for larger frames. A playing video does not
@@ -1939,7 +1999,7 @@ mod tests {
         let Some(Delivery::Frame(_, image)) = deliveries.get(1) else {
             panic!("expected a frame");
         };
-        assert_eq!(image.size, [320, 180]);
+        assert_eq!(image.resolution(), [320, 180]);
     }
 
     #[test]
@@ -1977,18 +2037,18 @@ mod tests {
         let black = egui::Color32::from_rgb(0, 0, 0);
         let white = egui::Color32::from_rgb(255, 255, 255);
         let full = convert(&planes, (4, 2), 0);
-        assert_eq!(full.size, [4, 2]);
-        assert_eq!(full.pixels[..4], [black, black, white, white]);
+        assert_eq!(full.resolution(), [4, 2]);
+        assert_eq!(full.pixels()[..4], [black, black, white, white]);
         let half = convert(&planes, (2, 1), 0);
-        assert_eq!(half.pixels, [black, white]);
+        assert_eq!(half.pixels(), [black, white]);
         // A quarter turn clockwise puts the left half on top.
         let turned = convert(&planes, (2, 1), 1);
-        assert_eq!(turned.size, [1, 2]);
-        assert_eq!(turned.pixels, [black, white]);
+        assert_eq!(turned.resolution(), [1, 2]);
+        assert_eq!(turned.pixels(), [black, white]);
         let upside_down = convert(&planes, (2, 1), 2);
-        assert_eq!(upside_down.pixels, [white, black]);
+        assert_eq!(upside_down.pixels(), [white, black]);
         let back = convert(&planes, (2, 1), 3);
-        assert_eq!(back.pixels, [white, black]);
+        assert_eq!(back.pixels(), [white, black]);
     }
 
     #[test]
@@ -2017,21 +2077,21 @@ mod tests {
         let white = egui::Color32::from_rgb(255, 255, 255);
         let upright = convert(&planes, (4, 2), orientation_turns(1));
         assert_eq!(
-            upright.size,
+            upright.resolution(),
             [2, 4],
             "the sides swap, so a portrait stays portrait"
         );
         assert_eq!(
-            upright.pixels,
+            upright.pixels(),
             [white, white, white, white, black, black, black, black]
         );
         // An upright frame is left alone, and a half turn swaps the halves without reshaping.
         let alone = convert(&planes, (4, 2), orientation_turns(0));
-        assert_eq!(alone.size, [4, 2]);
-        assert_eq!(alone.pixels[..4], [black, black, white, white]);
+        assert_eq!(alone.resolution(), [4, 2]);
+        assert_eq!(alone.pixels()[..4], [black, black, white, white]);
         let halves = convert(&planes, (4, 2), orientation_turns(2));
-        assert_eq!(halves.size, [4, 2]);
-        assert_eq!(halves.pixels[..4], [white, white, black, black]);
+        assert_eq!(halves.resolution(), [4, 2]);
+        assert_eq!(halves.pixels()[..4], [white, white, black, black]);
     }
 
     #[test]

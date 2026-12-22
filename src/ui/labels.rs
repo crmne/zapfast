@@ -26,27 +26,27 @@ const ROW_HEIGHT: f32 = 34.0;
 
 /// Stable label-chip id used by interaction tests.
 pub fn chip_id(label: &str) -> egui::Id {
-    egui::Id::new(("label-chip", label))
+    egui::Id::unique(("label-chip", label))
 }
 
 /// Stable id for the label chip row, used by interaction tests.
 pub fn chip_row_id() -> egui::Id {
-    egui::Id::new("label-chip-row")
+    egui::Id::unique("label-chip-row")
 }
 
 /// Stable id for the manager's name field.
 pub fn name_field_id() -> egui::Id {
-    egui::Id::new("label-name-field")
+    egui::Id::unique("label-name-field")
 }
 
 /// Stable id for one row of the manager.
 pub fn label_row_id(id: &str) -> egui::Id {
-    egui::Id::new(("label-row", id))
+    egui::Id::unique(("label-row", id))
 }
 
 /// Stable id for a colour swatch, in the manager and in a row being edited.
 pub fn swatch_id(hex: &str) -> egui::Id {
-    egui::Id::new(("label-swatch", hex))
+    egui::Id::unique(("label-swatch", hex))
 }
 
 /// Reads a `#rrggbb` colour, falling back to the theme accent.
@@ -106,7 +106,7 @@ pub fn chip_row(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             ui.add_space(4.0);
         });
     });
-    let hidden = row.content_size.x - row.state.offset.x - row.inner_rect.width();
+    let hidden = row.content_size.x - row.state.clamped_offset().x - row.inner_rect.width();
     if hidden > 0.5 {
         widgets::fade_right(ui, row.inner_rect, super::chats::CHIP_FADE, palette.panel);
     }
@@ -131,8 +131,9 @@ fn label_chips(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     let mut pick: Option<Option<String>> = None;
     for (index, (id, name, count, color)) in rows.into_iter().enumerate() {
         let selected = active.as_deref() == Some(id.as_str());
-        let chip = widgets::dotted_chip(ui, palette, Some(color), &name, count, selected)
-            .tab_stop(Stop::Label(u8::try_from(index).unwrap_or(u8::MAX)));
+        let chip =
+            widgets::unread_chip(ui, app.locale, palette, Some(color), &name, count, selected)
+                .tab_stop(Stop::Label(u8::try_from(index).unwrap_or(u8::MAX)));
         ui.ctx()
             .data_mut(|data| data.insert_temp(chip_id(&id), chip.rect));
         if chip.clicked() {
@@ -161,57 +162,43 @@ fn label_chips(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
 }
 
 /// The labels a chat wears, as a submenu of the chat's context menu.
-pub fn chat_menu(app: &mut App, ui: &mut egui::Ui, chat: &Chat, palette: &Palette) {
+pub fn chat_menu(app: &mut App, ui: &mut fastframe_ui::MenuUi<'_>, chat: &Chat) {
     let locale = app.locale;
     let manage = gettext(locale, "Manage labels…");
-    // Owned, since the rows below change `app`.
-    let names: Vec<String> = app.labels.iter().map(|label| label.name.clone()).collect();
-    let items: Vec<&str> = names
-        .iter()
-        .map(String::as_str)
-        .chain([manage.as_ref()])
-        .collect();
-    widgets::submenu(
-        ui,
-        palette,
-        Icon::Tag,
-        &gettext(locale, "Labels"),
-        &items,
-        |ui| {
-            let labels: Vec<(String, String, bool)> = app
-                .labels
-                .iter()
-                .map(|label| {
-                    (
-                        label.id.clone(),
-                        label.name.clone(),
-                        app.chat_wears(chat, &label.id),
-                    )
-                })
-                .collect();
-            for (id, name, worn) in labels {
-                let icon = if worn { Some(Icon::Check) } else { None };
-                if widgets::menu_item(ui, palette, icon, &name) {
-                    let mut next: Vec<String> = chat.labels.clone();
-                    if worn {
-                        next.retain(|label| label != &id);
-                    } else {
-                        next.push(id);
-                    }
-                    app.actions.push(Action::SetChatLabels {
-                        chat: chat.id.clone(),
-                        labels: next,
-                    });
+    super::menu::submenu(ui, Icon::Tag, &gettext(locale, "Labels"), |ui| {
+        let labels: Vec<(String, String, bool)> = app
+            .labels
+            .iter()
+            .map(|label| {
+                (
+                    label.id.clone(),
+                    label.name.clone(),
+                    app.chat_wears(chat, &label.id),
+                )
+            })
+            .collect();
+        for (id, name, worn) in labels {
+            let icon = if worn { Some(Icon::Check) } else { None };
+            if super::menu::item(ui, icon, &name) {
+                let mut next: Vec<String> = chat.labels.clone();
+                if worn {
+                    next.retain(|label| label != &id);
+                } else {
+                    next.push(id);
                 }
+                app.actions.push(Action::SetChatLabels {
+                    chat: chat.id.clone(),
+                    labels: next,
+                });
             }
-            if !app.labels.is_empty() {
-                widgets::menu_separator(ui, palette);
-            }
-            if widgets::menu_item(ui, palette, Some(Icon::Pencil), &manage) {
-                app.actions.push(Action::ShowDialog(Dialog::Labels));
-            }
-        },
-    );
+        }
+        if !app.labels.is_empty() {
+            ui.separator();
+        }
+        if super::menu::item(ui, Some(Icon::Pencil), &manage) {
+            app.actions.push(Action::ShowDialog(Dialog::Labels));
+        }
+    });
 }
 
 /// The manager: create, rename, recolour and delete labels.
@@ -340,11 +327,7 @@ pub fn manager(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                 Rect::from_min_size(rect.left_center() + vec2(190.0, -9.0), vec2(18.0, 18.0));
             let swatch = ui.interact(swatch_rect, swatch_id(&label.id), Sense::click());
             swatch.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::WidgetType::Button,
-                    true,
-                    gettext(locale, "Next colour"),
-                )
+                egui::WidgetInfo::labeled(egui::Role::Button, true, gettext(locale, "Next colour"))
             });
             ui.painter().rect_filled(
                 swatch_rect,
@@ -410,13 +393,11 @@ pub fn manager(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             Rect::from_min_size(rect.right_center() + vec2(-28.0, -11.0), vec2(24.0, 22.0));
         let edit = ui.interact(
             edit_rect,
-            egui::Id::new(("label-edit", &label.id)),
+            egui::Id::unique(("label-edit", &label.id)),
             Sense::click(),
         );
         let rename = gettext(locale, "Rename or recolour");
-        edit.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, rename.as_ref())
-        });
+        edit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, rename.as_ref()));
         theme::paint_icon(
             ui,
             Icon::Pencil,
@@ -435,13 +416,11 @@ pub fn manager(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         edit.on_hover_text(rename.as_ref());
         let trash = ui.interact(
             delete_rect,
-            egui::Id::new(("label-delete", &label.id)),
+            egui::Id::unique(("label-delete", &label.id)),
             Sense::click(),
         );
         let remove = gettext(locale, "Delete this label. Its chats keep their messages.");
-        trash.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, remove.as_ref())
-        });
+        trash.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, remove.as_ref()));
         theme::paint_icon(
             ui,
             Icon::Trash,
@@ -472,7 +451,7 @@ pub fn manager(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
 
 /// Stable id for the field that renames one label.
 fn rename_field_id(id: &str) -> egui::Id {
-    egui::Id::new(("label-rename", id))
+    egui::Id::unique(("label-rename", id))
 }
 
 /// Sends the label the create row describes.
@@ -506,7 +485,7 @@ fn swatches(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             let (rect, response) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
             response.widget_info(|| {
                 egui::WidgetInfo::selected(
-                    egui::WidgetType::RadioButton,
+                    egui::Role::RadioButton,
                     true,
                     selected,
                     color_name(locale, hex),

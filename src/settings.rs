@@ -52,6 +52,17 @@ impl ThemeChoice {
             Self::Messages => "Messages",
         }
     }
+
+    /// The choice's name in the interface's language. "Messages" is the
+    /// theme's own name, and stays.
+    pub fn said(self, locale: crate::i18n::Locale) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::Dark => crate::i18n::gettext(locale, "Dark"),
+            Self::Light => crate::i18n::gettext(locale, "Light"),
+            Self::System => crate::i18n::gettext(locale, "Follow system"),
+            Self::Messages => "Messages".into(),
+        }
+    }
 }
 
 /// The typeface the interface is drawn with.
@@ -548,6 +559,123 @@ pub struct Settings {
     pub window_y: Option<f32>,
     /// Whether the window was maximized when it last closed.
     pub window_maximized: bool,
+    /// The microphone, speaker and camera picked in Settings, for recording,
+    /// playback and calls alike.
+    pub devices: DevicePreferences,
+}
+
+/// The devices picked in Settings, each by the system's own id for it
+/// (fastframe-audio's `DeviceId`, or the camera's id), with the name the
+/// machine gave it when it was picked or last seen.
+///
+/// `None` is the system default for sound, and the first camera the machine
+/// reports for video, since a camera has no system default. A device that is
+/// unplugged keeps its id here, so it is used again once it comes back; until
+/// then the default stands in for it, and its saved name says which it was.
+/// Matching is by id only: the name is for showing. A file from before names
+/// were saved has none until the device is seen again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DevicePreferences {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub microphone: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub microphone_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speaker_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera_name: Option<String>,
+}
+
+impl DevicePreferences {
+    /// The choice for one kind of device.
+    pub fn get(&self, kind: crate::calls::DeviceKind) -> Option<&str> {
+        match kind {
+            crate::calls::DeviceKind::Microphone => self.microphone.as_deref(),
+            crate::calls::DeviceKind::Speaker => self.speaker.as_deref(),
+            crate::calls::DeviceKind::Camera => self.camera.as_deref(),
+        }
+    }
+
+    /// The saved name of the device picked for one kind, if one was saved.
+    pub fn name(&self, kind: crate::calls::DeviceKind) -> Option<&str> {
+        match kind {
+            crate::calls::DeviceKind::Microphone => self.microphone_name.as_deref(),
+            crate::calls::DeviceKind::Speaker => self.speaker_name.as_deref(),
+            crate::calls::DeviceKind::Camera => self.camera_name.as_deref(),
+        }
+    }
+
+    fn slot(
+        &mut self,
+        kind: crate::calls::DeviceKind,
+    ) -> (&mut Option<String>, &mut Option<String>) {
+        match kind {
+            crate::calls::DeviceKind::Microphone => {
+                (&mut self.microphone, &mut self.microphone_name)
+            }
+            crate::calls::DeviceKind::Speaker => (&mut self.speaker, &mut self.speaker_name),
+            crate::calls::DeviceKind::Camera => (&mut self.camera, &mut self.camera_name),
+        }
+    }
+
+    /// Picks a device for one kind, with the name it is listed under; an
+    /// empty id is the default, which keeps no name.
+    pub fn set(
+        &mut self,
+        kind: crate::calls::DeviceKind,
+        id: Option<String>,
+        name: Option<String>,
+    ) {
+        let id = id.filter(|id| !id.is_empty());
+        let name = id.as_ref().and(name.filter(|name| !name.trim().is_empty()));
+        let (slot, saved) = self.slot(kind);
+        *slot = id;
+        *saved = name;
+    }
+
+    /// Takes each picked device's name from the machine's list where it is
+    /// listed, so a device renamed, or picked before names were saved, shows
+    /// its current name once it is seen. Whether anything changed.
+    pub fn refresh_names(&mut self, list: &crate::calls::DeviceList) -> bool {
+        use crate::calls::DeviceKind;
+        let mut changed = false;
+        for kind in [
+            DeviceKind::Microphone,
+            DeviceKind::Speaker,
+            DeviceKind::Camera,
+        ] {
+            let (id, saved) = self.slot(kind);
+            let Some(id) = id.as_deref() else {
+                continue;
+            };
+            let Some(label) = list.label(kind, id) else {
+                continue;
+            };
+            if saved.as_deref() != Some(label) {
+                *saved = Some(label.to_owned());
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Names a device a call could not find by its saved name rather than its
+    /// id, when it is the one picked here: the machine no longer lists it, so
+    /// the id is all the call has.
+    pub fn name_lost(&self, lost: &mut [crate::calls::LostDevice]) {
+        for device in lost {
+            if self.get(device.kind) == Some(device.name.as_str())
+                && let Some(name) = self.name(device.kind)
+            {
+                device.name = name.to_owned();
+            }
+        }
+    }
 }
 
 impl Default for Settings {
@@ -605,6 +733,7 @@ impl Default for Settings {
             window_x: None,
             window_y: None,
             window_maximized: false,
+            devices: DevicePreferences::default(),
         }
     }
 }
@@ -987,6 +1116,26 @@ mod tests {
         assert_eq!(Settings::load(&path).theme, ThemeChoice::System);
     }
 
+    /// Each theme's name goes through gettext as its own literal, so a
+    /// catalog can say it. No catalog translates these yet, and the template
+    /// is regenerated on main, so this file's own gettext call proves the
+    /// literal. "Messages" is the theme's own name, and stays.
+    #[test]
+    fn theme_names_are_asked_for_in_the_interface_language() {
+        const SOURCE: &str = include_str!("settings.rs");
+        for choice in ThemeChoice::ALL {
+            let shown = choice.said(crate::i18n::Locale::default());
+            assert_eq!(shown, choice.label(), "{choice:?}");
+            if *choice != ThemeChoice::Messages {
+                assert!(
+                    SOURCE.contains(&format!("gettext(locale, \"{}\")", choice.label())),
+                    "{choice:?}: {:?} is not a gettext literal",
+                    choice.label()
+                );
+            }
+        }
+    }
+
     #[test]
     fn explicitly_saved_themes_survive_load_and_save() {
         let dir = tempfile::tempdir().unwrap();
@@ -1224,6 +1373,144 @@ mod tests {
         assert!(!settings.enter_sends);
         assert!(settings.custom_theme_cache.is_none());
         assert_eq!(settings.custom_theme.as_deref(), Some("mine.json"));
+    }
+
+    #[test]
+    fn picked_devices_round_trip_and_older_files_keep_the_defaults() {
+        use crate::calls::DeviceKind;
+
+        let older: Settings = serde_json::from_str(r#"{"zoom": 1.0}"#).expect("parses");
+        assert_eq!(older.devices, DevicePreferences::default());
+        let written = serde_json::to_string(&Settings::default()).expect("writes");
+        assert!(
+            !written.contains("microphone"),
+            "the default writes no device ids: {written}"
+        );
+
+        let mut settings = Settings::default();
+        settings.devices.set(
+            DeviceKind::Microphone,
+            Some("alsa_input.usb-mic".into()),
+            Some("USB Microphone".into()),
+        );
+        settings.devices.set(
+            DeviceKind::Camera,
+            Some("1".into()),
+            Some("USB Webcam".into()),
+        );
+        settings.devices.set(
+            DeviceKind::Speaker,
+            Some(String::new()),
+            Some("Desk".into()),
+        );
+        assert_eq!(
+            settings.devices.get(DeviceKind::Microphone),
+            Some("alsa_input.usb-mic")
+        );
+        assert_eq!(
+            settings.devices.get(DeviceKind::Speaker),
+            None,
+            "an empty id is the default"
+        );
+        assert_eq!(settings.devices.name(DeviceKind::Speaker), None);
+        assert_eq!(
+            settings.devices.name(DeviceKind::Camera),
+            Some("USB Webcam")
+        );
+        let read: Settings =
+            serde_json::from_str(&serde_json::to_string(&settings).expect("writes"))
+                .expect("reads");
+        assert_eq!(read.devices, settings.devices);
+    }
+
+    /// A file from before names were saved has ids only: it loads, with no
+    /// names, and keeps the ids.
+    #[test]
+    fn picked_devices_from_before_names_load_with_their_ids() {
+        use crate::calls::DeviceKind;
+
+        let older: Settings = serde_json::from_str(
+            r#"{"devices": {"microphone": "alsa_input.usb-mic", "camera": "1"}}"#,
+        )
+        .expect("parses");
+        assert_eq!(
+            older.devices.get(DeviceKind::Microphone),
+            Some("alsa_input.usb-mic")
+        );
+        assert_eq!(older.devices.get(DeviceKind::Camera), Some("1"));
+        assert_eq!(older.devices.name(DeviceKind::Microphone), None);
+        assert_eq!(older.devices.name(DeviceKind::Camera), None);
+    }
+
+    /// A picked device the machine lists again takes the name it has now,
+    /// whether it had none saved or another one; one not listed keeps its own.
+    #[test]
+    fn picked_devices_take_their_current_names_when_seen_again() {
+        use crate::calls::{AudioDevice, CameraDevice, DeviceKind, DeviceList};
+
+        let mut devices = DevicePreferences {
+            microphone: Some("usb-mic".into()),
+            speaker: Some("desk".into()),
+            speaker_name: Some("Old Speakers".into()),
+            camera: Some("gone".into()),
+            camera_name: Some("USB Webcam".into()),
+            ..DevicePreferences::default()
+        };
+        let list = DeviceList {
+            microphones: vec![AudioDevice {
+                id: "usb-mic".into(),
+                label: "USB Microphone".into(),
+            }],
+            speakers: vec![AudioDevice {
+                id: "desk".into(),
+                label: "Desk Speakers".into(),
+            }],
+            cameras: vec![CameraDevice {
+                id: "0".into(),
+                label: "Integrated Camera".into(),
+            }],
+        };
+        assert!(devices.refresh_names(&list));
+        assert_eq!(devices.name(DeviceKind::Microphone), Some("USB Microphone"));
+        assert_eq!(devices.name(DeviceKind::Speaker), Some("Desk Speakers"));
+        assert_eq!(
+            devices.name(DeviceKind::Camera),
+            Some("USB Webcam"),
+            "an unplugged camera keeps its saved name"
+        );
+        assert_eq!(devices.get(DeviceKind::Camera), Some("gone"));
+        assert!(!devices.refresh_names(&list), "nothing changes twice");
+    }
+
+    /// A call names a picked device it cannot find by the saved name, not
+    /// the id; a device with no saved name, or another one, is left alone.
+    #[test]
+    fn a_lost_picked_device_is_named_by_its_saved_name() {
+        use crate::calls::{DeviceKind, LostDevice};
+
+        let devices = DevicePreferences {
+            microphone: Some("alsa_input.usb-mic".into()),
+            camera: Some("cam-1".into()),
+            camera_name: Some("USB Webcam".into()),
+            ..DevicePreferences::default()
+        };
+        let mut lost = vec![
+            LostDevice {
+                kind: DeviceKind::Camera,
+                name: "cam-1".into(),
+            },
+            LostDevice {
+                kind: DeviceKind::Microphone,
+                name: "alsa_input.usb-mic".into(),
+            },
+            LostDevice {
+                kind: DeviceKind::Speaker,
+                name: "Headset".into(),
+            },
+        ];
+        devices.name_lost(&mut lost);
+        let names: Vec<&str> = lost.iter().map(|device| device.name.as_str()).collect();
+        assert_eq!(names, ["USB Webcam", "alsa_input.usb-mic", "Headset"]);
     }
 
     #[test]

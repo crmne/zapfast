@@ -41,7 +41,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, chat: &str, mut include_med
     }
     if let Some((_, counts)) = app.chat_export {
         ui.horizontal(|ui| {
-            ui.spinner();
+            theme::spinner(ui, 16.0, palette.accent);
             ui.label(gettext(locale, "Exporting…"));
         });
         ui.label(

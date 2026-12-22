@@ -23,6 +23,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let status = app.player.status(&message);
     let palette = app.palette;
     let title = app.voice_chat_title(&chat);
+    // Without a chat header, keep the full-width player below any caption
+    // buttons at the window's top corners.
+    let room = super::caption_room(
+        ui.ctx(),
+        ui.available_rect_before_wrap(),
+        ui.available_width(),
+    );
+    ui.add_space(room.top);
     let (bar, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -37,9 +45,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     );
     let playing = status.state == State::Playing;
     let (icon, tooltip) = if playing {
-        (Icon::Pause, "Pause")
+        (Icon::Pause, crate::i18n::gettext(app.locale, "Pause"))
     } else {
-        (Icon::Play, "Play")
+        (Icon::Play, crate::i18n::gettext(app.locale, "Play"))
     };
     let button_at = |left: f32| {
         Rect::from_center_size(
@@ -47,7 +55,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             egui::Vec2::splat(BUTTON),
         )
     };
-    let tooltip = crate::i18n::gettext(app.locale, tooltip);
     let hover = palette.accent.gamma_multiply(0.22);
     let mut toggled = false;
     ui.scope_builder(
@@ -128,9 +135,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     theme::reveal_focus(&response);
     let described = crate::i18n::gettext(app.locale, "Voice message playing in {chat}")
         .replace("{chat}", &title);
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &described)
-    });
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &described));
     if toggled {
         app.actions.push(Action::ToggleVoice);
     } else if stopped {

@@ -67,6 +67,9 @@ type Queue = Arc<Mutex<Vec<ControlCommand>>>;
 pub struct Guard {
     /// Requests queued by later launches.
     commands: Queue,
+    /// Why the legacy port is not answered, when it is not. Logging starts
+    /// after the guard is taken, so the caller logs it.
+    legacy: Option<String>,
     /// Held until the process exits.
     _claim: fastframe_instance::Guard,
 }
@@ -75,6 +78,12 @@ impl Guard {
     /// Shared request queue drained by the app.
     pub fn commands(&self) -> Queue {
         Arc::clone(&self.commands)
+    }
+
+    /// Why launches from 0.15 and earlier cannot reach this copy, if they
+    /// cannot: the fixed port could not be bound. ZapFast runs regardless.
+    pub fn legacy_unavailable(&self) -> Option<&str> {
+        self.legacy.as_deref()
     }
 }
 
@@ -94,9 +103,10 @@ pub fn acquire(dir: &Path, waker: &crate::backend::Waker, verb: &str) -> Outcome
         fastframe_instance::Claim::First(claim) => claim,
         fastframe_instance::Claim::Running(_) => return Outcome::Surfaced,
         // The copy declined the verb, or ignored it as copies from before
-        // `fastframe-instance` ignore what they do not know: it holds the
-        // slot either way, so it is at most brought forward.
-        fastframe_instance::Claim::Unanswered | fastframe_instance::Claim::Declined => {
+        // `fastframe-instance` ignore what they do not know (or answered in
+        // a way this build does not know): it holds the slot either way, so
+        // it is at most brought forward.
+        _ => {
             return fall_back(verb, || matches!(send(dir, "show"), Sent::Taken));
         }
     };
@@ -111,9 +121,10 @@ pub fn acquire(dir: &Path, waker: &crate::backend::Waker, verb: &str) -> Outcome
             Outcome::Outdated
         };
     }
-    listen_legacy(Arc::clone(&commands), waker.clone());
+    let legacy = listen_legacy(Arc::clone(&commands), waker.clone()).err();
     Outcome::Only(Guard {
         commands,
+        legacy,
         _claim: claim,
     })
 }
@@ -251,12 +262,29 @@ fn legacy_instance_answers(verb: &str) -> bool {
         return false;
     }
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, LEGACY_PORT));
-    let answered = TcpStream::connect_timeout(&address, REPLY_TIME)
-        .and_then(|stream| legacy_request(stream, verb))
-        .is_ok();
+    legacy_port_holds_a_copy(
+        verb,
+        TcpStream::connect_timeout(&address, REPLY_TIME),
+        legacy_request,
+    )
+}
+
+/// What a launch makes of the fixed port it could not bind, given whether a
+/// connection to it was accepted. A port nobody listens on holds no copy of
+/// ZapFast: Windows reserves whole ranges of ports (WSL2's mirrored
+/// networking, Hyper-V's excluded ranges) that no program can bind, and a
+/// hidden start that took one for a running copy quit at login (#1120).
+fn legacy_port_holds_a_copy(
+    verb: &str,
+    connected: std::io::Result<TcpStream>,
+    ask: impl FnOnce(TcpStream, &str) -> std::io::Result<()>,
+) -> bool {
+    let Ok(stream) = connected else {
+        return false;
+    };
     // A background start never runs beside a copy that may be ZapFast,
     // including older ones that do not answer `ping`.
-    answered || verb == "ping"
+    ask(stream, verb).is_ok() || verb == "ping"
 }
 
 /// Sends `verb` the way copies before the lock expect it, and checks the
@@ -284,20 +312,15 @@ fn legacy_request(mut stream: TcpStream, verb: &str) -> std::io::Result<()> {
 /// the same archive and linked device. Only `show` and `ping` are accepted
 /// there, as nothing on that port proves who is asking, and they at most
 /// bring the window forward.
-fn listen_legacy(commands: Queue, waker: crate::backend::Waker) {
-    let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, LEGACY_PORT)) {
-        Ok(listener) => listener,
-        Err(error) => {
-            log::debug!("cannot answer older launches: {error}");
-            return;
-        }
-    };
-    let spawned = std::thread::Builder::new()
+/// Failing to listen is never fatal: the error says why, for the log.
+fn listen_legacy(commands: Queue, waker: crate::backend::Waker) -> Result<(), String> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, LEGACY_PORT))
+        .map_err(|error| format!("port {LEGACY_PORT}: {error}"))?;
+    std::thread::Builder::new()
         .name("zapfast-legacy-instance".to_owned())
-        .spawn(move || serve_legacy(listener, &commands, &waker));
-    if let Err(error) = spawned {
-        log::debug!("cannot answer older launches: {error}");
-    }
+        .spawn(move || serve_legacy(listener, &commands, &waker))
+        .map(drop)
+        .map_err(|error| error.to_string())
 }
 
 fn serve_legacy(
@@ -480,6 +503,40 @@ mod tests {
 
     fn connect(port: u16) -> TcpStream {
         TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("a connection")
+    }
+
+    /// A port that cannot be bound but takes no connection, as one Windows
+    /// reserves for WSL2, is no running copy, even for a hidden start (#1120).
+    #[test]
+    fn a_reserved_legacy_port_does_not_stop_a_hidden_start() {
+        let refused = || {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionRefused,
+                "nothing listens",
+            ))
+        };
+        let never = |_: TcpStream, _: &str| -> std::io::Result<()> {
+            unreachable!("nothing was connected")
+        };
+        assert!(!legacy_port_holds_a_copy("ping", refused(), never));
+        assert!(!legacy_port_holds_a_copy("show", refused(), never));
+        // Something that listens but does not answer may be an old copy that
+        // does not know `ping`, so a hidden start still stays out of its way.
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let silent = |_: TcpStream, _: &str| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "not ZapFast",
+            ))
+        };
+        assert!(legacy_port_holds_a_copy("ping", Ok(connect(port)), silent));
+        assert!(!legacy_port_holds_a_copy("show", Ok(connect(port)), silent));
+        assert!(legacy_port_holds_a_copy(
+            "show",
+            Ok(connect(port)),
+            |_, _| Ok(())
+        ));
     }
 
     #[test]

@@ -55,7 +55,7 @@ pub struct Announcer {
 }
 
 pub fn announcer_id(slot: usize) -> egui::Id {
-    egui::Id::new(("announcer", slot))
+    egui::Id::unique(("announcer", slot))
 }
 
 impl Announcer {

@@ -37,7 +37,7 @@ RAM, compared with 1.13 GB for WhatsApp Web and its Chromium processes.
   call, group calls included, in its chat and on the Calls page.
   [Calls](/using-zapfast/#calls).
 - **Plays media in the chat.** Voice messages, videos, round video messages,
-  GIFs, and animated WebP and supported Lottie stickers play in place. H.264 videos in MP4 files play
+  GIFs, animated WebP and supported Lottie stickers, and the sound of audio stickers play in place. H.264 videos in MP4 files play
   after downloading to the local cache; other formats open in your system
   player. [Download limits and playback controls](/using-zapfast/#videos-and-photos).
 - **Uses interactive messages.** Business templates show their text, images,
@@ -65,8 +65,9 @@ Feature requests can be discussed within the project's
 [product boundaries](https://github.com/crmne/zapfast/blob/main/CONTRIBUTING.md#before-opening-an-issue).
 ZapFast does not currently support:
 
-- Creating call links and screen sharing; status posts, communities and
-  publishing to channels. Group calls work, as an experiment (see the guide).
+- Creating call links and screen sharing; status posts, creating new
+  communities, and publishing to channels. Group calls work, as an experiment
+  (see the guide).
 - Playing videos outside the supported H.264 MP4 format in the app; they open
   in your system player. Attachments over 64 MiB download only when you click
   them, never automatically.

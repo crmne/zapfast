@@ -37,6 +37,9 @@ pub enum Stop {
     /// list is hidden, and keeps Hide the chat list's place in the order.
     Chats,
     Calls,
+    Updates,
+    Communities,
+    AllUnread,
     Starred,
     Archived,
     Locked,
@@ -58,6 +61,10 @@ pub enum Stop {
     /// One chip in the label row, by its position among the labels.
     Label(u8),
     ManageLabels,
+    /// Interactive controls inside the Communities list and overview pane.
+    CommunityBack,
+    CommunityList(u16),
+    CommunityOverview(u16),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -74,7 +81,7 @@ struct Order {
 }
 
 fn order_id() -> Id {
-    Id::new("main-chat-tab-order")
+    Id::unique("main-chat-tab-order")
 }
 
 /// Attach a semantic position to an enabled main-view control. Using the real
@@ -152,7 +159,7 @@ pub(crate) fn named_button(ctx: &Context, tooltip: &str) -> Option<Id> {
 
 #[cfg(any(test, feature = "demo"))]
 fn buttons_id() -> Id {
-    Id::new("demo-icon-buttons")
+    Id::unique("demo-icon-buttons")
 }
 
 /// Intercept Tab before any widgets are registered. Merely consuming the key
@@ -277,7 +284,7 @@ mod tests {
     #[test]
     fn navigation_wraps_and_skips_missing_controls_in_both_directions() {
         let controls = [Stop::Composer, Stop::Send, Stop::Search]
-            .map(|stop| (stop, Id::new(format!("{stop:?}"))));
+            .map(|stop| (stop, Id::unique(format!("{stop:?}"))));
         for (from, steps, expected) in [
             (Some(Stop::Composer), 1, 1),
             (Some(Stop::Search), 1, 0),

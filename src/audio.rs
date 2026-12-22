@@ -28,6 +28,7 @@ fn rate() -> NonZero<u32> {
 
 mod microphone;
 mod output;
+mod preferred;
 
 /// What a call's speaker and microphone are called in the system's volume mixer.
 const CALL_STREAM: &str = "Call";
@@ -35,6 +36,7 @@ const CALL_STREAM: &str = "Call";
 pub use microphone::{Microphone, microphones};
 pub(crate) use output::{MixOutput, Monitor};
 pub use output::{Output, open_output};
+pub use preferred::{Preferred, preferred, set_preferred};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -627,8 +629,24 @@ fn decode_file(path: &Path) -> Result<Vec<f32>, String> {
         .map_err(|error| format!("Could not decode the audio: {error}"))?;
     let channels = decoder.channels().get();
     let rate = decoder.sample_rate().get();
-    let interleaved: Vec<f32> = decoder.collect();
+    // As for OGG/Opus, the decoded length is bounded, not the file's. The
+    // budget is fixed, an hour of 48 kHz stereo, whatever rate and channels
+    // the file claims: a file at a higher rate or with more channels gets a
+    // shorter time, never more memory.
+    let limit = voice::RATE as usize * 2 * voice::LONGEST_CLIP_SECONDS as usize;
+    let interleaved: Vec<f32> = decoder.take(limit + 1).collect();
+    if interleaved.len() > limit || too_long(interleaved.len(), channels, rate) {
+        return Err("Could not decode the audio: it is too long to play".to_owned());
+    }
     Ok(voice::mono_at_rate(&interleaved, channels, rate))
+}
+
+/// Whether `samples` interleaved over `channels` at `rate` last longer than
+/// `voice::LONGEST_CLIP_SECONDS`. The sample budget alone lets a low-rate
+/// file through, and resampling it to 48 kHz would multiply it.
+fn too_long(samples: usize, channels: u16, rate: u32) -> bool {
+    let frames = samples as u64 / u64::from(channels.max(1));
+    frames > u64::from(rate) * voice::LONGEST_CLIP_SECONDS
 }
 
 type Outcome = Arc<Mutex<Option<Result<Vec<f32>, String>>>>;
@@ -850,9 +868,15 @@ fn record(stop: &AtomicBool, live: &Live, wake: &dyn Fn()) -> Result<Vec<f32>, S
     record_from(open_microphone, STALLED_MICROPHONE, stop, live, wake)
 }
 
-/// Opens the default microphone, with its channel count and sample rate.
+/// Opens the microphone picked in Settings, else the default, with its channel count and sample
+/// rate.
 fn open_microphone() -> Result<(Microphone, u16, u32), String> {
-    let microphone = Microphone::open(fastframe_audio::Device::Default, "voice recording", false)?;
+    let choice = preferred().microphone;
+    let microphone = Microphone::open(
+        preferred::device(choice.as_deref()),
+        "voice recording",
+        false,
+    )?;
     let channels = microphone.channels();
     let rate = microphone.rate();
     Ok((microphone, channels, rate))
@@ -1016,6 +1040,17 @@ pub fn recording_path(dir: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_low_rate_file_is_bounded_by_its_time_not_its_samples() {
+        let hour = voice::LONGEST_CLIP_SECONDS as usize;
+        assert!(!too_long(48_000 * 2 * hour, 2, 48_000));
+        assert!(too_long(48_000 * 2 * hour + 2, 2, 48_000));
+        // Within the sample budget, but four hours at 8 kHz once resampled.
+        assert!(too_long(48_000 * 2 * hour, 2, 8_000));
+        assert!(too_long(48_000, 1, 1));
+        assert!(!too_long(48_000, 1, 48_000));
+    }
 
     /// A stepped recorder keeps recording, but its levels stop asking the
     /// window for frames of their own; unstepped, they ask again.

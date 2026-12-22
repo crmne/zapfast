@@ -126,7 +126,7 @@ mod tests {
         archive(&path, JSON);
         let poster = decode(&path, 1).expect("poster");
         assert_eq!(poster.len(), 1);
-        assert_eq!(poster[0].0.size, [64, 64]);
+        assert_eq!(poster[0].0.resolution(), [64, 64]);
         let playing = decode(&path, 150).expect("frames");
         assert_eq!(playing.len(), 24);
         assert!(

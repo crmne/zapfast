@@ -13,7 +13,7 @@ const TILE: f32 = 56.0;
 
 /// Keep each chat and account's file selection independent.
 fn selection_key(app: &App) -> egui::Id {
-    egui::Id::new(("attachment-review", &app.account().id, &app.open_chat))
+    egui::Id::unique(("attachment-review", &app.account().id, &app.open_chat))
 }
 
 /// Resolve the selected attachment by identity after additions and removals.
@@ -146,7 +146,7 @@ pub fn bar(app: &mut App, ui: &mut egui::Ui) -> bool {
                                     let button = add_tile(ui, &palette);
                                     button.widget_info(|| {
                                         egui::WidgetInfo::labeled(
-                                            egui::WidgetType::Button,
+                                            egui::Role::Button,
                                             true,
                                             crate::i18n::gettext(locale, "Add attachments"),
                                         )
@@ -168,7 +168,7 @@ pub fn bar(app: &mut App, ui: &mut egui::Ui) -> bool {
                     palette.accent,
                     palette.accent_hover,
                     palette.on_accent,
-                    "Send",
+                    crate::i18n::gettext(app.locale, "Send").as_ref(),
                 )
                 .tab_stop(Stop::Send)
                 .clicked();
@@ -237,9 +237,7 @@ fn tile(
             crate::i18n::gettext(locale, "Attachment {}").replace("{}", &(index + 1).to_string())
         )
     };
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, &label)
-    });
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &label));
     if !ui.is_rect_visible(rect) {
         return (false, false);
     }
@@ -264,11 +262,15 @@ fn tile(
     if response.hovered() || response.has_focus() || selected {
         let close = Rect::from_min_size(rect.right_top() + vec2(-20.0, 0.0), Vec2::splat(20.0));
         let close_response = ui
-            .interact(close, ui.id().with(("unstage", item.id)), Sense::click())
+            .interact(
+                close,
+                ui.scope_id().with(("unstage", item.id)),
+                Sense::click(),
+            )
             .tab_stop(Stop::ReviewRemove(index));
         close_response.widget_info(|| {
             egui::WidgetInfo::labeled(
-                egui::WidgetType::Button,
+                egui::Role::Button,
                 true,
                 crate::i18n::gettext(locale, "Remove attachment"),
             )
@@ -344,10 +346,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 image.max_size(rect.size()).paint_at(ui, rect);
             }
         } else if matches!(item.item, Pending::Picture { .. }) {
-            ui.put(
-                Rect::from_center_size(rect.center(), Vec2::splat(24.0)),
-                egui::Spinner::new(),
-            );
+            theme::paint_spinner(ui, rect, 24.0, palette.secondary);
         } else {
             let mut body = ui.new_child(
                 egui::UiBuilder::new()
@@ -383,7 +382,7 @@ struct FileSize {
 }
 
 fn file_size(ctx: &egui::Context, path: &std::path::Path) -> Option<u64> {
-    let key = egui::Id::new("attachment-review-file-size");
+    let key = egui::Id::unique("attachment-review-file-size");
     let current = ctx.data(|data| data.get_temp::<FileSize>(key));
     if let Some(current) = current.filter(|current| current.path == path) {
         return current.size.get().copied().flatten();

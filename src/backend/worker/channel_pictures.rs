@@ -49,6 +49,15 @@ fn picture_url(direct_path: &str) -> String {
     }
 }
 
+/// The remembered channel picture to download, unless the lookup is forced
+/// and must ask WhatsApp for current metadata.
+fn remembered_channel_picture(
+    known: Option<ChannelPicture>,
+    force: bool,
+) -> Option<ChannelPicture> {
+    known.filter(|_| !force)
+}
+
 impl Worker {
     /// Takes the followed channels' pictures, refreshing any that changed
     /// since the last list.
@@ -68,8 +77,15 @@ impl Worker {
 
     /// Fetches a channel's picture from its metadata. `fetch_avatar` has
     /// already found no fresh copy on disk.
-    pub(super) fn fetch_channel_avatar(&mut self, id: String, full: bool) {
-        let known = self.channel_pictures.known.get(&id).cloned();
+    pub(super) fn fetch_channel_avatar(
+        &mut self,
+        id: String,
+        full: bool,
+        force: bool,
+        attempt: u32,
+    ) {
+        let known =
+            remembered_channel_picture(self.channel_pictures.known.get(&id).cloned(), force);
         let connected = self
             .client
             .as_ref()
@@ -78,7 +94,9 @@ impl Worker {
         let Some(client) = client.filter(|_| known.is_some() || self.channel_pictures.listed)
         else {
             // Wait for the connection and the list of followed channels.
-            self.pending_avatars.entry((id, full)).or_insert(0);
+            let pending = self.pending_avatars.entry((id, full)).or_default();
+            pending.attempts = pending.attempts.max(attempt);
+            pending.force |= force;
             return;
         };
         let Some(jid) = Self::jid_of(&id) else {
@@ -116,7 +134,12 @@ impl Worker {
                 }
                 Err(error) => {
                     log::debug!("no channel picture yet: {error}");
-                    let _ = commands.send(Command::AvatarFailed { id, full });
+                    let _ = commands.send(Command::AvatarFailed {
+                        id,
+                        full,
+                        force,
+                        attempt,
+                    });
                 }
             }
         });
@@ -164,10 +187,26 @@ mod tests {
         }
     }
 
+    /// A forced lookup must ask for current metadata instead of reusing the
+    /// picture the channel list remembered.
+    #[test]
+    fn a_forced_channel_lookup_does_not_use_the_remembered_picture() {
+        let remembered = picture("remembered");
+        assert_eq!(
+            remembered_channel_picture(Some(remembered.clone()), false),
+            Some(remembered.clone())
+        );
+        assert_eq!(
+            remembered_channel_picture(Some(remembered), true),
+            None,
+            "a forced lookup asks WhatsApp for current metadata"
+        );
+    }
+
     #[tokio::test]
     async fn a_picture_waits_for_the_connection_and_the_channel_list() {
         let (mut worker, events, _, _) = super::super::receipt_tests::worker();
-        worker.fetch_avatar(CHANNEL.into(), false);
+        worker.fetch_avatar(CHANNEL.into(), false, false);
         assert!(
             worker
                 .pending_avatars

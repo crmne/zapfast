@@ -280,8 +280,8 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &again), "no new picture within a frame");
         let later = clip.at(Duration::from_secs(1)).expect("a later frame");
         assert!(!Arc::ptr_eq(&first, &later));
-        assert_ne!(first.pixels, later.pixels, "the picture moves");
-        assert!(first.size[0] <= 320 && first.size[1] <= 320);
+        assert_ne!(first.pixels(), later.pixels(), "the picture moves");
+        assert!(first.resolution()[0] <= 320 && first.resolution()[1] <= 320);
         let length = Duration::from_secs_f64(f64::from(stock::CLIP_SECONDS));
         let looped = clip.at(length * 2 + Duration::from_millis(500));
         assert!(looped.is_some(), "still playing after two loops");

@@ -23,7 +23,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .inner_margin(Margin::same(22))
         .shadow(palette.modal_shadow());
     egui::Window::new(crate::i18n::gettext(locale, "Update ZapFast"))
-        .id(egui::Id::new("zapfast-update"))
+        .id(egui::Id::unique("zapfast-update"))
         .title_bar(false)
         .resizable(false)
         .auto_sized()
@@ -133,7 +133,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         );
                     });
                 }
-                DownloadState::Idle | DownloadState::Failed(_) => {
+                // Idle, failed, or a state this build does not know.
+                _ => {
                     if let DownloadState::Failed(error) = &app.update_download {
                         message(ui, error, palette.danger);
                         ui.add_space(8.0);

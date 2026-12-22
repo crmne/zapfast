@@ -34,7 +34,7 @@ const ROW_HEIGHT: f32 = 60.0;
 const LEAD: usize = 18;
 
 fn field_id() -> egui::Id {
-    egui::Id::new("chat-message-search")
+    egui::Id::unique("chat-message-search")
 }
 
 /// Docks the pane when there is room, before the conversation is laid out.
@@ -107,7 +107,7 @@ pub(super) fn docked(
     let palette = app.palette;
     let max = (region.width() - conversation_min).clamp(min, MAX_WIDTH);
     let wanted = wanted.clamp(min, max);
-    let id = egui::Id::new(id);
+    let id = egui::Id::unique(id);
     // egui would remember a width a narrow window squeezed; the saved width
     // is the reader's, so it comes back when the window widens again.
     ui.ctx()
@@ -145,7 +145,7 @@ pub(super) fn overlay(
     let rect = Rect::from_min_max(pos2(region.right() - width, region.top()), region.max);
     // Above the conversation's header too, which a vibrant window draws on
     // a layer of its own over the messages, so the header keeps its glass.
-    egui::Area::new(egui::Id::new(id))
+    egui::Area::new(egui::Id::unique(id))
         .order(egui::Order::Foreground)
         .fixed_pos(rect.min)
         .constrain(false)
@@ -205,11 +205,17 @@ fn search(app: &mut App, ui: &mut egui::Ui, overlay: bool) {
     let (scroll_to, mut picked) = keyboard(app, ui);
     let mut calendar_button = Rect::NOTHING;
     Frame::new()
-        .inner_margin(Margin::symmetric(14, 10))
+        .inner_margin(Margin {
+            left: 14,
+            right: 14,
+            top: 8,
+            bottom: 10,
+        })
         .show(ui, |ui| {
-            let room = caption_header(ui, vec2(14.0, 10.0));
+            let room = caption_header(ui, vec2(14.0, 8.0));
+            // The title's row is the chat header's, so the two titles line up.
             ui.horizontal(|ui| {
-                ui.set_min_height(32.0);
+                ui.set_min_height(super::conversation::HEADER_ROW);
                 ui.add_space(room.left);
                 let close = crate::i18n::gettext(app.locale, "Close search");
                 if theme::icon_button(ui, Icon::X, 18.0, palette.secondary, palette.text, &close)
@@ -226,7 +232,7 @@ fn search(app: &mut App, ui: &mut egui::Ui, overlay: bool) {
                     palette.text,
                 );
             });
-            ui.add_space(10.0);
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.set_min_height(36.0);
                 let calendar = theme::icon_button(
@@ -254,6 +260,7 @@ fn search(app: &mut App, ui: &mut egui::Ui, overlay: bool) {
                 let mut text = app.chat_search.clone();
                 let response = widgets::search_field(
                     ui,
+                    app.locale,
                     &palette,
                     field_id(),
                     &mut text,
@@ -420,7 +427,7 @@ fn day_chip(app: &mut App, ui: &mut egui::Ui, palette: &Palette, day: Date) {
         let change = crate::i18n::gettext(app.locale, "Filter by date");
         chip.widget_info(|| {
             egui::WidgetInfo::labeled(
-                egui::WidgetType::Button,
+                egui::Role::Button,
                 true,
                 format!("{change}: {}", util::long_date(app.locale, day)),
             )
@@ -444,7 +451,7 @@ fn day_chip(app: &mut App, ui: &mut egui::Ui, palette: &Palette, day: Date) {
 
 /// The day filter floats under its icon and closes on a click elsewhere.
 fn calendar_popup(app: &mut App, ui: &egui::Ui, palette: &Palette, button: Rect) {
-    let id = egui::Id::new("chat-search-calendar");
+    let id = egui::Id::unique("chat-search-calendar");
     let width = CELL * 7.0 + 24.0;
     let screen = ui.ctx().content_rect();
     let x = button
@@ -559,7 +566,7 @@ fn month_grid(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         let future = date > today;
         let response = ui.interact(
             cell,
-            egui::Id::new(("chat-search-day", month.year(), month.month(), day)),
+            egui::Id::unique(("chat-search-day", month.year(), month.month(), day)),
             if future {
                 Sense::hover()
             } else {
@@ -573,7 +580,7 @@ fn month_grid(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         theme::focus_outline(ui, response.id, cell.shrink(1.0), CELL / 2.0);
         let label = util::long_date(app.locale, date);
         response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::Button, !future, selected, &label)
+            egui::WidgetInfo::selected(egui::Role::Button, !future, selected, &label)
         });
         let radius = CELL / 2.0 - 1.0;
         if selected {
@@ -633,7 +640,7 @@ fn month_step(month: Date, direction: i32) -> Date {
 /// scripted demos.
 #[cfg(any(test, feature = "demo"))]
 pub(crate) fn hit_row_id(message: &str) -> egui::Id {
-    egui::Id::new(("chat-search-hit", message))
+    egui::Id::unique(("chat-search-hit", message))
 }
 
 /// One result: when it was said, and the line that matched, with who said
@@ -685,7 +692,7 @@ fn hit_row(
             Some(who) => format!("{stamp}, {who}: {line}"),
             None => format!("{stamp}, {line}"),
         };
-        egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, text)
+        egui::WidgetInfo::selected(egui::Role::Button, true, selected, text)
     });
     if ui.is_rect_visible(rect) {
         // Highlighted like a chat-list row; the cards keep hits apart, so
@@ -769,27 +776,45 @@ fn snippet(line: &str, query: &str) -> (String, Option<Range<usize>>) {
     (format!("…{kept}"), Some(found))
 }
 
-/// Where `needle` first appears in `text`, compared in lower case, as a
-/// byte range of `text`. Lowercasing can change a letter's length, so the
-/// comparison walks `text` instead of searching a lowercased copy.
+/// Where `needle` first appears in `text`, ignoring case and accents as
+/// `util::search_key` does, as a byte range of `text`. Folding can change a
+/// letter's length, so `text` is folded once, letter by letter, remembering
+/// where each folded byte came from: ß compares as ss, so "WEISS" finds
+/// "Weiß", and "voce" finds "Você". Accents written as separate marks stay
+/// inside the range.
 fn find_ignoring_case(text: &str, needle: &str) -> Option<Range<usize>> {
-    let needle = needle.trim().to_lowercase();
+    // Trimmed after folding too: a query that starts with a lone accent folds
+    // to one that starts with a space, which would start the match on it.
+    let needle = crate::util::search_key(needle.trim());
+    let needle = needle.trim();
     if needle.is_empty() {
         return None;
     }
-    for (start, _) in text.char_indices() {
-        let mut lowered = String::new();
-        for (offset, letter) in text[start..].char_indices() {
-            lowered.extend(letter.to_lowercase());
-            if !needle.starts_with(&lowered) {
-                break;
-            }
-            if lowered.len() == needle.len() {
-                return Some(start..start + offset + letter.len_utf8());
-            }
+    let mut folded = String::with_capacity(text.len());
+    // For each byte of `folded`, where its letter starts in `text`.
+    let mut origin = Vec::with_capacity(text.len());
+    for (at, letter) in text.char_indices() {
+        if letter.is_ascii() {
+            folded.push(letter.to_ascii_lowercase());
+        } else {
+            folded.push_str(&crate::util::search_key(letter.encode_utf8(&mut [0; 4])));
         }
+        origin.resize(folded.len(), at);
     }
-    None
+    // A match can begin or end inside a letter that folds to several, such as
+    // the second s of a ß: "se" in "Straße", "weis" in "Weiß".
+    let found = folded.find(needle)?;
+    let after = found + needle.len();
+    let last = origin[after - 1];
+    let last_end = last + text[last..].chars().next().map_or(0, char::len_utf8);
+    // Letters that fold to nothing, such as separate marks, belong to the
+    // letter before them, so the range runs to the next letter that does not.
+    let end = origin[after..]
+        .iter()
+        .copied()
+        .find(|&next| next >= last_end)
+        .unwrap_or(text.len());
+    Some(origin[found]..end)
 }
 
 /// One line of preview with the match in bold, colour emoji, and
@@ -849,12 +874,39 @@ mod tests {
     fn a_match_is_found_whatever_its_case_and_letters() {
         assert_eq!(find_ignoring_case("The Engine room", "engine"), Some(4..10));
         assert_eq!(find_ignoring_case("ÜBER alles", "über"), Some(0..5));
+        assert_eq!(find_ignoring_case("Herr Weiß", "WEISS"), Some(5..10));
+        assert_eq!(find_ignoring_case("Weiß", "weis"), Some(0..5));
+        assert_eq!(find_ignoring_case("Straße", "se"), Some(4..7));
+        assert_eq!(find_ignoring_case("STRASSE", "straße"), Some(0..7));
         // "İ" lowercases to two characters; the range still covers the
         // original letter.
         assert_eq!(find_ignoring_case("İstanbul", "i\u{307}s"), Some(0..3));
         assert_eq!(find_ignoring_case("مرحبا بالعالم", "بالعالم"), Some(11..25));
         assert_eq!(find_ignoring_case("nothing here", "engine"), None);
         assert_eq!(find_ignoring_case("anything", "  "), None);
+    }
+
+    #[test]
+    fn a_match_is_found_whatever_its_accents() {
+        assert_eq!(find_ignoring_case("Você vem?", "voce"), Some(0..5));
+        assert_eq!(find_ignoring_case("na AÇÃO de hoje", "acao"), Some(3..9));
+        assert_eq!(find_ignoring_case("um cafe", "café"), Some(3..7));
+        // An accent written as its own mark stays with its letter.
+        assert_eq!(find_ignoring_case("Cafe\u{301} aberto", "cafe"), Some(0..6));
+        assert_eq!(find_ignoring_case("Ñandú", "nandu"), Some(0..7));
+        // A lone accent finds nothing rather than every letter.
+        assert_eq!(find_ignoring_case("Você", "\u{301}"), None);
+        // A query that starts with one does not start the match on a space.
+        assert_eq!(
+            find_ignoring_case("The Engine room", "\u{301} engine"),
+            Some(4..10)
+        );
+    }
+
+    #[test]
+    fn a_query_starting_with_a_lone_accent_previews_like_one_without() {
+        let line = "We talked for a very long time about everything before the engine failed";
+        assert_eq!(snippet(line, "\u{301} engine"), snippet(line, "engine"));
     }
 
     #[test]

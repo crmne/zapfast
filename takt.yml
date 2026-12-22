@@ -1,0 +1,23 @@
+# Linux jobs use the image and settings in takt.toml. This file adds what
+# ZapFast's Windows jobs (`--feature windows`) need, installed once into the
+# project's Windows image: the MSVC build tools, Rust, CMake for libopus,
+# Strawberry Perl for the vendored OpenSSL (MSYS perl breaks its build),
+# NASM for openh264's SIMD paths and LLVM's libclang for bindgen. These match
+# what GitHub's windows-latest runner gives CI.
+windows:
+  setup: |
+    winget install --id Microsoft.VisualStudio.2022.BuildTools -e --silent --accept-package-agreements --accept-source-agreements --override "--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+    winget install --id Rustlang.Rustup -e --silent --accept-package-agreements --accept-source-agreements
+    winget install --id Kitware.CMake -e --silent --accept-package-agreements --accept-source-agreements
+    winget install --id StrawberryPerl.StrawberryPerl -e --silent --accept-package-agreements --accept-source-agreements
+    winget install --id NASM.NASM -e --silent --accept-package-agreements --accept-source-agreements
+    winget install --id LLVM.LLVM -e --silent --accept-package-agreements --accept-source-agreements
+    [Environment]::SetEnvironmentVariable('PATH', [Environment]::GetEnvironmentVariable('PATH', 'Machine') + ';C:\Program Files\NASM;C:\cargo\bin', 'Machine')
+    rustup default stable
+    rustup toolchain install 1.98.0 --profile minimal --component rustfmt --component clippy
+    $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+    cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object { if ($_ -match '^(PATH|INCLUDE|LIB|LIBPATH)=(.*)$') { [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], 'Machine') } }
+  env:
+    LIBCLANG_PATH: C:\Program Files\LLVM\bin
+    RUSTUP_HOME: C:\rustup
+    CARGO_HOME: C:\cargo

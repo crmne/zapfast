@@ -537,8 +537,8 @@ impl App {
         }
         let waker = self.waker.clone();
         self.call_notified = Some(call.generation);
-        self.wants_attention = true;
         self.notifications.show(
+            self.locale,
             title,
             body,
             picture,
@@ -599,6 +599,7 @@ impl App {
         let sound = notification_sound(&self.settings, chat_sound, group, false);
         let waker = self.waker.clone();
         self.notifications.show(
+            self.locale,
             title,
             body,
             picture,
@@ -717,6 +718,9 @@ impl App {
                 self.dismiss_call();
             }
             Action::SetCallMuted(muted) => self.send_call_command(Command::SetCallMuted(muted)),
+            Action::SetCallSpeakerMuted(muted) => {
+                self.send_call_command(Command::SetCallSpeakerMuted(muted));
+            }
             Action::SetCallMicrophone(device) => {
                 self.send_call_command(Command::SetCallMicrophone(device));
             }
@@ -822,6 +826,7 @@ mod tests {
             started: (phase == CallPhase::Active).then(Instant::now),
             muted: false,
             camera_on: false,
+            speaker_muted: false,
             remote_video: false,
             video_requested: false,
             outcome: None,
@@ -1088,10 +1093,29 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, mut commands) = app(directory.path());
         let ctx = egui::Context::default();
+        // Clicking the link only asks: the microphone stays off until the
+        // reader says to join.
         app.apply(
             Action::OpenUrl("https://call.whatsapp.com/video/AbCdEf1234567890".to_owned()),
             &ctx,
         );
+        assert!(self::sent(&mut commands).is_empty());
+        assert!(app.call.is_none());
+        assert_eq!(
+            app.dialog,
+            Some(crate::model::Dialog::ConfirmJoinCallLink {
+                token: "AbCdEf1234567890".to_owned(),
+                video: true,
+            })
+        );
+        app.apply(
+            Action::JoinCallLink {
+                token: "AbCdEf1234567890".to_owned(),
+                video: true,
+            },
+            &ctx,
+        );
+        assert!(app.dialog.is_none());
         let sent = sent(&mut commands);
         assert!(
             matches!(
@@ -1106,7 +1130,10 @@ mod tests {
         assert!(app.call_avatar().is_none());
         // A second link while that call is up is not joined.
         app.apply(
-            Action::OpenUrl("https://call.whatsapp.com/voice/AbCdEf1234567890".to_owned()),
+            Action::JoinCallLink {
+                token: "AbCdEf1234567890".to_owned(),
+                video: false,
+            },
             &ctx,
         );
         assert!(self::sent(&mut commands).is_empty());
@@ -1176,10 +1203,18 @@ mod tests {
         );
         app.apply(Action::AnswerCall, &ctx);
         app.apply(Action::SetCallMuted(true), &ctx);
+        app.apply(Action::SetCallSpeakerMuted(true), &ctx);
         let calls = |commands: Vec<Command>| -> Vec<Command> {
             commands
                 .into_iter()
-                .filter(|command| matches!(command, Command::AnswerCall | Command::SetCallMuted(_)))
+                .filter(|command| {
+                    matches!(
+                        command,
+                        Command::AnswerCall
+                            | Command::SetCallMuted(_)
+                            | Command::SetCallSpeakerMuted(_)
+                    )
+                })
                 .collect()
         };
         assert!(
@@ -1188,7 +1223,11 @@ mod tests {
         );
         assert!(matches!(
             calls(sent(&mut second)).as_slice(),
-            [Command::AnswerCall, Command::SetCallMuted(true)]
+            [
+                Command::AnswerCall,
+                Command::SetCallMuted(true),
+                Command::SetCallSpeakerMuted(true)
+            ]
         ));
     }
 
