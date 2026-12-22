@@ -12941,6 +12941,8 @@ impl App {
         self.refresh_all_unread();
         crate::ui::show(self, ui);
         self.apply_actions(ctx);
+        #[cfg(target_os = "macos")]
+        self.sync_sleep_saves();
         // After the view and its actions, so a change this frame starts the
         // pause from now. Nobody types behind the lock screen.
         if !locked && let Some(wait) = self.watch_link_preview(ctx.input(|input| input.time)) {
@@ -18061,6 +18063,47 @@ mod tests {
         assert!(!Settings::load(&app.dirs.settings_file()).check_for_updates);
         let account_file = app.account().dirs.settings_file();
         assert!(crate::settings::AccountSettings::load(&account_file).history_prefetch);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_will_sleep_flushes_account_settings_changed_during_frame_ui() {
+        use objc2_app_kit::NSWorkspaceWillSleepNotification;
+        use objc2_foundation::NSNotificationCenter;
+
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _events) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let center = NSNotificationCenter::new();
+        app.macos_power = Some(crate::macos_power::Monitor::spawn_on(
+            center.clone(),
+            || {},
+            app.sleep_flush(),
+        ));
+
+        // Run background_frame first (as main.rs does), then mutate account
+        // settings through a UI action applied in frame_ui, without calling
+        // `sync_sleep_saves` manually.
+        app.background_frame(&ctx);
+        let account_id = app.account().id.clone();
+        app.actions
+            .push(Action::SetAccountNotifications(account_id, false));
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.frame_ui(ui);
+        });
+        output.textures_delta.clear();
+
+        // SAFETY: Static AppKit notification name posted with no sender object.
+        unsafe {
+            center.postNotificationName_object(NSWorkspaceWillSleepNotification, None);
+        }
+
+        let account_file = app.account().dirs.settings_file();
+        assert!(
+            !crate::settings::AccountSettings::load(&account_file).notifications,
+            "account settings changed in frame_ui must be flushed synchronously on sleep"
+        );
     }
 
     /// A settings save hands its bytes to the file writer and returns while
